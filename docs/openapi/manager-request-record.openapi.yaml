@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager RequestRecord Living Contract
-  version: 1.0.0-pre.8
+  version: 1.0.0-pre.9
   description: Immutable RequestRecord overview with trusted UsageFact evidence, append-only CostFact history and idempotent synchronous rerating, bounded typed Diagnostic V3 timeline, safe typed request/response Artifact v4 access, and low-cardinality Evidence/Artifact runtime projections for the single-manager gateway.
 servers:
   - url: /
@@ -49,7 +49,7 @@ paths:
   /ai/manager/api/request-records:
     get:
       operationId: listRequestRecords
-      description: Keyset-paginated RequestRecord summaries. Diagnostic rows are never loaded by this operation.
+      description: Keyset-paginated RequestRecord summaries. Diagnostic detail rows are not embedded in the response; typed existence and classification filters query immutable Diagnostic V3 facts without changing the one-row-per-RequestRecord result shape.
       x-cyder-error-codes: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
       parameters:
         - { name: request_id, in: query, schema: { $ref: "#/components/schemas/RequestId" } }
@@ -67,11 +67,17 @@ paths:
         - { name: stream_mode, in: query, schema: { $ref: "#/components/schemas/RequestStreamMode" } }
         - { name: downstream_protocol, in: query, schema: { $ref: "#/components/schemas/DownstreamProtocol" } }
         - { name: upstream_protocol, in: query, schema: { $ref: "#/components/schemas/UpstreamProtocol" } }
+        - { name: transform_outcome, in: query, description: Request-level most severe Transform result; when transform_segment is supplied, the selected segment result instead., schema: { $ref: "#/components/schemas/TransformDiagnosticOutcome" } }
+        - { name: transform_segment, in: query, description: Restricts Transform outcome classification and any supplied Issue tuple filters to this segment., schema: { $ref: "#/components/schemas/TransformSegment" } }
+        - { name: transform_issue_outcome, in: query, description: Persisted Issue outcome. Normal summary-only outcomes and EVIDENCE_INCOMPLETE are invalid., schema: { $ref: "#/components/schemas/TransformIssueOutcome" } }
+        - { name: transform_action, in: query, description: Issue action; combined Issue filters must match the same grouped Issue row., schema: { $ref: "#/components/schemas/TransformAction" } }
+        - { name: transform_reason_code, in: query, description: Issue reason code; combined Issue filters must match the same grouped Issue row., schema: { $ref: "#/components/schemas/TransformReasonCode" } }
+        - { name: transform_failure_origin, in: query, description: Non-null Issue failure origin; rows with null origin do not match when this filter is supplied., schema: { $ref: "#/components/schemas/TransformFailureOrigin" } }
         - { name: terminal_stage, in: query, schema: { $ref: "#/components/schemas/ExecutionStage" } }
         - { name: visibility, in: query, schema: { $ref: "#/components/schemas/ResponseVisibility" } }
         - { name: error_code, in: query, schema: { type: string } }
-        - { name: received_at_from, in: query, schema: { type: integer, format: int64 } }
-        - { name: received_at_to, in: query, schema: { type: integer, format: int64 } }
+        - { name: received_at_from, in: query, description: Inclusive UTC epoch-millisecond lower bound., schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: received_at_to, in: query, description: Exclusive UTC epoch-millisecond upper bound; together with received_at_from forms a half-open range., schema: { type: integer, format: int64, minimum: 0 } }
         - { name: total_duration_ms_min, in: query, schema: { type: integer, format: int64 } }
         - { name: total_duration_ms_max, in: query, schema: { type: integer, format: int64 } }
         - { name: known_token_lower_bound_min, in: query, schema: { type: integer, format: int64, minimum: 0 } }
@@ -1286,6 +1292,7 @@ components:
     TransformSegment: { type: string, enum: [REQUEST, NON_STREAM_RESPONSE, STREAM_RESPONSE] }
     TransformSegmentStatus: { type: string, enum: [NOT_REACHED, NOT_REQUIRED, OBSERVED, EVIDENCE_INCOMPLETE] }
     TransformPhase: { type: string, enum: [REQUEST_DECODE, REQUEST_ENCODE, RESPONSE_OBSERVE, RESPONSE_DECODE, RESPONSE_ENCODE, STREAM_DECODE, STREAM_ENCODE] }
+    TransformDiagnosticOutcome: { type: string, enum: [FATAL_ERROR, EXPLICIT_REJECT, CONTROLLED_LOSS_MAJOR, EVIDENCE_INCOMPLETE, OBSERVATION_DEGRADED, CONTROLLED_LOSS_MINOR, LOSSLESS, PASSTHROUGH, NOT_REQUIRED] }
     TransformOutcome: { type: string, enum: [PASSTHROUGH, LOSSLESS, CONTROLLED_LOSS_MINOR, CONTROLLED_LOSS_MAJOR, EXPLICIT_REJECT, FATAL_ERROR, OBSERVATION_DEGRADED] }
     TransformIssueOutcome: { type: string, enum: [CONTROLLED_LOSS_MINOR, CONTROLLED_LOSS_MAJOR, EXPLICIT_REJECT, FATAL_ERROR, OBSERVATION_DEGRADED] }
     TransformAction: { type: string, enum: [PASS_THROUGH, SEND, DROP, SYNTHESIZE, REJECT, TERMINATE] }

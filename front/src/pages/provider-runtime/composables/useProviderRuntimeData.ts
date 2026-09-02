@@ -26,7 +26,7 @@ export function useProviderRuntimeData(
     error.value = null;
     try {
       const snapshot = await api.getProviderRuntimeSnapshot(params);
-      items.value = snapshot.items || [];
+      items.value = snapshot.items;
       summary.value = snapshot.summary;
       return snapshot;
     } catch (err) {

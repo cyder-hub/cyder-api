@@ -505,6 +505,32 @@ mod tests {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_no_store(&response);
 
+            for uri in [
+                "/manager/api/system/dashboard",
+                "/manager/api/provider/runtime/snapshot",
+            ] {
+                let response = send(
+                    &app_state,
+                    request(
+                        Method::GET,
+                        uri,
+                        Some(&tokens.access_token),
+                        Body::empty(),
+                    ),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK, "{uri}");
+                assert_no_store(&response);
+
+                let response = send(
+                    &app_state,
+                    request(Method::GET, uri, None, Body::empty()),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+                assert_no_store(&response);
+            }
+
             let cost_facts_uri = "/manager/api/request-records/00000000-0000-0000-0000-000000000099/cost-facts";
             let response = send(
                 &app_state,
@@ -1054,6 +1080,8 @@ mod tests {
 
             for uri in [
                 "/manager/api/request-artifacts/runtime".to_string(),
+                "/manager/api/request-records?transform_outcome=NOT_REQUIRED".to_string(),
+                format!("/manager/api/request-records/{request_id}"),
                 format!("/manager/api/request-records/{request_id}/diagnostics"),
                 format!("/manager/api/request-records/{request_id}/artifacts"),
                 format!(
@@ -1072,6 +1100,20 @@ mod tests {
                 assert_no_store(&without_manager_auth);
                 assert_manager_security(&without_manager_auth);
             }
+
+            let invalid_transform_filter = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    "/manager/api/request-records?transform_issue_outcome=LOSSLESS",
+                    Some(&tokens.access_token),
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(invalid_transform_filter.status(), StatusCode::BAD_REQUEST);
+            assert_no_store(&invalid_transform_filter);
+            assert_manager_security(&invalid_transform_filter);
 
             for uri in [
                 "/manager/api/request_log/list",

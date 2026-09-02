@@ -307,11 +307,11 @@ fn transform_context_status_matrix_is_conservative_and_does_not_compare_stage_or
     };
     let no_evidence = TransformSegmentEvidence::default();
     let summary = TransformSegmentEvidence {
-        has_event: true,
+        highest_outcome: Some(TransformOutcomeKind::Lossless),
         has_issue: false,
     };
     let issue = TransformSegmentEvidence {
-        has_event: true,
+        highest_outcome: Some(TransformOutcomeKind::ExplicitReject),
         has_issue: true,
     };
 
@@ -456,6 +456,68 @@ fn transform_context_status_matrix_is_conservative_and_does_not_compare_stage_or
         TransformSegmentStatusResponse::Observed
     );
 }
+
+#[test]
+fn shared_transform_classification_parity_fixtures_match_request_context() {
+    use cyder_domain::transform_diagnostics::test_support::{
+        TRANSFORM_CLASSIFICATION_PARITY_FIXTURES, TransformParityEvidence,
+    };
+
+    let evidence = |value: TransformParityEvidence| TransformSegmentEvidence {
+        highest_outcome: value.highest_outcome,
+        has_issue: value.has_issue,
+    };
+    let mut fixture_ids = std::collections::BTreeSet::new();
+    for fixture in TRANSFORM_CLASSIFICATION_PARITY_FIXTURES {
+        assert!(
+            fixture_ids.insert(fixture.id),
+            "duplicate fixture id: {}",
+            fixture.id
+        );
+        let record = RequestDiagnosticRecordContext {
+            downstream_protocol: fixture.downstream_protocol,
+            actual_response_mode: fixture.actual_response_mode,
+            upstream_protocol: fixture.upstream_protocol,
+            upstream_http_status: fixture.upstream_http_status,
+            terminal_stage: fixture.terminal_stage,
+        };
+        let presence = TransformEventPresence {
+            request: evidence(fixture.request),
+            non_stream_response: evidence(fixture.non_stream_response),
+            stream_response: evidence(fixture.stream_response),
+        };
+
+        assert_eq!(
+            request_transform_classification(&record, presence.request).status,
+            fixture.expected_request_status,
+            "request status fixture {}",
+            fixture.id
+        );
+        let response = response_transform_context(&record, presence)
+            .unwrap_or_else(|error| panic!("response fixture {} failed: {error:?}", fixture.id));
+        assert_eq!(
+            response.segment, fixture.expected_response_segment,
+            "response segment fixture {}",
+            fixture.id
+        );
+        assert_eq!(
+            serde_json::to_value(response.status).expect("status should serialize"),
+            json!(fixture.expected_response_status.as_str()),
+            "response status fixture {}",
+            fixture.id
+        );
+        assert_eq!(
+            transform_request_classification(&record, presence)
+                .unwrap_or_else(|error| panic!("request fixture {} failed: {error:?}", fixture.id))
+                .outcome,
+            fixture.expected_request_outcome,
+            "request outcome fixture {}",
+            fixture.id
+        );
+    }
+    assert_eq!(fixture_ids.len(), 15);
+}
+
 #[test]
 fn transform_response_segment_is_selected_only_from_actual_mode_and_event_evidence() {
     let record = |actual_response_mode| RequestDiagnosticRecordContext {
@@ -466,7 +528,7 @@ fn transform_response_segment_is_selected_only_from_actual_mode_and_event_eviden
         terminal_stage: ExecutionStage::DownstreamSend,
     };
     let observed = TransformSegmentEvidence {
-        has_event: true,
+        highest_outcome: Some(TransformOutcomeKind::Lossless),
         has_issue: false,
     };
     let none = TransformSegmentEvidence::default();

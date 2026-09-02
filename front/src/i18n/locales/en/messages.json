@@ -257,6 +257,19 @@
       "degraded": "Degraded Providers",
       "topErrors": "Top Error Providers"
    },
+    "transform": {
+      "title": "Transform diagnostics",
+      "window": "{window} window · {scope} scoped requests",
+      "noSamples": "No request samples",
+      "healthy": "No attention outcomes",
+      "attention": "{count} requests need attention",
+      "distribution": "Transform outcome distribution",
+      "outcomeRecords": "View {count} records with {outcome}",
+      "topIssues": "Top issues",
+      "unknownUpstream": "Unknown upstream",
+      "noFailureOrigin": "No failure origin",
+      "affectedRequests": "{count} requests"
+    },
     "metrics": {
       "requests": "Requests",
       "successRate": "Success rate",
@@ -924,7 +937,19 @@
       "provider": "Provider",
       "health": "Health",
       "source": "Source",
-      "runtime": "Runtime"
+      "runtime": "Runtime",
+      "transform": "Transform"
+    },
+    "transform": {
+      "status": {
+        "no_traffic": "No request samples",
+        "not_reached": "Transform not reached",
+        "healthy": "No attention outcomes",
+        "evidence_incomplete": "Evidence incomplete",
+        "attention": "Transform attention"
+      },
+      "requests": "{count} requests",
+      "viewRecords": "View {count} records with {outcome}"
     },
     "source": {
       "title": "Source"
@@ -980,6 +1005,7 @@
       "requestedNamespaceLabel": "Requested namespace",
       "requestedVariantLabel": "Requested variant",
       "appliedLogicalFilters": "Applied requested-identity filters",
+      "appliedTransformFilters": "Applied Transform diagnostic filters",
       "removeFilter": "Remove {label} filter",
       "operationLabel": "Operation",
       "statusLabel": "Status",
@@ -990,6 +1016,17 @@
       "terminalStageLabel": "Terminal stage",
       "visibilityLabel": "Response visibility",
       "errorCodeLabel": "Error Code",
+      "transformOutcomeLabel": "Request Transform outcome",
+      "transformSegmentLabel": "Transform segment",
+      "transformIssueOutcomeLabel": "Transform issue outcome",
+      "transformActionLabel": "Transform action",
+      "transformReasonCodeLabel": "Transform reason code",
+      "transformFailureOriginLabel": "Transform failure origin",
+      "allFailureOrigins": "All, including no failure origin",
+      "noUpstreamProtocol": "No upstream protocol",
+      "noFailureOrigin": "No failure origin",
+      "hasUpstreamProtocol": "Has upstream protocol",
+      "hasFailureOrigin": "Has failure origin",
       "receivedFromLabel": "Received from",
       "receivedToLabel": "Received to",
       "durationMinLabel": "Duration min",

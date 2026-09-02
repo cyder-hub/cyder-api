@@ -1,5 +1,6 @@
 import type { RuntimeStateBackendStatus } from "./shared";
 import type { ProviderRuntimeLevel } from "./providerRuntime";
+import type { TransformDiagnosticsSummary } from "./records";
 import type { UsageAggregate } from "./usage";
 
 // ========== System / Dashboard Types ==========
@@ -47,6 +48,7 @@ export interface DashboardTodayStats {
 
 export interface DashboardRuntimeSummary {
   window: DashboardRuntimeWindow;
+  generated_at: number;
   total_provider_count: number;
   enabled_provider_count: number;
   total_source_count: number;
@@ -109,6 +111,7 @@ export interface DashboardResponse {
   operational_signals: DashboardOperationalSignals;
   top_providers: DashboardTopProviderItem[];
   top_models: DashboardTopModelItem[];
+  transform_diagnostics: TransformDiagnosticsSummary;
 }
 
 export interface DashboardKpiSection {
@@ -127,6 +130,7 @@ export interface DashboardOperationsSection {
   operational_signals: DashboardOperationalSignals;
   top_providers: DashboardTopProviderItem[];
   top_models: DashboardTopModelItem[];
+  transform_diagnostics: TransformDiagnosticsSummary;
 }
 
 export interface UsageStatItem {

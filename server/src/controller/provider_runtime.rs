@@ -1,32 +1,85 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     extract::{Query, State},
     routing::get,
 };
+use chrono::Utc;
+use serde::Serialize;
 
 use crate::controller::ManagerApiError;
+use crate::service::admin::transform_diagnostics::{
+    TransformSourceDiagnosticsSignal, TransformSourceDiagnosticsSnapshot,
+};
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::service::metrics::provider_runtime::{
-    ProviderRuntimeListParams, ProviderRuntimeSnapshot, matches_status_filter, search_matches,
-    sort_provider_runtime_items,
+    ProviderRuntimeItem, ProviderRuntimeListParams, ProviderRuntimeSummary, matches_status_filter,
+    search_matches, sort_provider_runtime_items,
 };
 use crate::utils::HttpResult;
+
+#[derive(Debug, Serialize)]
+struct ProviderRuntimeItemResponse {
+    #[serde(flatten)]
+    runtime: ProviderRuntimeItem,
+    transform_diagnostics: TransformSourceDiagnosticsSignal,
+}
+
+#[derive(Debug, Serialize)]
+struct ProviderRuntimeSnapshotResponse {
+    items: Vec<ProviderRuntimeItemResponse>,
+    summary: ProviderRuntimeSummary,
+}
+
+fn merge_transform_diagnostics(
+    items: Vec<ProviderRuntimeItem>,
+    diagnostics: TransformSourceDiagnosticsSnapshot,
+) -> Vec<ProviderRuntimeItemResponse> {
+    let mut signals = diagnostics
+        .signals
+        .into_iter()
+        .map(|signal| (signal.source_id, signal))
+        .collect::<HashMap<_, _>>();
+    items
+        .into_iter()
+        .map(|runtime| {
+            let source_id = runtime.source_id;
+            ProviderRuntimeItemResponse {
+                runtime,
+                transform_diagnostics: signals
+                    .remove(&source_id)
+                    .unwrap_or_else(|| TransformSourceDiagnosticsSignal::empty(source_id)),
+            }
+        })
+        .collect()
+}
 
 async fn provider_runtime_snapshot(
     State(app_state): State<Arc<AppState>>,
     Query(params): Query<ProviderRuntimeListParams>,
-) -> Result<HttpResult<ProviderRuntimeSnapshot>, ManagerApiError> {
+) -> Result<HttpResult<ProviderRuntimeSnapshotResponse>, ManagerApiError> {
+    let evaluated_at = Utc::now().timestamp_millis();
     let window = params
         .window
         .unwrap_or_else(|| app_state.metrics().default_provider_runtime_window());
     let mut items = app_state
         .metrics()
-        .build_provider_runtime_items(window, params.only_enabled)
+        .build_provider_runtime_items(window, params.only_enabled, evaluated_at)
         .await?;
     let summary = app_state
         .metrics()
-        .provider_runtime_summary_from_items(&app_state, window, &mut items, params.only_enabled)
+        .provider_runtime_summary_from_items(
+            &app_state,
+            window,
+            &mut items,
+            params.only_enabled,
+            evaluated_at,
+        )
+        .await?;
+    let diagnostics = app_state
+        .admin()
+        .transform_diagnostics
+        .source_signals(window, evaluated_at)
         .await?;
 
     if let Some(search) = params.search.as_ref().map(|value| value.trim()) {
@@ -38,7 +91,10 @@ async fn provider_runtime_snapshot(
     items.retain(|item| matches_status_filter(item.runtime_level, params.status));
     sort_provider_runtime_items(&mut items, params.sort, params.direction);
 
-    Ok(HttpResult::new(ProviderRuntimeSnapshot { items, summary }))
+    Ok(HttpResult::new(ProviderRuntimeSnapshotResponse {
+        items: merge_transform_diagnostics(items, diagnostics),
+        summary,
+    }))
 }
 
 pub(super) fn create_provider_runtime_router() -> StateRouter {
@@ -56,6 +112,7 @@ mod tests {
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode},
     };
+    use chrono::Utc;
     use serde_json::Value;
     use tower::ServiceExt;
 
@@ -63,10 +120,17 @@ mod tests {
     use crate::config::{CacheBackendType, MetricsConfig, RuntimeStateBackendType};
     use crate::service::app_state::{AppState, create_test_app_state};
     use crate::service::runtime::{RuntimeStateBackendHealth, RuntimeStateBackendStatus};
-    use cyder_database::TestDatabase;
     use cyder_database::provider::NewProvider;
     use cyder_database::provider::NewUpstreamSource;
-    use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
+    use cyder_database::{
+        TestDatabase,
+        request_record::{RequestRecordRepository, success_record_fixture},
+        transform_diagnostics::TRANSFORM_DIAGNOSTICS_SOURCE_DATA_QUERY_COUNT,
+    };
+    use cyder_domain::{
+        enums::{DownstreamProtocol, ProviderApiKeyMode, UpstreamProfileType},
+        request_evidence::{DiagnosticCollectorV3, EvidenceEnvelopeV11},
+    };
 
     fn with_metrics_config(
         app_state: Arc<AppState>,
@@ -173,6 +237,47 @@ mod tests {
         )
         .await
         .expect("provider without source should insert");
+    }
+
+    async fn persist_transform_record(
+        database: &cyder_database::runtime::DatabaseRuntime,
+        request_id: &str,
+        received_at: i64,
+        provider_id: i64,
+        source_id: i64,
+        downstream_protocol: DownstreamProtocol,
+        with_attention: bool,
+    ) {
+        let mut record = success_record_fixture(request_id, received_at);
+        record.downstream_protocol = downstream_protocol;
+        let target = record.target.as_mut().expect("success fixture has target");
+        target.provider.id = provider_id;
+        target.provider.provider_key = format!("provider-{provider_id}");
+        target.provider.name = format!("Provider {provider_id}");
+        target
+            .source
+            .as_mut()
+            .expect("success fixture has source")
+            .id = source_id;
+        let diagnostics = if with_attention {
+            DiagnosticCollectorV3::full_contract_for_test(
+                record.request_id.clone(),
+                "provider-runtime-test",
+            )
+            .into_events()
+        } else {
+            Vec::new()
+        };
+        let envelope = EvidenceEnvelopeV11::try_new(
+            record.request_id.clone(),
+            record,
+            diagnostics,
+            Vec::new(),
+        )
+        .expect("Transform runtime fixture should be valid");
+        RequestRecordRepository::persist_envelope(database, &envelope)
+            .await
+            .expect("Transform runtime fixture should persist");
     }
 
     #[tokio::test]
@@ -306,6 +411,16 @@ mod tests {
                     .and_then(Value::as_str),
                 Some("no_traffic")
             );
+            assert_eq!(
+                body.pointer("/data/items/0/transform_diagnostics/source_id")
+                    .and_then(Value::as_i64),
+                Some(11)
+            );
+            assert_eq!(
+                body.pointer("/data/items/0/transform_diagnostics/scope_request_count")
+                    .and_then(Value::as_i64),
+                Some(0)
+            );
 
             let response = send(
                 &app_state,
@@ -386,5 +501,139 @@ mod tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_merges_empty_healthy_attention_and_incomplete_source_signals() {
+        let context = TestDatabase::new_sqlite_default(
+            "provider-runtime-transform-diagnostics-contract.sqlite",
+        )
+        .await;
+        (async {
+            for provider_id in 1..=4 {
+                insert_provider(&context, provider_id, true).await;
+            }
+            let now = Utc::now().timestamp_millis();
+            persist_transform_record(
+                &context,
+                "84000000-0000-4000-8000-000000000001",
+                now - 3_000,
+                2,
+                21,
+                DownstreamProtocol::Openai,
+                false,
+            )
+            .await;
+            persist_transform_record(
+                &context,
+                "84000000-0000-4000-8000-000000000002",
+                now - 2_000,
+                3,
+                31,
+                DownstreamProtocol::Openai,
+                true,
+            )
+            .await;
+            persist_transform_record(
+                &context,
+                "84000000-0000-4000-8000-000000000003",
+                now - 1_000,
+                4,
+                41,
+                DownstreamProtocol::Anthropic,
+                false,
+            )
+            .await;
+            let app_state = create_test_app_state(context.clone()).await;
+
+            let response = send(
+                &app_state,
+                "/provider/runtime/snapshot?window=15m&sort=request_count&direction=asc",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_json(response).await;
+            assert_eq!(body["data"]["summary"]["window"], "15m");
+            let items = body["data"]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 4);
+            let by_source = items
+                .iter()
+                .map(|item| (item["source_id"].as_i64().unwrap(), item))
+                .collect::<std::collections::HashMap<_, _>>();
+
+            let empty = &by_source[&11]["transform_diagnostics"];
+            assert_eq!(empty["scope_request_count"], 0);
+            assert_eq!(empty["highest_attention_outcome"], Value::Null);
+
+            let healthy = &by_source[&21]["transform_diagnostics"];
+            assert_eq!(healthy["scope_request_count"], 1);
+            assert_eq!(healthy["classified_request_count"], 1);
+            assert_eq!(healthy["attention_request_count"], 0);
+
+            let attention = &by_source[&31]["transform_diagnostics"];
+            assert_eq!(attention["scope_request_count"], 1);
+            assert_eq!(attention["attention_request_count"], 1);
+            assert!(attention["highest_attention_outcome"].is_string());
+            assert_eq!(attention["highest_attention_request_count"], 1);
+
+            let incomplete = &by_source[&41]["transform_diagnostics"];
+            assert_eq!(incomplete["scope_request_count"], 1);
+            assert_eq!(incomplete["evidence_incomplete_request_count"], 1);
+            assert_eq!(
+                incomplete["highest_attention_outcome"],
+                "EVIDENCE_INCOMPLETE"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_batches_one_hundred_sources_and_ignores_historical_unknown_sources() {
+        let context =
+            TestDatabase::new_sqlite_default("provider-runtime-transform-batch.sqlite").await;
+        (async {
+            for provider_id in 1..=100 {
+                insert_provider(&context, provider_id, true).await;
+            }
+            persist_transform_record(
+                &context,
+                "84000000-0000-4000-8000-000000000099",
+                Utc::now().timestamp_millis() - 1_000,
+                999,
+                9_999,
+                DownstreamProtocol::Openai,
+                false,
+            )
+            .await;
+            let app_state = create_test_app_state(context.clone()).await;
+            let response = send(&app_state, "/provider/runtime/snapshot?window=1h").await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_json(response).await;
+            let items = body["data"]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 100);
+            assert_eq!(TRANSFORM_DIAGNOSTICS_SOURCE_DATA_QUERY_COUNT, 1);
+            assert!(items.iter().all(|item| {
+                item["transform_diagnostics"]["scope_request_count"] == 0
+                    && item["transform_diagnostics"]["source_id"] == item["source_id"]
+            }));
+            assert!(items.iter().all(|item| item["source_id"] != 9_999));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_database_failure_is_safe_and_not_partial() {
+        let context =
+            TestDatabase::new_sqlite_default("provider-runtime-transform-db-failure.sqlite").await;
+        insert_provider(&context, 1, true).await;
+        let app_state = create_test_app_state(context.clone()).await;
+        context.runtime().close_and_drain().await;
+        let response = send(&app_state, "/provider/runtime/snapshot").await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = response_json(response).await;
+        assert!(body.pointer("/data/items").is_none());
+        assert_eq!(body["code"], 1100);
+        assert_eq!(body["msg"], "database operation failed");
+        assert!(!body.to_string().contains("transform_diagnostics"));
     }
 }

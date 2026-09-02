@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import type {
   DashboardOperationsSection,
   DashboardProviderSignalItem,
+  TransformDiagnosticIssueAggregate,
+  TransformDiagnosticOutcome,
   UsageAggregate,
 } from "@/services/types";
 import type {
@@ -32,11 +34,16 @@ const props = defineProps<{
   formatDateTime: DashboardFormatDateTime;
   runtimeLevelBadgeClass: DashboardRuntimeLevelClass;
   runtimeLevelLabel: DashboardRuntimeLevelLabel;
+  topTransformIssues: TransformDiagnosticIssueAggregate[];
+  transformOutcomeBadgeClass: (outcome: TransformDiagnosticOutcome) => string;
+  transformOutcomeLabel: (outcome: TransformDiagnosticOutcome) => string;
 }>();
 
 const emit = defineEmits<{
   viewRuntime: [];
   viewRecords: [];
+  viewTransformOutcome: [outcome: TransformDiagnosticOutcome];
+  viewTransformIssue: [issue: TransformDiagnosticIssueAggregate];
 }>();
 
 const { t: $t } = useI18n();
@@ -79,6 +86,105 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
         class="border-b border-gray-100 px-4 py-4 sm:px-6"
       />
       <div class="app-stack-sm px-4 py-4 sm:px-6">
+        <div class="border-b border-gray-100 pb-4">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div class="min-w-0">
+              <p class="text-sm font-medium text-gray-900">
+                {{ $t("dashboard.transform.title") }}
+              </p>
+              <p class="mt-1 text-xs leading-5 text-gray-500">
+                {{ $t("dashboard.transform.window", {
+                  window: $t(`providerRuntimePage.window.${props.operationsSection.transform_diagnostics.window}`),
+                  scope: props.formatCount(props.operationsSection.transform_diagnostics.scope_request_count),
+                }) }}
+              </p>
+            </div>
+            <Badge
+              v-if="props.operationsSection.transform_diagnostics.scope_request_count === 0"
+              variant="outline"
+              class="border-gray-200 bg-gray-50 text-gray-600"
+            >
+              {{ $t("dashboard.transform.noSamples") }}
+            </Badge>
+            <Badge
+              v-else-if="props.operationsSection.transform_diagnostics.attention_request_count === 0"
+              variant="outline"
+              class="border-emerald-200 bg-emerald-50 text-emerald-700"
+            >
+              {{ $t("dashboard.transform.healthy") }}
+            </Badge>
+            <Badge v-else variant="outline" class="border-orange-200 bg-orange-50 text-orange-800">
+              {{ $t("dashboard.transform.attention", {
+                count: props.formatCount(props.operationsSection.transform_diagnostics.attention_request_count),
+              }) }}
+            </Badge>
+          </div>
+
+          <div class="mt-3 flex flex-wrap gap-2" :aria-label="$t('dashboard.transform.distribution')">
+            <button
+              v-for="bucket in props.operationsSection.transform_diagnostics.outcomes"
+              :key="bucket.outcome"
+              type="button"
+              class="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300 disabled:cursor-default disabled:opacity-50"
+              :disabled="bucket.request_count === 0"
+              :aria-label="$t('dashboard.transform.outcomeRecords', {
+                outcome: props.transformOutcomeLabel(bucket.outcome),
+                count: props.formatCount(bucket.request_count),
+              })"
+              @click="emit('viewTransformOutcome', bucket.outcome)"
+            >
+              <Badge variant="outline" :class="props.transformOutcomeBadgeClass(bucket.outcome)">
+                {{ props.transformOutcomeLabel(bucket.outcome) }}
+                <span class="ml-1 font-mono">{{ props.formatCount(bucket.request_count) }}</span>
+              </Badge>
+            </button>
+          </div>
+
+          <div v-if="props.topTransformIssues.length" class="mt-4">
+            <p class="text-xs font-medium uppercase tracking-wide text-gray-500">
+              {{ $t("dashboard.transform.topIssues") }}
+            </p>
+            <ul class="mt-2 divide-y divide-gray-100 border-y border-gray-100">
+              <li v-for="issue in props.topTransformIssues" :key="[
+                issue.downstream_protocol,
+                issue.upstream_protocol,
+                issue.outcome,
+                issue.action,
+                issue.reason_code,
+                issue.failure_origin,
+              ].join('-')">
+                <button
+                  type="button"
+                  class="flex w-full min-w-0 items-start justify-between gap-3 py-2.5 text-left hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-300"
+                  @click="emit('viewTransformIssue', issue)"
+                >
+                  <span class="min-w-0">
+                    <span class="block truncate text-xs font-medium text-gray-800">
+                      {{ $t(`recordPage.diagnostics.enum.${issue.reason_code}`) }}
+                    </span>
+                    <span class="mt-1 block truncate font-mono text-[10px] text-gray-500">
+                      {{ issue.downstream_protocol }} →
+                      {{ issue.upstream_protocol || $t("dashboard.transform.unknownUpstream") }}
+                      · {{ issue.action }} ·
+                      {{ issue.failure_origin || $t("dashboard.transform.noFailureOrigin") }}
+                    </span>
+                  </span>
+                  <span class="flex shrink-0 flex-col items-end gap-1">
+                    <Badge variant="outline" :class="props.transformOutcomeBadgeClass(issue.outcome)">
+                      {{ props.transformOutcomeLabel(issue.outcome) }}
+                    </Badge>
+                    <span class="text-[10px] text-gray-500">
+                      {{ $t("dashboard.transform.affectedRequests", {
+                        count: props.formatCount(issue.affected_request_count),
+                      }) }}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </div>
+        </div>
+
         <div class="border-b border-gray-100 pb-4">
           <div class="border-b border-gray-100 px-4 py-3">
             <p class="text-sm font-medium text-gray-900">

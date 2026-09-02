@@ -1,9 +1,11 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use strum_macros::EnumString;
 
 pub(crate) const TRANSFORM_DIAGNOSTIC_LIMIT: usize = 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumString)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, EnumString,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformOutcomeKind {
@@ -17,6 +19,27 @@ pub enum TransformOutcomeKind {
 }
 
 impl TransformOutcomeKind {
+    pub const ALL: [Self; 7] = [
+        Self::Passthrough,
+        Self::Lossless,
+        Self::ControlledLossMinor,
+        Self::ControlledLossMajor,
+        Self::ExplicitReject,
+        Self::FatalError,
+        Self::ObservationDegraded,
+    ];
+
+    /// Diagnostic V3 summary priority, most severe first.
+    pub const SUMMARY_PRIORITY: [Self; 7] = [
+        Self::FatalError,
+        Self::ExplicitReject,
+        Self::ControlledLossMajor,
+        Self::ObservationDegraded,
+        Self::ControlledLossMinor,
+        Self::Lossless,
+        Self::Passthrough,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Passthrough => "passthrough",
@@ -30,7 +53,9 @@ impl TransformOutcomeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumString)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, EnumString,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformAction {
@@ -155,7 +180,9 @@ impl TransformSemanticUnit {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumString)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, EnumString,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformReasonCode {
@@ -274,7 +301,7 @@ impl TransformReasonCode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, EnumString)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, EnumString)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformFailureOrigin {

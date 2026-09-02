@@ -4,10 +4,12 @@ use std::sync::Arc;
 use std::collections::HashSet;
 
 use axum::extract::State;
+use chrono::Utc;
 use serde::Serialize;
 
 use crate::service::{
     admin::fx_rate::{FxRateStatus, FxSourceHealth},
+    admin::transform_diagnostics::TransformDiagnosticsSummary,
     app_state::AppState,
     credit_replenishment::CreditReplenishmentWorkerHealth,
     metrics::{
@@ -112,6 +114,7 @@ pub(super) struct DashboardResponse {
     operational_signals: DashboardOperationalSignals,
     top_providers: Vec<DashboardTopProviderItem>,
     top_models: Vec<DashboardTopModelItem>,
+    transform_diagnostics: TransformDiagnosticsSummary,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -160,6 +163,7 @@ pub(super) struct DashboardOperationsSection {
 #[derive(Serialize, Debug)]
 pub(super) struct DashboardRuntimeSummary {
     pub(super) window: ProviderRuntimeWindow,
+    pub(super) generated_at: i64,
     total_provider_count: i64,
     enabled_provider_count: i64,
     total_source_count: i64,
@@ -173,6 +177,7 @@ impl From<ProviderRuntimeSummary> for DashboardRuntimeSummary {
     fn from(value: ProviderRuntimeSummary) -> Self {
         Self {
             window: value.window,
+            generated_at: value.generated_at,
             total_provider_count: value.total_provider_count,
             enabled_provider_count: value.enabled_provider_count,
             total_source_count: value.total_source_count,
@@ -286,6 +291,7 @@ pub(super) fn runtime_summary_from_items(items: &[ProviderRuntimeItem]) -> Dashb
         .collect::<HashSet<_>>();
     let mut summary = DashboardRuntimeSummary {
         window: ProviderRuntimeWindow::OneHour,
+        generated_at: 0,
         total_provider_count: provider_ids.len() as i64,
         enabled_provider_count: items
             .iter()
@@ -334,11 +340,17 @@ async fn build_dashboard_operations_section(
 pub(super) async fn system_dashboard(
     State(app_state): State<Arc<AppState>>,
 ) -> Result<HttpResult<DashboardResponse>, ManagerApiError> {
+    let evaluated_at = Utc::now().timestamp_millis();
     let timezone = configured_timezone(&app_state);
     let timezone = timezone.as_deref();
     let resources = app_state
         .metrics()
-        .build_dashboard_resources(&app_state, timezone)
+        .build_dashboard_resources(&app_state, timezone, evaluated_at)
+        .await?;
+    let transform_diagnostics = app_state
+        .admin()
+        .transform_diagnostics
+        .dashboard_summary(evaluated_at)
         .await?;
     let operations_section =
         build_dashboard_operations_section(&app_state, &resources.runtime_items, timezone).await?;
@@ -362,5 +374,6 @@ pub(super) async fn system_dashboard(
         operational_signals: operations_section.operational_signals,
         top_providers: operations_section.top_providers,
         top_models: operations_section.top_models,
+        transform_diagnostics,
     }))
 }

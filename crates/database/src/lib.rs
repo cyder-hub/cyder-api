@@ -56,6 +56,7 @@ pub mod startup;
 pub mod stat;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod transform_diagnostics;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::TestDatabase;
 pub mod usage_fact;
@@ -84,6 +85,8 @@ mod r5_2_migration_tests;
 mod r5_4_migration_tests;
 #[cfg(test)]
 mod r7_1_migration_tests;
+#[cfg(test)]
+mod r8_4_migration_tests;
 
 pub(crate) enum DbType {
     Postgres,

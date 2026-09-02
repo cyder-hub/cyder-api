@@ -105,9 +105,14 @@ fn migrate_to_before_cost_projection_v2(
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite pending migrations should load");
-    let cost_v2 = pending
-        .pop()
+    let cost_v2_index = pending
+        .iter()
+        .position(|migration| {
+            migration.name().version().to_string() == R54_COST_PROJECTION_V2_VERSION
+        })
         .expect("R5.4 Cost projection V2 SQLite migration should exist");
+    let mut cost_v2_and_later = pending.split_off(cost_v2_index);
+    let cost_v2 = cost_v2_and_later.remove(0);
     assert_eq!(
         cost_v2.name().version().to_string(),
         R54_COST_PROJECTION_V2_VERSION

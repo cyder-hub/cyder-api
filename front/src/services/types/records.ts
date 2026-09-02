@@ -554,10 +554,12 @@ export interface PatchConflictDiagnosticDetail {
     | "LOWER_DESCENDANT_OF_HIGHER";
 }
 
-export type TransformSegment =
-  | "REQUEST"
-  | "NON_STREAM_RESPONSE"
-  | "STREAM_RESPONSE";
+export const TRANSFORM_SEGMENTS = [
+  "REQUEST",
+  "NON_STREAM_RESPONSE",
+  "STREAM_RESPONSE",
+] as const;
+export type TransformSegment = (typeof TRANSFORM_SEGMENTS)[number];
 export type TransformSegmentStatus =
   | "NOT_REACHED"
   | "NOT_REQUIRED"
@@ -579,23 +581,48 @@ export type TransformOutcome =
   | "EXPLICIT_REJECT"
   | "FATAL_ERROR"
   | "OBSERVATION_DEGRADED";
+export const TRANSFORM_DIAGNOSTIC_OUTCOMES = [
+  "FATAL_ERROR",
+  "EXPLICIT_REJECT",
+  "CONTROLLED_LOSS_MAJOR",
+  "EVIDENCE_INCOMPLETE",
+  "OBSERVATION_DEGRADED",
+  "CONTROLLED_LOSS_MINOR",
+  "LOSSLESS",
+  "PASSTHROUGH",
+  "NOT_REQUIRED",
+] as const;
+export type TransformDiagnosticOutcome =
+  (typeof TRANSFORM_DIAGNOSTIC_OUTCOMES)[number];
 export type TransformIssueOutcome = Exclude<
   TransformOutcome,
   "PASSTHROUGH" | "LOSSLESS"
 >;
-export type TransformAction =
-  | "PASS_THROUGH"
-  | "SEND"
-  | "DROP"
-  | "SYNTHESIZE"
-  | "REJECT"
-  | "TERMINATE";
+export const TRANSFORM_ISSUE_OUTCOMES = [
+  "FATAL_ERROR",
+  "EXPLICIT_REJECT",
+  "CONTROLLED_LOSS_MAJOR",
+  "OBSERVATION_DEGRADED",
+  "CONTROLLED_LOSS_MINOR",
+] as const satisfies readonly TransformIssueOutcome[];
+export const TRANSFORM_ACTIONS = [
+  "PASS_THROUGH",
+  "SEND",
+  "DROP",
+  "SYNTHESIZE",
+  "REJECT",
+  "TERMINATE",
+] as const;
+export type TransformAction = (typeof TRANSFORM_ACTIONS)[number];
+export const TRANSFORM_FAILURE_ORIGINS = [
+  "DOWNSTREAM_INPUT",
+  "TARGET_CAPABILITY",
+  "UPSTREAM_PAYLOAD",
+  "TARGET_ENCODING",
+  "INTERNAL_INVARIANT",
+] as const;
 export type TransformFailureOrigin =
-  | "DOWNSTREAM_INPUT"
-  | "TARGET_CAPABILITY"
-  | "UPSTREAM_PAYLOAD"
-  | "TARGET_ENCODING"
-  | "INTERNAL_INVARIANT";
+  (typeof TRANSFORM_FAILURE_ORIGINS)[number];
 export type TransformSemanticUnit =
   | "REQUEST_ENVELOPE"
   | "RESPONSE_ENVELOPE"
@@ -627,59 +654,106 @@ export type TransformSemanticUnit =
   | "STRUCTURED_OUTPUT"
   | "METADATA"
   | "LIFECYCLE";
-export type TransformReasonCode =
-  | "SAME_WIRE_PASSTHROUGH"
-  | "POLICY_OVERRIDE"
-  | "LOSSLESS_CONVERSION"
-  | "UNSUPPORTED_TOP_K"
-  | "UNSUPPORTED_TOOL_DEFINITIONS"
-  | "UNSUPPORTED_TOOL_ROLE_MESSAGE"
-  | "UNSUPPORTED_TOOL_CALL_DELTA"
-  | "UNSUPPORTED_REASONING"
-  | "UNSUPPORTED_BLOB_DELTA"
-  | "UNSUPPORTED_STRUCTURED_ERROR"
-  | "UNSUPPORTED_REFUSAL"
-  | "UNSUPPORTED_CONTENT"
-  | "UNSUPPORTED_IMAGE_DETAIL"
-  | "MEDIA_DETAIL_NOT_PORTABLE"
-  | "MEDIA_FILENAME_NOT_PORTABLE"
-  | "MEDIA_DATA_URL_PARAMETERS_NOT_PORTABLE"
-  | "TEXT_DOCUMENT_MIME_NORMALIZED"
-  | "STRUCTURED_OUTPUT_METADATA_DROPPED"
-  | "STRUCTURED_OUTPUT_OUTER_METADATA_NOT_PORTABLE"
-  | "STRUCTURED_OUTPUT_ENVELOPE_NOT_PORTABLE"
-  | "GEMINI_PROPERTY_ORDERING_DROPPED"
-  | "UNSUPPORTED_IMAGE_DELTA"
-  | "UNKNOWN_SEMANTIC_UNIT"
-  | "DETERMINISTIC_TEXT_DOWNGRADE"
-  | "OBSERVATION_PARSE_FAILED"
-  | "SOURCE_DECODE_FAILED"
-  | "TARGET_ENCODE_FAILED"
-  | "TARGET_SERIALIZE_FAILED"
-  | "INVALID_PROTOCOL_SHAPE"
-  | "DIAGNOSTIC_OVERFLOW"
-  | "SYNTHETIC_ENVELOPE"
-  | "SYNTHETIC_ANTHROPIC_MAX_TOKENS"
-  | "SYNTHETIC_CORRELATION_ID"
-  | "SYNTHETIC_INDEX"
-  | "SYSTEM_INSTRUCTION_MERGED"
-  | "CONSECUTIVE_ROLE_MERGED"
-  | "TOOL_STRICTNESS_NOT_PORTABLE"
-  | "PARALLEL_TOOL_POLICY_NOT_PORTABLE"
-  | "THOUGHT_SIGNATURE_NOT_PORTABLE"
-  | "THOUGHT_SIGNATURE_REQUIRED"
-  | "TOOL_CORRELATION_SEED_REQUIRED"
-  | "REASONING_EFFORT_CLAMPED_TO_HIGH"
-  | "NO_SEMANTIC_OUTPUT"
-  | "UPSTREAM_USAGE_MISSING"
-  | "UPSTREAM_APPLICATION_FAILED"
-  | "ILLEGAL_UPSTREAM_TERMINAL"
-  | "UNKNOWN_INCOMPLETE_REASON"
-  | "UNKNOWN_STOP_REASON"
-  | "USAGE_COMPONENT_CONFLICT"
-  | "USAGE_SNAPSHOT_REGRESSED"
-  | "USAGE_OVERFLOW"
-  | "STREAM_EVENT_TYPE_MISMATCH";
+export const TRANSFORM_REASON_CODES = [
+  "SAME_WIRE_PASSTHROUGH",
+  "POLICY_OVERRIDE",
+  "LOSSLESS_CONVERSION",
+  "UNSUPPORTED_TOP_K",
+  "UNSUPPORTED_TOOL_DEFINITIONS",
+  "UNSUPPORTED_TOOL_ROLE_MESSAGE",
+  "UNSUPPORTED_TOOL_CALL_DELTA",
+  "UNSUPPORTED_REASONING",
+  "UNSUPPORTED_BLOB_DELTA",
+  "UNSUPPORTED_STRUCTURED_ERROR",
+  "UNSUPPORTED_REFUSAL",
+  "UNSUPPORTED_CONTENT",
+  "UNSUPPORTED_IMAGE_DETAIL",
+  "MEDIA_DETAIL_NOT_PORTABLE",
+  "MEDIA_FILENAME_NOT_PORTABLE",
+  "MEDIA_DATA_URL_PARAMETERS_NOT_PORTABLE",
+  "TEXT_DOCUMENT_MIME_NORMALIZED",
+  "STRUCTURED_OUTPUT_METADATA_DROPPED",
+  "STRUCTURED_OUTPUT_OUTER_METADATA_NOT_PORTABLE",
+  "STRUCTURED_OUTPUT_ENVELOPE_NOT_PORTABLE",
+  "GEMINI_PROPERTY_ORDERING_DROPPED",
+  "UNSUPPORTED_IMAGE_DELTA",
+  "UNKNOWN_SEMANTIC_UNIT",
+  "DETERMINISTIC_TEXT_DOWNGRADE",
+  "OBSERVATION_PARSE_FAILED",
+  "SOURCE_DECODE_FAILED",
+  "TARGET_ENCODE_FAILED",
+  "TARGET_SERIALIZE_FAILED",
+  "INVALID_PROTOCOL_SHAPE",
+  "DIAGNOSTIC_OVERFLOW",
+  "SYNTHETIC_ENVELOPE",
+  "SYNTHETIC_ANTHROPIC_MAX_TOKENS",
+  "SYNTHETIC_CORRELATION_ID",
+  "SYNTHETIC_INDEX",
+  "SYSTEM_INSTRUCTION_MERGED",
+  "CONSECUTIVE_ROLE_MERGED",
+  "TOOL_STRICTNESS_NOT_PORTABLE",
+  "PARALLEL_TOOL_POLICY_NOT_PORTABLE",
+  "THOUGHT_SIGNATURE_NOT_PORTABLE",
+  "THOUGHT_SIGNATURE_REQUIRED",
+  "TOOL_CORRELATION_SEED_REQUIRED",
+  "REASONING_EFFORT_CLAMPED_TO_HIGH",
+  "NO_SEMANTIC_OUTPUT",
+  "UPSTREAM_USAGE_MISSING",
+  "UPSTREAM_APPLICATION_FAILED",
+  "ILLEGAL_UPSTREAM_TERMINAL",
+  "UNKNOWN_INCOMPLETE_REASON",
+  "UNKNOWN_STOP_REASON",
+  "USAGE_COMPONENT_CONFLICT",
+  "USAGE_SNAPSHOT_REGRESSED",
+  "USAGE_OVERFLOW",
+  "STREAM_EVENT_TYPE_MISMATCH",
+] as const;
+export type TransformReasonCode = (typeof TRANSFORM_REASON_CODES)[number];
+
+export type TransformDiagnosticsWindow = "15m" | "1h" | "6h" | "24h";
+
+export interface TransformDiagnosticsEvaluatedWindow {
+  window: TransformDiagnosticsWindow;
+  window_start: number;
+  window_end: number;
+}
+
+export interface TransformDiagnosticOutcomeBucket {
+  outcome: TransformDiagnosticOutcome;
+  request_count: number;
+}
+
+export interface TransformDiagnosticIssueAggregate {
+  downstream_protocol: DownstreamProtocol;
+  upstream_protocol: UpstreamProtocol | null;
+  outcome: TransformIssueOutcome;
+  action: TransformAction;
+  reason_code: TransformReasonCode;
+  failure_origin: TransformFailureOrigin | null;
+  affected_request_count: number;
+  occurrence_count: number;
+}
+
+export interface TransformDiagnosticsSummary
+  extends TransformDiagnosticsEvaluatedWindow {
+  scope_request_count: number;
+  classified_request_count: number;
+  not_reached_request_count: number;
+  attention_request_count: number;
+  outcomes: TransformDiagnosticOutcomeBucket[];
+  top_issues: TransformDiagnosticIssueAggregate[];
+}
+
+export interface TransformSourceDiagnosticsSignal {
+  source_id: number;
+  scope_request_count: number;
+  classified_request_count: number;
+  not_reached_request_count: number;
+  attention_request_count: number;
+  evidence_incomplete_request_count: number;
+  highest_attention_outcome: TransformDiagnosticOutcome | null;
+  highest_attention_request_count: number;
+}
 
 export interface TransformSegmentSummaryDiagnosticDetail {
   segment: TransformSegment;
@@ -868,6 +942,7 @@ export interface RequestRecordListParams {
   stream_mode?: RequestStreamMode;
   downstream_protocol?: DownstreamProtocol;
   upstream_protocol?: UpstreamProtocol;
+  upstream_protocol_is_null?: boolean;
   terminal_stage?: ExecutionStage;
   visibility?: ResponseVisibility;
   error_code?: string;
@@ -877,6 +952,13 @@ export interface RequestRecordListParams {
   total_duration_ms_max?: number;
   known_token_lower_bound_min?: string;
   known_token_lower_bound_max?: string;
+  transform_outcome?: TransformDiagnosticOutcome;
+  transform_segment?: TransformSegment;
+  transform_issue_outcome?: TransformIssueOutcome;
+  transform_action?: TransformAction;
+  transform_reason_code?: TransformReasonCode;
+  transform_failure_origin?: TransformFailureOrigin;
+  transform_failure_origin_is_null?: boolean;
   cursor?: string;
   limit?: number;
 }

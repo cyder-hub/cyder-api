@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/table";
 import type { ProviderRuntimeItem, ProviderRuntimeLevel } from "@/services/types";
 import { formatSafeSourceBaseUrl } from "@/utils/sourceEvidence";
+import { providerTransformDiagnosticsView } from "../composables/transformDiagnosticsPresentation";
 
 const props = defineProps<{
   items: ProviderRuntimeItem[];
@@ -28,19 +29,30 @@ const props = defineProps<{
 const emit = defineEmits<{
   editProvider: [providerId: number, sourceId: number];
   viewRecords: [item: ProviderRuntimeItem];
+  viewTransformRecords: [item: ProviderRuntimeItem];
 }>();
 
 const { t: $t } = useAppI18n();
+
+const transformView = (item: ProviderRuntimeItem) =>
+  providerTransformDiagnosticsView(item.transform_diagnostics);
+const transformLabel = (item: ProviderRuntimeItem) => {
+  const view = transformView(item);
+  return view.outcome
+    ? $t(`recordPage.diagnostics.enum.${view.outcome}`)
+    : $t(`providerRuntimePage.transform.status.${view.state}`);
+};
 </script>
 
 <template>
-  <div class="hidden overflow-hidden rounded-xl border border-gray-200 bg-white xl:block">
+  <div class="hidden overflow-x-auto rounded-xl border border-gray-200 bg-white xl:block">
     <Table>
       <TableHeader>
         <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
           <TableHead>{{ $t("providerRuntimePage.table.provider") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.table.source") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.table.runtime") }}</TableHead>
+          <TableHead>{{ $t("providerRuntimePage.table.transform") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.requests") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.usage") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.firstResponseBody") }}</TableHead>
@@ -98,6 +110,30 @@ const { t: $t } = useAppI18n();
           <TableCell class="align-top">
             <Badge :class="props.runtimeBadgeClass(item.runtime_level)">
               {{ props.runtimeLevelLabel(item.runtime_level) }}
+            </Badge>
+          </TableCell>
+          <TableCell class="align-top">
+            <button
+              v-if="transformView(item).canDrillDown"
+              type="button"
+              class="rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+              :aria-label="$t('providerRuntimePage.transform.viewRecords', {
+                outcome: transformLabel(item),
+                count: props.formatCount(transformView(item).requestCount),
+              })"
+              @click="emit('viewTransformRecords', item)"
+            >
+              <Badge :class="transformView(item).badgeClass">
+                {{ transformLabel(item) }}
+              </Badge>
+              <p class="mt-1 text-xs text-gray-500">
+                {{ $t("providerRuntimePage.transform.requests", {
+                  count: props.formatCount(transformView(item).requestCount),
+                }) }}
+              </p>
+            </button>
+            <Badge v-else :class="transformView(item).badgeClass">
+              {{ transformLabel(item) }}
             </Badge>
           </TableCell>
           <TableCell class="align-top">

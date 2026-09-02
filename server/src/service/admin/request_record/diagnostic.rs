@@ -1,6 +1,15 @@
 use cyder_domain::request_evidence::{
     DiagnosticDetailV3, DiagnosticEventKindV3, DiagnosticScopeV3, MAX_DIAGNOSTIC_EVENTS_V3,
-    TransformSegmentV3,
+    TransformOutcomeKind, TransformSegmentV3,
+};
+use cyder_domain::transform_diagnostics::{
+    ObservedTransformSegment, TransformSegmentClassification, TransformSegmentClassificationInput,
+    TransformSegmentStatus, classify_transform_segment,
+};
+#[cfg(test)]
+use cyder_domain::transform_diagnostics::{
+    TransformRequestClassification, TransformRequestClassificationInput,
+    classify_transform_request as classify_request_outcome,
 };
 use serde::{Serialize, Serializer};
 
@@ -60,8 +69,24 @@ pub(crate) struct TransformContextResponse {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TransformSegmentEvidence {
-    pub(crate) has_event: bool,
+    pub(crate) highest_outcome: Option<TransformOutcomeKind>,
     pub(crate) has_issue: bool,
+}
+
+impl TransformSegmentEvidence {
+    const fn has_event(self) -> bool {
+        self.highest_outcome.is_some() || self.has_issue
+    }
+
+    const fn observed(self) -> Option<ObservedTransformSegment> {
+        match self.highest_outcome {
+            Some(highest_outcome) => Some(ObservedTransformSegment {
+                highest_outcome,
+                has_issue: self.has_issue,
+            }),
+            None => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -76,34 +101,29 @@ impl TransformEventPresence {
         events: &[ReconstructedRequestDiagnosticEvent],
     ) -> Result<Self, RequestRecordReadError> {
         let mut presence = Self::default();
-        let mut request_has_summary = false;
-        let mut non_stream_has_summary = false;
-        let mut stream_has_summary = false;
         for event in events {
-            let (segment, is_summary, is_issue) = match &event.detail {
+            let (segment, summary_outcome, is_issue) = match &event.detail {
                 DiagnosticDetailV3::TransformSegmentSummarized(detail) => {
-                    (detail.segment, true, false)
+                    (detail.segment, Some(detail.highest_outcome), false)
                 }
-                DiagnosticDetailV3::TransformIssueGrouped(detail) => (detail.segment, false, true),
+                DiagnosticDetailV3::TransformIssueGrouped(detail) => (detail.segment, None, true),
                 _ => continue,
             };
-            let (evidence, has_summary) = match segment {
-                TransformSegmentV3::Request => (&mut presence.request, &mut request_has_summary),
-                TransformSegmentV3::NonStreamResponse => (
-                    &mut presence.non_stream_response,
-                    &mut non_stream_has_summary,
-                ),
-                TransformSegmentV3::StreamResponse => {
-                    (&mut presence.stream_response, &mut stream_has_summary)
-                }
+            let evidence = match segment {
+                TransformSegmentV3::Request => &mut presence.request,
+                TransformSegmentV3::NonStreamResponse => &mut presence.non_stream_response,
+                TransformSegmentV3::StreamResponse => &mut presence.stream_response,
             };
-            evidence.has_event = true;
             evidence.has_issue |= is_issue;
-            *has_summary |= is_summary;
+            if let Some(highest_outcome) = summary_outcome {
+                evidence.highest_outcome = Some(highest_outcome);
+            }
         }
-        if (presence.request.has_issue && !request_has_summary)
-            || (presence.non_stream_response.has_issue && !non_stream_has_summary)
-            || (presence.stream_response.has_issue && !stream_has_summary)
+        if (presence.request.has_issue && presence.request.highest_outcome.is_none())
+            || (presence.non_stream_response.has_issue
+                && presence.non_stream_response.highest_outcome.is_none())
+            || (presence.stream_response.has_issue
+                && presence.stream_response.highest_outcome.is_none())
         {
             return Err(inconsistent_diagnostics());
         }
@@ -135,64 +155,67 @@ pub(crate) fn response_transform_context(
     record: &RequestDiagnosticRecordContext,
     presence: TransformEventPresence,
 ) -> Result<ResponseTransformSegmentContextResponse, RequestRecordReadError> {
-    let (segment, evidence) = match record.actual_response_mode {
+    let Some((segment, evidence)) = select_response_transform_evidence(record, presence)? else {
+        return Ok(ResponseTransformSegmentContextResponse {
+            segment: None,
+            status: TransformSegmentStatusResponse::NotReached,
+        });
+    };
+    Ok(ResponseTransformSegmentContextResponse {
+        segment: Some(segment),
+        status: transform_status_response(
+            response_transform_classification(record, segment, evidence).status,
+        ),
+    })
+}
+
+fn select_response_transform_evidence(
+    record: &RequestDiagnosticRecordContext,
+    presence: TransformEventPresence,
+) -> Result<Option<(TransformSegmentV3, TransformSegmentEvidence)>, RequestRecordReadError> {
+    let selected = match record.actual_response_mode {
         ActualResponseMode::NonStreaming => {
-            if presence.stream_response.has_event {
+            if presence.stream_response.has_event() {
                 return Err(inconsistent_diagnostics());
             }
-            (
-                Some(TransformSegmentV3::NonStreamResponse),
+            Some((
+                TransformSegmentV3::NonStreamResponse,
                 presence.non_stream_response,
-            )
+            ))
         }
         ActualResponseMode::Streaming => {
-            if presence.non_stream_response.has_event {
+            if presence.non_stream_response.has_event() {
                 return Err(inconsistent_diagnostics());
             }
-            (
-                Some(TransformSegmentV3::StreamResponse),
-                presence.stream_response,
-            )
+            Some((TransformSegmentV3::StreamResponse, presence.stream_response))
         }
         ActualResponseMode::NotFormed => match (
-            presence.non_stream_response.has_event,
-            presence.stream_response.has_event,
+            presence.non_stream_response.has_event(),
+            presence.stream_response.has_event(),
         ) {
-            (false, false) => {
-                return Ok(ResponseTransformSegmentContextResponse {
-                    segment: None,
-                    status: TransformSegmentStatusResponse::NotReached,
-                });
-            }
-            (true, false) => (
-                Some(TransformSegmentV3::NonStreamResponse),
+            (false, false) => None,
+            (true, false) => Some((
+                TransformSegmentV3::NonStreamResponse,
                 presence.non_stream_response,
-            ),
-            (false, true) => (
-                Some(TransformSegmentV3::StreamResponse),
-                presence.stream_response,
-            ),
+            )),
+            (false, true) => Some((TransformSegmentV3::StreamResponse, presence.stream_response)),
             (true, true) => return Err(inconsistent_diagnostics()),
         },
     };
-    Ok(ResponseTransformSegmentContextResponse {
-        segment,
-        status: response_transform_status(record, evidence),
-    })
+    Ok(selected)
 }
 
 pub(crate) fn request_transform_status(
     record: &RequestDiagnosticRecordContext,
     evidence: TransformSegmentEvidence,
 ) -> TransformSegmentStatusResponse {
-    let request_transform_terminal =
-        record.terminal_stage == ExecutionStage::Transform && record.upstream_http_status.is_none();
-    if request_transform_terminal && !evidence.has_issue {
-        return TransformSegmentStatusResponse::EvidenceIncomplete;
-    }
-    if evidence.has_event {
-        return TransformSegmentStatusResponse::Observed;
-    }
+    transform_status_response(request_transform_classification(record, evidence).status)
+}
+
+pub(crate) fn request_transform_classification(
+    record: &RequestDiagnosticRecordContext,
+    evidence: TransformSegmentEvidence,
+) -> TransformSegmentClassification {
     let request_not_reached = record.upstream_protocol.is_none()
         || matches!(
             record.terminal_stage,
@@ -201,45 +224,101 @@ pub(crate) fn request_transform_status(
                 | ExecutionStage::Parse
                 | ExecutionStage::Capability
         );
-    if request_not_reached {
-        return TransformSegmentStatusResponse::NotReached;
-    }
-    if record.upstream_protocol.is_some_and(|upstream_protocol| {
+    let same_wire = record.upstream_protocol.is_some_and(|upstream_protocol| {
         protocols_share_wire_format(record.downstream_protocol, upstream_protocol)
-    }) {
-        TransformSegmentStatusResponse::NotRequired
-    } else {
-        TransformSegmentStatusResponse::EvidenceIncomplete
-    }
+    });
+    classify_transform_segment(TransformSegmentClassificationInput {
+        segment: TransformSegmentV3::Request,
+        reached: !request_not_reached,
+        transform_required: !same_wire,
+        issue_evidence_required: record.terminal_stage == ExecutionStage::Transform
+            && record.upstream_http_status.is_none(),
+        observed: evidence.observed(),
+    })
 }
 
 pub(crate) fn response_transform_status(
     record: &RequestDiagnosticRecordContext,
     evidence: TransformSegmentEvidence,
 ) -> TransformSegmentStatusResponse {
+    let segment = match record.actual_response_mode {
+        ActualResponseMode::Streaming => TransformSegmentV3::StreamResponse,
+        ActualResponseMode::NotFormed | ActualResponseMode::NonStreaming => {
+            TransformSegmentV3::NonStreamResponse
+        }
+    };
+    transform_status_response(response_transform_classification(record, segment, evidence).status)
+}
+
+pub(crate) fn response_transform_classification(
+    record: &RequestDiagnosticRecordContext,
+    segment: TransformSegmentV3,
+    evidence: TransformSegmentEvidence,
+) -> TransformSegmentClassification {
     let response_transform_terminal = record.terminal_stage == ExecutionStage::Transform
         && record
             .upstream_http_status
             .is_some_and(|status| (200..300).contains(&status));
-    if response_transform_terminal && !evidence.has_issue {
-        return TransformSegmentStatusResponse::EvidenceIncomplete;
-    }
-    if evidence.has_event {
-        return TransformSegmentStatusResponse::Observed;
-    }
     let response_not_reached = record.terminal_stage == ExecutionStage::Connect
         || !record
             .upstream_http_status
             .is_some_and(|status| (200..300).contains(&status));
-    if response_not_reached {
-        return TransformSegmentStatusResponse::NotReached;
-    }
-    if record.upstream_protocol.is_some_and(|upstream_protocol| {
+    let same_wire = record.upstream_protocol.is_some_and(|upstream_protocol| {
         protocols_share_wire_format(record.downstream_protocol, upstream_protocol)
-    }) {
-        TransformSegmentStatusResponse::NotRequired
-    } else {
-        TransformSegmentStatusResponse::EvidenceIncomplete
+    });
+    classify_transform_segment(TransformSegmentClassificationInput {
+        segment,
+        reached: !response_not_reached,
+        transform_required: !same_wire,
+        issue_evidence_required: response_transform_terminal,
+        observed: evidence.observed(),
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn transform_request_classification(
+    record: &RequestDiagnosticRecordContext,
+    presence: TransformEventPresence,
+) -> Result<TransformRequestClassification, RequestRecordReadError> {
+    let request = request_transform_classification(record, presence.request);
+    let not_reached = |segment| {
+        classify_transform_segment(TransformSegmentClassificationInput {
+            segment,
+            reached: false,
+            transform_required: false,
+            issue_evidence_required: false,
+            observed: None,
+        })
+    };
+    let mut non_stream_response = not_reached(TransformSegmentV3::NonStreamResponse);
+    let mut stream_response = not_reached(TransformSegmentV3::StreamResponse);
+    if let Some((segment, evidence)) = select_response_transform_evidence(record, presence)? {
+        let classified = response_transform_classification(record, segment, evidence);
+        match segment {
+            TransformSegmentV3::Request => {
+                unreachable!("response selector returned request segment")
+            }
+            TransformSegmentV3::NonStreamResponse => non_stream_response = classified,
+            TransformSegmentV3::StreamResponse => stream_response = classified,
+        }
+    }
+    Ok(classify_request_outcome(
+        TransformRequestClassificationInput {
+            segments: [request, non_stream_response, stream_response],
+        },
+    ))
+}
+
+const fn transform_status_response(
+    status: TransformSegmentStatus,
+) -> TransformSegmentStatusResponse {
+    match status {
+        TransformSegmentStatus::NotReached => TransformSegmentStatusResponse::NotReached,
+        TransformSegmentStatus::NotRequired => TransformSegmentStatusResponse::NotRequired,
+        TransformSegmentStatus::Observed => TransformSegmentStatusResponse::Observed,
+        TransformSegmentStatus::EvidenceIncomplete => {
+            TransformSegmentStatusResponse::EvidenceIncomplete
+        }
     }
 }
 

@@ -467,6 +467,30 @@ impl From<crate::service::admin::request_record::RequestRecordReadError> for Man
     }
 }
 
+impl From<crate::service::admin::transform_diagnostics::TransformDiagnosticsAdminError>
+    for ManagerApiError
+{
+    fn from(
+        error: crate::service::admin::transform_diagnostics::TransformDiagnosticsAdminError,
+    ) -> Self {
+        use crate::service::admin::transform_diagnostics::TransformDiagnosticsAdminError;
+        use cyder_database::error::PersistenceError;
+
+        match error {
+            TransformDiagnosticsAdminError::InvalidWindowBoundary => Self::ParamInvalid(Some(
+                "Transform diagnostics window boundary is invalid".to_string(),
+            )),
+            TransformDiagnosticsAdminError::Persistence(PersistenceError::InternalServerError(
+                _,
+            )) => {
+                crate::error_event!("transform_diagnostics.manager_persisted_data_invalid");
+                Self::InternalServerError(None)
+            }
+            TransformDiagnosticsAdminError::Persistence(error) => error.into(),
+        }
+    }
+}
+
 impl From<crate::service::metrics::MetricsError> for ManagerApiError {
     fn from(error: crate::service::metrics::MetricsError) -> Self {
         use crate::service::metrics::MetricsError;
@@ -934,6 +958,51 @@ mod tests {
                     .unwrap()
                     .contains("private SQL detail")
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn transform_diagnostics_errors_use_existing_safe_manager_categories() {
+        use crate::service::admin::transform_diagnostics::TransformDiagnosticsAdminError;
+
+        let cases = [
+            (
+                TransformDiagnosticsAdminError::InvalidWindowBoundary,
+                StatusCode::BAD_REQUEST,
+                1001,
+                "Transform diagnostics window boundary is invalid",
+                None,
+            ),
+            (
+                TransformDiagnosticsAdminError::Persistence(PersistenceError::DatabaseFatal(Some(
+                    "private SQL and connection detail".to_string(),
+                ))),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                1100,
+                "database operation failed",
+                Some("private SQL and connection detail"),
+            ),
+            (
+                TransformDiagnosticsAdminError::Persistence(PersistenceError::InternalServerError(
+                    Some("corrupt persisted Issue tuple".to_string()),
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                0,
+                "internal server error",
+                Some("corrupt persisted Issue tuple"),
+            ),
+        ];
+
+        for (error, status, code, message, forbidden) in cases {
+            let response = ManagerApiError::from(error).into_response();
+            assert_eq!(response.status(), status);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], code);
+            assert_eq!(body["msg"], message);
+            if let Some(forbidden) = forbidden {
+                assert!(!serde_json::to_string(&body).unwrap().contains(forbidden));
+            }
         }
     }
 

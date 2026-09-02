@@ -1,5 +1,69 @@
 use super::*;
 
+use cyder_domain::request_evidence::{
+    DiagnosticDetailV3, TransformIssueDetailV3, TransformPhase, TransformSegmentSummaryDetailV3,
+    TransformSemanticUnit,
+};
+
+async fn insert_fatal_transform_record(
+    app_state: &Arc<AppState>,
+    request_id: &str,
+    received_at: i64,
+) {
+    let record = success_record_fixture(request_id, received_at);
+    let mut diagnostics = DiagnosticCollectorV3::new(record.request_id.clone());
+    diagnostics
+        .record_transform_segment(
+            ExecutionStage::UpstreamResponse,
+            5,
+            TransformSegmentV3::NonStreamResponse,
+            vec![
+                DiagnosticDetailV3::TransformIssueGrouped(TransformIssueDetailV3 {
+                    segment: TransformSegmentV3::NonStreamResponse,
+                    phase: TransformPhase::ResponseDecode,
+                    semantic_unit: TransformSemanticUnit::ResponseEnvelope,
+                    outcome: TransformOutcomeKind::FatalError,
+                    action: TransformAction::Terminate,
+                    reason_code: TransformReasonCode::SourceDecodeFailed,
+                    occurrence_count: 1,
+                    first_internal_sequence: 1,
+                    failure_origin: Some(TransformFailureOrigin::UpstreamPayload),
+                }),
+                DiagnosticDetailV3::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
+                    segment: TransformSegmentV3::NonStreamResponse,
+                    total_fact_count: 1,
+                    internal_retained_count: 1,
+                    internal_dropped_count: 0,
+                    issue_group_retained_count: 1,
+                    omitted_fatal_issue_fact_count: 0,
+                    omitted_reject_issue_fact_count: 0,
+                    omitted_major_loss_issue_fact_count: 0,
+                    omitted_observation_degraded_issue_fact_count: 0,
+                    omitted_minor_loss_issue_fact_count: 0,
+                    passthrough_count: 0,
+                    lossless_count: 0,
+                    controlled_loss_minor_count: 0,
+                    controlled_loss_major_count: 0,
+                    explicit_reject_count: 0,
+                    fatal_error_count: 1,
+                    observation_degraded_count: 0,
+                    highest_outcome: TransformOutcomeKind::FatalError,
+                }),
+            ],
+        )
+        .expect("fatal Transform fixture should be valid");
+    let envelope = EvidenceEnvelopeV11::try_new(
+        record.request_id.clone(),
+        record,
+        diagnostics.into_events(),
+        Vec::new(),
+    )
+    .expect("fatal Transform envelope should be valid");
+    RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
+        .await
+        .expect("fatal Transform envelope should persist");
+}
+
 #[test]
 fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
     let params: RequestRecordQueryParams = serde_json::from_value(json!({
@@ -18,6 +82,7 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
         "stream_mode": "STREAMING",
         "downstream_protocol": "RESPONSES",
         "upstream_protocol": "ANTHROPIC",
+        "upstream_protocol_is_null": false,
         "terminal_stage": "upstream_response",
         "visibility": "body_started",
         "error_code": "upstream_service_error",
@@ -27,6 +92,13 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
         "total_duration_ms_max": 40,
         "known_token_lower_bound_min": 50,
         "known_token_lower_bound_max": 60,
+        "transform_outcome": "EVIDENCE_INCOMPLETE",
+        "transform_segment": "STREAM_RESPONSE",
+        "transform_issue_outcome": "FATAL_ERROR",
+        "transform_action": "TERMINATE",
+        "transform_reason_code": "SOURCE_DECODE_FAILED",
+        "transform_failure_origin": "UPSTREAM_PAYLOAD",
+        "transform_failure_origin_is_null": false,
         "cursor": "opaque",
         "limit": 90
     }))
@@ -60,6 +132,7 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
         Some(DownstreamProtocol::Responses)
     );
     assert_eq!(filters.upstream_protocol, Some(UpstreamProtocol::Anthropic));
+    assert_eq!(filters.upstream_protocol_is_null, Some(false));
     assert_eq!(
         filters.terminal_stage,
         Some(ExecutionStage::UpstreamResponse)
@@ -84,6 +157,28 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
         ),
         (Some(50), Some(60))
     );
+    assert_eq!(
+        filters.transform_outcome,
+        Some(TransformDiagnosticOutcome::EvidenceIncomplete)
+    );
+    assert_eq!(
+        filters.transform_segment,
+        Some(TransformSegmentV3::StreamResponse)
+    );
+    assert_eq!(
+        filters.transform_issue_outcome,
+        Some(TransformIssueOutcome::FatalError)
+    );
+    assert_eq!(filters.transform_action, Some(TransformAction::Terminate));
+    assert_eq!(
+        filters.transform_reason_code,
+        Some(TransformReasonCode::SourceDecodeFailed)
+    );
+    assert_eq!(
+        filters.transform_failure_origin,
+        Some(TransformFailureOrigin::UpstreamPayload)
+    );
+    assert_eq!(filters.transform_failure_origin_is_null, Some(false));
     assert_eq!(query.cursor.as_deref(), Some("opaque"));
     assert_eq!(query.limit, Some(90));
 
@@ -215,6 +310,145 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
         assert_eq!(
             send(&app_state, uri).await.status(),
             StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[tokio::test]
+async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound() {
+    let database =
+        TestDatabase::new_sqlite_default("request-record-transform-filters.sqlite").await;
+    let app_state = create_test_app_state(database.clone()).await;
+    let first_id = "84070000-0000-4000-8000-000000000001";
+    let second_id = "84070000-0000-4000-8000-000000000002";
+    let first_at = 1_700_840_700_001_i64;
+    let second_at = first_at + 1;
+    insert_fatal_transform_record(&app_state, first_id, first_at).await;
+    insert_fatal_transform_record(&app_state, second_id, second_at).await;
+
+    for uri in [
+        "/request-records?transform_outcome=FATAL_ERROR",
+        "/request-records?transform_segment=NON_STREAM_RESPONSE&transform_outcome=FATAL_ERROR",
+        "/request-records?transform_issue_outcome=FATAL_ERROR",
+        "/request-records?transform_action=TERMINATE",
+        "/request-records?transform_reason_code=SOURCE_DECODE_FAILED",
+        "/request-records?transform_failure_origin=UPSTREAM_PAYLOAD",
+        "/request-records?upstream_protocol_is_null=false",
+        "/request-records?transform_failure_origin_is_null=false",
+        "/request-records?downstream_protocol=OPENAI&upstream_protocol=OPENAI&transform_segment=NON_STREAM_RESPONSE&transform_issue_outcome=FATAL_ERROR&transform_action=TERMINATE&transform_reason_code=SOURCE_DECODE_FAILED&transform_failure_origin=UPSTREAM_PAYLOAD",
+    ] {
+        let response = send(&app_state, uri).await;
+        assert_eq!(response.status(), StatusCode::OK, "URI {uri}");
+        let body = json_body(response).await;
+        let items = body["data"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "URI {uri}");
+        assert!(items.iter().all(|item| {
+            item.get("diagnostics").is_none()
+                && item.get("transform_context").is_none()
+                && item.get("diagnostic_events").is_none()
+        }));
+    }
+
+    let half_open = send(
+        &app_state,
+        &format!(
+            "/request-records?received_at_from={first_at}&received_at_to={second_at}&transform_outcome=FATAL_ERROR"
+        ),
+    )
+    .await;
+    assert_eq!(half_open.status(), StatusCode::OK);
+    let half_open = json_body(half_open).await;
+    assert_eq!(half_open["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        half_open["data"]["items"][0]["identity"]["request_id"],
+        first_id
+    );
+
+    let first = send(
+        &app_state,
+        "/request-records?transform_outcome=FATAL_ERROR&limit=1",
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = json_body(first).await;
+    let cursor = first["data"]["next_cursor"].as_str().unwrap();
+    let second = send(
+        &app_state,
+        &format!("/request-records?transform_outcome=FATAL_ERROR&limit=1&cursor={cursor}"),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let second = json_body(second).await;
+    assert_eq!(second["data"]["items"].as_array().unwrap().len(), 1);
+    assert!(second["data"]["next_cursor"].is_null());
+
+    for mutation in [
+        "transform_outcome=EXPLICIT_REJECT",
+        "transform_outcome=FATAL_ERROR&transform_segment=NON_STREAM_RESPONSE",
+        "transform_outcome=FATAL_ERROR&transform_issue_outcome=FATAL_ERROR",
+        "transform_outcome=FATAL_ERROR&transform_action=TERMINATE",
+        "transform_outcome=FATAL_ERROR&transform_reason_code=SOURCE_DECODE_FAILED",
+        "transform_outcome=FATAL_ERROR&transform_failure_origin=UPSTREAM_PAYLOAD",
+    ] {
+        assert_eq!(
+            send(
+                &app_state,
+                &format!("/request-records?limit=1&cursor={cursor}&{mutation}"),
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST,
+            "cursor mutation {mutation}"
+        );
+    }
+
+    for invalid in [
+        "/request-records?transform_issue_outcome=LOSSLESS",
+        "/request-records?transform_issue_outcome=PASSTHROUGH",
+        "/request-records?transform_outcome=fatal_error",
+        "/request-records?transform_segment=response",
+        "/request-records?transform_unknown=FATAL_ERROR",
+    ] {
+        assert_eq!(
+            send(&app_state, invalid).await.status(),
+            StatusCode::BAD_REQUEST,
+            "invalid URI {invalid}"
+        );
+    }
+    let no_match = send(
+        &app_state,
+        "/request-records?transform_failure_origin=TARGET_CAPABILITY",
+    )
+    .await;
+    assert_eq!(no_match.status(), StatusCode::OK);
+    assert!(
+        json_body(no_match).await["data"]["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for uri in [
+        "/request-records?upstream_protocol_is_null=true",
+        "/request-records?transform_failure_origin_is_null=true",
+    ] {
+        let response = send(&app_state, uri).await;
+        assert_eq!(response.status(), StatusCode::OK, "URI {uri}");
+        assert!(
+            json_body(response).await["data"]["items"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "URI {uri}"
+        );
+    }
+    for uri in [
+        "/request-records?upstream_protocol=OPENAI&upstream_protocol_is_null=true",
+        "/request-records?transform_failure_origin=UPSTREAM_PAYLOAD&transform_failure_origin_is_null=true",
+    ] {
+        assert_eq!(
+            send(&app_state, uri).await.status(),
+            StatusCode::BAD_REQUEST,
+            "URI {uri}"
         );
     }
 }
@@ -663,7 +897,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     ))
     .expect("manager RequestRecord OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.8"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.9"));
     assert_eq!(
         document["x-cyder-diagnostics-event-limit"].as_u64(),
         Some(128)
@@ -1008,6 +1242,12 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         "logical_model_id",
         "requested_model_namespace",
         "requested_model_variant",
+        "transform_outcome",
+        "transform_segment",
+        "transform_issue_outcome",
+        "transform_action",
+        "transform_reason_code",
+        "transform_failure_origin",
     ] {
         assert!(list_parameters.contains(required));
     }
@@ -1028,6 +1268,56 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     }
     assert!(schemas.get("CostSummary").is_none());
     assert!(schemas.get("UsageSummary").is_none());
+    assert_eq!(
+        schemas["TransformDiagnosticOutcome"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "FATAL_ERROR",
+            "EXPLICIT_REJECT",
+            "CONTROLLED_LOSS_MAJOR",
+            "EVIDENCE_INCOMPLETE",
+            "OBSERVATION_DEGRADED",
+            "CONTROLLED_LOSS_MINOR",
+            "LOSSLESS",
+            "PASSTHROUGH",
+            "NOT_REQUIRED",
+        ]
+    );
+    assert_eq!(
+        schemas["TransformIssueOutcome"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "CONTROLLED_LOSS_MINOR",
+            "CONTROLLED_LOSS_MAJOR",
+            "EXPLICIT_REJECT",
+            "FATAL_ERROR",
+            "OBSERVATION_DEGRADED",
+        ]
+    );
+    let list_description =
+        document["paths"]["/ai/manager/api/request-records"]["get"]["description"]
+            .as_str()
+            .unwrap();
+    assert!(list_description.contains("not embedded"));
+    assert!(list_description.contains("immutable Diagnostic V3 facts"));
+    assert_eq!(
+        schemas["RequestRecordListItem"]["properties"]
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .filter_map(serde_yaml::Value::as_str)
+            .filter(|field| field.contains("diagnostic") || field.contains("transform"))
+            .count(),
+        0
+    );
     assert_eq!(
         schemas["RequestedModelNamespace"]["enum"]
             .as_sequence()

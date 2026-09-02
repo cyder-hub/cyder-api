@@ -1,4 +1,5 @@
 import type { RuntimeStateBackendStatus } from "./shared";
+import type { TransformSourceDiagnosticsSignal } from "./records";
 import type { UsageAggregate } from "./usage";
 
 export type ProviderRuntimeWindow = "15m" | "1h" | "6h" | "24h";
@@ -59,6 +60,7 @@ export interface ProviderRuntimeItem {
   last_error_at: number | null;
   last_error_summary: string | null;
   status_code_breakdown: ProviderRuntimeStatusCodeStat[];
+  transform_diagnostics: TransformSourceDiagnosticsSignal;
 }
 
 export interface ProviderRuntimeSummary {

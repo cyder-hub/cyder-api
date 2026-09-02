@@ -167,7 +167,8 @@ This metrics boundary deliberately does not define liveness, readiness,
 dependency criticality, or a unified health value. R8.3 owns those decisions
 through the narrow System controller contract below; current-process samples
 remain raw observations and are not replayed from stored facts. R8.4 owns the
-remaining Transform diagnostics operations projection and navigation work.
+historical Transform diagnostics direct-read and navigation work described
+below.
 
 ## System liveness and readiness boundary
 
@@ -203,6 +204,42 @@ and Evidence remain separate contracts.
 The canonical public route and protocol evidence is
 `docs/protocol-compatibility.yaml`; `docs/protocol-compatibility.md` is generated
 from it by the `compatibility_matrix` binary.
+
+## Historical Transform diagnostics read boundary
+
+R8.4 productizes the existing immutable RequestRecord and Diagnostic Event V3
+Transform facts as one historical read contract. `cyder-domain` owns the closed
+read outcome, segment status, explicit severity, and pure request/segment
+classifier. `cyder-database::transform_diagnostics` owns the equivalent SQL
+classification, the fixed-window global and per-Source aggregates, Top Issue
+grouping, and the predicates reused by RequestRecord list filtering. The
+existing single-request Transform and Timeline readers consume the same domain
+classifier and remain the sole owners of diagnostic detail.
+
+The read model distinguishes same-wire `NOT_REQUIRED`, observed normal
+`LOSSLESS`/`PASSTHROUGH`, five persisted issue outcomes, and inferred
+`EVIDENCE_INCOMPLETE`; a completely unreached request is counted separately and
+does not become an outcome bucket. Global and per-Source queries support only
+the fixed 15-minute, 1-hour, 6-hour, and 24-hour half-open windows. Dashboard
+uses the 1-hour global summary, while Provider Runtime embeds one compact signal
+per current Source for its selected fixed window. Both surfaces navigate to the
+existing Record list with absolute time boundaries and closed typed filters.
+
+RequestRecord list filtering adds no diagnostic rows to its response. Its six
+Transform query keys use one request classification predicate and, when issue
+fields are present, one correlated same-row `EXISTS`; cursor version 2 includes
+these values in its fingerprint. The Manager surface remains the three existing
+routes for Dashboard, Provider Runtime, and RequestRecord. It uses the existing
+Manager authentication and `Cache-Control: no-store` boundary, and query
+failure fails the owning response safely rather than fabricating empty or
+healthy data.
+
+The SQLite/PostgreSQL implementation reads the facts directly through bounded
+RequestRecord scans and indexed Diagnostic joins. It adds only symmetric query
+indexes: there is no Transform projection table, cache, worker, rollup, writer,
+new endpoint, or new page. Current Provider/Model configuration cannot
+reinterpret historical rows, and this read path is not used by Proxy execution,
+Evidence finalization, Prometheus, or readiness.
 
 ## Current evidence and cost boundary
 

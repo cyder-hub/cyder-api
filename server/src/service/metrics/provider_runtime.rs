@@ -2,7 +2,6 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::MetricsError;
@@ -408,6 +407,7 @@ impl MetricsService {
         &self,
         window: ProviderRuntimeWindow,
         only_enabled: bool,
+        evaluated_at: i64,
     ) -> Result<Vec<ProviderRuntimeItem>, MetricsError> {
         let mut providers =
             cyder_database::provider::ProviderRepository::list_all(self.database()).await?;
@@ -418,10 +418,9 @@ impl MetricsService {
         let provider_api_keys =
             ProviderApiKeyRepository::list_all_summaries(self.database()).await?;
 
-        let now = Utc::now().timestamp_millis();
-        let start_time_ms = now - window.duration_ms();
+        let start_time_ms = evaluated_at - window.duration_ms();
         let runtime_aggregates = self
-            .provider_runtime_aggregates_in_range(start_time_ms, now, None)
+            .provider_runtime_aggregates_in_range(start_time_ms, evaluated_at, None)
             .await?;
         let aggregate_map = runtime_aggregates
             .into_iter()
@@ -551,9 +550,10 @@ impl MetricsService {
         window: ProviderRuntimeWindow,
         items: &mut [ProviderRuntimeItem],
         only_enabled: bool,
+        evaluated_at: i64,
     ) -> Result<ProviderRuntimeSummary, MetricsError> {
         let runtime_state_backend =
-            runtime_backend_status_for_provider_items(app_state, items).await;
+            runtime_backend_status_for_provider_items(app_state, items, evaluated_at).await;
         apply_runtime_backend_status_to_items(items, &runtime_state_backend);
         let mut providers =
             cyder_database::provider::ProviderRepository::list_all(self.database()).await?;
@@ -572,7 +572,7 @@ impl MetricsService {
             degraded_count: 0,
             no_traffic_count: 0,
             window,
-            generated_at: Utc::now().timestamp_millis(),
+            generated_at: evaluated_at,
             runtime_state_backend,
         };
 
@@ -805,12 +805,9 @@ fn apply_runtime_backend_status_to_items(
 pub(crate) async fn runtime_backend_status_for_provider_items(
     app_state: &Arc<AppState>,
     runtime_items: &[ProviderRuntimeItem],
+    evaluated_at: i64,
 ) -> RuntimeStateBackendOperatorStatus {
     let mut status = app_state.runtime_state_backend_operator_status().await;
-    merge_runtime_backend_item_read_errors(
-        &mut status,
-        runtime_items,
-        Utc::now().timestamp_millis(),
-    );
+    merge_runtime_backend_item_read_errors(&mut status, runtime_items, evaluated_at);
     status
 }

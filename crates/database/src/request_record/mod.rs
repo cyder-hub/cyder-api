@@ -93,8 +93,10 @@ use {
             ArtifactCaptureOutcomeV4, ArtifactKindV4, ArtifactObjectStateV4,
             ArtifactStorageBackendV4, BillingContextSnapshot, EvidenceEnvelopePayload,
             EvidenceErrorCategory, RequestRecord as DomainRequestRecord, RequestRecordId,
+            TransformAction, TransformFailureOrigin, TransformReasonCode, TransformSegmentV3,
             UrlSnapshot,
         },
+        transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
         usage::UsageFact,
     },
 };
@@ -509,6 +511,7 @@ pub struct RequestRecordListFilters {
     pub stream_mode: Option<RequestStreamMode>,
     pub downstream_protocol: Option<DownstreamProtocol>,
     pub upstream_protocol: Option<UpstreamProtocol>,
+    pub upstream_protocol_is_null: Option<bool>,
     pub terminal_stage: Option<ExecutionStage>,
     pub visibility: Option<ResponseVisibility>,
     pub error_code: Option<ProxyErrorCode>,
@@ -518,6 +521,13 @@ pub struct RequestRecordListFilters {
     pub total_duration_ms_max: Option<i64>,
     pub known_token_lower_bound_min: Option<i64>,
     pub known_token_lower_bound_max: Option<i64>,
+    pub transform_outcome: Option<TransformDiagnosticOutcome>,
+    pub transform_segment: Option<TransformSegmentV3>,
+    pub transform_issue_outcome: Option<TransformIssueOutcome>,
+    pub transform_action: Option<TransformAction>,
+    pub transform_reason_code: Option<TransformReasonCode>,
+    pub transform_failure_origin: Option<TransformFailureOrigin>,
+    pub transform_failure_origin_is_null: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -50,6 +50,24 @@
       </button>
     </div>
 
+    <div v-if="transformFilterChips.length" class="mt-3 flex flex-wrap gap-2" :aria-label="t('recordPage.filter.appliedTransformFilters')">
+      <button
+        v-for="chip in transformFilterChips"
+        :key="chip.key"
+        type="button"
+        class="max-w-full rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+        :aria-label="t('recordPage.filter.removeFilter', { label: chip.label })"
+        @click="$emit('removeFilter', chip.key)"
+      >
+        <Badge variant="outline" class="max-w-full gap-1 bg-gray-50 font-normal">
+          <span class="shrink-0 text-gray-500">{{ chip.label }}:</span>
+          <span class="truncate text-gray-800">{{ chip.presentation }}</span>
+          <span class="shrink-0 font-mono text-[10px] text-gray-500">{{ chip.value }}</span>
+          <span class="shrink-0" aria-hidden="true">×</span>
+        </Badge>
+      </button>
+    </div>
+
     <div :class="['mt-4 space-y-4', panelOpen ? 'block' : 'hidden md:block']">
       <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6">
         <FilterInput
@@ -163,7 +181,7 @@
           <FilterSelect
             :label="t('recordPage.filter.upstreamProtocolLabel')"
             :model-value="filters.upstream_protocol"
-            :options="protocolOptions"
+            :options="upstreamProtocolOptions"
             @update:model-value="update('upstream_protocol', $event)"
           />
           <FilterSelect
@@ -184,15 +202,51 @@
             :options="errorCodeOptions"
             @update:model-value="update('error_code', $event)"
           />
+          <FilterSelect
+            :label="t('recordPage.filter.transformOutcomeLabel')"
+            :model-value="filters.transform_outcome"
+            :options="transformOutcomeOptions"
+            @update:model-value="update('transform_outcome', $event)"
+          />
+          <FilterSelect
+            :label="t('recordPage.filter.transformSegmentLabel')"
+            :model-value="filters.transform_segment"
+            :options="transformSegmentOptions"
+            @update:model-value="update('transform_segment', $event)"
+          />
+          <FilterSelect
+            :label="t('recordPage.filter.transformIssueOutcomeLabel')"
+            :model-value="filters.transform_issue_outcome"
+            :options="transformIssueOutcomeOptions"
+            @update:model-value="update('transform_issue_outcome', $event)"
+          />
+          <FilterSelect
+            :label="t('recordPage.filter.transformActionLabel')"
+            :model-value="filters.transform_action"
+            :options="transformActionOptions"
+            @update:model-value="update('transform_action', $event)"
+          />
+          <FilterSelect
+            :label="t('recordPage.filter.transformReasonCodeLabel')"
+            :model-value="filters.transform_reason_code"
+            :options="transformReasonCodeOptions"
+            @update:model-value="update('transform_reason_code', $event)"
+          />
+          <FilterSelect
+            :label="t('recordPage.filter.transformFailureOriginLabel')"
+            :model-value="filters.transform_failure_origin"
+            :options="transformFailureOriginOptions"
+            @update:model-value="update('transform_failure_origin', $event)"
+          />
           <FilterInput
             :label="t('recordPage.filter.receivedFromLabel')"
-            :model-value="filters.received_at_from"
+            :model-value="formatRecordDatetimeLocalValue(filters.received_at_from)"
             type="datetime-local"
             @update:model-value="update('received_at_from', $event)"
           />
           <FilterInput
             :label="t('recordPage.filter.receivedToLabel')"
-            :model-value="filters.received_at_to"
+            :model-value="formatRecordDatetimeLocalValue(filters.received_at_to)"
             type="datetime-local"
             @update:model-value="update('received_at_to', $event)"
           />
@@ -251,6 +305,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  TRANSFORM_ACTIONS,
+  TRANSFORM_DIAGNOSTIC_OUTCOMES,
+  TRANSFORM_FAILURE_ORIGINS,
+  TRANSFORM_ISSUE_OUTCOMES,
+  TRANSFORM_REASON_CODES,
+  TRANSFORM_SEGMENTS,
+} from "@/services/types";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -261,6 +323,7 @@ import type { FilterOption, RecordFilters } from "../types";
 import {
   DEFAULT_RECORD_FILTERS,
   RECORD_ADVANCED_FILTER_KEYS,
+  formatRecordDatetimeLocalValue,
 } from "../composables/useRecordQuery";
 
 const props = defineProps<{
@@ -310,10 +373,46 @@ const logicalIdentityFilterChips = computed(() =>
     })),
 );
 
+const transformFilterChips = computed(() =>
+  ([
+    ["transform_outcome", t("recordPage.filter.transformOutcomeLabel")],
+    ["transform_segment", t("recordPage.filter.transformSegmentLabel")],
+    ["transform_issue_outcome", t("recordPage.filter.transformIssueOutcomeLabel")],
+    ["transform_action", t("recordPage.filter.transformActionLabel")],
+    ["transform_reason_code", t("recordPage.filter.transformReasonCodeLabel")],
+    ["transform_failure_origin", t("recordPage.filter.transformFailureOriginLabel")],
+  ] as const)
+    .filter(([key]) => props.appliedFilters[key] !== DEFAULT_RECORD_FILTERS[key])
+    .map(([key, label]) => {
+      const value = props.appliedFilters[key];
+      return {
+        key,
+        label,
+        value,
+        presentation:
+          value === "NULL"
+            ? t("recordPage.filter.noFailureOrigin")
+            : value === "NOT_NULL"
+              ? t("recordPage.filter.hasFailureOrigin")
+              : t(`recordPage.diagnostics.enum.${value}`),
+      };
+    }),
+);
+
 const all = (): FilterOption => ({ value: "ALL", label: t("recordPage.filter.all") });
 const rawOptions = (values: string[]): FilterOption[] => [
   all(),
   ...values.map((value) => ({ value, label: value })),
+];
+const transformOptions = (
+  values: readonly string[],
+  allLabel = t("recordPage.filter.all"),
+): FilterOption[] => [
+  { value: "ALL", label: allLabel },
+  ...values.map((value) => ({
+    value,
+    label: `${t(`recordPage.diagnostics.enum.${value}`)} · ${value}`,
+  })),
 ];
 
 const statusOptions = computed(() =>
@@ -325,6 +424,11 @@ const operationOptions = computed(() =>
 const protocolOptions = computed(() =>
   rawOptions(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]),
 );
+const upstreamProtocolOptions = computed(() => [
+  ...protocolOptions.value,
+  { value: "NULL", label: t("recordPage.filter.noUpstreamProtocol") },
+  { value: "NOT_NULL", label: t("recordPage.filter.hasUpstreamProtocol") },
+]);
 const requestedNamespaceOptions = computed(() =>
   rawOptions(["DIRECT", "LOGICAL", "UNKNOWN"]),
 );
@@ -383,6 +487,29 @@ const errorCodeOptions = computed(() => [
     "upstream_response_error",
   ].map((value) => ({ value, label: value })),
 ]);
+const transformOutcomeOptions = computed(() =>
+  transformOptions(TRANSFORM_DIAGNOSTIC_OUTCOMES),
+);
+const transformSegmentOptions = computed(() =>
+  transformOptions(TRANSFORM_SEGMENTS),
+);
+const transformIssueOutcomeOptions = computed(() =>
+  transformOptions(TRANSFORM_ISSUE_OUTCOMES),
+);
+const transformActionOptions = computed(() =>
+  transformOptions(TRANSFORM_ACTIONS),
+);
+const transformReasonCodeOptions = computed(() =>
+  transformOptions(TRANSFORM_REASON_CODES),
+);
+const transformFailureOriginOptions = computed(() => [
+  ...transformOptions(
+    TRANSFORM_FAILURE_ORIGINS,
+    t("recordPage.filter.allFailureOrigins"),
+  ),
+  { value: "NULL", label: t("recordPage.filter.noFailureOrigin") },
+  { value: "NOT_NULL", label: t("recordPage.filter.hasFailureOrigin") },
+]);
 
 const FilterSelect = defineComponent({
   props: {
@@ -428,6 +555,7 @@ const FilterInput = defineComponent({
     modelValue: { type: String, required: true },
     type: { type: String, default: "text" },
     inputmode: { type: String, default: undefined },
+    step: { type: String, default: undefined },
     suffix: { type: String, default: "" },
     mono: { type: Boolean, default: false },
   },
@@ -445,6 +573,9 @@ const FilterInput = defineComponent({
             modelValue: childProps.modelValue,
             type: childProps.type,
             inputmode: childProps.inputmode,
+            step:
+              childProps.step ??
+              (childProps.type === "datetime-local" ? "0.001" : undefined),
             class: [
               "w-full",
               childProps.mono && "font-mono text-xs",

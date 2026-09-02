@@ -462,6 +462,13 @@ impl RequestRecordRepository {
                                     .eq(DbUpstreamProtocol::from(value)),
                             );
                         }
+                        if let Some(is_null) = filters.upstream_protocol_is_null {
+                            query = if is_null {
+                                query.filter(request_record::dsl::upstream_protocol.is_null())
+                            } else {
+                                query.filter(request_record::dsl::upstream_protocol.is_not_null())
+                            };
+                        }
                         if let Some(value) = filters.terminal_stage {
                             query = query.filter(
                                 request_record::dsl::terminal_stage
@@ -482,7 +489,7 @@ impl RequestRecordRepository {
                             query = query.filter(request_record::dsl::received_at.ge(value));
                         }
                         if let Some(value) = filters.received_at_to {
-                            query = query.filter(request_record::dsl::received_at.le(value));
+                            query = query.filter(request_record::dsl::received_at.lt(value));
                         }
                         if let Some(value) = filters.total_duration_ms_min {
                             query = query.filter(request_record::dsl::total_duration_ms.ge(value));
@@ -514,6 +521,27 @@ impl RequestRecordRepository {
                                     );
                                 query = query.filter(known_token_lower_bound.le(value));
                             }
+                        }
+                        let transform_filters =
+                            crate::transform_diagnostics::TransformDiagnosticFilters {
+                                outcome: filters.transform_outcome,
+                                segment: filters.transform_segment,
+                                issue_outcome: filters.transform_issue_outcome,
+                                action: filters.transform_action,
+                                reason_code: filters.transform_reason_code,
+                                failure_origin: filters.transform_failure_origin,
+                                failure_origin_is_null: filters
+                                    .transform_failure_origin_is_null,
+                            };
+                        if let Some(predicate) =
+                            crate::transform_diagnostics::request_record_filter_predicate(
+                                "request_record",
+                                transform_filters,
+                            )
+                        {
+                            query = query.filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
+                                &predicate,
+                            ));
                         }
                         if let Some(cursor) = cursor {
                             query = query.filter(
@@ -599,6 +627,18 @@ impl RequestRecordRepository {
 }
 
 fn validate_filters(filters: &RequestRecordListFilters) -> DbResult<()> {
+    if filters.upstream_protocol.is_some() && filters.upstream_protocol_is_null.is_some() {
+        return Err(PersistenceError::ParamInvalid(Some(
+            "upstream_protocol conflicts with upstream_protocol_is_null".to_string(),
+        )));
+    }
+    if filters.transform_failure_origin.is_some()
+        && filters.transform_failure_origin_is_null.is_some()
+    {
+        return Err(PersistenceError::ParamInvalid(Some(
+            "transform_failure_origin conflicts with transform_failure_origin_is_null".to_string(),
+        )));
+    }
     if filters.logical_model_id.is_some_and(|value| value <= 0) {
         return Err(PersistenceError::ParamInvalid(Some(
             "logical_model_id must be a positive integer".to_string(),
@@ -712,7 +752,21 @@ pub(super) fn filters_fingerprint(filters: &RequestRecordListFilters) -> DbResul
         filters.known_token_lower_bound_min
     );
     include_filter!("upstream_protocol", filters.upstream_protocol);
+    include_filter!(
+        "upstream_protocol_is_null",
+        filters.upstream_protocol_is_null
+    );
     include_filter!("visibility", filters.visibility);
+    include_filter!("transform_outcome", filters.transform_outcome);
+    include_filter!("transform_segment", filters.transform_segment);
+    include_filter!("transform_issue_outcome", filters.transform_issue_outcome);
+    include_filter!("transform_action", filters.transform_action);
+    include_filter!("transform_reason_code", filters.transform_reason_code);
+    include_filter!("transform_failure_origin", filters.transform_failure_origin);
+    include_filter!(
+        "transform_failure_origin_is_null",
+        filters.transform_failure_origin_is_null
+    );
 
     let bytes = serde_json::to_vec(&canonical).map_err(|error| {
         PersistenceError::InternalServerError(Some(format!(

@@ -20,6 +20,7 @@ use self::provider::ProviderAdminService;
 use self::rate_card::RateCardAdminService;
 use self::request_patch::RequestPatchAdminService;
 use self::request_record::RequestRecordReadService;
+use self::transform_diagnostics::TransformDiagnosticsAdminService;
 
 pub mod api_key;
 pub mod auth;
@@ -36,6 +37,7 @@ pub mod provider;
 pub mod rate_card;
 pub mod request_patch;
 pub mod request_record;
+pub mod transform_diagnostics;
 
 async fn await_cancellation_safe<T, F>(future: F) -> Result<T, tokio::task::JoinError>
 where
@@ -61,6 +63,7 @@ pub struct AdminServices {
     pub model: Arc<ModelAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
     pub request_record: Arc<RequestRecordReadService>,
+    pub transform_diagnostics: Arc<TransformDiagnosticsAdminService>,
     pub rate_card: Arc<RateCardAdminService>,
     pub secret_encryption: Arc<SecretEncryptionService>,
 }
@@ -127,7 +130,8 @@ impl AdminServices {
             lifecycle: Arc::new(LifecycleAdminService::new(Arc::clone(&mutation_runner))),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
-            request_record: Arc::new(RequestRecordReadService::new(database)),
+            request_record: Arc::new(RequestRecordReadService::new(Arc::clone(&database))),
+            transform_diagnostics: Arc::new(TransformDiagnosticsAdminService::new(database)),
             rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
             secret_encryption,
         }
@@ -213,6 +217,10 @@ mod tests {
         assert!(Arc::ptr_eq(
             services.auth.secret_encryption(),
             &secret_encryption,
+        ));
+        assert!(Arc::ptr_eq(
+            services.transform_diagnostics.database(),
+            &catalog.database(),
         ));
         assert_eq!(Arc::strong_count(&catalog), 2);
     }

@@ -9,12 +9,20 @@ import SectionHeader from "@/components/SectionHeader.vue";
 import UsageChart from "@/components/UsageChart.vue";
 import { Button } from "@/components/ui/button";
 import * as dashboardService from "@/services/dashboard";
+import type {
+  TransformDiagnosticIssueAggregate,
+  TransformDiagnosticOutcome,
+} from "@/services/types";
 import DashboardOperationsPanel from "./components/DashboardOperationsPanel.vue";
 import DashboardKpiGrid from "./components/DashboardKpiGrid.vue";
 import DashboardFxSignal from "./components/DashboardFxSignal.vue";
 import DashboardRuntimePanel from "./components/DashboardRuntimePanel.vue";
 import { useDashboardOperations } from "./composables/useDashboardOperations";
 import { useDashboardData } from "./composables/useDashboardData";
+import {
+  buildTransformIssueRecordLocation,
+  buildTransformOutcomeRecordLocation,
+} from "../record/composables/useRecordQuery";
 
 const { t: $t } = useI18n();
 const router = useRouter();
@@ -62,6 +70,9 @@ const {
   runtimeLevelBadgeClass,
   runtimeLevelLabel,
   degradedProviders,
+  topTransformIssues,
+  transformOutcomeBadgeClass,
+  transformOutcomeLabel,
 } = dashboardOperations;
 
 const goToRuntime = () => {
@@ -70,6 +81,24 @@ const goToRuntime = () => {
 
 const goToRecords = () => {
   router.push({ name: "Record" });
+};
+
+const goToTransformOutcome = (outcome: TransformDiagnosticOutcome) => {
+  void router.push(
+    buildTransformOutcomeRecordLocation(
+      outcome,
+      operationsSection.value.transform_diagnostics,
+    ),
+  );
+};
+
+const goToTransformIssue = (issue: TransformDiagnosticIssueAggregate) => {
+  void router.push(
+    buildTransformIssueRecordLocation(
+      issue,
+      operationsSection.value.transform_diagnostics,
+    ),
+  );
 };
 
 const goToFx = () => {
@@ -135,8 +164,13 @@ onMounted(() => {
             :format-date-time="formatOperationsDateTime"
             :runtime-level-badge-class="runtimeLevelBadgeClass"
             :runtime-level-label="runtimeLevelLabel"
+            :top-transform-issues="topTransformIssues"
+            :transform-outcome-badge-class="transformOutcomeBadgeClass"
+            :transform-outcome-label="transformOutcomeLabel"
             @view-runtime="goToRuntime"
             @view-records="goToRecords"
+            @view-transform-outcome="goToTransformOutcome"
+            @view-transform-issue="goToTransformIssue"
           />
         </div>
 

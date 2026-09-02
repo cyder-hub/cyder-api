@@ -14,7 +14,11 @@ use {
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
-    cyder_domain::request_evidence::{ArtifactCaptureOutcomeV4, ArtifactKindV4},
+    cyder_domain::request_evidence::{
+        ArtifactCaptureOutcomeV4, ArtifactKindV4, TransformAction, TransformFailureOrigin,
+        TransformReasonCode, TransformSegmentV3,
+    },
+    cyder_domain::transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
 };
 
 mod artifact;
@@ -74,6 +78,7 @@ pub struct RequestRecordListFiltersInput {
     pub stream_mode: Option<RequestStreamMode>,
     pub downstream_protocol: Option<DownstreamProtocol>,
     pub upstream_protocol: Option<UpstreamProtocol>,
+    pub upstream_protocol_is_null: Option<bool>,
     pub terminal_stage: Option<ExecutionStage>,
     pub visibility: Option<ResponseVisibility>,
     pub error_code: Option<ProxyErrorCode>,
@@ -83,6 +88,13 @@ pub struct RequestRecordListFiltersInput {
     pub total_duration_ms_max: Option<i64>,
     pub known_token_lower_bound_min: Option<i64>,
     pub known_token_lower_bound_max: Option<i64>,
+    pub transform_outcome: Option<TransformDiagnosticOutcome>,
+    pub transform_segment: Option<TransformSegmentV3>,
+    pub transform_issue_outcome: Option<TransformIssueOutcome>,
+    pub transform_action: Option<TransformAction>,
+    pub transform_reason_code: Option<TransformReasonCode>,
+    pub transform_failure_origin: Option<TransformFailureOrigin>,
+    pub transform_failure_origin_is_null: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -112,6 +124,7 @@ impl From<RequestRecordListInput> for RequestRecordListQuery {
                 stream_mode: filters.stream_mode,
                 downstream_protocol: filters.downstream_protocol,
                 upstream_protocol: filters.upstream_protocol,
+                upstream_protocol_is_null: filters.upstream_protocol_is_null,
                 terminal_stage: filters.terminal_stage,
                 visibility: filters.visibility,
                 error_code: filters.error_code,
@@ -121,6 +134,13 @@ impl From<RequestRecordListInput> for RequestRecordListQuery {
                 total_duration_ms_max: filters.total_duration_ms_max,
                 known_token_lower_bound_min: filters.known_token_lower_bound_min,
                 known_token_lower_bound_max: filters.known_token_lower_bound_max,
+                transform_outcome: filters.transform_outcome,
+                transform_segment: filters.transform_segment,
+                transform_issue_outcome: filters.transform_issue_outcome,
+                transform_action: filters.transform_action,
+                transform_reason_code: filters.transform_reason_code,
+                transform_failure_origin: filters.transform_failure_origin,
+                transform_failure_origin_is_null: filters.transform_failure_origin_is_null,
             },
             cursor: input.cursor,
             limit: input.limit,

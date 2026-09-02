@@ -4,9 +4,10 @@ import type {
   DashboardKpiSection,
   DashboardResponse,
   DashboardRuntimeSummary,
-  ProviderRuntimeLevel,
-  RuntimeStateBackendStatus,
-} from "../../../services/types";
+} from "../../../services/types/dashboard.ts";
+import type { ProviderRuntimeLevel } from "../../../services/types/providerRuntime.ts";
+import type { RuntimeStateBackendStatus } from "../../../services/types/shared.ts";
+import { TRANSFORM_DIAGNOSTIC_OUTCOMES } from "../../../services/types/records.ts";
 import {
   buildEmptyUsageAggregate,
   hasKnownTokenSample,
@@ -54,6 +55,7 @@ export function buildEmptyDashboard(): DashboardResponse {
     },
     runtime: {
       window: "1h",
+      generated_at: 0,
       total_provider_count: 0,
       enabled_provider_count: 0,
       total_source_count: 0,
@@ -69,6 +71,20 @@ export function buildEmptyDashboard(): DashboardResponse {
     },
     top_providers: [],
     top_models: [],
+    transform_diagnostics: {
+      window: "1h",
+      window_start: 0,
+      window_end: 3_600_000,
+      scope_request_count: 0,
+      classified_request_count: 0,
+      not_reached_request_count: 0,
+      attention_request_count: 0,
+      outcomes: TRANSFORM_DIAGNOSTIC_OUTCOMES.map((outcome) => ({
+        outcome,
+        request_count: 0,
+      })),
+      top_issues: [],
+    },
   };
 }
 
@@ -96,6 +112,7 @@ export function buildEmptyDashboardOperationsSection(): DashboardOperationsSecti
     operational_signals: dashboard.operational_signals,
     top_providers: dashboard.top_providers,
     top_models: dashboard.top_models,
+    transform_diagnostics: dashboard.transform_diagnostics,
   };
 }
 
@@ -159,6 +176,7 @@ export function useDashboardData(options: UseDashboardDataOptions) {
         operational_signals: dashboard.operational_signals,
         top_providers: dashboard.top_providers,
         top_models: dashboard.top_models,
+        transform_diagnostics: dashboard.transform_diagnostics,
       };
     } catch (error) {
       logError("Failed to fetch dashboard snapshot:", error);

@@ -257,6 +257,19 @@
       "degraded": "观测到劣化的渠道",
       "topErrors": "最近错误最多"
    },
+    "transform": {
+      "title": "转换诊断",
+      "window": "{window}窗口 · 范围内 {scope} 个请求",
+      "noSamples": "无请求样本",
+      "healthy": "无关注结果",
+      "attention": "{count} 个请求需要关注",
+      "distribution": "转换结果分布",
+      "outcomeRecords": "查看 {count} 个结果为{outcome}的请求",
+      "topIssues": "主要问题",
+      "unknownUpstream": "未知上游协议",
+      "noFailureOrigin": "无失败来源",
+      "affectedRequests": "{count} 个请求"
+    },
     "metrics": {
       "requests": "请求",
       "successRate": "成功率",
@@ -924,7 +937,19 @@
       "provider": "渠道",
       "health": "健康",
       "source": "Source",
-      "runtime": "Runtime"
+      "runtime": "Runtime",
+      "transform": "转换诊断"
+    },
+    "transform": {
+      "status": {
+        "no_traffic": "无请求样本",
+        "not_reached": "未到达转换阶段",
+        "healthy": "无关注结果",
+        "evidence_incomplete": "证据不完整",
+        "attention": "转换异常"
+      },
+      "requests": "{count} 个请求",
+      "viewRecords": "查看 {count} 个结果为{outcome}的请求"
     },
     "source": {
       "title": "Source"
@@ -980,6 +1005,7 @@
       "requestedNamespaceLabel": "请求命名空间",
       "requestedVariantLabel": "请求变体",
       "appliedLogicalFilters": "已应用的请求身份筛选",
+      "appliedTransformFilters": "已应用的转换诊断筛选",
       "removeFilter": "移除{label}筛选",
       "operationLabel": "操作类型",
       "statusLabel": "状态",
@@ -990,6 +1016,17 @@
       "terminalStageLabel": "终结阶段",
       "visibilityLabel": "响应可见性",
       "errorCodeLabel": "错误码",
+      "transformOutcomeLabel": "请求级转换结果",
+      "transformSegmentLabel": "转换段",
+      "transformIssueOutcomeLabel": "转换问题结果",
+      "transformActionLabel": "转换动作",
+      "transformReasonCodeLabel": "转换原因码",
+      "transformFailureOriginLabel": "转换失败来源",
+      "allFailureOrigins": "全部（包括无失败来源）",
+      "noUpstreamProtocol": "无上游协议",
+      "noFailureOrigin": "无失败来源",
+      "hasUpstreamProtocol": "有上游协议",
+      "hasFailureOrigin": "有失败来源",
       "receivedFromLabel": "接收时间起点",
       "receivedToLabel": "接收时间终点",
       "durationMinLabel": "最小总耗时",

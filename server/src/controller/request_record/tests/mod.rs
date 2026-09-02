@@ -31,8 +31,9 @@ use {
         admin::request_record::diagnostic::{
             DIAGNOSTICS_API_SCHEMA_VERSION_V3, RequestDiagnosticDetailResponse,
             TransformContextResponse, TransformEventPresence, TransformSegmentEvidence,
-            TransformSegmentStatusResponse, request_transform_status, response_transform_context,
-            response_transform_status,
+            TransformSegmentStatusResponse, request_transform_classification,
+            request_transform_status, response_transform_context, response_transform_status,
+            transform_request_classification,
         },
         app_state::{AppState, create_test_app_state},
         artifact::{
@@ -58,8 +59,10 @@ use {
     },
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
     cyder_domain::request_evidence::{
-        EvidenceEnvelopeV11, EvidenceEnvelopeV12, LogicalModelSnapshot,
+        EvidenceEnvelopeV11, EvidenceEnvelopeV12, LogicalModelSnapshot, TransformAction,
+        TransformFailureOrigin, TransformOutcomeKind, TransformReasonCode,
     },
+    cyder_domain::transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
     cyder_domain::usage::{
         UsageDetail, UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
         UsageProducerProfile,

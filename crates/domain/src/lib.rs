@@ -13,4 +13,5 @@ pub mod model;
 pub mod provider;
 pub mod request_evidence;
 pub mod request_patch;
+pub mod transform_diagnostics;
 pub mod usage;

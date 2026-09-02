@@ -1,3 +1,11 @@
+use std::sync::Arc;
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode},
+};
+use tower::ServiceExt;
+
 use super::dashboard::{
     DashboardFxRateSignal, DashboardOverviewStats, DashboardRuntimeSummary,
     runtime_summary_from_items,
@@ -14,6 +22,11 @@ use crate::service::metrics::usage::{
     UsageStatItem, UsageStatsGroupBy as UsageGroupBy, UsageStatsMetric as UsageMetric,
     top_group_keys,
 };
+use crate::{
+    config::MetricsConfig,
+    service::app_state::{AppState, create_test_app_state},
+};
+use cyder_database::TestDatabase;
 use cyder_database::metrics::MetricUsageAggregate;
 use cyder_database::stat::DashboardOverviewStats as DbDashboardOverviewStats;
 use cyder_domain::enums::FxRateProvider;
@@ -330,4 +343,81 @@ fn dashboard_fx_signal_is_actionable_and_excludes_provider_error_details() {
         },
     });
     assert!(!healthy.attention_required);
+}
+
+async fn send_dashboard(app_state: &Arc<AppState>) -> axum::response::Response {
+    super::routes()
+        .with_state(Arc::clone(app_state))
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/system/dashboard")
+                .body(Body::empty())
+                .expect("dashboard request should build"),
+        )
+        .await
+        .expect("dashboard router should respond")
+}
+
+async fn dashboard_json(response: axum::response::Response) -> serde_json::Value {
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("dashboard response body should read");
+    serde_json::from_slice(&body).expect("dashboard response should be JSON")
+}
+
+#[tokio::test]
+async fn dashboard_embeds_fixed_one_hour_transform_summary_with_shared_end_time() {
+    let database = TestDatabase::new_sqlite_default("dashboard-transform-contract.sqlite").await;
+    let app_state = create_test_app_state(database.clone()).await;
+    let app_state = Arc::new(
+        (*app_state)
+            .clone()
+            .with_metrics_config_for_test(MetricsConfig {
+                provider_runtime_default_window_seconds: 900,
+                ..MetricsConfig::default()
+            }),
+    );
+
+    let response = send_dashboard(&app_state).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = dashboard_json(response).await;
+    let data = &body["data"];
+    assert_eq!(data["runtime"]["window"], "15m");
+    assert_eq!(data["transform_diagnostics"]["window"], "1h");
+    assert_eq!(
+        data["runtime"]["generated_at"],
+        data["transform_diagnostics"]["window_end"]
+    );
+    assert_eq!(
+        data["transform_diagnostics"]["window_end"]
+            .as_i64()
+            .unwrap()
+            - data["transform_diagnostics"]["window_start"]
+                .as_i64()
+                .unwrap(),
+        3_600_000
+    );
+    assert_eq!(data["transform_diagnostics"]["scope_request_count"], 0);
+    assert_eq!(
+        data["transform_diagnostics"]["outcomes"]
+            .as_array()
+            .map(Vec::len),
+        Some(9)
+    );
+}
+
+#[tokio::test]
+async fn dashboard_database_failure_is_safe_and_not_partial() {
+    let database = TestDatabase::new_sqlite_default("dashboard-transform-db-failure.sqlite").await;
+    let app_state = create_test_app_state(database.clone()).await;
+    database.runtime().close_and_drain().await;
+
+    let response = send_dashboard(&app_state).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = dashboard_json(response).await;
+    assert_eq!(body["code"], 1100);
+    assert_eq!(body["msg"], "database operation failed");
+    assert!(body.get("data").is_none());
+    assert!(!body.to_string().contains("transform_diagnostics"));
 }

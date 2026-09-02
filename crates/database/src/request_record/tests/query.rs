@@ -1,4 +1,5 @@
 use super::*;
+use cyder_domain::request_evidence::TransformOutcomeKind;
 
 #[test]
 fn cursor_round_trip_is_unpadded_and_bound_to_canonical_filters() {
@@ -569,7 +570,7 @@ async fn sqlite_list_applies_every_typed_filter_and_range() {
         },
         RequestRecordListFilters {
             received_at_from: Some(received_at),
-            received_at_to: Some(received_at),
+            received_at_to: Some(received_at + 1),
             ..Default::default()
         },
         RequestRecordListFilters {
@@ -692,6 +693,1324 @@ async fn sqlite_constraints_reject_invalid_timing_and_partial_snapshots() {
             .await
             .is_err()
     );
+}
+
+fn r84_serialized_enum<T: serde::Serialize>(value: T) -> String {
+    serde_json::to_value(value)
+        .expect("R8.4 fixture enum should serialize")
+        .as_str()
+        .expect("R8.4 fixture enum should serialize as a string")
+        .to_string()
+}
+
+fn r84_fixture_request_id(index: usize) -> String {
+    format!("84040000-0000-4000-8000-{:012x}", index + 1)
+}
+
+fn r84_fixture_record_id(index: usize) -> i64 {
+    840_400 + i64::try_from(index).expect("R8.4 fixture index should fit i64")
+}
+
+fn r84_fixture_source_id(index: usize) -> i64 {
+    40_000 + i64::try_from(index % 3).expect("R8.4 fixture source index should fit i64")
+}
+
+fn r84_issue_action(outcome: TransformOutcomeKind) -> TransformAction {
+    match outcome {
+        TransformOutcomeKind::ExplicitReject => TransformAction::Reject,
+        TransformOutcomeKind::FatalError => TransformAction::Terminate,
+        TransformOutcomeKind::ControlledLossMinor
+        | TransformOutcomeKind::ControlledLossMajor
+        | TransformOutcomeKind::ObservationDegraded => TransformAction::Drop,
+        TransformOutcomeKind::Passthrough | TransformOutcomeKind::Lossless => {
+            panic!("normal Transform outcome cannot form an Issue fixture")
+        }
+    }
+}
+
+fn r84_issue_origin(outcome: TransformOutcomeKind) -> Option<TransformFailureOrigin> {
+    match outcome {
+        TransformOutcomeKind::ExplicitReject => Some(TransformFailureOrigin::DownstreamInput),
+        TransformOutcomeKind::FatalError => Some(TransformFailureOrigin::UpstreamPayload),
+        TransformOutcomeKind::ControlledLossMinor
+        | TransformOutcomeKind::ControlledLossMajor
+        | TransformOutcomeKind::ObservationDegraded => None,
+        TransformOutcomeKind::Passthrough | TransformOutcomeKind::Lossless => {
+            panic!("normal Transform outcome cannot form an Issue fixture")
+        }
+    }
+}
+
+fn r84_fixture_sql(
+    fixture: cyder_domain::transform_diagnostics::test_support::TransformClassificationParityFixture,
+    index: usize,
+    add_cross_row_issue: bool,
+) -> String {
+    use std::fmt::Write as _;
+
+    let request_id = r84_fixture_request_id(index);
+    let record_id = r84_fixture_record_id(index);
+    let downstream_protocol = r84_serialized_enum(fixture.downstream_protocol);
+    let actual_response_mode = r84_serialized_enum(fixture.actual_response_mode);
+    let terminal_stage = r84_serialized_enum(fixture.terminal_stage);
+    let stream_mode = if fixture.actual_response_mode == ActualResponseMode::Streaming {
+        "STREAMING"
+    } else {
+        "NON_STREAMING"
+    };
+    let downstream_http_status = if fixture.actual_response_mode == ActualResponseMode::NotFormed {
+        "NULL".to_string()
+    } else {
+        "500".to_string()
+    };
+    let upstream_http_status = fixture
+        .upstream_http_status
+        .map_or_else(|| "NULL".to_string(), |status| status.to_string());
+    let (upstream_outcome, upstream_method, upstream_sent) =
+        if let Some(status) = fixture.upstream_http_status {
+            (
+                if (200..300).contains(&status) {
+                    "SUCCEEDED"
+                } else {
+                    "FAILED"
+                },
+                "'POST'",
+                "1",
+            )
+        } else {
+            ("NOT_DISPATCHED", "NULL", "NULL")
+        };
+    let (
+        provider_id,
+        provider_key,
+        provider_name,
+        model_id,
+        model_name,
+        real_model_name,
+        model_kind,
+        source_id,
+        source_profile_type,
+        upstream_protocol,
+        source_selection_reason,
+    ) = if let Some(protocol) = fixture.upstream_protocol {
+        let protocol = r84_serialized_enum(protocol);
+        (
+            (20_000 + index % 3).to_string(),
+            "'r84-provider'".to_string(),
+            "'R8.4 Provider'".to_string(),
+            (30_000 + index).to_string(),
+            "'r84-model'".to_string(),
+            "'r84-real-model'".to_string(),
+            "'CHAT'".to_string(),
+            r84_fixture_source_id(index).to_string(),
+            "'OPENAI'".to_string(),
+            format!("'{protocol}'"),
+            "'protocol_match'".to_string(),
+        )
+    } else {
+        let null = || "NULL".to_string();
+        (
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+        )
+    };
+    let received_at = 1_700_840_000_000_i64 + i64::try_from(index).unwrap();
+    let mut sql = format!(
+        "INSERT INTO request_record (
+            record_id, request_id, api_key_id, api_key_name, api_key_prefix,
+            api_key_last4, operation, downstream_protocol, stream_mode,
+            downstream_method, provider_id, provider_key, provider_name,
+            model_id, model_name, real_model_name, model_kind, source_id,
+            source_profile_type, upstream_protocol, source_selection_reason,
+            upstream_method, upstream_http_status, upstream_outcome,
+            upstream_request_sent_after_ms, actual_response_mode,
+            downstream_http_status, status, terminal_stage, visibility,
+            error_code, error_http_status, error_summary,
+            error_summary_truncated, error_summary_original_bytes,
+            received_at, completed_at, persisted_at, total_duration_ms
+         ) VALUES (
+            {record_id}, '{request_id}', 84, 'R8.4 Key', 'cyder-r84', 'r084',
+            'GENERATION', '{downstream_protocol}', '{stream_mode}', 'POST',
+            {provider_id}, {provider_key}, {provider_name}, {model_id}, {model_name},
+            {real_model_name}, {model_kind}, {source_id}, {source_profile_type},
+            {upstream_protocol}, {source_selection_reason}, {upstream_method},
+            {upstream_http_status}, '{upstream_outcome}', {upstream_sent},
+            '{actual_response_mode}', {downstream_http_status}, 'ERROR',
+            '{terminal_stage}', 'not_visible', 'invalid_request_error', 400,
+            'invalid', FALSE, 7, {received_at}, {completed_at}, {persisted_at}, 10
+         );",
+        completed_at = received_at + 10,
+        persisted_at = received_at + 11,
+    );
+
+    let mut sequence = 0_i64;
+    for (segment, evidence) in [
+        (TransformSegmentV3::Request, fixture.request),
+        (
+            TransformSegmentV3::NonStreamResponse,
+            fixture.non_stream_response,
+        ),
+        (TransformSegmentV3::StreamResponse, fixture.stream_response),
+    ] {
+        let Some(highest_outcome) = evidence.highest_outcome else {
+            continue;
+        };
+        sequence += 1;
+        let event_id = record_id * 100 + sequence;
+        let segment_value = segment.as_str();
+        let outcome_value = r84_serialized_enum(highest_outcome);
+        let extra_issue = add_cross_row_issue && segment == TransformSegmentV3::Request;
+        let total_fact_count = if extra_issue { 2 } else { 1 };
+        let issue_count = i64::from(evidence.has_issue) + i64::from(extra_issue);
+        let mut counts = [0_i64; 7];
+        let outcome_index = match highest_outcome {
+            TransformOutcomeKind::Passthrough => 0,
+            TransformOutcomeKind::Lossless => 1,
+            TransformOutcomeKind::ControlledLossMinor => 2,
+            TransformOutcomeKind::ControlledLossMajor => 3,
+            TransformOutcomeKind::ExplicitReject => 4,
+            TransformOutcomeKind::FatalError => 5,
+            TransformOutcomeKind::ObservationDegraded => 6,
+        };
+        counts[outcome_index] = 1;
+        if extra_issue {
+            counts[2] += 1;
+        }
+        write!(
+            sql,
+            "INSERT INTO request_diagnostic_event (
+                event_id, request_id, request_record_id, sequence, scope, stage,
+                kind, event_schema_version, occurred_after_ms, summary,
+                summary_truncated, summary_original_bytes
+             ) VALUES (
+                {event_id}, '{request_id}', {record_id}, {sequence}, 'TRANSFORM',
+                'transform', 'TRANSFORM_SEGMENT_SUMMARIZED', 3, {sequence},
+                'segment', FALSE, 7
+             );
+             INSERT INTO request_diagnostic_transform_segment (
+                event_id, segment, total_fact_count, internal_retained_count,
+                internal_dropped_count, issue_group_retained_count,
+                omitted_fatal_issue_fact_count, omitted_reject_issue_fact_count,
+                omitted_major_loss_issue_fact_count,
+                omitted_observation_degraded_issue_fact_count,
+                omitted_minor_loss_issue_fact_count, passthrough_count,
+                lossless_count, controlled_loss_minor_count,
+                controlled_loss_major_count, explicit_reject_count,
+                fatal_error_count, observation_degraded_count, highest_outcome
+             ) VALUES (
+                {event_id}, '{segment_value}', {total_fact_count}, {total_fact_count},
+                0, {issue_count}, 0, 0, 0, 0, 0, {}, {}, {}, {}, {}, {}, {},
+                '{outcome_value}'
+             );",
+            counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6],
+        )
+        .expect("R8.4 segment fixture SQL should build");
+
+        if evidence.has_issue {
+            sequence += 1;
+            let issue_event_id = record_id * 100 + sequence;
+            let action = r84_issue_action(highest_outcome);
+            let action_value = r84_serialized_enum(action);
+            let phase = match segment {
+                TransformSegmentV3::Request => "REQUEST_ENCODE",
+                TransformSegmentV3::NonStreamResponse => "RESPONSE_ENCODE",
+                TransformSegmentV3::StreamResponse => "STREAM_ENCODE",
+            };
+            let origin = r84_issue_origin(highest_outcome)
+                .map(|value| format!("'{}'", r84_serialized_enum(value)))
+                .unwrap_or_else(|| "NULL".to_string());
+            write!(
+                sql,
+                "INSERT INTO request_diagnostic_event (
+                    event_id, request_id, request_record_id, sequence, scope, stage,
+                    kind, event_schema_version, occurred_after_ms, summary,
+                    summary_truncated, summary_original_bytes
+                 ) VALUES (
+                    {issue_event_id}, '{request_id}', {record_id}, {sequence},
+                    'TRANSFORM', 'transform', 'TRANSFORM_ISSUE_GROUPED', 3,
+                    {sequence}, 'issue', FALSE, 5
+                 );
+                 INSERT INTO request_diagnostic_transform_issue (
+                    event_id, segment, phase, semantic_unit, outcome, action,
+                    reason_code, occurrence_count, first_internal_sequence,
+                    failure_origin
+                 ) VALUES (
+                    {issue_event_id}, '{segment_value}', '{phase}', 'TEXT',
+                    '{outcome_value}', '{action_value}', 'UNSUPPORTED_CONTENT',
+                    2, 0, {origin}
+                 );"
+            )
+            .expect("R8.4 issue fixture SQL should build");
+        }
+
+        if extra_issue {
+            sequence += 1;
+            let issue_event_id = record_id * 100 + sequence;
+            write!(
+                sql,
+                "INSERT INTO request_diagnostic_event (
+                    event_id, request_id, request_record_id, sequence, scope, stage,
+                    kind, event_schema_version, occurred_after_ms, summary,
+                    summary_truncated, summary_original_bytes
+                 ) VALUES (
+                    {issue_event_id}, '{request_id}', {record_id}, {sequence},
+                    'TRANSFORM', 'transform', 'TRANSFORM_ISSUE_GROUPED', 3,
+                    {sequence}, 'issue', FALSE, 5
+                 );
+                 INSERT INTO request_diagnostic_transform_issue (
+                    event_id, segment, phase, semantic_unit, outcome, action,
+                    reason_code, occurrence_count, first_internal_sequence,
+                    failure_origin
+                 ) VALUES (
+                    {issue_event_id}, 'REQUEST', 'REQUEST_ENCODE', 'TOP_K_PARAMETER',
+                    'CONTROLLED_LOSS_MINOR', 'DROP', 'UNSUPPORTED_TOP_K',
+                    3, 1, NULL
+                 );"
+            )
+            .expect("R8.4 cross-row issue fixture SQL should build");
+        }
+    }
+    sql
+}
+
+async fn r84_seed_parity_fixtures(database: &crate::TestDatabase) {
+    use cyder_domain::transform_diagnostics::test_support::TRANSFORM_CLASSIFICATION_PARITY_FIXTURES;
+
+    let sql = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+        .into_iter()
+        .enumerate()
+        .map(|(index, fixture)| r84_fixture_sql(fixture, index, false))
+        .collect::<Vec<_>>()
+        .join("\n");
+    database.execute_unbounded_fixture_batch(sql).await;
+}
+
+fn r84_fixture_segment_outcome(
+    fixture: cyder_domain::transform_diagnostics::test_support::TransformClassificationParityFixture,
+    segment: TransformSegmentV3,
+) -> Option<TransformDiagnosticOutcome> {
+    use cyder_domain::transform_diagnostics::{
+        TransformSegmentStatus, test_support::TransformParityEvidence,
+    };
+
+    let (status, evidence) = match segment {
+        TransformSegmentV3::Request => (fixture.expected_request_status, fixture.request),
+        TransformSegmentV3::NonStreamResponse | TransformSegmentV3::StreamResponse
+            if fixture.expected_response_segment == Some(segment) =>
+        {
+            let evidence = if segment == TransformSegmentV3::NonStreamResponse {
+                fixture.non_stream_response
+            } else {
+                fixture.stream_response
+            };
+            (fixture.expected_response_status, evidence)
+        }
+        TransformSegmentV3::NonStreamResponse | TransformSegmentV3::StreamResponse => (
+            TransformSegmentStatus::NotReached,
+            TransformParityEvidence::NONE,
+        ),
+    };
+    match status {
+        TransformSegmentStatus::NotReached => None,
+        TransformSegmentStatus::NotRequired => Some(TransformDiagnosticOutcome::NotRequired),
+        TransformSegmentStatus::EvidenceIncomplete => {
+            Some(TransformDiagnosticOutcome::EvidenceIncomplete)
+        }
+        TransformSegmentStatus::Observed => Some(
+            evidence
+                .highest_outcome
+                .expect("observed parity fixture should have a summary")
+                .into(),
+        ),
+    }
+}
+
+async fn r84_list_ids(
+    database: &crate::TestDatabase,
+    filters: RequestRecordListFilters,
+) -> std::collections::BTreeSet<String> {
+    RequestRecordRepository::list(
+        database.runtime().as_ref(),
+        RequestRecordListQuery {
+            filters,
+            limit: Some(200),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("R8.4 filter should query")
+    .items
+    .into_iter()
+    .map(|item| item.request_id)
+    .collect()
+}
+
+async fn r84_assert_transform_filter_contract(database: &crate::TestDatabase) {
+    use cyder_domain::transform_diagnostics::test_support::TRANSFORM_CLASSIFICATION_PARITY_FIXTURES;
+
+    r84_seed_parity_fixtures(database).await;
+
+    for outcome in TransformDiagnosticOutcome::ALL {
+        let expected = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+            .iter()
+            .enumerate()
+            .filter(|(_, fixture)| fixture.expected_request_outcome == Some(outcome))
+            .map(|(index, _)| r84_fixture_request_id(index))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            r84_list_ids(
+                database,
+                RequestRecordListFilters {
+                    transform_outcome: Some(outcome),
+                    ..Default::default()
+                }
+            )
+            .await,
+            expected,
+            "request outcome {}",
+            outcome.as_str()
+        );
+    }
+
+    for segment in TransformSegmentV3::ALL {
+        let expected_reached = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+            .iter()
+            .enumerate()
+            .filter(|(_, fixture)| r84_fixture_segment_outcome(**fixture, segment).is_some())
+            .map(|(index, _)| r84_fixture_request_id(index))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            r84_list_ids(
+                database,
+                RequestRecordListFilters {
+                    transform_segment: Some(segment),
+                    ..Default::default()
+                }
+            )
+            .await,
+            expected_reached,
+            "reached segment {}",
+            segment.as_str()
+        );
+        for outcome in TransformDiagnosticOutcome::ALL {
+            let expected = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+                .iter()
+                .enumerate()
+                .filter(|(_, fixture)| {
+                    r84_fixture_segment_outcome(**fixture, segment) == Some(outcome)
+                })
+                .map(|(index, _)| r84_fixture_request_id(index))
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                r84_list_ids(
+                    database,
+                    RequestRecordListFilters {
+                        transform_outcome: Some(outcome),
+                        transform_segment: Some(segment),
+                        ..Default::default()
+                    }
+                )
+                .await,
+                expected,
+                "segment {} outcome {}",
+                segment.as_str(),
+                outcome.as_str()
+            );
+        }
+    }
+
+    let issue_rows = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+        .iter()
+        .enumerate()
+        .flat_map(|(index, fixture)| {
+            [
+                (TransformSegmentV3::Request, fixture.request),
+                (
+                    TransformSegmentV3::NonStreamResponse,
+                    fixture.non_stream_response,
+                ),
+                (TransformSegmentV3::StreamResponse, fixture.stream_response),
+            ]
+            .into_iter()
+            .filter(|(_, evidence)| evidence.has_issue)
+            .map(move |(segment, evidence)| {
+                (
+                    index,
+                    segment,
+                    TransformIssueOutcome::try_from(
+                        evidence.highest_outcome.expect("Issue fixture outcome"),
+                    )
+                    .expect("Issue fixture must use an Issue outcome"),
+                    r84_issue_action(evidence.highest_outcome.unwrap()),
+                    r84_issue_origin(evidence.highest_outcome.unwrap()),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    for issue_outcome in TransformIssueOutcome::ALL {
+        let expected = issue_rows
+            .iter()
+            .filter(|(_, _, outcome, _, _)| *outcome == issue_outcome)
+            .map(|(index, _, _, _, _)| r84_fixture_request_id(*index))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            r84_list_ids(
+                database,
+                RequestRecordListFilters {
+                    transform_issue_outcome: Some(issue_outcome),
+                    ..Default::default()
+                }
+            )
+            .await,
+            expected
+        );
+    }
+    for action in [
+        TransformAction::Drop,
+        TransformAction::Reject,
+        TransformAction::Terminate,
+    ] {
+        let expected = issue_rows
+            .iter()
+            .filter(|(_, _, _, row_action, _)| *row_action == action)
+            .map(|(index, _, _, _, _)| r84_fixture_request_id(*index))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            r84_list_ids(
+                database,
+                RequestRecordListFilters {
+                    transform_action: Some(action),
+                    ..Default::default()
+                }
+            )
+            .await,
+            expected
+        );
+    }
+    let all_issue_ids = issue_rows
+        .iter()
+        .map(|(index, _, _, _, _)| r84_fixture_request_id(*index))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        r84_list_ids(
+            database,
+            RequestRecordListFilters {
+                transform_reason_code: Some(TransformReasonCode::UnsupportedContent),
+                ..Default::default()
+            }
+        )
+        .await,
+        all_issue_ids
+    );
+    assert!(
+        r84_list_ids(
+            database,
+            RequestRecordListFilters {
+                transform_reason_code: Some(TransformReasonCode::UnsupportedTopK),
+                ..Default::default()
+            }
+        )
+        .await
+        .is_empty()
+    );
+    for failure_origin in [
+        TransformFailureOrigin::DownstreamInput,
+        TransformFailureOrigin::UpstreamPayload,
+        TransformFailureOrigin::TargetCapability,
+    ] {
+        let expected = issue_rows
+            .iter()
+            .filter(|(_, _, _, _, origin)| *origin == Some(failure_origin))
+            .map(|(index, _, _, _, _)| r84_fixture_request_id(*index))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            r84_list_ids(
+                database,
+                RequestRecordListFilters {
+                    transform_failure_origin: Some(failure_origin),
+                    ..Default::default()
+                }
+            )
+            .await,
+            expected
+        );
+    }
+
+    for is_null in [true, false] {
+        let expected = issue_rows
+            .iter()
+            .filter(|(_, _, _, _, origin)| origin.is_none() == is_null)
+            .map(|(index, _, _, _, _)| r84_fixture_request_id(*index))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            r84_list_ids(
+                database,
+                RequestRecordListFilters {
+                    transform_failure_origin_is_null: Some(is_null),
+                    ..Default::default()
+                }
+            )
+            .await,
+            expected,
+            "explicit failure-origin null predicate {is_null}"
+        );
+    }
+
+    for is_null in [true, false] {
+        let expected = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+            .iter()
+            .enumerate()
+            .filter(|(_, fixture)| fixture.upstream_protocol.is_none() == is_null)
+            .map(|(index, _)| r84_fixture_request_id(index))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            r84_list_ids(
+                database,
+                RequestRecordListFilters {
+                    upstream_protocol_is_null: Some(is_null),
+                    ..Default::default()
+                }
+            )
+            .await,
+            expected,
+            "explicit upstream-protocol null predicate {is_null}"
+        );
+    }
+
+    let reject_index = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+        .iter()
+        .position(|fixture| fixture.id == "request_terminal_issue_reject")
+        .unwrap();
+    assert_eq!(
+        r84_list_ids(
+            database,
+            RequestRecordListFilters {
+                transform_segment: Some(TransformSegmentV3::Request),
+                transform_issue_outcome: Some(TransformIssueOutcome::ExplicitReject),
+                transform_action: Some(TransformAction::Reject),
+                transform_reason_code: Some(TransformReasonCode::UnsupportedContent),
+                transform_failure_origin: Some(TransformFailureOrigin::DownstreamInput),
+                ..Default::default()
+            }
+        )
+        .await,
+        std::collections::BTreeSet::from([r84_fixture_request_id(reject_index)])
+    );
+
+    let passthrough_index = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+        .iter()
+        .position(|fixture| fixture.id == "cross_wire_passthrough")
+        .unwrap();
+    assert_eq!(
+        r84_list_ids(
+            database,
+            RequestRecordListFilters {
+                downstream_protocol: Some(DownstreamProtocol::Gemini),
+                upstream_protocol: Some(UpstreamProtocol::Openai),
+                transform_outcome: Some(TransformDiagnosticOutcome::Passthrough),
+                ..Default::default()
+            }
+        )
+        .await,
+        std::collections::BTreeSet::from([r84_fixture_request_id(passthrough_index)])
+    );
+
+    let base_filters = RequestRecordListFilters {
+        transform_outcome: Some(TransformDiagnosticOutcome::NotRequired),
+        ..Default::default()
+    };
+    let first = RequestRecordRepository::list(
+        database.runtime().as_ref(),
+        RequestRecordListQuery {
+            filters: base_filters.clone(),
+            limit: Some(1),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("R8.4 first keyset page should query");
+    assert_eq!(first.items.len(), 1);
+    let cursor = first.next_cursor.expect("R8.4 first page should continue");
+    let second = RequestRecordRepository::list(
+        database.runtime().as_ref(),
+        RequestRecordListQuery {
+            filters: base_filters.clone(),
+            cursor: Some(cursor.clone()),
+            limit: Some(1),
+        },
+    )
+    .await
+    .expect("R8.4 second keyset page should query");
+    assert_eq!(second.items.len(), 1);
+    assert!(second.next_cursor.is_none());
+    assert_ne!(first.items[0].request_id, second.items[0].request_id);
+
+    for mutated in [
+        RequestRecordListFilters {
+            transform_outcome: Some(TransformDiagnosticOutcome::Lossless),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            transform_outcome: base_filters.transform_outcome,
+            transform_segment: Some(TransformSegmentV3::Request),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            transform_outcome: base_filters.transform_outcome,
+            transform_issue_outcome: Some(TransformIssueOutcome::ControlledLossMinor),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            transform_outcome: base_filters.transform_outcome,
+            transform_action: Some(TransformAction::Drop),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            transform_outcome: base_filters.transform_outcome,
+            transform_reason_code: Some(TransformReasonCode::UnsupportedContent),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            transform_outcome: base_filters.transform_outcome,
+            transform_failure_origin: Some(TransformFailureOrigin::DownstreamInput),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            RequestRecordRepository::list(
+                database.runtime().as_ref(),
+                RequestRecordListQuery {
+                    filters: mutated,
+                    cursor: Some(cursor.clone()),
+                    limit: Some(1),
+                }
+            )
+            .await,
+            Err(PersistenceError::ParamInvalid(_))
+        ));
+    }
+
+    let default_first = RequestRecordRepository::list(
+        database.runtime().as_ref(),
+        RequestRecordListQuery {
+            limit: Some(1),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    RequestRecordRepository::list(
+        database.runtime().as_ref(),
+        RequestRecordListQuery {
+            cursor: default_first.next_cursor,
+            limit: Some(1),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("existing version-2 cursor without new filters should remain valid");
+    assert_eq!(
+        filters_fingerprint(&RequestRecordListFilters::default()).unwrap(),
+        "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    );
+
+    let max_page = RequestRecordRepository::list(
+        database.runtime().as_ref(),
+        RequestRecordListQuery {
+            filters: RequestRecordListFilters {
+                transform_segment: Some(TransformSegmentV3::Request),
+                ..Default::default()
+            },
+            limit: Some(200),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("R8.4 limit 200 should remain valid");
+    assert_eq!(max_page.items.len(), 14);
+    assert!(max_page.next_cursor.is_none());
+}
+
+#[tokio::test]
+async fn r8_4_transform_filters_sqlite_match_shared_parity_and_stable_keyset() {
+    let database = crate::TestDatabase::new_sqlite_default("r84-transform-filters.sqlite").await;
+    r84_assert_transform_filter_contract(&database).await;
+}
+
+#[tokio::test]
+async fn r8_4_transform_issue_filters_require_one_matching_row() {
+    use cyder_domain::transform_diagnostics::test_support::TRANSFORM_CLASSIFICATION_PARITY_FIXTURES;
+
+    let database = crate::TestDatabase::new_sqlite_default("r84-transform-same-issue.sqlite").await;
+    let fixture = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+        .iter()
+        .find(|fixture| fixture.id == "request_terminal_issue_reject")
+        .copied()
+        .unwrap();
+    database
+        .execute_unbounded_fixture_batch(r84_fixture_sql(fixture, 0, true))
+        .await;
+
+    assert!(
+        r84_list_ids(
+            &database,
+            RequestRecordListFilters {
+                transform_segment: Some(TransformSegmentV3::Request),
+                transform_issue_outcome: Some(TransformIssueOutcome::ControlledLossMinor),
+                transform_action: Some(TransformAction::Reject),
+                ..Default::default()
+            }
+        )
+        .await
+        .is_empty(),
+        "outcome and action must not be satisfied by different Issue rows"
+    );
+    assert_eq!(
+        r84_list_ids(
+            &database,
+            RequestRecordListFilters {
+                transform_segment: Some(TransformSegmentV3::Request),
+                transform_issue_outcome: Some(TransformIssueOutcome::ControlledLossMinor),
+                transform_action: Some(TransformAction::Drop),
+                transform_reason_code: Some(TransformReasonCode::UnsupportedTopK),
+                ..Default::default()
+            }
+        )
+        .await,
+        std::collections::BTreeSet::from([r84_fixture_request_id(0)])
+    );
+}
+
+fn r84_extra_issue_sql(
+    fixture_index: usize,
+    sequence: i64,
+    segment: TransformSegmentV3,
+    outcome: TransformIssueOutcome,
+    action: TransformAction,
+    reason_code: TransformReasonCode,
+    semantic_unit: &str,
+    failure_origin: Option<TransformFailureOrigin>,
+    occurrence_count: i64,
+) -> String {
+    let request_id = r84_fixture_request_id(fixture_index);
+    let record_id = r84_fixture_record_id(fixture_index);
+    let event_id = record_id * 100 + sequence;
+    let failure_origin = failure_origin
+        .map(|value| format!("'{}'", r84_serialized_enum(value)))
+        .unwrap_or_else(|| "NULL".to_string());
+    format!(
+        "INSERT INTO request_diagnostic_event (
+            event_id, request_id, request_record_id, sequence, scope, stage,
+            kind, event_schema_version, occurred_after_ms, summary,
+            summary_truncated, summary_original_bytes
+         ) VALUES (
+            {event_id}, '{request_id}', {record_id}, {sequence}, 'TRANSFORM',
+            'transform', 'TRANSFORM_ISSUE_GROUPED', 3, {sequence}, 'issue',
+            FALSE, 5
+         );
+         INSERT INTO request_diagnostic_transform_issue (
+            event_id, segment, phase, semantic_unit, outcome, action,
+            reason_code, occurrence_count, first_internal_sequence,
+            failure_origin
+         ) VALUES (
+            {event_id}, '{}', 'STREAM_ENCODE', '{semantic_unit}', '{}', '{}', '{}',
+            {occurrence_count}, 0, {failure_origin}
+         );",
+        segment.as_str(),
+        r84_serialized_enum(outcome),
+        r84_serialized_enum(action),
+        r84_serialized_enum(reason_code),
+    )
+}
+
+fn r84_issue_severity(outcome: TransformIssueOutcome) -> u8 {
+    TransformDiagnosticOutcome::from(TransformOutcomeKind::from(outcome)).severity()
+}
+
+fn r84_assert_top_issue_order(issues: &[crate::transform_diagnostics::TransformIssueAggregate]) {
+    let mut sorted = issues.to_vec();
+    sorted.sort_by(|left, right| {
+        right
+            .affected_request_count
+            .cmp(&left.affected_request_count)
+            .then_with(|| r84_issue_severity(right.outcome).cmp(&r84_issue_severity(left.outcome)))
+            .then_with(|| {
+                r84_serialized_enum(left.downstream_protocol)
+                    .cmp(&r84_serialized_enum(right.downstream_protocol))
+            })
+            .then_with(|| {
+                let left = left
+                    .upstream_protocol
+                    .map(r84_serialized_enum)
+                    .map(|value| (false, value))
+                    .unwrap_or_else(|| (true, String::new()));
+                let right = right
+                    .upstream_protocol
+                    .map(r84_serialized_enum)
+                    .map(|value| (false, value))
+                    .unwrap_or_else(|| (true, String::new()));
+                left.cmp(&right)
+            })
+            .then_with(|| r84_serialized_enum(left.action).cmp(&r84_serialized_enum(right.action)))
+            .then_with(|| {
+                r84_serialized_enum(left.reason_code).cmp(&r84_serialized_enum(right.reason_code))
+            })
+            .then_with(|| {
+                let left = left
+                    .failure_origin
+                    .map(r84_serialized_enum)
+                    .map(|value| (false, value))
+                    .unwrap_or_else(|| (true, String::new()));
+                let right = right
+                    .failure_origin
+                    .map(r84_serialized_enum)
+                    .map(|value| (false, value))
+                    .unwrap_or_else(|| (true, String::new()));
+                left.cmp(&right)
+            })
+    });
+    assert_eq!(issues, sorted, "Top Issue ordering must be deterministic");
+}
+
+async fn r84_assert_transform_aggregation_contract(database: &crate::TestDatabase) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use crate::transform_diagnostics::TransformDiagnosticsRepository;
+    use cyder_domain::transform_diagnostics::test_support::TRANSFORM_CLASSIFICATION_PARITY_FIXTURES;
+
+    const WINDOW_START: i64 = 1_700_840_000_000;
+    const WINDOW_END: i64 = WINDOW_START + 15;
+
+    r84_seed_parity_fixtures(database).await;
+    let summary = TransformDiagnosticsRepository::global_summary(
+        database.runtime().as_ref(),
+        WINDOW_START,
+        WINDOW_END,
+    )
+    .await
+    .expect("R8.4 global Transform summary should query");
+    assert_eq!(summary.scope_request_count, 15);
+    assert_eq!(summary.classified_request_count, 14);
+    assert_eq!(summary.not_reached_request_count, 1);
+    let expected_counts = TransformDiagnosticOutcome::ALL.map(|outcome| {
+        TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+            .iter()
+            .filter(|fixture| fixture.expected_request_outcome == Some(outcome))
+            .count() as i64
+    });
+    assert_eq!(
+        summary
+            .outcomes
+            .iter()
+            .map(|bucket| bucket.outcome)
+            .collect::<Vec<_>>(),
+        TransformDiagnosticOutcome::ALL
+    );
+    assert_eq!(
+        summary
+            .outcomes
+            .iter()
+            .map(|bucket| bucket.request_count)
+            .collect::<Vec<_>>(),
+        expected_counts
+    );
+    assert_eq!(
+        summary.attention_request_count,
+        TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+            .iter()
+            .filter_map(|fixture| fixture.expected_request_outcome)
+            .filter(|outcome| outcome.is_attention())
+            .count() as i64
+    );
+
+    type IssueKey = (
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+    let mut expected_issue_groups = BTreeMap::<IssueKey, (BTreeSet<usize>, i64)>::new();
+    for (index, fixture) in TRANSFORM_CLASSIFICATION_PARITY_FIXTURES.iter().enumerate() {
+        for evidence in [
+            fixture.request,
+            fixture.non_stream_response,
+            fixture.stream_response,
+        ] {
+            if !evidence.has_issue {
+                continue;
+            }
+            let persisted = evidence.highest_outcome.expect("Issue fixture outcome");
+            let issue_outcome = TransformIssueOutcome::try_from(persisted).unwrap();
+            let key = (
+                r84_serialized_enum(fixture.downstream_protocol),
+                fixture.upstream_protocol.map(r84_serialized_enum),
+                r84_serialized_enum(issue_outcome),
+                r84_serialized_enum(r84_issue_action(persisted)),
+                r84_serialized_enum(TransformReasonCode::UnsupportedContent),
+                r84_issue_origin(persisted).map(r84_serialized_enum),
+            );
+            let group = expected_issue_groups.entry(key).or_default();
+            group.0.insert(index);
+            group.1 += 2;
+        }
+    }
+    assert_eq!(summary.top_issues.len(), expected_issue_groups.len());
+    r84_assert_top_issue_order(&summary.top_issues);
+    for issue in &summary.top_issues {
+        let key = (
+            r84_serialized_enum(issue.downstream_protocol),
+            issue.upstream_protocol.map(r84_serialized_enum),
+            r84_serialized_enum(issue.outcome),
+            r84_serialized_enum(issue.action),
+            r84_serialized_enum(issue.reason_code),
+            issue.failure_origin.map(r84_serialized_enum),
+        );
+        let expected = expected_issue_groups
+            .get(&key)
+            .expect("Top Issue tuple should come from the shared fixture");
+        assert_eq!(issue.affected_request_count, expected.0.len() as i64);
+        assert_eq!(issue.occurrence_count, expected.1);
+    }
+
+    let signals = TransformDiagnosticsRepository::source_signals(
+        database.runtime().as_ref(),
+        WINDOW_START,
+        WINDOW_END,
+    )
+    .await
+    .expect("R8.4 Source Transform signals should query");
+    let mut expected_by_source = BTreeMap::<i64, Vec<TransformDiagnosticOutcome>>::new();
+    for (index, fixture) in TRANSFORM_CLASSIFICATION_PARITY_FIXTURES.iter().enumerate() {
+        if fixture.upstream_protocol.is_some() {
+            expected_by_source
+                .entry(r84_fixture_source_id(index))
+                .or_default()
+                .push(
+                    fixture
+                        .expected_request_outcome
+                        .expect("dispatched parity fixture should be classified"),
+                );
+        }
+    }
+    assert_eq!(signals.len(), expected_by_source.len());
+    for signal in signals {
+        let outcomes = expected_by_source.get(&signal.source_id).unwrap();
+        assert_eq!(signal.scope_request_count, outcomes.len() as i64);
+        assert_eq!(signal.classified_request_count, outcomes.len() as i64);
+        assert_eq!(signal.not_reached_request_count, 0);
+        assert_eq!(
+            signal.attention_request_count,
+            outcomes
+                .iter()
+                .filter(|outcome| outcome.is_attention())
+                .count() as i64
+        );
+        assert_eq!(
+            signal.evidence_incomplete_request_count,
+            outcomes
+                .iter()
+                .filter(|outcome| **outcome == TransformDiagnosticOutcome::EvidenceIncomplete)
+                .count() as i64
+        );
+        let highest = outcomes
+            .iter()
+            .copied()
+            .filter(|outcome| outcome.is_attention())
+            .max_by_key(|outcome| outcome.severity());
+        assert_eq!(signal.highest_attention_outcome, highest);
+        assert_eq!(
+            signal.highest_attention_request_count,
+            highest.map_or(0, |highest| {
+                outcomes
+                    .iter()
+                    .filter(|outcome| **outcome == highest)
+                    .count() as i64
+            })
+        );
+    }
+
+    let half_open = TransformDiagnosticsRepository::global_summary(
+        database.runtime().as_ref(),
+        WINDOW_START,
+        WINDOW_END - 1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(half_open.scope_request_count, 14);
+    let empty = TransformDiagnosticsRepository::global_summary(
+        database.runtime().as_ref(),
+        WINDOW_END,
+        WINDOW_END + 1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty.scope_request_count, 0);
+    assert_eq!(empty.outcomes.len(), 9);
+    assert!(
+        empty
+            .outcomes
+            .iter()
+            .all(|bucket| bucket.request_count == 0)
+    );
+    assert!(empty.top_issues.is_empty());
+    assert!(
+        TransformDiagnosticsRepository::source_signals(
+            database.runtime().as_ref(),
+            WINDOW_END,
+            WINDOW_END + 1,
+        )
+        .await
+        .unwrap()
+        .is_empty(),
+        "repository must not invent zero-history Source rows"
+    );
+}
+
+#[tokio::test]
+async fn r8_4_transform_diagnostics_aggregation_sqlite_matches_shared_parity() {
+    let database = crate::TestDatabase::new_sqlite_default("r84-transform-aggregate.sqlite").await;
+    r84_assert_transform_aggregation_contract(&database).await;
+
+    let global_plan = database.sqlite_query_plan(
+        &crate::transform_diagnostics::global_summary_sql(1_700_840_000_000, 1_700_840_000_015),
+    );
+    assert!(
+        global_plan
+            .iter()
+            .any(|line| line.contains("request_record") && line.contains("SEARCH")),
+        "global plan should use a bounded RequestRecord search: {global_plan:?}"
+    );
+    let issue_plan = database.sqlite_query_plan(&crate::transform_diagnostics::top_issues_sql(
+        1_700_840_000_000,
+        1_700_840_000_015,
+    ));
+    assert!(
+        issue_plan
+            .iter()
+            .any(|line| line.contains("idx_req_diag_event_record_kind")),
+        "Top Issue plan should use the record/kind diagnostic index: {issue_plan:?}"
+    );
+    let source_plan = database.sqlite_query_plan(
+        &crate::transform_diagnostics::source_signals_sql(1_700_840_000_000, 1_700_840_000_015),
+    );
+    assert!(
+        source_plan
+            .iter()
+            .any(|line| line.contains("request_record") && line.contains("SEARCH")),
+        "Source plan should use one bounded RequestRecord search: {source_plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn r8_4_transform_diagnostics_top_ten_is_stable_distinct_and_null_safe() {
+    use cyder_domain::{
+        enums::{ActualResponseMode, ExecutionStage},
+        transform_diagnostics::test_support::{
+            TRANSFORM_CLASSIFICATION_PARITY_FIXTURES, TransformParityEvidence,
+        },
+    };
+
+    let database = crate::TestDatabase::new_sqlite_default("r84-transform-top-ten.sqlite").await;
+    r84_seed_parity_fixtures(&database).await;
+    let fatal_index = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES
+        .iter()
+        .position(|fixture| fixture.id == "response_terminal_issue_fatal")
+        .unwrap();
+    let mut statements = r84_extra_issue_sql(
+        fatal_index,
+        90,
+        TransformSegmentV3::StreamResponse,
+        TransformIssueOutcome::FatalError,
+        TransformAction::Terminate,
+        TransformReasonCode::UnsupportedContent,
+        "TOP_K_PARAMETER",
+        None,
+        5,
+    );
+    statements.push_str(&r84_extra_issue_sql(
+        fatal_index,
+        91,
+        TransformSegmentV3::StreamResponse,
+        TransformIssueOutcome::FatalError,
+        TransformAction::Terminate,
+        TransformReasonCode::UnsupportedContent,
+        "TOOL_CALL",
+        None,
+        1,
+    ));
+    for (offset, reason_code) in [
+        TransformReasonCode::UnsupportedTopK,
+        TransformReasonCode::UnsupportedReasoning,
+        TransformReasonCode::UnsupportedBlobDelta,
+        TransformReasonCode::UnsupportedRefusal,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        statements.push_str(&r84_extra_issue_sql(
+            fatal_index,
+            92 + offset as i64,
+            TransformSegmentV3::StreamResponse,
+            TransformIssueOutcome::FatalError,
+            TransformAction::Terminate,
+            reason_code,
+            "TEXT",
+            None,
+            1,
+        ));
+    }
+    let mut null_upstream = TRANSFORM_CLASSIFICATION_PARITY_FIXTURES[fatal_index];
+    null_upstream.upstream_protocol = None;
+    null_upstream.actual_response_mode = ActualResponseMode::NotFormed;
+    null_upstream.upstream_http_status = None;
+    null_upstream.terminal_stage = ExecutionStage::Transform;
+    null_upstream.request = TransformParityEvidence::issue(TransformOutcomeKind::FatalError);
+    null_upstream.non_stream_response = TransformParityEvidence::NONE;
+    null_upstream.stream_response = TransformParityEvidence::NONE;
+    statements.push_str(&r84_fixture_sql(null_upstream, 20, false));
+    database.execute_unbounded_fixture_batch(statements).await;
+
+    let summary = crate::transform_diagnostics::TransformDiagnosticsRepository::global_summary(
+        database.runtime().as_ref(),
+        1_700_840_000_000,
+        1_700_840_000_100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.top_issues.len(), 10);
+    r84_assert_top_issue_order(&summary.top_issues);
+    assert!(
+        summary
+            .top_issues
+            .iter()
+            .any(|issue| issue.upstream_protocol.is_none()),
+        "nullable upstream protocol group must not be dropped"
+    );
+    let duplicated = summary
+        .top_issues
+        .iter()
+        .find(|issue| {
+            issue.outcome == TransformIssueOutcome::FatalError
+                && issue.reason_code == TransformReasonCode::UnsupportedContent
+                && issue.failure_origin.is_none()
+                && issue.upstream_protocol == Some(UpstreamProtocol::Anthropic)
+        })
+        .unwrap();
+    assert_eq!(duplicated.affected_request_count, 1);
+    assert_eq!(duplicated.occurrence_count, 6);
+    let non_null_position = summary
+        .top_issues
+        .iter()
+        .position(|issue| {
+            issue.outcome == TransformIssueOutcome::FatalError
+                && issue.reason_code == TransformReasonCode::UnsupportedContent
+                && issue.failure_origin == Some(TransformFailureOrigin::UpstreamPayload)
+                && issue.upstream_protocol == Some(UpstreamProtocol::Anthropic)
+        })
+        .unwrap();
+    let null_position = summary
+        .top_issues
+        .iter()
+        .position(|issue| {
+            issue.outcome == TransformIssueOutcome::FatalError
+                && issue.reason_code == TransformReasonCode::UnsupportedContent
+                && issue.failure_origin.is_none()
+                && issue.upstream_protocol == Some(UpstreamProtocol::Anthropic)
+        })
+        .unwrap();
+    assert!(
+        non_null_position < null_position,
+        "null failure origin sorts last"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires destructive dedicated PostgreSQL 17.10 CYDER_R84_POSTGRES_URL database"]
+async fn r8_4_transform_diagnostics_aggregation_postgres_matches_shared_parity() {
+    use diesel::{Connection, PgConnection, RunQueryDsl};
+
+    #[derive(diesel::QueryableByName)]
+    struct VersionRow {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        value: String,
+    }
+
+    const DATABASE_NAME: &str = "cyder_r84_transform_diagnostics_test";
+    let database_url =
+        std::env::var("CYDER_R84_POSTGRES_URL").expect("CYDER_R84_POSTGRES_URL must be configured");
+    let mut connection = PgConnection::establish(&database_url)
+        .expect("R8.4 PostgreSQL aggregation database should connect");
+    let database_name = diesel::sql_query("SELECT current_database()::text AS value")
+        .get_result::<VersionRow>(&mut connection)
+        .unwrap()
+        .value;
+    assert_eq!(database_name, DATABASE_NAME);
+    let version = diesel::sql_query("SELECT current_setting('server_version_num')::text AS value")
+        .get_result::<VersionRow>(&mut connection)
+        .unwrap()
+        .value;
+    assert_eq!(version, "170010");
+    crate::TestDatabase::reset_dedicated_postgres17_schema(
+        &database_url,
+        DATABASE_NAME,
+        "postgres",
+    );
+    let database = crate::TestDatabase::new_postgres(&database_url).await;
+    r84_assert_transform_aggregation_contract(&database).await;
+    let plan = database.postgres_query_plan(&crate::transform_diagnostics::global_summary_sql(
+        1_700_840_000_000,
+        1_700_840_000_015,
+    ));
+    assert!(
+        plan.iter().any(|line| line.contains("request_record")),
+        "PostgreSQL aggregation plan should include one bounded RequestRecord scope: {plan:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires destructive dedicated PostgreSQL 17.10 CYDER_R84_POSTGRES_URL database"]
+async fn r8_4_transform_filters_postgres_match_shared_parity_and_stable_keyset() {
+    use diesel::{Connection, PgConnection, RunQueryDsl};
+
+    #[derive(diesel::QueryableByName)]
+    struct VersionRow {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        value: String,
+    }
+
+    const DATABASE_NAME: &str = "cyder_r84_transform_diagnostics_test";
+    let database_url =
+        std::env::var("CYDER_R84_POSTGRES_URL").expect("CYDER_R84_POSTGRES_URL must be configured");
+    let mut connection = PgConnection::establish(&database_url)
+        .expect("R8.4 PostgreSQL filter database should connect");
+    let database_name = diesel::sql_query("SELECT current_database()::text AS value")
+        .get_result::<VersionRow>(&mut connection)
+        .unwrap()
+        .value;
+    assert_eq!(database_name, DATABASE_NAME);
+    let version = diesel::sql_query("SELECT current_setting('server_version_num')::text AS value")
+        .get_result::<VersionRow>(&mut connection)
+        .unwrap()
+        .value;
+    assert_eq!(version, "170010");
+    crate::TestDatabase::reset_dedicated_postgres17_schema(
+        &database_url,
+        DATABASE_NAME,
+        "postgres",
+    );
+    let database = crate::TestDatabase::new_postgres(&database_url).await;
+    r84_assert_transform_filter_contract(&database).await;
 }
 
 #[tokio::test]

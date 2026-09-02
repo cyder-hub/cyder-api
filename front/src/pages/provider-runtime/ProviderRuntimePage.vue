@@ -28,6 +28,10 @@ import {
   useProviderRuntimeFilters,
   type ProviderRuntimeQueryValue,
 } from "./composables/useProviderRuntimeFilters";
+import {
+  providerTransformDiagnosticsWindow,
+} from "./composables/transformDiagnosticsPresentation";
+import { buildProviderTransformRecordLocation } from "../record/composables/useRecordQuery";
 
 const { t: $t, locale } = useI18n();
 const route = useRoute();
@@ -364,6 +368,19 @@ function openProviderRecords(item: ProviderRuntimeItem) {
   });
 }
 
+function openProviderTransformRecords(item: ProviderRuntimeItem) {
+  if (!summary.value) {
+    throw new Error("Provider Runtime summary is required for Transform navigation");
+  }
+  void router.push(
+    buildProviderTransformRecordLocation(
+      item.provider_id,
+      item.transform_diagnostics,
+      providerTransformDiagnosticsWindow(summary.value),
+    ),
+  );
+}
+
 async function pushFilters(next: {
   window?: ProviderRuntimeWindow;
   status?: ProviderRuntimeStatusFilter;
@@ -577,6 +594,7 @@ onMounted(() => {
           :runtime-level-label="runtimeLevelLabel"
           @edit-provider="goToProviderEdit"
           @view-records="openProviderRecords"
+          @view-transform-records="openProviderTransformRecords"
         />
         <ProviderRuntimeCards
           :items="items"
@@ -586,6 +604,7 @@ onMounted(() => {
           :runtime-level-label="runtimeLevelLabel"
           @edit-provider="goToProviderEdit"
           @view-records="openProviderRecords"
+          @view-transform-records="openProviderTransformRecords"
         />
       </template>
     </div>

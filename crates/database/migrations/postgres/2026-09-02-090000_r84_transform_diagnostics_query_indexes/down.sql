@@ -1,0 +1,5 @@
+DROP INDEX idx_req_diag_issue_reason_segment;
+DROP INDEX idx_req_diag_issue_outcome_action_reason;
+DROP INDEX idx_req_diag_segment_outcome_segment;
+DROP INDEX idx_req_diag_event_record_kind;
+DROP INDEX idx_req_record_protocol_pair_time;

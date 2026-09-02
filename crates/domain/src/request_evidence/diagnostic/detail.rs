@@ -1,4 +1,5 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use strum_macros::EnumString;
 
 use crate::{
     enums::{DownstreamProtocol, RequestPatchOperation, RequestPatchPlacement},
@@ -425,8 +426,11 @@ pub struct CollectionTruncatedDetailV1 {
     pub omitted_conflict: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, EnumString,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformSegmentV3 {
     Request,
     NonStreamResponse,
@@ -434,6 +438,8 @@ pub enum TransformSegmentV3 {
 }
 
 impl TransformSegmentV3 {
+    pub const ALL: [Self; 3] = [Self::Request, Self::NonStreamResponse, Self::StreamResponse];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Request => "REQUEST",
@@ -518,17 +524,9 @@ impl TransformSegmentSummaryDetailV3 {
                 "must sum to total_fact_count",
             ));
         }
-        let expected_highest = [
-            TransformOutcomeKind::FatalError,
-            TransformOutcomeKind::ExplicitReject,
-            TransformOutcomeKind::ControlledLossMajor,
-            TransformOutcomeKind::ObservationDegraded,
-            TransformOutcomeKind::ControlledLossMinor,
-            TransformOutcomeKind::Lossless,
-            TransformOutcomeKind::Passthrough,
-        ]
-        .into_iter()
-        .find(|outcome| self.outcome_count(*outcome) > 0);
+        let expected_highest = TransformOutcomeKind::SUMMARY_PRIORITY
+            .into_iter()
+            .find(|outcome| self.outcome_count(*outcome) > 0);
         if expected_highest != Some(self.highest_outcome) {
             return Err(invalid(
                 "transform.highest_outcome",

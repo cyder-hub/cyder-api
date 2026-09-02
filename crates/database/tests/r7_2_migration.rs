@@ -424,7 +424,7 @@ fn sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_row
             &mut upgrade,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
         ),
-        migration_count_before + 9
+        migration_count_before + 10
     );
 
     upgrade

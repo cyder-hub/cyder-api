@@ -3,6 +3,7 @@ import type {
   DashboardOperationalSignals,
   DashboardOperationsSection,
   ProviderRuntimeLevel,
+  TransformDiagnosticOutcome,
 } from "../../../services/types";
 import { formatTimestamp } from "../../../utils/datetime.ts";
 import { formatNumberValue } from "../../../utils/number.ts";
@@ -21,6 +22,25 @@ export interface UseDashboardOperationsOptions {
   t?: DashboardTranslator;
 }
 
+export function transformOutcomeBadgeClass(outcome: TransformDiagnosticOutcome) {
+  switch (outcome) {
+    case "FATAL_ERROR":
+    case "EXPLICIT_REJECT":
+      return "border-red-200 bg-red-50 text-red-700 hover:bg-red-50";
+    case "CONTROLLED_LOSS_MAJOR":
+      return "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-50";
+    case "EVIDENCE_INCOMPLETE":
+      return "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-50";
+    case "OBSERVATION_DEGRADED":
+    case "CONTROLLED_LOSS_MINOR":
+      return "border-yellow-200 bg-yellow-50 text-yellow-800 hover:bg-yellow-50";
+    case "LOSSLESS":
+    case "PASSTHROUGH":
+    case "NOT_REQUIRED":
+      return "border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-50";
+  }
+}
+
 export function useDashboardOperations(
   operationsSection: Ref<DashboardOperationsSection>,
   options: UseDashboardOperationsOptions = {},
@@ -29,6 +49,12 @@ export function useDashboardOperations(
 
   const degradedProviders = computed(() =>
     getDegradedProviders(operationsSection.value.operational_signals),
+  );
+  const transformDiagnostics = computed(
+    () => operationsSection.value.transform_diagnostics,
+  );
+  const topTransformIssues = computed(() =>
+    operationsSection.value.transform_diagnostics.top_issues.slice(0, 5),
   );
   const formatCount = (value: number | null | undefined) =>
     formatNumberValue(value ?? 0);
@@ -69,6 +95,8 @@ export function useDashboardOperations(
         return "border-gray-200 bg-gray-100 text-gray-600 hover:bg-gray-100";
     }
   };
+  const transformOutcomeLabel = (outcome: TransformDiagnosticOutcome) =>
+    t(`recordPage.diagnostics.enum.${outcome}`);
 
   return {
     formatCount,
@@ -79,5 +107,9 @@ export function useDashboardOperations(
     runtimeLevelBadgeClass,
     runtimeLevelLabel,
     degradedProviders,
+    topTransformIssues,
+    transformDiagnostics,
+    transformOutcomeBadgeClass,
+    transformOutcomeLabel,
   };
 }

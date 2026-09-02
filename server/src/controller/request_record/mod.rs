@@ -37,8 +37,10 @@ use {
     cyder_domain::request_evidence::{
         ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
         ArtifactKindV4, ArtifactStorageBackendV4, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12,
-        EvidenceGapReason, RequestRecordId,
+        EvidenceGapReason, RequestRecordId, TransformAction, TransformFailureOrigin,
+        TransformReasonCode, TransformSegmentV3,
     },
+    cyder_domain::transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
 };
 
 use super::error::ManagerApiError;

@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Utc;
-
 use super::MetricsError;
 use crate::service::app_state::AppState;
 use crate::service::metrics::provider_runtime::{ProviderRuntimeItem, ProviderRuntimeSummary};
@@ -80,13 +78,22 @@ impl MetricsService {
         &self,
         app_state: &Arc<AppState>,
         timezone: Option<&str>,
+        evaluated_at: i64,
     ) -> Result<MetricsDashboardResourcesReadModel, MetricsError> {
         let overview = get_dashboard_overview_stats(self.database()).await?;
-        let today = self.dashboard_today_stats(timezone).await?;
+        let today = self.dashboard_today_stats(timezone, evaluated_at).await?;
         let window = self.default_provider_runtime_window();
-        let mut runtime_items = self.build_provider_runtime_items(window, true).await?;
+        let mut runtime_items = self
+            .build_provider_runtime_items(window, true, evaluated_at)
+            .await?;
         let runtime = self
-            .provider_runtime_summary_from_items(app_state, window, &mut runtime_items, true)
+            .provider_runtime_summary_from_items(
+                app_state,
+                window,
+                &mut runtime_items,
+                true,
+                evaluated_at,
+            )
             .await?;
         Ok(MetricsDashboardResourcesReadModel {
             overview,
@@ -99,6 +106,7 @@ impl MetricsService {
     pub async fn dashboard_today_stats(
         &self,
         timezone: Option<&str>,
+        evaluated_at: i64,
     ) -> Result<MetricsDashboardTodayStats, MetricsError> {
         if !self.config().enabled {
             return self
@@ -107,7 +115,7 @@ impl MetricsService {
         }
 
         let start_time_ms = start_of_today_timestamp_ms(timezone)?;
-        let end_time_ms = Utc::now().timestamp_millis();
+        let end_time_ms = evaluated_at;
         let global_aggregates = query_request_window_aggregates(
             self.database(),
             start_time_ms,

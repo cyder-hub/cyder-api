@@ -9,8 +9,20 @@ import type {
   RequestedModelNamespace,
   RequestedModelVariant,
   ResponseVisibility,
+  TransformDiagnosticIssueAggregate,
+  TransformDiagnosticOutcome,
+  TransformDiagnosticsEvaluatedWindow,
+  TransformSourceDiagnosticsSignal,
   UpstreamProtocol,
 } from "@/services/types";
+import {
+  TRANSFORM_ACTIONS,
+  TRANSFORM_DIAGNOSTIC_OUTCOMES,
+  TRANSFORM_FAILURE_ORIGINS,
+  TRANSFORM_ISSUE_OUTCOMES,
+  TRANSFORM_REASON_CODES,
+  TRANSFORM_SEGMENTS,
+} from "../../../services/types/records.ts";
 import type { PayloadAnalysisMode } from "../payload-analysis/contracts.ts";
 import type { RecordFilters } from "../types";
 
@@ -71,6 +83,12 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   total_duration_ms_max: "",
   known_token_lower_bound_min: "",
   known_token_lower_bound_max: "",
+  transform_outcome: "ALL",
+  transform_segment: "ALL",
+  transform_issue_outcome: "ALL",
+  transform_action: "ALL",
+  transform_reason_code: "ALL",
+  transform_failure_origin: "ALL",
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
@@ -92,6 +110,12 @@ export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
   "total_duration_ms_max",
   "known_token_lower_bound_min",
   "known_token_lower_bound_max",
+  "transform_outcome",
+  "transform_segment",
+  "transform_issue_outcome",
+  "transform_action",
+  "transform_reason_code",
+  "transform_failure_origin",
 ];
 
 const OPERATIONS = new Set<RequestOperation>([
@@ -170,6 +194,17 @@ const ERROR_CODES = new Set([
   "upstream_request_error",
   "upstream_response_error",
 ]);
+const TRANSFORM_OUTCOME_SET = new Set(TRANSFORM_DIAGNOSTIC_OUTCOMES);
+const TRANSFORM_SEGMENT_SET = new Set(TRANSFORM_SEGMENTS);
+const TRANSFORM_ISSUE_OUTCOME_SET = new Set(TRANSFORM_ISSUE_OUTCOMES);
+const TRANSFORM_ACTION_SET = new Set(TRANSFORM_ACTIONS);
+const TRANSFORM_REASON_CODE_SET = new Set(TRANSFORM_REASON_CODES);
+const TRANSFORM_FAILURE_ORIGIN_SET = new Set(TRANSFORM_FAILURE_ORIGINS);
+const NULL_FILTER_VALUE = "NULL" as const;
+const NOT_NULL_FILTER_VALUE = "NOT_NULL" as const;
+const UPSTREAM_PROTOCOL_IS_NULL_ROUTE_KEY = "upstream_protocol_is_null";
+const TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY =
+  "transform_failure_origin_is_null";
 
 const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   request_id: "filter_request_id",
@@ -196,10 +231,18 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   total_duration_ms_max: "total_duration_ms_max",
   known_token_lower_bound_min: "known_token_lower_bound_min",
   known_token_lower_bound_max: "known_token_lower_bound_max",
+  transform_outcome: "transform_outcome",
+  transform_segment: "transform_segment",
+  transform_issue_outcome: "transform_issue_outcome",
+  transform_action: "transform_action",
+  transform_reason_code: "transform_reason_code",
+  transform_failure_origin: "transform_failure_origin",
 };
 
 export const RECORD_LIST_ROUTE_KEYS = [
   ...Object.values(ROUTE_FILTER_KEYS),
+  UPSTREAM_PROTOCOL_IS_NULL_ROUTE_KEY,
+  TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY,
   "cursor",
   "limit",
 ] as const;
@@ -211,6 +254,17 @@ export const getSingleRecordQueryValue = (value: LocationQuery[string]) => {
 
 const enumValue = <T extends string>(raw: string, allowed: Set<T>): T | "ALL" =>
   allowed.has(raw as T) ? (raw as T) : "ALL";
+
+const nullableEnumValue = <T extends string>(
+  raw: string,
+  isNull: string,
+  allowed: Set<T>,
+): T | "ALL" | typeof NULL_FILTER_VALUE | typeof NOT_NULL_FILTER_VALUE =>
+  isNull === "true"
+    ? NULL_FILTER_VALUE
+    : isNull === "false"
+      ? NOT_NULL_FILTER_VALUE
+      : enumValue(raw, allowed);
 
 const positiveIntegerString = (raw: string) => {
   if (!raw) return "";
@@ -286,8 +340,9 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       status: enumValue(text("status"), STATUSES),
       stream_mode: enumValue(text("stream_mode"), STREAM_MODES),
       downstream_protocol: enumValue(text("downstream_protocol"), PROTOCOLS),
-      upstream_protocol: enumValue(
+      upstream_protocol: nullableEnumValue(
         text("upstream_protocol"),
+        getSingleRecordQueryValue(query[UPSTREAM_PROTOCOL_IS_NULL_ROUTE_KEY]),
         PROTOCOLS as Set<UpstreamProtocol>,
       ),
       terminal_stage: enumValue(text("terminal_stage"), STAGES),
@@ -302,6 +357,33 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       ),
       known_token_lower_bound_max: nonNegativeInt64String(
         text("known_token_lower_bound_max"),
+      ),
+      transform_outcome: enumValue(
+        text("transform_outcome"),
+        TRANSFORM_OUTCOME_SET,
+      ),
+      transform_segment: enumValue(
+        text("transform_segment"),
+        TRANSFORM_SEGMENT_SET,
+      ),
+      transform_issue_outcome: enumValue(
+        text("transform_issue_outcome"),
+        TRANSFORM_ISSUE_OUTCOME_SET,
+      ),
+      transform_action: enumValue(
+        text("transform_action"),
+        TRANSFORM_ACTION_SET,
+      ),
+      transform_reason_code: enumValue(
+        text("transform_reason_code"),
+        TRANSFORM_REASON_CODE_SET,
+      ),
+      transform_failure_origin: nullableEnumValue(
+        text("transform_failure_origin"),
+        getSingleRecordQueryValue(
+          query[TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY],
+        ),
+        TRANSFORM_FAILURE_ORIGIN_SET,
       ),
     },
     cursor: getSingleRecordQueryValue(query.cursor),
@@ -348,8 +430,43 @@ const timestampParam = (value: string) => {
   return Number.isFinite(parsed) ? parsed : undefined;
 };
 
+export const formatRecordDatetimeLocalValue = (value: string) => {
+  if (!value) return "";
+  const timestamp = Number(value);
+  if (!Number.isFinite(timestamp) || timestamp < 0) return value;
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return value;
+  const localDate = new Date(
+    date.getTime() - date.getTimezoneOffset() * 60_000,
+  );
+  const formatted = localDate.toISOString();
+  return formatted.startsWith("+") || formatted.startsWith("-")
+    ? value
+    : formatted.slice(0, 23);
+};
+
 const selected = <T extends string>(value: T | "ALL") =>
   value === "ALL" ? undefined : value;
+
+const nullableSelected = <T extends string>(
+  value:
+    | T
+    | "ALL"
+    | typeof NULL_FILTER_VALUE
+    | typeof NOT_NULL_FILTER_VALUE,
+) =>
+  value === "ALL" ||
+  value === NULL_FILTER_VALUE ||
+  value === NOT_NULL_FILTER_VALUE
+    ? undefined
+    : value;
+
+const nullablePredicate = (value: string) =>
+  value === NULL_FILTER_VALUE
+    ? true
+    : value === NOT_NULL_FILTER_VALUE
+      ? false
+      : undefined;
 
 export const buildRecordListParams = (
   filters: RecordFilters,
@@ -370,7 +487,8 @@ export const buildRecordListParams = (
   status: selected(filters.status),
   stream_mode: selected(filters.stream_mode),
   downstream_protocol: selected(filters.downstream_protocol),
-  upstream_protocol: selected(filters.upstream_protocol),
+  upstream_protocol: nullableSelected(filters.upstream_protocol),
+  upstream_protocol_is_null: nullablePredicate(filters.upstream_protocol),
   terminal_stage: selected(filters.terminal_stage),
   visibility: selected(filters.visibility),
   error_code: filters.error_code === "ALL" ? undefined : filters.error_code,
@@ -380,6 +498,15 @@ export const buildRecordListParams = (
   total_duration_ms_max: numericParam(filters.total_duration_ms_max),
   known_token_lower_bound_min: int64Param(filters.known_token_lower_bound_min),
   known_token_lower_bound_max: int64Param(filters.known_token_lower_bound_max),
+  transform_outcome: selected(filters.transform_outcome),
+  transform_segment: selected(filters.transform_segment),
+  transform_issue_outcome: selected(filters.transform_issue_outcome),
+  transform_action: selected(filters.transform_action),
+  transform_reason_code: selected(filters.transform_reason_code),
+  transform_failure_origin: nullableSelected(filters.transform_failure_origin),
+  transform_failure_origin_is_null: nullablePredicate(
+    filters.transform_failure_origin,
+  ),
   cursor: cursor || undefined,
   limit,
 });
@@ -415,7 +542,31 @@ export const mergeRecordFiltersIntoQuery = (
     [keyof RecordFilters, string]
   >) {
     const value = filters[filterKey];
-    if (value !== "" && value !== "ALL") query[routeKey] = value;
+    if (value === "" || value === "ALL") continue;
+    if (
+      filterKey === "upstream_protocol" &&
+      (value === NULL_FILTER_VALUE || value === NOT_NULL_FILTER_VALUE)
+    ) {
+      query[UPSTREAM_PROTOCOL_IS_NULL_ROUTE_KEY] = String(
+        value === NULL_FILTER_VALUE,
+      );
+      continue;
+    }
+    if (
+      filterKey === "transform_failure_origin" &&
+      (value === NULL_FILTER_VALUE || value === NOT_NULL_FILTER_VALUE)
+    ) {
+      query[TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY] = String(
+        value === NULL_FILTER_VALUE,
+      );
+      continue;
+    }
+    if (filterKey === "received_at_from" || filterKey === "received_at_to") {
+      const timestamp = timestampParam(value);
+      if (timestamp !== undefined) query[routeKey] = String(timestamp);
+      continue;
+    }
+    query[routeKey] = value;
   }
   if (cursor) query.cursor = cursor;
   if (limit !== DEFAULT_RECORD_LIMIT) query.limit = String(limit);
@@ -450,6 +601,97 @@ export const buildClosedRecordQuery = (current: LocationQuery): LocationQueryRaw
   delete query.payload_stage;
   delete query.payload_mode;
   return query;
+};
+
+export interface TransformDiagnosticsRecordLocation {
+  path: "/record";
+  query: LocationQueryRaw;
+}
+
+const absoluteTransformWindowQuery = (
+  window: Pick<
+    TransformDiagnosticsEvaluatedWindow,
+    "window_start" | "window_end"
+  >,
+): LocationQueryRaw => {
+  if (
+    !Number.isSafeInteger(window.window_start) ||
+    !Number.isSafeInteger(window.window_end) ||
+    window.window_start < 0 ||
+    window.window_end <= window.window_start
+  ) {
+    throw new RangeError("Transform diagnostics window must be a valid absolute range");
+  }
+  return {
+    received_at_from: String(window.window_start),
+    received_at_to: String(window.window_end),
+  };
+};
+
+export const buildTransformOutcomeRecordLocation = (
+  outcome: TransformDiagnosticOutcome,
+  window: Pick<
+    TransformDiagnosticsEvaluatedWindow,
+    "window_start" | "window_end"
+  >,
+): TransformDiagnosticsRecordLocation => ({
+  path: "/record",
+  query: {
+    ...absoluteTransformWindowQuery(window),
+    transform_outcome: outcome,
+  },
+});
+
+export const buildTransformIssueRecordLocation = (
+  issue: TransformDiagnosticIssueAggregate,
+  window: Pick<
+    TransformDiagnosticsEvaluatedWindow,
+    "window_start" | "window_end"
+  >,
+): TransformDiagnosticsRecordLocation => {
+  const query: LocationQueryRaw = {
+    ...absoluteTransformWindowQuery(window),
+    downstream_protocol: issue.downstream_protocol,
+    transform_issue_outcome: issue.outcome,
+    transform_action: issue.action,
+    transform_reason_code: issue.reason_code,
+  };
+  if (issue.upstream_protocol) {
+    query.upstream_protocol = issue.upstream_protocol;
+  } else {
+    query[UPSTREAM_PROTOCOL_IS_NULL_ROUTE_KEY] = "true";
+  }
+  if (issue.failure_origin) {
+    query.transform_failure_origin = issue.failure_origin;
+  } else {
+    query[TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY] = "true";
+  }
+  return { path: "/record", query };
+};
+
+export const buildProviderTransformRecordLocation = (
+  providerId: number,
+  signal: TransformSourceDiagnosticsSignal,
+  window: Pick<
+    TransformDiagnosticsEvaluatedWindow,
+    "window_start" | "window_end"
+  >,
+): TransformDiagnosticsRecordLocation => {
+  if (!Number.isSafeInteger(providerId) || providerId <= 0) {
+    throw new RangeError("Provider ID must be a positive integer");
+  }
+  if (!Number.isSafeInteger(signal.source_id) || signal.source_id <= 0) {
+    throw new RangeError("Source ID must be a positive integer");
+  }
+  const query: LocationQueryRaw = {
+    ...absoluteTransformWindowQuery(window),
+    provider_id: String(providerId),
+    source_id: String(signal.source_id),
+  };
+  if (signal.highest_attention_outcome) {
+    query.transform_outcome = signal.highest_attention_outcome;
+  }
+  return { path: "/record", query };
 };
 
 export const buildRecordTabQuery = (

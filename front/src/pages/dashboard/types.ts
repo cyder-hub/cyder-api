@@ -3,6 +3,9 @@ import type {
   ProviderRuntimeLevel,
   RuntimeStateBackendName,
   RuntimeStateBackendStatus,
+  SupervisedTaskFailureCategory,
+  SupervisedTaskPolicy,
+  SupervisedTaskState,
 } from "@/services/types";
 import type { RuntimeStateBackendScope } from "@/utils/runtimeBackend";
 
@@ -64,3 +67,10 @@ export type DashboardFormatLatencyCoverage = (
 export type DashboardFormatDateTime = (value: number | null | undefined) => string;
 export type DashboardRuntimeLevelClass = (level: ProviderRuntimeLevel) => string;
 export type DashboardRuntimeLevelLabel = (level: ProviderRuntimeLevel) => string;
+export type DashboardTaskPolicyClass = (policy: SupervisedTaskPolicy) => string;
+export type DashboardTaskPolicyLabel = (policy: SupervisedTaskPolicy) => string;
+export type DashboardTaskStateClass = (state: SupervisedTaskState) => string;
+export type DashboardTaskStateLabel = (state: SupervisedTaskState) => string;
+export type DashboardTaskFailureCategoryLabel = (
+  category: SupervisedTaskFailureCategory | null,
+) => string;

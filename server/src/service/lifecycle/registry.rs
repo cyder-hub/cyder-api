@@ -8,9 +8,16 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
+use super::supervision::SupervisedTaskHandle;
+
+enum WorkerHandle {
+    Legacy(tokio::task::JoinHandle<()>),
+    Supervised(SupervisedTaskHandle),
+}
+
 pub(super) struct WorkerRegistry {
     cancellation: CancellationToken,
-    handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    handles: Mutex<Vec<WorkerHandle>>,
     started: AtomicBool,
 }
 
@@ -37,11 +44,30 @@ impl WorkerRegistry {
         self.handles
             .lock()
             .expect("persistence worker handle mutex should not be poisoned")
-            .push(handle);
+            .push(WorkerHandle::Legacy(handle));
     }
 
-    pub(super) async fn stop_and_join(&self, overdue_after: Duration) {
+    pub(super) fn push_supervised(&self, handle: SupervisedTaskHandle) {
+        self.handles
+            .lock()
+            .expect("persistence worker handle mutex should not be poisoned")
+            .push(WorkerHandle::Supervised(handle));
+    }
+
+    pub(super) fn request_stop(&self) {
         self.cancellation.cancel();
+    }
+
+    pub(super) async fn stop_and_join(&self, overdue_after: Duration) -> WorkerDrainReport {
+        self.stop_and_join_until(tokio::time::Instant::now() + overdue_after)
+            .await
+    }
+
+    pub(super) async fn stop_and_join_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> WorkerDrainReport {
+        self.request_stop();
         let handles = std::mem::take(
             &mut *self
                 .handles
@@ -49,30 +75,46 @@ impl WorkerRegistry {
                 .expect("persistence worker handle mutex should not be poisoned"),
         );
         if handles.is_empty() {
-            return;
+            return WorkerDrainReport {
+                completed: true,
+                ..WorkerDrainReport::default()
+            };
         }
         let task_count = handles.len();
-        let join = async move {
-            for handle in handles {
-                if let Err(_error) = handle.await {
-                    crate::error_event!("persistence.worker_join_failed",);
-                }
+        let mut report = WorkerDrainReport::default();
+        let mut retained = Vec::new();
+        let mut handles = handles.into_iter();
+        while let Some(mut handle) = handles.next() {
+            let mut join = Box::pin(join_worker(&mut handle));
+            if tokio::time::timeout_at(deadline, &mut join).await.is_ok() {
+                report.completed_count = report.completed_count.saturating_add(1);
+                continue;
             }
-        };
-        tokio::pin!(join);
-        let overdue = tokio::time::sleep(overdue_after);
-        tokio::pin!(overdue);
-        tokio::select! {
-            () = &mut join => {}
-            () = &mut overdue => {
-                crate::warn_event!(
-                    "persistence.worker_drain_overdue",
-                    worker_count = task_count,
-                    operation_deadline_ms = overdue_after.as_millis(),
-                );
-                join.await;
+            drop(join);
+            abort_worker(&handle);
+            report.aborted = report.aborted.saturating_add(1);
+            report.unfinished = report.unfinished.saturating_add(1);
+            retained.push(handle);
+            for remaining in handles {
+                abort_worker(&remaining);
+                report.aborted = report.aborted.saturating_add(1);
+                report.unfinished = report.unfinished.saturating_add(1);
+                retained.push(remaining);
             }
+            report.timed_out = true;
+            crate::warn_event!(
+                "persistence.worker_drain_overdue",
+                worker_count = task_count,
+                unfinished = report.unfinished,
+            );
+            break;
         }
+        self.handles
+            .lock()
+            .expect("persistence worker handle mutex should not be poisoned")
+            .extend(retained);
+        report.completed = !report.timed_out && report.completed_count == task_count;
+        report
     }
 
     #[cfg(test)]
@@ -82,4 +124,31 @@ impl WorkerRegistry {
             .expect("persistence worker handle mutex should not be poisoned")
             .len()
     }
+}
+
+async fn join_worker(handle: &mut WorkerHandle) {
+    match handle {
+        WorkerHandle::Legacy(handle) => {
+            if let Err(_error) = (&mut *handle).await {
+                crate::error_event!("persistence.worker_join_failed",);
+            }
+        }
+        WorkerHandle::Supervised(handle) => handle.join_mut().await,
+    }
+}
+
+fn abort_worker(handle: &WorkerHandle) {
+    match handle {
+        WorkerHandle::Legacy(handle) => handle.abort(),
+        WorkerHandle::Supervised(handle) => handle.abort(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct WorkerDrainReport {
+    pub(super) completed: bool,
+    pub(super) timed_out: bool,
+    pub(super) completed_count: usize,
+    pub(super) aborted: usize,
+    pub(super) unfinished: usize,
 }

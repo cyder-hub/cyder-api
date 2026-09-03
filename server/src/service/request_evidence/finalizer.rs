@@ -161,7 +161,18 @@ pub(crate) struct EvidenceFinalizer {
     slots: Arc<Semaphore>,
     shutdown: CancellationToken,
     state: Mutex<EvidenceFinalizationState>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     changed: tokio::sync::Notify,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct EvidenceFinalizerDrainReport {
+    pub(crate) completed: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) completed_count: usize,
+    pub(crate) aborted: usize,
+    pub(crate) unfinished: usize,
+    pub(crate) gaps: u64,
 }
 
 impl EvidenceFinalizer {
@@ -192,6 +203,7 @@ impl EvidenceFinalizer {
                 rejected: 0,
                 panicked: 0,
             }),
+            tasks: Mutex::new(Vec::new()),
             changed: tokio::sync::Notify::new(),
         }
     }
@@ -219,6 +231,11 @@ impl EvidenceFinalizer {
             Ok(permit) => permit,
             Err(_) => return self.reject(request_id),
         };
+        let mut tasks = self
+            .tasks
+            .lock()
+            .expect("Evidence finalization task registry lock poisoned");
+        tasks.retain(|task| !task.is_finished());
         {
             let mut state = self
                 .state
@@ -234,7 +251,7 @@ impl EvidenceFinalizer {
         }
         self.writer.mark_finalization_started();
         let registry = Arc::clone(self);
-        runtime.spawn(async move {
+        let task = runtime.spawn(async move {
             let guard = FinalizationGuard::new(Arc::clone(&registry), permit);
             let result = AssertUnwindSafe(frozen.finalize(&registry.writer, &registry.shutdown))
                 .catch_unwind()
@@ -248,6 +265,7 @@ impl EvidenceFinalizer {
             }
             drop(guard);
         });
+        tasks.push(task);
         RequestEvidenceFinish::Submitted
     }
 
@@ -308,16 +326,92 @@ impl EvidenceFinalizer {
         self.wait_until_idle().await;
     }
 
-    pub(crate) async fn close_and_drain(&self) {
-        {
+    pub(crate) async fn close_and_drain(&self) -> EvidenceFinalizerDrainReport {
+        self.close_and_drain_until(tokio::time::Instant::now() + self.writer.drain_overdue_after())
+            .await
+    }
+
+    pub(crate) async fn close_and_drain_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> EvidenceFinalizerDrainReport {
+        let tasks = {
+            let mut tasks = self
+                .tasks
+                .lock()
+                .expect("Evidence finalization task registry lock poisoned");
             let mut state = self
                 .state
                 .lock()
                 .expect("Evidence finalization state lock poisoned");
             state.accepting = false;
-        }
+            std::mem::take(&mut *tasks)
+        };
         self.shutdown.cancel();
-        self.wait_until_idle().await;
+        let task_count = tasks.len();
+        let mut report = EvidenceFinalizerDrainReport::default();
+        let mut retained = Vec::new();
+        let mut tasks = tasks.into_iter();
+        while let Some(mut task) = tasks.next() {
+            match tokio::time::timeout_at(deadline, &mut task).await {
+                Ok(_) => report.completed_count = report.completed_count.saturating_add(1),
+                Err(_) => {
+                    task.abort();
+                    report.aborted = report.aborted.saturating_add(1);
+                    retained.push(task);
+                    for task in tasks {
+                        task.abort();
+                        report.aborted = report.aborted.saturating_add(1);
+                        retained.push(task);
+                    }
+                    report.timed_out = true;
+                    break;
+                }
+            }
+        }
+        self.tasks
+            .lock()
+            .expect("Evidence finalization task registry lock poisoned")
+            .extend(retained);
+        let state = self
+            .state
+            .lock()
+            .expect("Evidence finalization state lock poisoned");
+        report.unfinished = state.active.max(report.aborted);
+        report.gaps = state
+            .writer_rejected
+            .saturating_add(state.rejected)
+            .saturating_add(state.panicked);
+        report.completed =
+            !report.timed_out && report.completed_count == task_count && report.unfinished == 0;
+        report
+    }
+
+    #[cfg(test)]
+    fn spawn_pending_finalization_for_test(self: &Arc<Self>, started: Arc<tokio::sync::Notify>) {
+        let permit = Arc::clone(&self.slots)
+            .try_acquire_owned()
+            .expect("test finalization slot should be available");
+        let mut tasks = self
+            .tasks
+            .lock()
+            .expect("Evidence finalization task registry lock poisoned");
+        {
+            let mut state = self
+                .state
+                .lock()
+                .expect("Evidence finalization state lock poisoned");
+            assert!(state.accepting, "test task requires open admission");
+            state.active = state.active.saturating_add(1);
+            state.submitted = state.submitted.saturating_add(1);
+        }
+        self.writer.mark_finalization_started();
+        let registry = Arc::clone(self);
+        tasks.push(tokio::spawn(async move {
+            let _guard = FinalizationGuard::new(registry, permit);
+            started.notify_one();
+            std::future::pending::<()>().await;
+        }));
     }
 
     async fn wait_until_idle(&self) {
@@ -367,6 +461,43 @@ impl FinalizationGuard {
             registry,
             _permit: permit,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cyder_database::TestDatabase;
+
+    #[tokio::test]
+    async fn expired_deadline_aborts_owned_finalization_and_repeat_reaps_it() {
+        let database =
+            TestDatabase::new_sqlite_default("evidence-finalizer-expired-drain.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let finalizer = Arc::new(EvidenceFinalizer::new(Arc::clone(&writer), 1));
+        let started = Arc::new(tokio::sync::Notify::new());
+        finalizer.spawn_pending_finalization_for_test(Arc::clone(&started));
+        started.notified().await;
+
+        let first = finalizer
+            .close_and_drain_until(tokio::time::Instant::now())
+            .await;
+        assert!(!first.completed);
+        assert_eq!(first.completed_count, 0);
+        assert!(first.timed_out);
+        assert_eq!(first.aborted, 1);
+        assert_eq!(first.unfinished, 1);
+
+        while finalizer.snapshot().active != 0 {
+            tokio::task::yield_now().await;
+        }
+        let repeated = finalizer
+            .close_and_drain_until(tokio::time::Instant::now() + std::time::Duration::from_secs(1))
+            .await;
+        assert!(repeated.completed);
+        assert_eq!(repeated.completed_count, 1);
+        assert_eq!(repeated.unfinished, 0);
+        writer.close_and_drain().await;
     }
 }
 

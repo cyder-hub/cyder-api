@@ -346,6 +346,7 @@ pub enum ProxyErrorCode {
     #[serde(rename = "service_unavailable")]
     BillingServiceUnavailable,
     ClientCancelledError,
+    GatewayShutdownError,
     ServerError,
     ProtocolTransformError,
     ProviderConfigurationError,
@@ -363,6 +364,38 @@ pub enum ProxyErrorCode {
 }
 
 impl ProxyErrorCode {
+    pub const ALL: [Self; 29] = [
+        Self::AuthenticationError,
+        Self::ApiKeyDisabledError,
+        Self::ApiKeyExpiredError,
+        Self::InvalidRequestError,
+        Self::PermissionError,
+        Self::RequestBodyTooLargeError,
+        Self::UnsupportedCapabilityError,
+        Self::RequestPatchConflictError,
+        Self::RateLimitError,
+        Self::ConcurrencyLimitError,
+        Self::QuotaExhaustedError,
+        Self::CreditBalanceExhausted,
+        Self::BillingServiceUnavailable,
+        Self::ClientCancelledError,
+        Self::GatewayShutdownError,
+        Self::ServerError,
+        Self::ProtocolTransformError,
+        Self::ProviderConfigurationError,
+        Self::DownstreamSendError,
+        Self::UpstreamInvalidRequestError,
+        Self::UpstreamAuthenticationError,
+        Self::UpstreamRateLimitError,
+        Self::UpstreamPayloadTooLargeError,
+        Self::UpstreamTimeoutError,
+        Self::UpstreamServiceError,
+        Self::UpstreamUnexpectedStatusError,
+        Self::UpstreamConnectError,
+        Self::UpstreamRequestError,
+        Self::UpstreamResponseError,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AuthenticationError => "authentication_error",
@@ -379,6 +412,7 @@ impl ProxyErrorCode {
             Self::CreditBalanceExhausted => "credit_balance_exhausted",
             Self::BillingServiceUnavailable => "service_unavailable",
             Self::ClientCancelledError => "client_cancelled_error",
+            Self::GatewayShutdownError => "gateway_shutdown_error",
             Self::ServerError => "server_error",
             Self::ProtocolTransformError => "protocol_transform_error",
             Self::ProviderConfigurationError => "provider_configuration_error",
@@ -394,6 +428,13 @@ impl ProxyErrorCode {
             Self::UpstreamRequestError => "upstream_request_error",
             Self::UpstreamResponseError => "upstream_response_error",
         }
+    }
+
+    pub const fn is_cancellation(self) -> bool {
+        matches!(
+            self,
+            Self::ClientCancelledError | Self::GatewayShutdownError
+        )
     }
 }
 

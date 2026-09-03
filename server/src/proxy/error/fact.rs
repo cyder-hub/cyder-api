@@ -76,9 +76,6 @@ pub(crate) enum ProxyLogLevel {
 }
 
 pub(crate) trait ProxyErrorCodeExt: Sized {
-    #[cfg(test)]
-    const ALL: [Self; 28];
-
     fn status_code(self) -> StatusCode;
     fn default_public_message(self) -> &'static str;
     fn operator_log_level(self) -> ProxyLogLevel;
@@ -88,38 +85,6 @@ pub(crate) trait ProxyErrorCodeExt: Sized {
 }
 
 impl ProxyErrorCodeExt for ProxyErrorCode {
-    #[cfg(test)]
-    const ALL: [Self; 28] = [
-        Self::AuthenticationError,
-        Self::ApiKeyDisabledError,
-        Self::ApiKeyExpiredError,
-        Self::InvalidRequestError,
-        Self::PermissionError,
-        Self::RequestBodyTooLargeError,
-        Self::UnsupportedCapabilityError,
-        Self::RequestPatchConflictError,
-        Self::RateLimitError,
-        Self::ConcurrencyLimitError,
-        Self::QuotaExhaustedError,
-        Self::CreditBalanceExhausted,
-        Self::BillingServiceUnavailable,
-        Self::ClientCancelledError,
-        Self::ServerError,
-        Self::ProtocolTransformError,
-        Self::ProviderConfigurationError,
-        Self::DownstreamSendError,
-        Self::UpstreamInvalidRequestError,
-        Self::UpstreamAuthenticationError,
-        Self::UpstreamRateLimitError,
-        Self::UpstreamPayloadTooLargeError,
-        Self::UpstreamTimeoutError,
-        Self::UpstreamServiceError,
-        Self::UpstreamUnexpectedStatusError,
-        Self::UpstreamConnectError,
-        Self::UpstreamRequestError,
-        Self::UpstreamResponseError,
-    ];
-
     fn status_code(self) -> StatusCode {
         match self {
             Self::AuthenticationError => StatusCode::UNAUTHORIZED,
@@ -137,7 +102,9 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             | Self::QuotaExhaustedError
             | Self::CreditBalanceExhausted
             | Self::UpstreamRateLimitError => StatusCode::TOO_MANY_REQUESTS,
-            Self::BillingServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::BillingServiceUnavailable | Self::GatewayShutdownError => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::ClientCancelledError => {
                 StatusCode::from_u16(499).expect("499 should be a valid status code")
             }
@@ -176,6 +143,7 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             Self::CreditBalanceExhausted => "The API key credit balance is exhausted.",
             Self::BillingServiceUnavailable => "The service is temporarily unavailable.",
             Self::ClientCancelledError => "The client cancelled the request.",
+            Self::GatewayShutdownError => "The gateway is shutting down.",
             Self::ServerError => "The gateway encountered an internal error.",
             Self::ProtocolTransformError => {
                 "The gateway could not transform the request or response."
@@ -216,7 +184,8 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             | Self::ConcurrencyLimitError
             | Self::QuotaExhaustedError
             | Self::CreditBalanceExhausted
-            | Self::ClientCancelledError => ProxyLogLevel::Debug,
+            | Self::ClientCancelledError
+            | Self::GatewayShutdownError => ProxyLogLevel::Debug,
             Self::RequestPatchConflictError
             | Self::ServerError
             | Self::BillingServiceUnavailable
@@ -309,6 +278,11 @@ impl ProxyError {
         detailed_public_message: Option<String>,
         operator_message: impl Into<String>,
     ) -> Self {
+        assert_ne!(
+            code,
+            ProxyErrorCode::GatewayShutdownError,
+            "gateway shutdown errors must use the safe gateway_shutdown constructor"
+        );
         assert!(
             !code.requires_upstream_payload(),
             "explicit upstream status errors require an upstream payload"
@@ -329,6 +303,24 @@ impl ProxyError {
             response_visibility,
             client_payload: ClientErrorPayload::Gateway { message },
             operator_message: operator_message.into(),
+            response_hints: ErrorResponseHints::default(),
+            timeout_phase: None,
+        }
+    }
+
+    pub(crate) fn gateway_shutdown(
+        stage: ExecutionStage,
+        response_visibility: super::visibility::ResponseVisibility,
+    ) -> Self {
+        let message = ProxyErrorCode::GatewayShutdownError.default_public_message();
+        Self {
+            code: ProxyErrorCode::GatewayShutdownError,
+            stage,
+            response_visibility,
+            client_payload: ClientErrorPayload::Gateway {
+                message: message.to_string(),
+            },
+            operator_message: message.to_string(),
             response_hints: ErrorResponseHints::default(),
             timeout_phase: None,
         }
@@ -519,7 +511,7 @@ mod tests {
 
     #[test]
     fn stable_error_metadata_is_exhaustive_and_unique() {
-        assert_eq!(ProxyErrorCode::ALL.len(), 28);
+        assert_eq!(ProxyErrorCode::ALL.len(), 29);
         let codes = ProxyErrorCode::ALL
             .iter()
             .map(|code| code.as_str())
@@ -546,6 +538,23 @@ mod tests {
                 code.as_str()
             );
         }
+    }
+
+    #[test]
+    fn gateway_shutdown_uses_fixed_safe_messages_and_low_noise_metadata() {
+        let error = ProxyError::gateway_shutdown(
+            ExecutionStage::Governance,
+            ResponseVisibility::NotVisible,
+        );
+
+        assert_eq!(error.code(), ProxyErrorCode::GatewayShutdownError);
+        assert_eq!(error.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.public_message(), "The gateway is shutting down.");
+        assert_eq!(error.operator_message(), "The gateway is shutting down.");
+        assert_eq!(error.operator_log_level(), ProxyLogLevel::Debug);
+        assert!(ProxyErrorCode::GatewayShutdownError.is_cancellation());
+        assert!(ProxyErrorCode::ClientCancelledError.is_cancellation());
+        assert!(!ProxyErrorCode::BillingServiceUnavailable.is_cancellation());
     }
 
     #[test]
@@ -661,6 +670,10 @@ mod tests {
             (
                 ProxyErrorCode::ClientCancelledError,
                 StatusCode::from_u16(499).expect("valid 499"),
+            ),
+            (
+                ProxyErrorCode::GatewayShutdownError,
+                StatusCode::SERVICE_UNAVAILABLE,
             ),
             (
                 ProxyErrorCode::ServerError,

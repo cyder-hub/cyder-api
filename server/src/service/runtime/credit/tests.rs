@@ -8,6 +8,7 @@ use async_trait::async_trait;
 
 use {
     crate::service::app_state::create_test_app_state,
+    crate::service::lifecycle::{TaskFailureCategory, TaskId, TaskState, TaskSupervisor},
     crate::service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
     cyder_database::{
         TestDatabase,
@@ -25,6 +26,7 @@ use super::{
     CreditRuntimeMutationOutcome, CreditRuntimeReplaceOutcome, CreditRuntimeService,
     CreditRuntimeSnapshotSource, CreditRuntimeStore, CreditRuntimeStoreError,
     MemoryCreditRuntimeStore, RedisCreditRuntimeStore,
+    run_supervised_credit_runtime_reconciliation_worker,
 };
 
 fn account(id: i64, available_amount_picos: i64) -> CreditAccountSnapshot {
@@ -327,6 +329,64 @@ impl CreditRuntimeSnapshotSource for FakeSource {
             .cloned()
             .collect())
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn supervised_reconciliation_reports_failure_recovery_and_clears_running_on_stop() {
+    let unavailable = Arc::new(AtomicBool::new(true));
+    let service = Arc::new(CreditRuntimeService::with_source(
+        Arc::new(MemoryCreditRuntimeStore::default()),
+        Arc::new(FakeSource {
+            accounts: Arc::new(Vec::new()),
+            unavailable: Arc::clone(&unavailable),
+        }),
+    ));
+    let supervisor = TaskSupervisor::new();
+    let reporter = supervisor
+        .register(
+            TaskId::CreditRuntimeReconciliation,
+            TaskId::CreditRuntimeReconciliation.policy(),
+            true,
+        )
+        .unwrap();
+    assert!(reporter.entered_run_body());
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let worker = tokio::spawn(run_supervised_credit_runtime_reconciliation_worker(
+        Arc::clone(&service),
+        cancellation.clone(),
+        reporter,
+    ));
+
+    loop {
+        let snapshot = supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()];
+        if snapshot.state == TaskState::Degraded {
+            assert_eq!(
+                snapshot.failure_counts.get(TaskFailureCategory::TickFailed),
+                1
+            );
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(service.reconciliation_health().running);
+
+    unavailable.store(false, Ordering::Release);
+    tokio::time::advance(Duration::from_secs(
+        super::CREDIT_RUNTIME_RECONCILIATION_INTERVAL_SECONDS,
+    ))
+    .await;
+    loop {
+        let snapshot = supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()];
+        if snapshot.state == TaskState::Running && snapshot.last_success_at.is_some() {
+            assert!(snapshot.last_failure_at.is_some());
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    cancellation.cancel();
+    worker.await.unwrap();
+    assert!(!service.reconciliation_health().running);
 }
 
 #[derive(Clone)]

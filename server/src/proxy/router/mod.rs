@@ -18,19 +18,26 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use {
     crate::ingress::client_identity::{ClientIdentityResolver, proxy_client_identity_middleware},
     crate::service::app_state::{AppState, StateRouter, create_state_router},
+    crate::service::lifecycle::AppLifecycle,
     crate::service::metrics::process::ProcessMetrics,
     cyder_domain::enums::{DownstreamProtocol, RequestOperation},
 };
 
+#[cfg(test)]
+use crate::service::lifecycle::WorkerPolicy;
+
 use super::gemini::handle_gemini_request;
 use super::handlers::{list_models_handler, openai_utility_handler};
-use super::request_context::{ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID};
+use super::request_context::{
+    ProxyRequestContext, ProxyRequestControl, X_CLIENT_REQUEST_ID, X_REQUEST_ID,
+};
 use super::unified::unified_proxy_handler;
 use super::{
     ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ResponseVisibility,
     RouterRejection,
 };
 
+mod lifecycle_body;
 mod routes;
 mod surface;
 
@@ -38,12 +45,18 @@ use routes::{
     create_anthropic_router, create_gemini_router, create_openai_router, create_responses_router,
 };
 use surface::ProtocolSurface;
+#[cfg(test)]
+pub(crate) use surface::public_proxy_cors_layer;
 
 #[cfg(test)]
 pub fn create_proxy_router(client_identity_resolver: Arc<ClientIdentityResolver>) -> StateRouter {
     create_proxy_router_with_process_metrics(
         client_identity_resolver,
         Arc::new(ProcessMetrics::new(false)),
+        Arc::new(AppLifecycle::new(
+            WorkerPolicy::default(),
+            crate::config::ShutdownConfig::default(),
+        )),
     )
 }
 
@@ -54,35 +67,41 @@ pub fn create_proxy_router_for_app_state(
     create_proxy_router_with_process_metrics(
         client_identity_resolver,
         Arc::clone(app_state.process_metrics()),
+        app_state.proxy_lifecycle(),
     )
 }
 
 fn create_proxy_router_with_process_metrics(
     client_identity_resolver: Arc<ClientIdentityResolver>,
     process_metrics: Arc<ProcessMetrics>,
+    lifecycle: Arc<AppLifecycle>,
 ) -> StateRouter {
     let openai = ProtocolSurface::new(
         DownstreamProtocol::Openai,
         Arc::clone(&client_identity_resolver),
         Arc::clone(&process_metrics),
+        Arc::clone(&lifecycle),
     )
     .bind(create_openai_router());
     let responses = ProtocolSurface::new(
         DownstreamProtocol::Responses,
         Arc::clone(&client_identity_resolver),
         Arc::clone(&process_metrics),
+        Arc::clone(&lifecycle),
     )
     .bind(create_responses_router());
     let anthropic = ProtocolSurface::new(
         DownstreamProtocol::Anthropic,
         Arc::clone(&client_identity_resolver),
         Arc::clone(&process_metrics),
+        Arc::clone(&lifecycle),
     )
     .bind(create_anthropic_router());
     let gemini = ProtocolSurface::new(
         DownstreamProtocol::Gemini,
         client_identity_resolver,
         process_metrics,
+        lifecycle,
     )
     .bind(create_gemini_router());
 

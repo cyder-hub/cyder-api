@@ -1,13 +1,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::AppState;
+use super::{AppState, ServeOutcome};
 use crate::config::{
-    CONFIG, MetricsConfig, PrometheusConfig, RedisConfig, RuntimeStateBackendType,
+    CONFIG, MetricsConfig, PrometheusConfig, RedisConfig, RuntimeStateBackendType, ShutdownConfig,
 };
 use crate::service::cost_analysis::{
     CostAnalysisInterval, CostAnalysisQueryRequest, CostAnalysisScopeRequest, CostAnalysisTimezone,
 };
+use crate::service::lifecycle::{ShutdownPhase, TaskFailureCategory, TaskId, TaskState};
 use crate::service::metrics::process::ScrapeResult;
 use crate::service::runtime::RuntimeStateBackendBundle;
 use bb8::Pool;
@@ -27,6 +28,96 @@ async fn test_app_state() -> AppState {
     )
     .build()
     .await
+}
+
+#[test]
+fn serve_outcome_maps_external_and_critical_shutdown_to_stable_exit_codes() {
+    assert_eq!(ServeOutcome::ExternalShutdown.process_exit_code(), 0);
+    assert_eq!(ServeOutcome::CriticalTaskShutdown.process_exit_code(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_state_builder_passes_typed_shutdown_config_to_lifecycle() {
+    let app_state = crate::service::bootstrap::TestAppStateBuilder::new(
+        TestDatabase::new_sqlite_default("app-state-shutdown-config.sqlite").await,
+    )
+    .shutdown_config(ShutdownConfig {
+        request_grace_seconds: 7,
+        force_cancel_grace_seconds: 4,
+        total_timeout_seconds: 31,
+    })
+    .build()
+    .await;
+    let origin = tokio::time::Instant::now();
+
+    assert_eq!(
+        app_state.select_shutdown_outcome(async {}).await,
+        ServeOutcome::ExternalShutdown
+    );
+    let draining = app_state.lifecycle_snapshot();
+    assert_eq!(draining.phase, ShutdownPhase::Draining);
+    assert_eq!(
+        draining.global_deadline,
+        Some(origin + Duration::from_secs(31))
+    );
+
+    let request_grace = app_state
+        .advance_shutdown_phase(ShutdownPhase::RequestGrace)
+        .unwrap();
+    assert_eq!(
+        request_grace.request_grace_deadline,
+        Some(origin + Duration::from_secs(7))
+    );
+}
+
+#[test]
+fn artifact_lifecycle_to_task_projection_is_exhaustive_and_preserves_terminal_failure() {
+    use crate::service::artifact::ArtifactRuntimeLifecycle;
+
+    assert_eq!(
+        super::artifact_supervision_state(
+            ArtifactRuntimeLifecycle::Starting,
+            TaskState::Starting,
+            None,
+        ),
+        TaskState::Starting
+    );
+    assert_eq!(
+        super::artifact_supervision_state(ArtifactRuntimeLifecycle::Open, TaskState::Running, None,),
+        TaskState::Running
+    );
+    assert_eq!(
+        super::artifact_supervision_state(
+            ArtifactRuntimeLifecycle::Degraded,
+            TaskState::Running,
+            Some(TaskFailureCategory::TickFailed),
+        ),
+        TaskState::Degraded
+    );
+    assert_eq!(
+        super::artifact_supervision_state(
+            ArtifactRuntimeLifecycle::Draining,
+            TaskState::Running,
+            None,
+        ),
+        TaskState::Stopping
+    );
+    assert_eq!(
+        super::artifact_supervision_state(
+            ArtifactRuntimeLifecycle::Closed,
+            TaskState::Stopping,
+            None,
+        ),
+        TaskState::Stopped
+    );
+    assert_eq!(
+        super::artifact_supervision_state(
+            ArtifactRuntimeLifecycle::Closed,
+            TaskState::Degraded,
+            Some(TaskFailureCategory::JoinFailed),
+        ),
+        TaskState::Degraded
+    );
 }
 
 #[tokio::test]
@@ -135,6 +226,59 @@ async fn app_states_own_isolated_prometheus_registries() {
         first.process_metrics(),
         second.process_metrics()
     ));
+}
+
+#[tokio::test]
+async fn component_only_artifact_degradation_updates_summary_and_prometheus_projection() {
+    let app_state = crate::service::bootstrap::TestAppStateBuilder::new(
+        TestDatabase::new_sqlite_default("app-state-artifact-projection.sqlite").await,
+    )
+    .prometheus_config(PrometheusConfig {
+        enabled: true,
+        secret: None,
+    })
+    .build()
+    .await;
+    let app_state = Arc::new(app_state);
+    app_state
+        .start_background_workers()
+        .await
+        .expect("background workers should enter their run bodies");
+
+    let before = app_state.task_supervision_snapshot();
+    let before_summary = before.summary.expect("startup snapshot should classify");
+    assert_eq!(
+        before.tasks[TaskId::RequestArtifactWriter.index()].state,
+        TaskState::Running
+    );
+
+    app_state.artifact_writer().mark_storage_degraded();
+
+    let projected = app_state.task_supervision_snapshot();
+    let artifact = projected.tasks[TaskId::RequestArtifactWriter.index()];
+    let projected_summary = projected
+        .summary
+        .expect("projected snapshot should classify");
+    assert_eq!(artifact.state, TaskState::Degraded);
+    assert!(artifact.last_failure_at.is_some());
+    assert_eq!(projected_summary.running, before_summary.running - 1);
+    assert_eq!(projected_summary.degraded, before_summary.degraded + 1);
+    assert_eq!(projected_summary.classified(), projected_summary.total);
+
+    let body = app_state
+        .prometheus_exporter()
+        .expect("Prometheus should be enabled")
+        .encode()
+        .expect("projected runtime snapshot should encode");
+    assert!(body.contains(
+        "cyder_api_supervised_task_state{task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"DEGRADED\"} 1"
+    ));
+    assert!(!body.contains(
+        "cyder_api_supervised_task_state{task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"} 1"
+    ));
+    assert!(body.contains("cyder_api_artifact_writer_last_error_timestamp_seconds "));
+
+    app_state.shutdown_persistence().await;
 }
 
 #[tokio::test]
@@ -360,8 +504,11 @@ async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_las
             .await
             .accepted()
     );
-    app_state.start_background_workers();
-    let expected_workers = 3 + usize::from(app_state.metrics().config().enabled);
+    app_state
+        .start_background_workers()
+        .await
+        .expect("background workers should enter their run bodies");
+    let expected_workers = 4 + usize::from(app_state.metrics().config().enabled);
     assert_eq!(app_state.worker_count(), expected_workers);
 
     app_state.shutdown_persistence().await;
@@ -374,6 +521,22 @@ async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_las
     );
     assert_eq!(evidence.inserted, 1);
     assert!(evidence.last_drain_report.is_some());
+    let supervision = app_state.task_supervision_snapshot();
+    let persistence = supervision.tasks[TaskId::RequestEvidencePersistence.index()];
+    let post_commit = supervision.tasks[TaskId::RequestEvidencePostCommit.index()];
+    let artifact_writer = supervision.tasks[TaskId::RequestArtifactWriter.index()];
+    let artifact_reconciler = supervision.tasks[TaskId::RequestArtifactReconciler.index()];
+    let catalog_cleanup = supervision.tasks[TaskId::CatalogMemoryCacheCleanup.index()];
+    assert_eq!(persistence.state, TaskState::Stopped);
+    assert_eq!(post_commit.state, TaskState::Stopped);
+    assert_eq!(artifact_writer.state, TaskState::Stopped);
+    assert_eq!(artifact_reconciler.state, TaskState::Stopped);
+    assert_eq!(catalog_cleanup.state, TaskState::Stopped);
+    assert_eq!(persistence.last_success_at, evidence.last_success_at);
+    assert_eq!(persistence.last_failure_at, evidence.last_error_at);
+    let artifact = app_state.artifact_writer().runtime_snapshot();
+    assert_eq!(artifact_writer.last_success_at, artifact.last_success_at);
+    assert_eq!(artifact_writer.last_failure_at, artifact.last_error_at);
     let finalization = app_state.evidence_finalizer().snapshot();
     assert!(!finalization.accepting);
     assert_eq!(finalization.active, 0);
@@ -412,10 +575,13 @@ async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_las
         restarted.evidence_writer().snapshot().lifecycle,
         cyder_domain::request_evidence::EvidenceWriterLifecycle::Open
     );
-    restarted.start_background_workers();
+    restarted
+        .start_background_workers()
+        .await
+        .expect("restarted background workers should enter their run bodies");
     assert_eq!(
         restarted.worker_count(),
-        3 + usize::from(restarted.metrics().config().enabled)
+        4 + usize::from(restarted.metrics().config().enabled)
     );
     restarted.shutdown_persistence().await;
     assert_eq!(restarted.worker_count(), 0);
@@ -438,8 +604,15 @@ async fn cost_analysis_worker_remains_registered_when_metrics_are_disabled() {
     .build()
     .await;
     let app_state = Arc::new(app_state);
-    app_state.start_background_workers();
-    assert_eq!(app_state.worker_count(), 3);
+    app_state
+        .start_background_workers()
+        .await
+        .expect("background workers should enter their run bodies");
+    assert_eq!(app_state.worker_count(), 4);
+    assert_eq!(
+        app_state.task_supervision_snapshot().tasks[TaskId::MetricsReconciliation.index()].state,
+        TaskState::Disabled
+    );
     let body = app_state
         .prometheus_exporter()
         .expect("Prometheus should be enabled for the disabled-worker assertion")
@@ -460,6 +633,67 @@ async fn cost_analysis_worker_remains_registered_when_metrics_are_disabled() {
 }
 
 #[tokio::test]
+async fn all_periodic_workers_enter_run_body_and_join_to_their_declared_terminal_state() {
+    let app_state = crate::service::bootstrap::TestAppStateBuilder::new(
+        TestDatabase::new_sqlite_default("app-state-all-periodic-workers.sqlite").await,
+    )
+    .metrics_config(MetricsConfig {
+        enabled: true,
+        ..MetricsConfig::default()
+    })
+    .enable_fx_worker()
+    .enable_credit_replenishment_worker()
+    .enable_credit_runtime_worker()
+    .build()
+    .await;
+    let app_state = Arc::new(app_state);
+    app_state
+        .start_background_workers()
+        .await
+        .expect("background workers should enter their run bodies");
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = app_state.task_supervision_snapshot();
+            if !snapshot
+                .tasks
+                .iter()
+                .any(|task| task.state == TaskState::Starting)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("all enabled fixed tasks should enter their run body");
+
+    let running = app_state.task_supervision_snapshot();
+    assert_eq!(
+        running
+            .summary
+            .expect("startup snapshot should classify")
+            .running,
+        12
+    );
+    assert_eq!(app_state.worker_count(), 8);
+
+    app_state.shutdown_persistence().await;
+
+    let stopped = app_state.task_supervision_snapshot();
+    assert_eq!(
+        stopped
+            .summary
+            .expect("shutdown snapshot should classify")
+            .stopped,
+        12
+    );
+    assert_eq!(app_state.worker_count(), 0);
+    assert!(!app_state.credit_replenishment().health().running);
+    assert!(!app_state.credit_runtime().reconciliation_health().running);
+}
+
+#[tokio::test]
 async fn app_state_registers_exactly_one_cancellable_fx_worker() {
     let app_state = crate::service::bootstrap::TestAppStateBuilder::new(
         TestDatabase::new_sqlite_default("app-state-fx-worker.sqlite").await,
@@ -476,9 +710,12 @@ async fn app_state_registers_exactly_one_cancellable_fx_worker() {
     )
     .await
     .unwrap();
-    let expected_workers = 4 + usize::from(app_state.metrics().config().enabled);
+    let expected_workers = 5 + usize::from(app_state.metrics().config().enabled);
     let app_state = Arc::new(app_state);
-    app_state.start_background_workers();
+    app_state
+        .start_background_workers()
+        .await
+        .expect("background workers should enter their run bodies");
     assert_eq!(app_state.worker_count(), expected_workers);
     app_state.shutdown_persistence().await;
     assert_eq!(app_state.worker_count(), 0);
@@ -492,9 +729,12 @@ async fn app_state_registers_exactly_one_cancellable_credit_replenishment_worker
     .enable_credit_replenishment_worker()
     .build()
     .await;
-    let expected_workers = 4 + usize::from(app_state.metrics().config().enabled);
+    let expected_workers = 5 + usize::from(app_state.metrics().config().enabled);
     let app_state = Arc::new(app_state);
-    app_state.start_background_workers();
+    app_state
+        .start_background_workers()
+        .await
+        .expect("background workers should enter their run bodies");
     assert_eq!(app_state.worker_count(), expected_workers);
     tokio::task::yield_now().await;
     assert!(app_state.credit_replenishment().health().running);
@@ -511,9 +751,12 @@ async fn app_state_registers_exactly_one_cancellable_credit_runtime_worker() {
     .enable_credit_runtime_worker()
     .build()
     .await;
-    let expected_workers = 4 + usize::from(app_state.metrics().config().enabled);
+    let expected_workers = 5 + usize::from(app_state.metrics().config().enabled);
     let app_state = Arc::new(app_state);
-    app_state.start_background_workers();
+    app_state
+        .start_background_workers()
+        .await
+        .expect("background workers should enter their run bodies");
     assert_eq!(app_state.worker_count(), expected_workers);
     tokio::task::yield_now().await;
     assert!(app_state.credit_runtime().reconciliation_health().running);
@@ -566,4 +809,56 @@ async fn app_state_shutdown_waits_for_owned_request_cleanup_before_writer_drain(
 
     assert!(completed.load(Ordering::Acquire));
     assert!(app_state.database().snapshot().shutting_down);
+}
+
+#[tokio::test(start_paused = true)]
+async fn global_deadline_invokes_every_owner_and_repeated_shutdown_reuses_the_report() {
+    let app_state = Arc::new(
+        crate::service::bootstrap::TestAppStateBuilder::new(
+            TestDatabase::new_sqlite_default("app-state-global-shutdown-deadline.sqlite").await,
+        )
+        .shutdown_config(ShutdownConfig {
+            request_grace_seconds: 5,
+            force_cancel_grace_seconds: 3,
+            total_timeout_seconds: 30,
+        })
+        .build()
+        .await,
+    );
+    let request = app_state
+        .register_proxy_request()
+        .expect("request should register before shutdown");
+    app_state
+        .infra()
+        .spawn_request_cleanup(async { std::future::pending::<()>().await });
+
+    let shutdown_state = Arc::clone(&app_state);
+    let shutdown = tokio::spawn(async move {
+        shutdown_state
+            .lifecycle
+            .shutdown(shutdown_state.as_ref())
+            .await
+    });
+    while app_state.lifecycle_snapshot().phase != ShutdownPhase::RequestGrace {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let first = shutdown.await.expect("global shutdown should return");
+
+    assert!(!first.completed);
+    assert_eq!(first.remaining_budget, Duration::ZERO);
+    assert!(first.timed_out >= 1);
+    assert!(first.aborted >= 1);
+    assert!(first.unfinished >= 1);
+    assert_eq!(app_state.lifecycle_snapshot().phase, ShutdownPhase::Exit);
+    assert!(app_state.database().snapshot().shutting_down);
+    assert!(!app_state.evidence_finalizer().snapshot().accepting);
+    assert_eq!(
+        request.cancellation().cause(),
+        Some(crate::service::lifecycle::RequestCancellationCause::GatewayShutdown)
+    );
+
+    let repeated = app_state.lifecycle.shutdown(app_state.as_ref()).await;
+    assert_eq!(repeated, first);
+    request.complete();
 }

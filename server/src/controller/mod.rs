@@ -433,6 +433,10 @@ mod tests {
         let database = TestDatabase::new_sqlite_default("manager-api-no-store.sqlite").await;
         (async {
             let app_state = create_test_app_state(database.clone()).await;
+            app_state
+                .start_background_workers()
+                .await
+                .expect("manager route fixture should satisfy the startup barrier");
             let tokens = app_state
                 .admin()
                 .auth
@@ -507,6 +511,7 @@ mod tests {
 
             for uri in [
                 "/manager/api/system/dashboard",
+                "/manager/api/system/overview",
                 "/manager/api/provider/runtime/snapshot",
             ] {
                 let response = send(
@@ -528,6 +533,24 @@ mod tests {
                 )
                 .await;
                 assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+                assert_no_store(&response);
+            }
+
+            for uri in [
+                "/manager/api/system/dashboard?state=FAILED",
+                "/manager/api/system/overview?task_id=private",
+            ] {
+                let response = send(
+                    &app_state,
+                    request(
+                        Method::GET,
+                        uri,
+                        Some(&tokens.access_token),
+                        Body::empty(),
+                    ),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
                 assert_no_store(&response);
             }
 
@@ -731,6 +754,7 @@ mod tests {
                     .and_then(|value| value.to_str().ok()),
                 Some("no-store")
             );
+            app_state.shutdown_persistence().await;
         })
         .await;
     }

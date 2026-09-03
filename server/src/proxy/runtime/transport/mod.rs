@@ -45,6 +45,7 @@ use {
             header_policy::remove_unsupported_observability_headers,
         },
     },
+    crate::service::lifecycle::DispatchPermissionError,
     crate::service::{
         app_state::AppState,
         billing_context::{
@@ -64,6 +65,7 @@ const RATING_CONTEXT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 enum DispatchStartError {
     BillingBoundaryCrossed(i64),
     BillingRefresh(BillingPreflightFailure),
+    Permission(DispatchPermissionError),
     Evidence(ProxyError),
 }
 
@@ -126,7 +128,7 @@ fn finalize_send_failure_evidence_context(
 ) {
     context.request_url = Some(url.to_string());
     context.completed_at = Some(completed_at);
-    context.overall_status = if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
+    context.overall_status = if proxy_error.code().is_cancellation() {
         RequestEvidenceStatus::Cancelled
     } else {
         RequestEvidenceStatus::Error
@@ -281,6 +283,23 @@ fn materialize_billing_lookup_error(
     }
 }
 
+fn materialize_dispatch_permission_error(error: DispatchPermissionError) -> ProxyError {
+    match error {
+        DispatchPermissionError::ShuttingDown(_) => {
+            ProxyError::gateway_shutdown(ExecutionStage::Connect, ResponseVisibility::NotVisible)
+        }
+        DispatchPermissionError::AlreadyDispatched
+        | DispatchPermissionError::RegistrationComplete
+        | DispatchPermissionError::LifecycleUnavailable => ProxyError::gateway(
+            ProxyErrorCode::ServerError,
+            ExecutionStage::Connect,
+            ResponseVisibility::NotVisible,
+            None,
+            "proxy dispatch permission invariant failed",
+        ),
+    }
+}
+
 // Builds the HTTP client, sends the request to the LLM, and passes the response to be handled.
 pub(in crate::proxy) async fn send_materialized_request(
     app_state: Arc<AppState>,
@@ -422,6 +441,13 @@ pub(in crate::proxy) async fn send_materialized_request(
                             .is_none_or(|context| context.pricing_at() == request_sent_at),
                     "dispatch timing, RatingContext, and BillingContext must share one UTC millisecond",
                 );
+                #[cfg(test)]
+                cancellation
+                    .pause_before_dispatch_permission_for_test()
+                    .await;
+                let _dispatch_permission = cancellation
+                    .acquire_dispatch_permission()
+                    .map_err(DispatchStartError::Permission)?;
                 let usage_started = evidence
                     .begin_usage_observation(usage_profile, input_image_count)
                     .map_err(|_| {
@@ -558,6 +584,26 @@ pub(in crate::proxy) async fn send_materialized_request(
                 );
                 billing_resolution.release_credit_lease().await;
                 drop_cancellation_guard.disarm();
+                cancellation.try_terminate_error(&proxy_error);
+                let completed_at = Utc::now().timestamp_millis();
+                let mut context = evidence_context.lock().await;
+                finalize_send_failure_evidence_context(
+                    &mut context,
+                    &url,
+                    completed_at,
+                    &proxy_error,
+                );
+                api_key_request_lease.release().await;
+                return Err(ProxyRequestFailure {
+                    error: proxy_error,
+                    evidence_context: context.clone(),
+                    final_response_attempted: false,
+                });
+            }
+            Err(ObservedSendError::BeforeDispatch(DispatchStartError::Permission(error))) => {
+                billing_resolution.release_credit_lease().await;
+                drop_cancellation_guard.disarm();
+                let proxy_error = materialize_dispatch_permission_error(error);
                 cancellation.try_terminate_error(&proxy_error);
                 let completed_at = Utc::now().timestamp_millis();
                 let mut context = evidence_context.lock().await;

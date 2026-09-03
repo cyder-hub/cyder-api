@@ -1,6 +1,9 @@
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
-use crate::service::app_state::{AppState, StateRouter};
+use crate::service::{
+    app_state::{AppState, StateRouter},
+    lifecycle::ShutdownPhase,
+};
 use axum::{Json, extract::State, response::IntoResponse, routing::get};
 use cyder_domain::request_evidence::EvidenceWriterLifecycle;
 use serde::Serialize;
@@ -40,6 +43,12 @@ fn readiness_response(
     evidence_writer_lifecycle: EvidenceWriterLifecycle,
 ) -> (axum::http::StatusCode, Json<SystemStatusResponse>) {
     let is_ready = dependencies_ready(database_ready, evidence_writer_lifecycle);
+    readiness_response_for_status(is_ready)
+}
+
+fn readiness_response_for_status(
+    is_ready: bool,
+) -> (axum::http::StatusCode, Json<SystemStatusResponse>) {
     let (overall_status, status_code) = readiness_status(is_ready);
     (
         status_code,
@@ -50,7 +59,26 @@ fn readiness_response(
 }
 
 async fn ready_handler(State(app_state): State<Arc<AppState>>) -> impl IntoResponse {
-    let database_ready = match app_state.database().readiness_probe().await {
+    ready_handler_with_probe(app_state, |app_state| async move {
+        app_state.database().readiness_probe().await
+    })
+    .await
+}
+
+async fn ready_handler_with_probe<F, Fut>(
+    app_state: Arc<AppState>,
+    readiness_probe: F,
+) -> (axum::http::StatusCode, Json<SystemStatusResponse>)
+where
+    F: FnOnce(Arc<AppState>) -> Fut,
+    Fut: Future<Output = Result<(), cyder_database::error::PersistenceError>>,
+{
+    if app_state.lifecycle_snapshot().phase != ShutdownPhase::Running {
+        log_shutdown_readiness();
+        return readiness_response_for_status(false);
+    }
+
+    let database_ready = match readiness_probe(Arc::clone(&app_state)).await {
         Ok(()) => true,
         Err(_error) => {
             crate::warn_event!(
@@ -61,6 +89,11 @@ async fn ready_handler(State(app_state): State<Arc<AppState>>) -> impl IntoRespo
             false
         }
     };
+    if app_state.lifecycle_snapshot().phase != ShutdownPhase::Running {
+        log_shutdown_readiness();
+        return readiness_response_for_status(false);
+    }
+
     let evidence_writer_lifecycle = app_state.evidence_writer().snapshot().lifecycle;
     if !evidence_writer_lifecycle.accepting() {
         crate::warn_event!(
@@ -73,9 +106,24 @@ async fn ready_handler(State(app_state): State<Arc<AppState>>) -> impl IntoRespo
     readiness_response(database_ready, evidence_writer_lifecycle)
 }
 
+fn log_shutdown_readiness() {
+    crate::warn_event!(
+        "system.readiness_degraded",
+        component = "lifecycle",
+        reason = "shutdown_in_progress",
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{env, sync::Arc, time::Duration};
+    use std::{
+        env,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use axum::{
         body::to_bytes,
@@ -89,8 +137,10 @@ mod tests {
     use crate::config::{CONFIG, RuntimeStateBackendType};
     use crate::service::{
         app_state::{AppState, create_test_app_state},
+        lifecycle::ShutdownPhase,
         runtime::RuntimeStateBackendBundle,
     };
+    use cyder_database::error::PersistenceError;
     use cyder_database::request_record::success_record_fixture;
     use cyder_database::runtime::DatabaseWorkload;
     use cyder_database::{DatabaseIoConfig, TestDatabase};
@@ -98,6 +148,7 @@ mod tests {
 
     use super::{
         dependencies_ready, health_handler, readiness_response, readiness_status, ready_handler,
+        ready_handler_with_probe,
     };
 
     const POSTGRES_READINESS_URL_ENV: &str = "CYDER_R322_POSTGRES_SMOKE_URL";
@@ -171,6 +222,96 @@ mod tests {
                 .expect("ready response should be JSON"),
             json!({"status": "ok"})
         );
+    }
+
+    #[tokio::test]
+    async fn draining_and_all_later_phases_short_circuit_without_database_probe() {
+        let app_state = create_test_app_state(
+            TestDatabase::new_sqlite_default("system-ready-draining-short-circuit.sqlite").await,
+        )
+        .await;
+        app_state.select_shutdown_outcome(async {}).await;
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let phases = [
+            ShutdownPhase::Draining,
+            ShutdownPhase::RequestGrace,
+            ShutdownPhase::ForceCancel,
+            ShutdownPhase::PersistenceDrain,
+            ShutdownPhase::WorkerDependencyStop,
+            ShutdownPhase::Exit,
+        ];
+
+        for (index, expected_phase) in phases.into_iter().enumerate() {
+            assert_eq!(app_state.lifecycle_snapshot().phase, expected_phase);
+            let response = ready_handler_with_probe(Arc::clone(&app_state), {
+                let probe_calls = Arc::clone(&probe_calls);
+                move |_| async move {
+                    probe_calls.fetch_add(1, Ordering::AcqRel);
+                    Ok::<(), PersistenceError>(())
+                }
+            })
+            .await
+            .into_response();
+            assert_status_response(
+                response,
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"status": "error"}),
+            )
+            .await;
+            assert_eq!(probe_calls.load(Ordering::Acquire), 0);
+            assert_status_response(
+                health_handler().await.into_response(),
+                StatusCode::OK,
+                json!({"status": "ok"}),
+            )
+            .await;
+
+            if let Some(next) = phases.get(index + 1) {
+                app_state.advance_shutdown_phase(*next).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_probe_race_rechecks_draining_before_returning_success() {
+        let app_state = create_test_app_state(
+            TestDatabase::new_sqlite_default("system-ready-probe-race.sqlite").await,
+        )
+        .await;
+        let probe_started = Arc::new(Semaphore::new(0));
+        let release_probe = Arc::new(Semaphore::new(0));
+        let handler = tokio::spawn({
+            let app_state = Arc::clone(&app_state);
+            let probe_started = Arc::clone(&probe_started);
+            let release_probe = Arc::clone(&release_probe);
+            async move {
+                ready_handler_with_probe(app_state, move |_| async move {
+                    probe_started.add_permits(1);
+                    release_probe
+                        .acquire()
+                        .await
+                        .expect("probe release semaphore should remain open")
+                        .forget();
+                    Ok::<(), PersistenceError>(())
+                })
+                .await
+                .into_response()
+            }
+        });
+        probe_started
+            .acquire()
+            .await
+            .expect("readiness probe should start")
+            .forget();
+
+        app_state.select_shutdown_outcome(async {}).await;
+        release_probe.add_permits(1);
+        assert_status_response(
+            handler.await.expect("readiness handler should join"),
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"status": "error"}),
+        )
+        .await;
     }
 
     #[test]

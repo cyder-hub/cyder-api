@@ -69,7 +69,7 @@ impl DatabaseRuntime {
         })
     }
 
-    pub async fn close_and_drain(&self) {
+    pub fn close_admission(&self) {
         {
             let _lifecycle = self
                 .inner
@@ -84,6 +84,18 @@ impl DatabaseRuntime {
             );
         }
         self.inner.admission_notify.notify_waiters();
+    }
+
+    pub async fn close_and_drain(&self) -> DatabaseDrainReport {
+        self.close_and_drain_until(tokio::time::Instant::now() + self.inner.operation_deadline)
+            .await
+    }
+
+    pub async fn close_and_drain_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> DatabaseDrainReport {
+        self.close_admission();
         let drain = async {
             loop {
                 let notified = self.inner.state_notify.notified();
@@ -96,21 +108,33 @@ impl DatabaseRuntime {
             }
         };
         tokio::pin!(drain);
-        let overdue = tokio::time::sleep(self.inner.operation_deadline);
-        tokio::pin!(overdue);
-        tokio::select! {
-            () = &mut drain => {}
-            () = &mut overdue => {
-                warn!(
-                    "database.shutdown_drain_overdue backend={} active_operations={} operation_deadline_ms={}",
-                    self.backend(),
-                    self.inner.active.load(Ordering::Acquire),
-                    self.inner.operation_deadline.as_millis(),
-                );
-                drain.await;
-            }
+        let timed_out = tokio::time::timeout_at(deadline, &mut drain).await.is_err();
+        let unfinished = self.inner.active.load(Ordering::Acquire);
+        if timed_out {
+            warn!(
+                "database.shutdown_drain_overdue backend={} active_operations={} operation_deadline_ms={}",
+                self.backend(),
+                unfinished,
+                self.inner.operation_deadline.as_millis(),
+            );
         }
         self.inner.state.store(RUNTIME_CLOSED, Ordering::Release);
         self.inner.admission_notify.notify_waiters();
+        DatabaseDrainReport {
+            completed: !timed_out && unfinished == 0,
+            completed_count: usize::from(!timed_out && unfinished == 0),
+            timed_out,
+            aborted: 0,
+            unfinished,
+        }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DatabaseDrainReport {
+    pub completed: bool,
+    pub completed_count: usize,
+    pub timed_out: bool,
+    pub aborted: usize,
+    pub unfinished: usize,
 }

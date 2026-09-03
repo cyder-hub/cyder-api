@@ -30,6 +30,29 @@ impl Drop for ResponseBodyDropGuard {
 }
 
 #[derive(Debug, Default)]
+struct BodyPollSignal {
+    observed: AtomicBool,
+    notify: Notify,
+}
+
+impl BodyPollSignal {
+    fn mark(&self) {
+        self.observed.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    async fn wait(&self) {
+        timeout(WAIT_TIMEOUT, async {
+            while !self.observed.load(Ordering::SeqCst) {
+                self.notify.notified().await;
+            }
+        })
+        .await
+        .expect("upstream response body should be polled");
+    }
+}
+
+#[derive(Debug, Default)]
 struct UpstreamReplyGate {
     arrived: AtomicBool,
     arrived_notify: Notify,
@@ -76,6 +99,10 @@ enum ScriptedReply {
         body: Value,
         gate: Arc<UpstreamReplyGate>,
     },
+    GatedSse {
+        events: Vec<GoldenEvent>,
+        gate: Arc<UpstreamReplyGate>,
+    },
     JsonByPath {
         status: StatusCode,
         default_body: Value,
@@ -119,6 +146,12 @@ enum ScriptedReply {
         first_chunk: Vec<u8>,
         dropped: Arc<DropSignal>,
     },
+    ObservedHangingBody {
+        content_type: String,
+        first_chunk: Vec<u8>,
+        body_polled: Arc<BodyPollSignal>,
+        dropped: Arc<DropSignal>,
+    },
     Redirect {
         status: StatusCode,
         location: String,
@@ -145,6 +178,18 @@ impl TestUpstream {
         let upstream = Self::spawn(ScriptedReply::GatedJson {
             status,
             body,
+            gate: Arc::clone(&gate),
+        })
+        .await;
+        (upstream, gate)
+    }
+
+    async fn spawn_gated_sse(
+        events: Vec<GoldenEvent>,
+    ) -> (Self, Arc<UpstreamReplyGate>) {
+        let gate = Arc::new(UpstreamReplyGate::default());
+        let upstream = Self::spawn(ScriptedReply::GatedSse {
+            events,
             gate: Arc::clone(&gate),
         })
         .await;
@@ -187,6 +232,15 @@ impl TestUpstream {
                                 .status(status)
                                 .header(CONTENT_TYPE, "application/json")
                                 .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                                .unwrap()
+                        }
+                        ScriptedReply::GatedSse { events, gate } => {
+                            gate.mark_arrived();
+                            gate.wait_released().await;
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, "text/event-stream")
+                                .body(Body::from(events_to_sse_bytes(&events)))
                                 .unwrap()
                         }
                         ScriptedReply::JsonByPath {
@@ -328,6 +382,24 @@ impl TestUpstream {
                             let stream = async_stream::stream! {
                                 let _guard = ResponseBodyDropGuard(dropped);
                                 yield Ok::<Bytes, std::io::Error>(Bytes::from(first_chunk));
+                                std::future::pending::<()>().await;
+                            };
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, content_type)
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        }
+                        ScriptedReply::ObservedHangingBody {
+                            content_type,
+                            first_chunk,
+                            body_polled,
+                            dropped,
+                        } => {
+                            let stream = async_stream::stream! {
+                                let _guard = ResponseBodyDropGuard(dropped);
+                                yield Ok::<Bytes, std::io::Error>(Bytes::from(first_chunk));
+                                body_polled.mark();
                                 std::future::pending::<()>().await;
                             };
                             Response::builder()

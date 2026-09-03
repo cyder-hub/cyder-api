@@ -253,3 +253,31 @@ pub(super) async fn run_notification_worker(
     }
     shared.changed.notify_waiters();
 }
+
+pub(super) async fn supervise_notification_worker<F>(worker: F, task_reporter: Option<TaskReporter>)
+where
+    F: Future<Output = ()> + Send,
+{
+    if let Some(reporter) = task_reporter.as_ref() {
+        reporter.entered_run_body();
+    }
+    let panicked = AssertUnwindSafe(worker).catch_unwind().await.is_err();
+    let stop_requested = task_reporter
+        .as_ref()
+        .is_some_and(TaskReporter::stop_requested);
+    if panicked {
+        if let Some(reporter) = task_reporter.as_ref() {
+            reporter
+                .terminal_guard()
+                .report_terminal(TaskFailureCategory::Panic);
+        }
+        crate::error_event!("request_evidence.persisted_sink_worker_panicked");
+    } else if task_reporter.is_some() && !stop_requested {
+        if let Some(reporter) = task_reporter.as_ref() {
+            reporter
+                .terminal_guard()
+                .report_terminal(TaskFailureCategory::UnexpectedReturn);
+        }
+        crate::error_event!("request_evidence.persisted_sink_worker_returned");
+    }
+}

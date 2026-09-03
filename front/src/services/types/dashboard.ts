@@ -9,6 +9,7 @@ export interface SystemOverviewStats {
   models_count: number;
   provider_keys_count: number;
   runtime_state_backend: RuntimeStateBackendStatus;
+  task_supervision: TaskSupervision;
 }
 
 export interface TodayRequestRecordStats {
@@ -17,6 +18,63 @@ export interface TodayRequestRecordStats {
 }
 
 export type DashboardRuntimeWindow = "15m" | "1h" | "6h" | "24h";
+
+export type SupervisedTaskId =
+  | "request_evidence_persistence"
+  | "request_evidence_post_commit"
+  | "request_artifact_writer"
+  | "request_artifact_reconciler"
+  | "catalog_memory_cache_cleanup"
+  | "api_key_governance_reconciliation"
+  | "metrics_reconciliation"
+  | "cost_analysis_reconciliation"
+  | "fx_rate_refresh"
+  | "credit_replenishment"
+  | "credit_runtime_reconciliation"
+  | "manager_session_cleanup";
+
+export type SupervisedTaskPolicy = "CRITICAL" | "DEGRADABLE";
+
+export type SupervisedTaskState =
+  | "DISABLED"
+  | "STARTING"
+  | "RUNNING"
+  | "DEGRADED"
+  | "FAILED"
+  | "STOPPING"
+  | "STOPPED";
+
+export type SupervisedTaskFailureCategory =
+  | "TICK_FAILED"
+  | "UNEXPECTED_RETURN"
+  | "PANIC"
+  | "JOIN_FAILED";
+
+export interface TaskSupervisionSummary {
+  total: number;
+  disabled: number;
+  running: number;
+  degraded: number;
+  failed: number;
+  stopping: number;
+  stopped: number;
+}
+
+export interface SupervisedTask {
+  task_id: SupervisedTaskId;
+  policy: SupervisedTaskPolicy;
+  state: SupervisedTaskState;
+  started_at: number | null;
+  last_success_at: number | null;
+  last_failure_at: number | null;
+  failure_category: SupervisedTaskFailureCategory | null;
+}
+
+export interface TaskSupervision {
+  evaluated_at: number;
+  summary: TaskSupervisionSummary;
+  tasks: SupervisedTask[];
+}
 
 export interface DashboardOverviewStats {
   provider_count: number;
@@ -108,6 +166,7 @@ export interface DashboardResponse {
   today: DashboardTodayStats;
   runtime: DashboardRuntimeSummary;
   runtime_state_backend: RuntimeStateBackendStatus;
+  task_supervision: TaskSupervision;
   operational_signals: DashboardOperationalSignals;
   top_providers: DashboardTopProviderItem[];
   top_models: DashboardTopModelItem[];
@@ -124,6 +183,7 @@ export interface DashboardResourcesSection {
   today: DashboardTodayStats;
   runtime: DashboardRuntimeSummary;
   runtime_state_backend: RuntimeStateBackendStatus;
+  task_supervision: TaskSupervision;
 }
 
 export interface DashboardOperationsSection {

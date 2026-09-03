@@ -7,9 +7,10 @@ use std::{
 };
 
 use chrono::TimeZone;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 use super::*;
+use crate::service::lifecycle::{TaskFailureCategory, TaskId, TaskState, TaskSupervisor};
 use {
     cyder_database::{
         TestDatabase,
@@ -177,6 +178,46 @@ struct BlockingSleeper {
     entered: Notify,
 }
 
+struct ControllableSleeper {
+    durations: Mutex<Vec<Duration>>,
+    changed: Notify,
+    releases: Semaphore,
+}
+
+impl ControllableSleeper {
+    async fn wait_for_count(&self, expected: usize) {
+        loop {
+            let changed = self.changed.notified();
+            if self
+                .durations
+                .lock()
+                .expect("test sleeper mutex should not be poisoned")
+                .len()
+                >= expected
+            {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    fn release(&self) {
+        self.releases.add_permits(1);
+    }
+}
+
+#[async_trait]
+impl CreditReplenishmentWorkerSleeper for ControllableSleeper {
+    async fn sleep(&self, duration: Duration) {
+        self.durations
+            .lock()
+            .expect("test sleeper mutex should not be poisoned")
+            .push(duration);
+        self.changed.notify_waiters();
+        self.releases.acquire().await.unwrap().forget();
+    }
+}
+
 #[async_trait]
 impl CreditReplenishmentWorkerSleeper for BlockingSleeper {
     async fn sleep(&self, duration: Duration) {
@@ -221,6 +262,135 @@ async fn worker_runs_immediately_sleeps_sixty_seconds_and_shutdown_joins_without
     assert!(running.running);
     assert_eq!(running.last_tick_at, Some(1_800_000_000_000));
     assert_eq!(running.last_success_at, Some(1_800_000_000_000));
+    cancellation.cancel();
+    worker.await.unwrap();
+    assert!(!service.health().running);
+}
+
+#[tokio::test]
+async fn supervised_worker_reports_tick_failure_then_recovery_without_changing_schedule() {
+    let database = TestDatabase::new_sqlite_default("r92-credit-worker-supervision.sqlite").await;
+    let service = Arc::new(CreditReplenishmentService::new(
+        database.runtime(),
+        chrono_tz::UTC,
+    ));
+    let clock = Arc::new(TestClock(AtomicI64::new(-1)));
+    let sleeper = Arc::new(ControllableSleeper {
+        durations: Mutex::new(Vec::new()),
+        changed: Notify::new(),
+        releases: Semaphore::new(0),
+    });
+    let cancellation = CancellationToken::new();
+    let supervisor = TaskSupervisor::new();
+    let reporter = supervisor
+        .register(
+            TaskId::CreditReplenishment,
+            TaskId::CreditReplenishment.policy(),
+            true,
+        )
+        .unwrap();
+    assert!(reporter.entered_run_body());
+    let worker = tokio::spawn(run_credit_replenishment_worker_inner(
+        Arc::clone(&service),
+        cancellation.clone(),
+        clock.clone(),
+        Arc::clone(&sleeper) as Arc<dyn CreditReplenishmentWorkerSleeper>,
+        CREDIT_REPLENISHMENT_TICK_INTERVAL,
+        Some(reporter),
+    ));
+
+    sleeper.wait_for_count(1).await;
+    let failed = supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()];
+    assert_eq!(failed.state, TaskState::Degraded);
+    assert_eq!(
+        failed.failure_counts.get(TaskFailureCategory::TickFailed),
+        1
+    );
+    clock.0.store(1_800_000_000_000, Ordering::Release);
+    sleeper.release();
+    sleeper.wait_for_count(2).await;
+    let recovered = supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()];
+    assert_eq!(recovered.state, TaskState::Running);
+    assert!(recovered.last_success_at.is_some());
+    assert!(recovered.last_failure_at.is_some());
+    assert_eq!(
+        *sleeper
+            .durations
+            .lock()
+            .expect("test sleeper mutex should not be poisoned"),
+        vec![
+            CREDIT_REPLENISHMENT_TICK_INTERVAL,
+            CREDIT_REPLENISHMENT_TICK_INTERVAL
+        ]
+    );
+
+    cancellation.cancel();
+    worker.await.unwrap();
+    assert!(!service.health().running);
+}
+
+#[tokio::test]
+async fn supervised_worker_treats_partial_replenishment_report_as_failed_tick() {
+    let database =
+        TestDatabase::new_sqlite_default("r92-credit-worker-partial-failure.sqlite").await;
+    let created_at = Utc
+        .with_ymd_and_hms(2030, 8, 20, 12, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let due_at = Utc
+        .with_ymd_and_hms(2030, 8, 25, 0, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let (_, _, plan_id) = create_plan(&database, "worker-partial-failure", created_at).await;
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "INSERT INTO credit_replenishment_plan_version \
+             (id, plan_id, version, mode, amount_picos, cap_amount_picos, interval_kind, timezone, effective_from, created_at) \
+             SELECT id + 1, plan_id, version + 1, mode, amount_picos, cap_amount_picos, interval_kind, \
+                    'Invalid/Timezone', effective_from, created_at \
+             FROM credit_replenishment_plan_version WHERE plan_id = {plan_id}"
+        ))
+        .await;
+
+    let service = Arc::new(CreditReplenishmentService::new(
+        database.runtime(),
+        chrono_tz::UTC,
+    ));
+    let clock = Arc::new(TestClock(AtomicI64::new(due_at)));
+    let sleeper = Arc::new(ControllableSleeper {
+        durations: Mutex::new(Vec::new()),
+        changed: Notify::new(),
+        releases: Semaphore::new(0),
+    });
+    let cancellation = CancellationToken::new();
+    let supervisor = TaskSupervisor::new();
+    let reporter = supervisor
+        .register(
+            TaskId::CreditReplenishment,
+            TaskId::CreditReplenishment.policy(),
+            true,
+        )
+        .unwrap();
+    assert!(reporter.entered_run_body());
+    let worker = tokio::spawn(run_credit_replenishment_worker_inner(
+        Arc::clone(&service),
+        cancellation.clone(),
+        clock,
+        Arc::clone(&sleeper) as Arc<dyn CreditReplenishmentWorkerSleeper>,
+        CREDIT_REPLENISHMENT_TICK_INTERVAL,
+        Some(reporter),
+    ));
+
+    sleeper.wait_for_count(1).await;
+    let health = service.health();
+    assert!(health.last_failed_plan_count > 0);
+    assert_eq!(health.last_error_code, Some("plan_execution_failed"));
+    let task = supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()];
+    assert_eq!(task.state, TaskState::Degraded);
+    assert!(task.last_success_at.is_none());
+    assert!(task.last_failure_at.is_some());
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::TickFailed), 1);
+
     cancellation.cancel();
     worker.await.unwrap();
     assert!(!service.health().running);

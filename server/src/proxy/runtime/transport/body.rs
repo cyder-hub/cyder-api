@@ -23,6 +23,7 @@ use crate::{
         logging::RequestEvidenceContext, runtime::log_writer::finalize_cancelled_evidence_context,
     },
     service::app_state::AppState,
+    service::lifecycle::RequestCancellationCause,
 };
 
 pub(crate) const BODY_FRAME_CHANNEL_CAPACITY: usize = 1;
@@ -36,6 +37,7 @@ pub(crate) struct BodyFrame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameDeliveryError {
     ClientCancelled,
+    GatewayShutdown,
     Timeout { phase: crate::proxy::TimeoutPhase },
     DownstreamDropped,
 }
@@ -75,7 +77,7 @@ async fn send_body_frame_with_terminal(
     let watchdog = total_watchdog(cancellation, coordinator);
     tokio::select! {
         biased;
-        _ = cancellation.cancelled() => Err(FrameDeliveryError::ClientCancelled),
+        cause = cancellation.cancelled() => Err(frame_cancellation_error(cause)),
         watchdog_result = watchdog.wait() => Err(frame_delivery_error(
             watchdog_result,
             cancellation,
@@ -87,7 +89,7 @@ async fn send_body_frame_with_terminal(
             } else {
                 tokio::select! {
                     biased;
-                    _ = cancellation.cancelled() => Err(FrameDeliveryError::ClientCancelled),
+                    cause = cancellation.cancelled() => Err(frame_cancellation_error(cause)),
                     watchdog_result = watchdog.wait() => Err(frame_delivery_error(
                         watchdog_result,
                         cancellation,
@@ -99,6 +101,13 @@ async fn send_body_frame_with_terminal(
                 }
             }
         }
+    }
+}
+
+const fn frame_cancellation_error(cause: RequestCancellationCause) -> FrameDeliveryError {
+    match cause {
+        RequestCancellationCause::ClientDisconnected => FrameDeliveryError::ClientCancelled,
+        RequestCancellationCause::GatewayShutdown => FrameDeliveryError::GatewayShutdown,
     }
 }
 
@@ -118,13 +127,23 @@ fn frame_delivery_error(
     coordinator: &ProxyTerminationCoordinator,
 ) -> FrameDeliveryError {
     match watchdog_result {
-        TotalWatchdogResult::Expired => FrameDeliveryError::Timeout {
-            phase: crate::proxy::TimeoutPhase::Total,
-        },
+        TotalWatchdogResult::Expired => {
+            let cause = ProxyTerminationCause::Timeout {
+                phase: crate::proxy::TimeoutPhase::Total,
+            };
+            coordinator.try_terminate(cause);
+            FrameDeliveryError::Timeout {
+                phase: crate::proxy::TimeoutPhase::Total,
+            }
+        }
         TotalWatchdogResult::Cancelled => match coordinator.terminal() {
             Some(ProxyTerminationCause::ClientCancelled) => FrameDeliveryError::ClientCancelled,
+            Some(ProxyTerminationCause::GatewayShutdown) => FrameDeliveryError::GatewayShutdown,
             Some(ProxyTerminationCause::Timeout { phase }) => FrameDeliveryError::Timeout { phase },
-            _ if cancellation.is_cancelled() => FrameDeliveryError::ClientCancelled,
+            _ if cancellation.is_cancelled() => cancellation
+                .cancellation_cause()
+                .map(frame_cancellation_error)
+                .unwrap_or(FrameDeliveryError::ClientCancelled),
             _ => FrameDeliveryError::Timeout {
                 phase: crate::proxy::TimeoutPhase::Total,
             },
@@ -284,6 +303,10 @@ impl GuardedBodyStream {
                 io::ErrorKind::ConnectionAborted,
                 "client cancelled the guarded upstream response",
             ),
+            ProxyTerminationCause::GatewayShutdown => (
+                io::ErrorKind::Interrupted,
+                "gateway shutdown interrupted the guarded upstream response",
+            ),
             ProxyTerminationCause::Timeout { phase } => (io::ErrorKind::TimedOut, phase.as_str()),
             ProxyTerminationCause::UpstreamError => (
                 io::ErrorKind::Other,
@@ -299,7 +322,10 @@ impl GuardedBodyStream {
         self.receiver.close();
         self.completed = true;
         if let Some(finalizer) = self.cancellation_finalizer.as_mut() {
-            if matches!(cause, ProxyTerminationCause::ClientCancelled) {
+            if matches!(
+                cause,
+                ProxyTerminationCause::ClientCancelled | ProxyTerminationCause::GatewayShutdown
+            ) {
                 finalizer.detach();
             } else {
                 finalizer.disarm();
@@ -386,19 +412,20 @@ pub(crate) fn guarded_body(stream: GuardedBodyStream) -> Body {
 mod tests {
     use std::time::Duration;
 
-    use super::super::lifecycle::{ProxyTerminationCause, ProxyTerminationCoordinator};
+    use super::super::lifecycle::ProxyTerminationCause;
     use super::{
         BODY_FRAME_CHANNEL_CAPACITY, BodyFrame, FrameDeliveryError, GuardedBodyStream,
         mark_body_started_if_nonempty, send_body_frame, send_terminal_body_event,
     };
     use crate::proxy::cancellation::ProxyCancellationContext;
+    use crate::service::lifecycle::RequestCancellation;
     use tokio::sync::mpsc;
     use tokio::time::Instant;
 
     #[tokio::test]
     async fn body_frame_waits_for_downstream_ack_before_next_frame() {
         let cancellation = ProxyCancellationContext::new();
-        let coordinator = ProxyTerminationCoordinator::default();
+        let coordinator = cancellation.coordinator();
         let deadline = Instant::now() + Duration::from_secs(60);
         assert!(cancellation.set_total_deadline(deadline));
         let (sender, mut receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
@@ -416,6 +443,74 @@ mod tests {
         assert!(!task.is_finished(), "worker must wait for downstream ack");
         let _ = frame.ack.send(());
         assert_eq!(task.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn frame_delivery_distinguishes_client_and_gateway_cancellation() {
+        let client = ProxyCancellationContext::new();
+        let client_coordinator = client.coordinator();
+        assert!(client.set_total_deadline(Instant::now() + Duration::from_secs(60)));
+        client.cancel_now("client disconnected");
+        let (client_sender, _client_receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
+        assert_eq!(
+            send_body_frame(
+                &client_sender,
+                Ok(bytes::Bytes::from_static(b"client")),
+                &client,
+                &client_coordinator,
+            )
+            .await,
+            Err(FrameDeliveryError::ClientCancelled)
+        );
+        assert_eq!(
+            client_coordinator.terminal(),
+            Some(ProxyTerminationCause::ClientCancelled)
+        );
+        assert!(!client_coordinator.try_terminate(ProxyTerminationCause::DownstreamError));
+
+        let request_cancellation = RequestCancellation::new();
+        let gateway =
+            ProxyCancellationContext::from_request_cancellation(request_cancellation.clone());
+        let gateway_coordinator = gateway.coordinator();
+        assert!(gateway.set_total_deadline(Instant::now() + Duration::from_secs(60)));
+        assert!(request_cancellation.cancel_gateway());
+        let (gateway_sender, _gateway_receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
+        assert_eq!(
+            send_body_frame(
+                &gateway_sender,
+                Ok(bytes::Bytes::from_static(b"gateway")),
+                &gateway,
+                &gateway_coordinator,
+            )
+            .await,
+            Err(FrameDeliveryError::GatewayShutdown)
+        );
+        assert_eq!(
+            gateway_coordinator.terminal(),
+            Some(ProxyTerminationCause::GatewayShutdown)
+        );
+        assert!(!gateway_coordinator.try_terminate(ProxyTerminationCause::ClientCancelled));
+    }
+
+    #[tokio::test]
+    async fn frame_delivery_distinguishes_downstream_drop() {
+        let cancellation = ProxyCancellationContext::new();
+        let coordinator = cancellation.coordinator();
+        assert!(cancellation.set_total_deadline(Instant::now() + Duration::from_secs(60)));
+        let (sender, receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
+        drop(receiver);
+
+        assert_eq!(
+            send_body_frame(
+                &sender,
+                Ok(bytes::Bytes::from_static(b"unconsumed")),
+                &cancellation,
+                &coordinator,
+            )
+            .await,
+            Err(FrameDeliveryError::DownstreamDropped)
+        );
+        assert_eq!(coordinator.terminal(), None);
     }
 
     #[test]
@@ -445,7 +540,7 @@ mod tests {
     #[tokio::test]
     async fn total_deadline_still_terminates_when_downstream_ack_is_blocked() {
         let cancellation = ProxyCancellationContext::new();
-        let coordinator = ProxyTerminationCoordinator::default();
+        let coordinator = cancellation.coordinator();
         assert!(cancellation.set_total_deadline(Instant::now() + Duration::from_millis(20)));
         let (sender, mut receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
         let task_cancellation = cancellation.clone();
@@ -471,12 +566,19 @@ mod tests {
                 phase: crate::proxy::TimeoutPhase::Total,
             })
         );
+        assert_eq!(
+            coordinator.terminal(),
+            Some(ProxyTerminationCause::Timeout {
+                phase: crate::proxy::TimeoutPhase::Total,
+            })
+        );
+        assert!(!coordinator.try_terminate(ProxyTerminationCause::Success));
     }
 
     #[tokio::test]
     async fn terminal_event_is_acknowledged_without_waiting_for_another_body_poll() {
         let cancellation = ProxyCancellationContext::new();
-        let coordinator = ProxyTerminationCoordinator::default();
+        let coordinator = cancellation.coordinator();
         assert!(cancellation.set_total_deadline(Instant::now() + Duration::from_secs(60)));
         let (sender, mut receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
         let task_cancellation = cancellation.clone();
@@ -501,7 +603,7 @@ mod tests {
     #[tokio::test]
     async fn unconsumed_terminal_event_reports_total_timeout_instead_of_success() {
         let cancellation = ProxyCancellationContext::new();
-        let coordinator = ProxyTerminationCoordinator::default();
+        let coordinator = cancellation.coordinator();
         assert!(cancellation.set_total_deadline(Instant::now() + Duration::from_millis(20)));
         let (sender, mut receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
         let task_cancellation = cancellation.clone();

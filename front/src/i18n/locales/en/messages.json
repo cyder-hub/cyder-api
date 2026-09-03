@@ -253,6 +253,48 @@
       "lastError": "Backend error: {error}",
       "lastChecked": "Checked {time}"
     },
+    "taskSupervision": {
+      "title": "Supervised Tasks",
+      "evaluatedAt": "Snapshot evaluated {time}",
+      "loading": "Loading supervised task status...",
+      "loadFailed": "Supervised task status is unavailable.",
+      "empty": "No supervised task snapshot is available.",
+      "summary": {
+        "total": "Total",
+        "running": "Running",
+        "degraded": "Degraded",
+        "failed": "Failed",
+        "disabled": "Disabled"
+      },
+      "fields": {
+        "task": "Task",
+        "policy": "Policy",
+        "state": "State",
+        "started": "Started",
+        "lastSuccess": "Last success",
+        "lastFailure": "Last failure",
+        "failureCategory": "Failure category"
+      },
+      "policy": {
+        "CRITICAL": "Critical",
+        "DEGRADABLE": "Degradable"
+      },
+      "state": {
+        "DISABLED": "Disabled",
+        "STARTING": "Starting",
+        "RUNNING": "Running",
+        "DEGRADED": "Degraded",
+        "FAILED": "Failed",
+        "STOPPING": "Stopping",
+        "STOPPED": "Stopped"
+      },
+      "failureCategory": {
+        "TICK_FAILED": "Tick failed",
+        "UNEXPECTED_RETURN": "Unexpected return",
+        "PANIC": "Panic",
+        "JOIN_FAILED": "Join failed"
+      }
+    },
     "operationsGroups": {
       "degraded": "Degraded Providers",
       "topErrors": "Top Error Providers"

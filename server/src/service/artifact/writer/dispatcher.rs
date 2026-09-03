@@ -139,6 +139,7 @@ pub(super) async fn run_dispatcher(
                         &shared,
                     );
                 }
+                tasks.abort_all();
                 while tasks.join_next().await.is_some() {}
                 break;
             }

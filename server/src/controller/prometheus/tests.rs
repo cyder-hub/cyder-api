@@ -517,6 +517,10 @@ async fn root_metrics_is_fixed_across_base_paths_and_disabled_mode_is_404() {
         .build()
         .await,
     );
+    enabled
+        .start_background_workers()
+        .await
+        .expect("enabled metrics fixture should satisfy the startup barrier");
     let resolver = Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default()));
 
     for base_path in ["/ai", "/gateway", "/"] {
@@ -528,7 +532,13 @@ async fn root_metrics_is_fixed_across_base_paths_and_disabled_mode_is_404() {
             .await
             .expect("root metrics route should respond");
         assert_eq!(metrics.status(), StatusCode::OK, "base path {base_path}");
-        assert!(body(metrics).await.ends_with("# EOF\n"));
+        let metrics = body(metrics).await;
+        assert!(metrics.ends_with("# EOF\n"));
+        assert_eq!(
+            sample_count(&metrics, "cyder_api_supervised_task_state"),
+            12
+        );
+        assert!(!metrics.contains("state=\"STARTING\""));
 
         let health_path = if base_path == "/" {
             "/health".to_string()

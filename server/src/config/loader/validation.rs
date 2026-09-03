@@ -60,6 +60,11 @@ pub(super) fn validate_final_config(
     );
     check(
         &mut diagnostics,
+        Some("shutdown"),
+        final_config.shutdown.validate(),
+    );
+    check(
+        &mut diagnostics,
         Some("proxy_request"),
         final_config.proxy_request.validate(),
     );

@@ -11,7 +11,11 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use crate::{
     config::EvidenceWriterConfig,
-    service::{artifact::ArtifactOwnershipGuard, runtime::credit::CreditRuntimeLease},
+    service::{
+        artifact::ArtifactOwnershipGuard,
+        lifecycle::{TaskFailureCategory, TaskReporter, TaskTerminalGuard},
+        runtime::credit::CreditRuntimeLease,
+    },
 };
 use cyder_database::{
     credit_account::CreditAccountSnapshot,
@@ -74,10 +78,18 @@ pub(crate) struct EvidenceWriter {
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     notification_sender: Mutex<Option<mpsc::Sender<PostCommitNotification>>>,
     notification_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    persistence_terminal_guard: Option<TaskTerminalGuard>,
+    post_commit_terminal_guard: Option<TaskTerminalGuard>,
     admission_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     waiter_slots: Arc<Semaphore>,
     drain_overdue_after: Duration,
     shared: Arc<WriterShared>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EvidenceTaskReporters {
+    pub(crate) persistence: TaskReporter,
+    pub(crate) post_commit: TaskReporter,
 }
 
 impl EvidenceWriter {
@@ -95,7 +107,7 @@ impl EvidenceWriter {
             database: Arc::clone(&database),
         });
         let sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
-        Self::with_dependencies(database, config, persister, sleeper, None)
+        Self::with_dependencies(database, config, persister, sleeper, None, None)
     }
 
     pub(crate) fn with_config_and_sink(
@@ -107,7 +119,27 @@ impl EvidenceWriter {
             database: Arc::clone(&database),
         });
         let sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
-        Self::with_dependencies(database, config, persister, sleeper, Some(sink))
+        Self::with_dependencies(database, config, persister, sleeper, Some(sink), None)
+    }
+
+    pub(crate) fn with_config_sink_and_task_reporters(
+        database: Arc<DatabaseRuntime>,
+        config: EvidenceWriterConfig,
+        sink: Arc<dyn RequestRecordPersistedSink>,
+        task_reporters: EvidenceTaskReporters,
+    ) -> Self {
+        let persister: Arc<dyn EvidencePersister> = Arc::new(RepositoryEvidencePersister {
+            database: Arc::clone(&database),
+        });
+        let sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
+        Self::with_dependencies(
+            database,
+            config,
+            persister,
+            sleeper,
+            Some(sink),
+            Some(task_reporters),
+        )
     }
 
     fn with_dependencies(
@@ -116,6 +148,7 @@ impl EvidenceWriter {
         persister: Arc<dyn EvidencePersister>,
         sleeper: Arc<dyn RetrySleeper>,
         sink: Option<Arc<dyn RequestRecordPersistedSink>>,
+        task_reporters: Option<EvidenceTaskReporters>,
     ) -> Self {
         config
             .validate()
@@ -128,12 +161,24 @@ impl EvidenceWriter {
             state: Mutex::new(WriterRuntimeState::default()),
             log_throttle: Mutex::new(EvidenceLogThrottle::default()),
             changed: tokio::sync::Notify::new(),
+            persistence_task_reporter: task_reporters
+                .as_ref()
+                .map(|reporters| reporters.persistence.clone()),
+            post_commit_task_reporter: task_reporters
+                .as_ref()
+                .map(|reporters| reporters.post_commit.clone()),
         });
         let drain_overdue_after = database.operation_deadline();
         let concurrency =
             persistence_concurrency(database.backend(), database.background_capacity());
         let worker_shared = Arc::clone(&shared);
         let worker_notification_sender = notification_sender.clone();
+        let persistence_terminal_guard = task_reporters
+            .as_ref()
+            .map(|reporters| reporters.persistence.terminal_guard());
+        let post_commit_terminal_guard = task_reporters
+            .as_ref()
+            .map(|reporters| reporters.post_commit.terminal_guard());
         let worker = tokio::spawn(supervise_dispatcher(
             run_dispatcher(
                 receiver,
@@ -144,17 +189,23 @@ impl EvidenceWriter {
                 concurrency,
             ),
             worker_shared,
+            task_reporters
+                .as_ref()
+                .map(|reporters| reporters.persistence.clone()),
         ));
-        let notification_worker = tokio::spawn(run_notification_worker(
-            notification_receiver,
-            sink,
-            Arc::clone(&shared),
+        let notification_worker = tokio::spawn(sink::supervise_notification_worker(
+            run_notification_worker(notification_receiver, sink, Arc::clone(&shared)),
+            task_reporters
+                .as_ref()
+                .map(|reporters| reporters.post_commit.clone()),
         ));
         Self {
             sender: Mutex::new(Some(sender)),
             worker: Mutex::new(Some(worker)),
             notification_sender: Mutex::new(Some(notification_sender)),
             notification_worker: Mutex::new(Some(notification_worker)),
+            persistence_terminal_guard,
+            post_commit_terminal_guard,
             admission_tasks: Mutex::new(Vec::new()),
             waiter_slots: Arc::new(Semaphore::new(config.max_admission_waiters)),
             drain_overdue_after,
@@ -169,7 +220,7 @@ impl EvidenceWriter {
         persister: Arc<dyn EvidencePersister>,
         sleeper: Arc<dyn RetrySleeper>,
     ) -> Self {
-        Self::with_dependencies(database, config, persister, sleeper, None)
+        Self::with_dependencies(database, config, persister, sleeper, None, None)
     }
 
     #[cfg(test)]
@@ -180,11 +231,33 @@ impl EvidenceWriter {
         sleeper: Arc<dyn RetrySleeper>,
         sink: Arc<dyn RequestRecordPersistedSink>,
     ) -> Self {
-        Self::with_dependencies(database, config, persister, sleeper, Some(sink))
+        Self::with_dependencies(database, config, persister, sleeper, Some(sink), None)
     }
 
     pub(crate) fn snapshot(&self) -> EvidenceWriterSnapshot {
         self.shared.snapshot()
+    }
+
+    pub(crate) const fn drain_overdue_after(&self) -> Duration {
+        self.drain_overdue_after
+    }
+
+    #[cfg(test)]
+    async fn abort_persistence_worker_for_test(&self) {
+        let worker = self
+            .worker
+            .lock()
+            .expect("evidence writer worker lock poisoned")
+            .take();
+        if let Some(worker) = worker {
+            worker.abort();
+            let result = worker.await;
+            assert!(result.is_err(), "aborted worker should fail its Join");
+            self.shared.transition_to_failed();
+            if let Some(terminal_guard) = self.persistence_terminal_guard.as_ref() {
+                terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
+            }
+        }
     }
 
     fn next_sequence(&self) -> SubmissionSequence {
@@ -480,8 +553,26 @@ impl EvidenceWriter {
     }
 
     pub(crate) async fn close_and_drain(&self) -> super::EvidenceDrainReport {
-        self.wait_for_finalizations().await;
+        self.close_and_drain_until(tokio::time::Instant::now() + self.drain_overdue_after)
+            .await
+    }
+
+    pub(crate) async fn close_and_drain_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> super::EvidenceDrainReport {
+        if let Some(guard) = self.persistence_terminal_guard.as_ref() {
+            guard.request_stop();
+        }
+        if let Some(guard) = self.post_commit_terminal_guard.as_ref() {
+            guard.request_stop();
+        }
         let started_at = Instant::now();
+        let mut timed_out = tokio::time::timeout_at(deadline, self.wait_for_finalizations())
+            .await
+            .is_err();
+        let mut aborted = 0_usize;
+        let mut unfinished_handles = 0_usize;
         let (owns_drain, barrier) = self.shared.begin_drain();
         if !owns_drain {
             loop {
@@ -489,10 +580,23 @@ impl EvidenceWriter {
                 if let Some(report) = self.snapshot().last_drain_report {
                     return report;
                 }
-                changed.await;
+                if tokio::time::timeout_at(deadline, changed).await.is_err() {
+                    return self.incomplete_drain_report(
+                        None,
+                        started_at,
+                        0,
+                        self.snapshot().queue_depth
+                            + self.snapshot().in_flight
+                            + self.snapshot().admission_waiters
+                            + self.snapshot().notification_pending
+                            + self.snapshot().finalizations_active,
+                    );
+                }
             }
         }
         crate::info_event!("persistence.request_record_drain_started");
+
+        let target_sequence = barrier.as_ref().map(|(target, _)| *target);
 
         let admission_tasks = {
             let mut tasks = self
@@ -501,15 +605,37 @@ impl EvidenceWriter {
                 .expect("evidence admission task registry lock poisoned");
             std::mem::take(&mut *tasks)
         };
-        for task in admission_tasks {
-            let _ = task.await;
+        let mut retained_admission_tasks = Vec::new();
+        let mut admission_tasks = admission_tasks.into_iter();
+        while let Some(mut task) = admission_tasks.next() {
+            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+                task.abort();
+                aborted = aborted.saturating_add(1);
+                unfinished_handles = unfinished_handles.saturating_add(1);
+                retained_admission_tasks.push(task);
+                for task in admission_tasks {
+                    task.abort();
+                    aborted = aborted.saturating_add(1);
+                    unfinished_handles = unfinished_handles.saturating_add(1);
+                    retained_admission_tasks.push(task);
+                }
+                timed_out = true;
+                break;
+            }
         }
-        loop {
+        self.admission_tasks
+            .lock()
+            .expect("evidence admission task registry lock poisoned")
+            .extend(retained_admission_tasks);
+        while !timed_out {
             let changed = self.shared.changed.notified();
             if self.snapshot().admission_waiters == 0 {
                 break;
             }
-            changed.await;
+            if tokio::time::timeout_at(deadline, changed).await.is_err() {
+                timed_out = true;
+                break;
+            }
         }
 
         let sender = self
@@ -524,27 +650,50 @@ impl EvidenceWriter {
             .expect("evidence writer worker lock poisoned")
             .take();
         if let Some(mut worker) = worker {
-            let overdue = tokio::time::sleep(self.drain_overdue_after);
-            tokio::pin!(overdue);
-            let result = tokio::select! {
-                result = &mut worker => result,
-                () = &mut overdue => {
+            let result = match tokio::time::timeout_at(deadline, &mut worker).await {
+                Ok(result) => Some(result),
+                Err(_) => {
                     crate::warn_event!(
                         "persistence.request_record_drain_overdue",
                         pending = self.snapshot().queue_depth,
                         in_flight = self.snapshot().in_flight,
-                        operation_deadline_ms = self.drain_overdue_after.as_millis(),
+                        unfinished = self.snapshot().queue_depth + self.snapshot().in_flight,
                     );
-                    worker.await
+                    worker.abort();
+                    aborted = aborted.saturating_add(1);
+                    unfinished_handles = unfinished_handles.saturating_add(1);
+                    timed_out = true;
+                    None
                 }
             };
-            if let Err(error) = result {
+            let unsupervised_join_failure = result.as_ref().is_some_and(Result::is_err)
+                && self
+                    .persistence_terminal_guard
+                    .as_ref()
+                    .is_none_or(|guard| !guard.stop_requested());
+            if unsupervised_join_failure {
+                self.shared.transition_to_failed();
+            }
+            if let Some(terminal_guard) = self.persistence_terminal_guard.as_ref() {
+                if unsupervised_join_failure {
+                    terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
+                } else if result.is_some() {
+                    terminal_guard.report_stopped();
+                }
+            }
+            let retain_worker = result.is_none();
+            if let Some(Err(error)) = result {
                 crate::error_event!(
                     "persistence.request_record_worker_join_failed",
                     panicked = error.is_panic(),
                     cancelled = error.is_cancelled(),
                 );
-                self.shared.transition_to_failed();
+            }
+            if retain_worker {
+                self.worker
+                    .lock()
+                    .expect("evidence writer worker lock poisoned")
+                    .replace(worker);
             }
         }
 
@@ -560,41 +709,67 @@ impl EvidenceWriter {
             .expect("post-commit notification worker lock poisoned")
             .take();
         if let Some(mut notification_worker) = notification_worker {
-            let overdue = tokio::time::sleep(self.drain_overdue_after);
-            tokio::pin!(overdue);
-            let result = tokio::select! {
-                result = &mut notification_worker => result,
-                () = &mut overdue => {
+            let result = match tokio::time::timeout_at(deadline, &mut notification_worker).await {
+                Ok(result) => Some(result),
+                Err(_) => {
                     crate::warn_event!(
                         "request_evidence.persisted_sink_drain_overdue",
                         pending = self.snapshot().notification_pending,
-                        operation_deadline_ms = self.drain_overdue_after.as_millis(),
+                        unfinished = self.snapshot().notification_pending,
                     );
-                    notification_worker.await
+                    notification_worker.abort();
+                    aborted = aborted.saturating_add(1);
+                    unfinished_handles = unfinished_handles.saturating_add(1);
+                    timed_out = true;
+                    None
                 }
             };
-            if let Err(error) = result {
+            if let Some(terminal_guard) = self.post_commit_terminal_guard.as_ref() {
+                if result.as_ref().is_some_and(Result::is_ok)
+                    || (result.is_some() && terminal_guard.stop_requested())
+                {
+                    terminal_guard.report_stopped();
+                } else if result.is_some() {
+                    terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
+                }
+            }
+            let retain_notification_worker = result.is_none();
+            if let Some(Err(error)) = result {
                 crate::error_event!(
                     "request_evidence.persisted_sink_worker_join_failed",
                     panicked = error.is_panic(),
                     cancelled = error.is_cancelled(),
                 );
             }
+            if retain_notification_worker {
+                self.notification_worker
+                    .lock()
+                    .expect("post-commit notification worker lock poisoned")
+                    .replace(notification_worker);
+            }
         }
 
-        let (target_sequence, completed_sequence, totals) = match barrier {
-            Some((target, receiver)) => {
-                let barrier = receiver.await.expect(
-                    "registered Evidence drain barrier should remain owned by writer state",
-                );
-                (
-                    Some(target),
-                    Some(barrier.completed_sequence),
-                    barrier.totals,
-                )
+        let (completed_sequence, totals) = match barrier {
+            Some((_target, receiver)) if !timed_out => {
+                match tokio::time::timeout_at(deadline, receiver).await {
+                    Ok(Ok(barrier)) => (Some(barrier.completed_sequence), barrier.totals),
+                    Ok(Err(_)) | Err(_) => {
+                        timed_out = true;
+                        self.shared.drain_progress()
+                    }
+                }
             }
-            None => (None, None, BarrierTotals::default()),
+            Some(_) => self.shared.drain_progress(),
+            None => (None, BarrierTotals::default()),
         };
+        let snapshot = self.snapshot();
+        let unfinished = snapshot
+            .queue_depth
+            .saturating_add(snapshot.in_flight)
+            .saturating_add(snapshot.admission_waiters)
+            .saturating_add(snapshot.notification_pending)
+            .saturating_add(snapshot.finalizations_active)
+            .saturating_add(unfinished_handles);
         let report = super::EvidenceDrainReport {
             target_sequence,
             completed_sequence,
@@ -606,6 +781,11 @@ impl EvidenceWriter {
             notification_deferred: totals.notification_deferred,
             notification_failed: totals.notification_failed,
             elapsed_ms: duration_millis(started_at.elapsed()),
+            completed: !timed_out && unfinished == 0,
+            completed_count: usize::from(!timed_out && unfinished == 0),
+            timed_out,
+            aborted,
+            unfinished,
         };
         self.shared.set_last_drain_report(report.clone());
         if self.shared.lifecycle() != EvidenceWriterLifecycle::Failed {
@@ -623,6 +803,33 @@ impl EvidenceWriter {
             elapsed_ms = report.elapsed_ms,
         );
         report
+    }
+
+    fn incomplete_drain_report(
+        &self,
+        target_sequence: Option<SubmissionSequence>,
+        started_at: Instant,
+        aborted: usize,
+        unfinished: usize,
+    ) -> super::EvidenceDrainReport {
+        let (completed_sequence, totals) = self.shared.drain_progress();
+        super::EvidenceDrainReport {
+            target_sequence,
+            completed_sequence,
+            inserted: totals.inserted,
+            already_persisted: totals.already_persisted,
+            conflicts: totals.conflicts,
+            gaps: totals.gaps,
+            notification_completed: totals.notification_completed,
+            notification_deferred: totals.notification_deferred,
+            notification_failed: totals.notification_failed,
+            elapsed_ms: duration_millis(started_at.elapsed()),
+            completed: false,
+            completed_count: 0,
+            timed_out: true,
+            aborted,
+            unfinished,
+        }
     }
 }
 

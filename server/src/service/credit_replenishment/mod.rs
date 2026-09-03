@@ -10,6 +10,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
+use crate::service::lifecycle::{TaskReporter, TaskTickOutcome};
 use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
 use cyder_database::{
     credit_replenishment::{
@@ -375,12 +376,29 @@ pub async fn run_credit_replenishment_worker(
     service: Arc<CreditReplenishmentService>,
     cancellation: CancellationToken,
 ) {
-    run_credit_replenishment_worker_with_clock(
+    run_credit_replenishment_worker_inner(
         service,
         cancellation,
         Arc::new(SystemCreditReplenishmentWorkerClock),
         Arc::new(TokioCreditReplenishmentWorkerSleeper),
         CREDIT_REPLENISHMENT_TICK_INTERVAL,
+        None,
+    )
+    .await;
+}
+
+pub(crate) async fn run_supervised_credit_replenishment_worker(
+    service: Arc<CreditReplenishmentService>,
+    cancellation: CancellationToken,
+    reporter: TaskReporter,
+) {
+    run_credit_replenishment_worker_inner(
+        service,
+        cancellation,
+        Arc::new(SystemCreditReplenishmentWorkerClock),
+        Arc::new(TokioCreditReplenishmentWorkerSleeper),
+        CREDIT_REPLENISHMENT_TICK_INTERVAL,
+        Some(reporter),
     )
     .await;
 }
@@ -392,17 +410,45 @@ pub async fn run_credit_replenishment_worker_with_clock(
     sleeper: Arc<dyn CreditReplenishmentWorkerSleeper>,
     interval: Duration,
 ) {
+    run_credit_replenishment_worker_inner(service, cancellation, clock, sleeper, interval, None)
+        .await;
+}
+
+async fn run_credit_replenishment_worker_inner(
+    service: Arc<CreditReplenishmentService>,
+    cancellation: CancellationToken,
+    clock: Arc<dyn CreditReplenishmentWorkerClock>,
+    sleeper: Arc<dyn CreditReplenishmentWorkerSleeper>,
+    interval: Duration,
+    reporter: Option<TaskReporter>,
+) {
     service.set_running(true);
+    let _running = CreditReplenishmentWorkerRunningGuard(Arc::clone(&service));
     loop {
         if cancellation.is_cancelled() {
             break;
         }
         let now_ms = clock.now_ms();
-        if service.tick(now_ms).await.is_err() {
-            crate::warn_event!(
-                "credit_replenishment.worker_tick_failed",
-                failure_category = "storage_or_clock",
-            );
+        match service.tick(now_ms).await {
+            Ok(report) => {
+                if let Some(reporter) = &reporter {
+                    let outcome = if report.failed_plan_count == 0 {
+                        TaskTickOutcome::Succeeded
+                    } else {
+                        TaskTickOutcome::Failed
+                    };
+                    reporter.report_tick_outcome(outcome);
+                }
+            }
+            Err(_) => {
+                if let Some(reporter) = &reporter {
+                    reporter.report_tick_outcome(TaskTickOutcome::Failed);
+                }
+                crate::warn_event!(
+                    "credit_replenishment.worker_tick_failed",
+                    failure_category = "storage_or_clock",
+                );
+            }
         }
         tokio::select! {
             biased;
@@ -410,7 +456,14 @@ pub async fn run_credit_replenishment_worker_with_clock(
             () = sleeper.sleep(interval) => {}
         }
     }
-    service.set_running(false);
+}
+
+struct CreditReplenishmentWorkerRunningGuard(Arc<CreditReplenishmentService>);
+
+impl Drop for CreditReplenishmentWorkerRunningGuard {
+    fn drop(&mut self) {
+        self.0.set_running(false);
+    }
 }
 
 #[cfg(test)]

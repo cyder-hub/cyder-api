@@ -227,6 +227,11 @@ pub struct EvidenceDrainReport {
     pub notification_deferred: u64,
     pub notification_failed: u64,
     pub elapsed_ms: u64,
+    pub completed: bool,
+    pub completed_count: usize,
+    pub timed_out: bool,
+    pub aborted: usize,
+    pub unfinished: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

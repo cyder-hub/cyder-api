@@ -58,6 +58,12 @@ const {
   runtimeBackendStatus,
   runtimeBadgeClass,
   runtimeItems,
+  taskFailureCategoryLabel,
+  taskPolicyBadgeClass,
+  taskPolicyLabel,
+  taskStateBadgeClass,
+  taskStateLabel,
+  taskSupervision,
 } = dashboardData;
 
 const dashboardOperations = useDashboardOperations(operationsSection, { t: $t });
@@ -188,6 +194,12 @@ onMounted(() => {
             :runtime-backend-badge-class="runtimeBackendBadgeClass"
             :runtime-badge-class="runtimeBadgeClass"
             :format-date-time="formatDateTime"
+            :task-supervision="taskSupervision"
+            :task-policy-badge-class="taskPolicyBadgeClass"
+            :task-policy-label="taskPolicyLabel"
+            :task-state-badge-class="taskStateBadgeClass"
+            :task-state-label="taskStateLabel"
+            :task-failure-category-label="taskFailureCategoryLabel"
             @view-runtime="goToRuntime"
             @view-records="goToRecords"
           />

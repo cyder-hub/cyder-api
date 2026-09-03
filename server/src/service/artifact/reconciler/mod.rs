@@ -1,9 +1,11 @@
 use std::{
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use chrono::Utc;
+use futures::FutureExt;
 use thiserror::Error;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -14,6 +16,7 @@ use super::{
     ArtifactObjectStateV4, ArtifactReconcileTick, ArtifactStorageBackendV4, ArtifactWriter,
 };
 use crate::config::RequestArtifactConfig;
+use crate::service::lifecycle::{TaskFailureCategory, TaskReporter, TaskTerminalGuard};
 use cyder_database::{
     request_artifact::ArtifactLifecycleCursor, request_record::RequestRecordRepository,
     runtime::DatabaseRuntime,
@@ -33,8 +36,19 @@ pub(crate) struct ArtifactReconciler {
     interval: Duration,
     cancellation: CancellationToken,
     worker: Mutex<Option<JoinHandle<()>>>,
+    task_reporter: Option<TaskReporter>,
+    terminal_guard: Option<TaskTerminalGuard>,
     #[cfg(test)]
     tick_notify: tokio::sync::Notify,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ArtifactReconcilerDrainReport {
+    pub(crate) completed: bool,
+    pub(crate) completed_count: usize,
+    pub(crate) timed_out: bool,
+    pub(crate) aborted: usize,
+    pub(crate) unfinished: usize,
 }
 
 impl ArtifactReconciler {
@@ -43,6 +57,26 @@ impl ArtifactReconciler {
         writer: Arc<ArtifactWriter>,
         backend: Arc<ArtifactObjectBackend>,
         config: &RequestArtifactConfig,
+    ) -> Result<Self, ArtifactReconcilerError> {
+        Self::new_inner(database, writer, backend, config, None)
+    }
+
+    pub(crate) fn new_with_task_reporter(
+        database: Arc<DatabaseRuntime>,
+        writer: Arc<ArtifactWriter>,
+        backend: Arc<ArtifactObjectBackend>,
+        config: &RequestArtifactConfig,
+        task_reporter: TaskReporter,
+    ) -> Result<Self, ArtifactReconcilerError> {
+        Self::new_inner(database, writer, backend, config, Some(task_reporter))
+    }
+
+    fn new_inner(
+        database: Arc<DatabaseRuntime>,
+        writer: Arc<ArtifactWriter>,
+        backend: Arc<ArtifactObjectBackend>,
+        config: &RequestArtifactConfig,
+        task_reporter: Option<TaskReporter>,
     ) -> Result<Self, ArtifactReconcilerError> {
         let orphan_grace_millis = i64::try_from(config.orphan_grace().as_millis())
             .map_err(|_| ArtifactReconcilerError::DurationOverflow)?;
@@ -59,6 +93,7 @@ impl ArtifactReconciler {
             ),
         };
         let final_cursor = Arc::new(Mutex::new(backend.final_scan_cursor()));
+        let terminal_guard = task_reporter.as_ref().map(TaskReporter::terminal_guard);
         Ok(Self {
             database,
             writer,
@@ -73,6 +108,8 @@ impl ArtifactReconciler {
             interval: config.reconcile_interval(),
             cancellation: CancellationToken::new(),
             worker: Mutex::new(None),
+            task_reporter,
+            terminal_guard,
             #[cfg(test)]
             tick_notify: tokio::sync::Notify::new(),
         })
@@ -87,45 +124,112 @@ impl ArtifactReconciler {
             return;
         }
         let reconciler = Arc::clone(self);
-        *worker = Some(tokio::spawn(async move {
-            reconciler.tick(now_millis()).await;
-            let mut interval = tokio::time::interval_at(
-                tokio::time::Instant::now() + reconciler.interval,
-                reconciler.interval,
-            );
-            loop {
-                tokio::select! {
-                    biased;
-                    () = reconciler.cancellation.cancelled() => break,
-                    _ = interval.tick() => {
-                        reconciler.tick(now_millis()).await;
-                    },
+        let task_reporter = self.task_reporter.clone();
+        *worker = Some(tokio::spawn(supervise_reconciler_worker(
+            async move {
+                reconciler.tick(now_millis()).await;
+                let mut interval = tokio::time::interval_at(
+                    tokio::time::Instant::now() + reconciler.interval,
+                    reconciler.interval,
+                );
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = reconciler.cancellation.cancelled() => break,
+                        _ = interval.tick() => {
+                            reconciler.tick(now_millis()).await;
+                        },
+                    }
                 }
-            }
-        }));
+            },
+            Arc::clone(&self.writer),
+            task_reporter,
+        )));
+    }
+
+    pub(crate) fn request_stop(&self) {
+        if let Some(guard) = self.terminal_guard.as_ref() {
+            guard.request_stop();
+        }
+        self.cancellation.cancel();
     }
 
     #[cfg(test)]
-    pub(crate) async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) -> ArtifactReconcilerDrainReport {
         self.shutdown_until(tokio::time::Instant::now() + self.interval)
-            .await;
+            .await
     }
 
-    pub(crate) async fn shutdown_until(&self, deadline: tokio::time::Instant) {
-        self.cancellation.cancel();
+    #[cfg(test)]
+    async fn abort_worker_for_test(&self) {
+        let worker = self
+            .worker
+            .lock()
+            .expect("Artifact Reconciler worker mutex poisoned")
+            .take();
+        if let Some(worker) = worker {
+            worker.abort();
+            let result = worker.await;
+            assert!(result.is_err(), "aborted reconciler should fail its Join");
+            self.writer.mark_observation_degraded();
+            if let Some(terminal_guard) = self.terminal_guard.as_ref() {
+                terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
+            }
+        }
+    }
+
+    pub(crate) async fn shutdown_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> ArtifactReconcilerDrainReport {
+        self.request_stop();
         let worker = self
             .worker
             .lock()
             .expect("Artifact Reconciler worker mutex poisoned")
             .take();
         if let Some(mut worker) = worker {
-            if tokio::time::timeout_at(deadline, &mut worker)
-                .await
-                .is_err()
-            {
-                worker.abort();
-                let _ = worker.await;
+            let (result, timed_out, aborted) =
+                match tokio::time::timeout_at(deadline, &mut worker).await {
+                    Ok(result) => (Some(result), false, 0),
+                    Err(_) => {
+                        worker.abort();
+                        (None, true, 1)
+                    }
+                };
+            let unsupervised_join_failure = result.as_ref().is_some_and(Result::is_err)
+                && self
+                    .terminal_guard
+                    .as_ref()
+                    .is_none_or(|guard| !guard.stop_requested());
+            if unsupervised_join_failure {
+                self.writer.mark_observation_degraded();
             }
+            if let Some(terminal_guard) = self.terminal_guard.as_ref() {
+                if unsupervised_join_failure {
+                    terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
+                } else if result.is_some() {
+                    terminal_guard.report_stopped();
+                }
+            }
+            if timed_out {
+                self.worker
+                    .lock()
+                    .expect("Artifact Reconciler worker mutex poisoned")
+                    .replace(worker);
+            }
+            return ArtifactReconcilerDrainReport {
+                completed: !timed_out,
+                completed_count: usize::from(!timed_out),
+                timed_out,
+                aborted,
+                unfinished: usize::from(timed_out),
+            };
+        }
+        ArtifactReconcilerDrainReport {
+            completed: true,
+            completed_count: 1,
+            ..ArtifactReconcilerDrainReport::default()
         }
     }
 
@@ -164,6 +268,7 @@ impl ArtifactReconciler {
         }
         tick.cursor_generation = self.cursor_generation().await;
         self.writer.record_reconcile_tick(tick);
+        report_reconcile_task_tick(self.task_reporter.as_ref(), tick);
         #[cfg(test)]
         self.tick_notify.notify_one();
         tick
@@ -565,6 +670,49 @@ impl ArtifactReconciler {
             .max(probe_generation)
             .max(multipart_generation)
             .max(database)
+    }
+}
+
+fn report_reconcile_task_tick(reporter: Option<&TaskReporter>, tick: ArtifactReconcileTick) {
+    if let Some(reporter) = reporter {
+        if tick.errors == 0 {
+            reporter.tick_succeeded();
+        } else {
+            reporter.tick_failed();
+        }
+    }
+}
+
+async fn supervise_reconciler_worker<F>(
+    worker: F,
+    writer: Arc<ArtifactWriter>,
+    task_reporter: Option<TaskReporter>,
+) where
+    F: std::future::Future<Output = ()> + Send,
+{
+    if let Some(reporter) = task_reporter.as_ref() {
+        reporter.entered_run_body();
+    }
+    let panicked = AssertUnwindSafe(worker).catch_unwind().await.is_err();
+    let stop_requested = task_reporter
+        .as_ref()
+        .is_some_and(TaskReporter::stop_requested);
+    if panicked {
+        writer.mark_observation_degraded();
+        if let Some(reporter) = task_reporter.as_ref() {
+            reporter
+                .terminal_guard()
+                .report_terminal(TaskFailureCategory::Panic);
+        }
+        crate::error_event!("artifact.reconciler_worker_panicked");
+    } else if task_reporter.is_some() && !stop_requested {
+        writer.mark_observation_degraded();
+        if let Some(reporter) = task_reporter.as_ref() {
+            reporter
+                .terminal_guard()
+                .report_terminal(TaskFailureCategory::UnexpectedReturn);
+        }
+        crate::error_event!("artifact.reconciler_worker_returned");
     }
 }
 

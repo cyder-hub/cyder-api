@@ -8,11 +8,14 @@ use cyder_object_store::{
 
 use super::*;
 use {
+    crate::service::lifecycle::{
+        TASK_CATALOG, TaskFailureCategory, TaskId, TaskReporter, TaskState, TaskSupervisor,
+    },
     crate::service::{
         artifact::{
             ArtifactCaptureOutcomeV4, ArtifactCaptureRequestV4, ArtifactContentEncodingV4,
             ArtifactContentTypeV4, ArtifactKindV4, ArtifactPartialReasonV4,
-            ArtifactStreamCaptureRequestV4, ArtifactStreamFinalOutcomeV4,
+            ArtifactRuntimeLifecycle, ArtifactStreamCaptureRequestV4, ArtifactStreamFinalOutcomeV4,
             local::{
                 ArtifactStagingNonceV1, LocalFinalObjectKeyV1, LocalStagingKeyV1, test_object_store,
             },
@@ -22,6 +25,28 @@ use {
     cyder_database::{TestDatabase, request_record::models_list_record_fixture},
     cyder_domain::request_evidence::*,
 };
+
+fn reconciler_supervision() -> (Arc<TaskSupervisor>, TaskReporter) {
+    let supervisor = TaskSupervisor::new();
+    let mut reconciler = None;
+    for entry in TASK_CATALOG {
+        let reporter = supervisor
+            .register(
+                entry.task_id,
+                entry.policy,
+                entry.task_id == TaskId::RequestArtifactReconciler,
+            )
+            .expect("fixed Artifact task should register");
+        if entry.task_id == TaskId::RequestArtifactReconciler {
+            reconciler = Some(reporter);
+        }
+    }
+    supervisor.seal().expect("fixed test catalog should seal");
+    (
+        supervisor,
+        reconciler.expect("Artifact Reconciler reporter must be registered"),
+    )
+}
 
 struct ReconcilerFixture {
     _temp: tempfile::TempDir,
@@ -127,6 +152,167 @@ async fn persisted(
     .await
     .unwrap()
     .unwrap()
+}
+
+#[test]
+fn reconciler_typed_tick_failure_recovers_without_losing_failure_history() {
+    let (supervisor, reporter) = reconciler_supervision();
+    assert!(reporter.entered_run_body());
+
+    report_reconcile_task_tick(
+        Some(&reporter),
+        ArtifactReconcileTick {
+            errors: 1,
+            ..ArtifactReconcileTick::default()
+        },
+    );
+    assert_eq!(
+        supervisor.snapshot().tasks[TaskId::RequestArtifactReconciler.index()].state,
+        TaskState::Degraded
+    );
+    report_reconcile_task_tick(Some(&reporter), ArtifactReconcileTick::default());
+
+    let task = supervisor.snapshot().tasks[TaskId::RequestArtifactReconciler.index()];
+    assert_eq!(task.state, TaskState::Running);
+    assert!(task.last_failure_at.is_some());
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::TickFailed), 1);
+}
+
+#[tokio::test]
+async fn reconciler_panic_marks_writer_observation_degraded_and_is_not_critical() {
+    let _temp = tempfile::tempdir().unwrap();
+    let root = test_object_store(&_temp, _temp.path().join("artifacts"));
+    let backend = Arc::new(ArtifactObjectBackend::local(root, 0));
+    let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config()).await);
+    let (supervisor, reporter) = reconciler_supervision();
+
+    supervise_reconciler_worker(
+        async {
+            panic!("Artifact reconciler panic payload must remain private");
+        },
+        Arc::clone(&writer),
+        Some(reporter),
+    )
+    .await;
+
+    let task = supervisor.snapshot().tasks[TaskId::RequestArtifactReconciler.index()];
+    assert_eq!(task.state, TaskState::Degraded);
+    assert_eq!(task.failure_category, Some(TaskFailureCategory::Panic));
+    assert_eq!(
+        writer.runtime_snapshot().lifecycle,
+        ArtifactRuntimeLifecycle::Degraded
+    );
+    assert!(supervisor.subscribe_critical_fault().borrow().is_none());
+    writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn reconciler_panic_during_stop_remains_degraded() {
+    let _temp = tempfile::tempdir().unwrap();
+    let root = test_object_store(&_temp, _temp.path().join("artifacts"));
+    let backend = Arc::new(ArtifactObjectBackend::local(root, 0));
+    let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config()).await);
+    let (supervisor, reporter) = reconciler_supervision();
+    assert!(reporter.entered_run_body());
+    assert!(supervisor.request_stop());
+
+    supervise_reconciler_worker(
+        async {
+            panic!("Artifact reconciler shutdown panic canary");
+        },
+        Arc::clone(&writer),
+        Some(reporter),
+    )
+    .await;
+
+    let task = supervisor.snapshot().tasks[TaskId::RequestArtifactReconciler.index()];
+    assert_eq!(task.state, TaskState::Degraded);
+    assert_eq!(task.failure_category, Some(TaskFailureCategory::Panic));
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::Panic), 1);
+    assert_eq!(
+        writer.runtime_snapshot().lifecycle,
+        ArtifactRuntimeLifecycle::Degraded
+    );
+    writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn reconciler_owner_reports_stopped_only_after_join_and_preserves_deadline_path() {
+    let database =
+        TestDatabase::new_sqlite_default("artifact-reconcile-supervised-stop.sqlite").await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = test_object_store(&temp, temp.path().join("artifacts"));
+    let backend = Arc::new(ArtifactObjectBackend::local(root, 0));
+    let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config()).await);
+    let (supervisor, reporter) = reconciler_supervision();
+    let reconciler = Arc::new(
+        ArtifactReconciler::new_with_task_reporter(
+            database.runtime(),
+            Arc::clone(&writer),
+            backend,
+            &config(),
+            reporter,
+        )
+        .expect("supervised reconciler should construct"),
+    );
+    reconciler.start();
+    supervisor
+        .wait_for_startup()
+        .await
+        .expect("reconciler run body should satisfy startup");
+
+    assert!(supervisor.request_stop());
+    assert_eq!(
+        supervisor.snapshot().tasks[TaskId::RequestArtifactReconciler.index()].state,
+        TaskState::Stopping
+    );
+    reconciler.shutdown().await;
+
+    let task = supervisor.snapshot().tasks[TaskId::RequestArtifactReconciler.index()];
+    assert_eq!(task.state, TaskState::Stopped);
+    for category in TaskFailureCategory::ALL {
+        assert_eq!(task.failure_counts.get(category), 0);
+    }
+    writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn reconciler_aborted_join_is_terminal_degraded_without_restart() {
+    let database =
+        TestDatabase::new_sqlite_default("artifact-reconcile-supervised-join.sqlite").await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = test_object_store(&temp, temp.path().join("artifacts"));
+    let backend = Arc::new(ArtifactObjectBackend::local(root, 0));
+    let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config()).await);
+    let (supervisor, reporter) = reconciler_supervision();
+    let reconciler = Arc::new(
+        ArtifactReconciler::new_with_task_reporter(
+            database.runtime(),
+            Arc::clone(&writer),
+            backend,
+            &config(),
+            reporter,
+        )
+        .expect("supervised reconciler should construct"),
+    );
+    reconciler.start();
+    supervisor
+        .wait_for_startup()
+        .await
+        .expect("reconciler run body should satisfy startup");
+    reconciler.abort_worker_for_test().await;
+
+    reconciler.shutdown().await;
+
+    let task = supervisor.snapshot().tasks[TaskId::RequestArtifactReconciler.index()];
+    assert_eq!(task.state, TaskState::Degraded);
+    assert_eq!(task.failure_category, Some(TaskFailureCategory::JoinFailed));
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::JoinFailed), 1);
+    assert_eq!(
+        writer.runtime_snapshot().lifecycle,
+        ArtifactRuntimeLifecycle::Degraded
+    );
+    writer.close_and_drain().await;
 }
 
 #[tokio::test]

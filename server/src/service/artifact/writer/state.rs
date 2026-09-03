@@ -16,6 +16,7 @@ use super::{
     },
     admission::{ArtifactDiskReservation, ArtifactPlaintextReservation},
 };
+use crate::service::lifecycle::TaskReporter;
 use {crate::config::RequestArtifactConfig, cyder_domain::request_evidence::RequestRecordId};
 
 pub(super) struct ArtifactWriterShared {
@@ -24,6 +25,7 @@ pub(super) struct ArtifactWriterShared {
     pub(super) min_free_bytes: u64,
     pub(super) min_free_percent: u8,
     pub(super) root_has_unknown_entries: bool,
+    task_reporter: Option<TaskReporter>,
     state: Mutex<ArtifactWriterRuntimeState>,
 }
 
@@ -76,7 +78,11 @@ struct ArtifactWriterRuntimeState {
 }
 
 impl ArtifactWriterShared {
-    pub(super) fn new(config: &RequestArtifactConfig, root_has_unknown_entries: bool) -> Self {
+    pub(super) fn new(
+        config: &RequestArtifactConfig,
+        root_has_unknown_entries: bool,
+        task_reporter: Option<TaskReporter>,
+    ) -> Self {
         let (min_free_bytes, min_free_percent) = config.local_backend().map_or((1, 1), |local| {
             (local.min_free_bytes, local.min_free_percent)
         });
@@ -86,6 +92,7 @@ impl ArtifactWriterShared {
             min_free_bytes,
             min_free_percent,
             root_has_unknown_entries,
+            task_reporter,
             state: Mutex::new(ArtifactWriterRuntimeState {
                 lifecycle: ArtifactRuntimeLifecycle::Starting,
                 accepting: false,
@@ -467,11 +474,12 @@ impl ArtifactWriterShared {
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
-        match manifest.capture_outcome() {
+        let succeeded = match manifest.capture_outcome() {
             ArtifactCaptureOutcomeV4::Complete => {
                 state.stream_complete_total = state.stream_complete_total.saturating_add(1);
                 state.success_total = state.success_total.saturating_add(1);
                 state.last_success_at = Some(now_millis());
+                true
             }
             ArtifactCaptureOutcomeV4::Partial => {
                 state.stream_partial_total = state.stream_partial_total.saturating_add(1);
@@ -480,11 +488,15 @@ impl ArtifactWriterShared {
                     *count = count.saturating_add(1);
                 }
                 state.last_error_at = Some(now_millis());
+                false
             }
             ArtifactCaptureOutcomeV4::Failed => {
                 state.stream_failed_total = state.stream_failed_total.saturating_add(1);
+                false
             }
-        }
+        };
+        drop(state);
+        self.report_tick(succeeded);
     }
 
     pub(super) fn mark_queued(&self) {
@@ -583,6 +595,8 @@ impl ArtifactWriterShared {
             .expect("Artifact Writer state mutex poisoned");
         state.success_total = state.success_total.saturating_add(1);
         state.last_success_at = Some(now_millis());
+        drop(state);
+        self.report_tick(true);
     }
 
     pub(super) fn record_failure(&self, code: ArtifactFailureCodeV4) {
@@ -612,6 +626,8 @@ impl ArtifactWriterShared {
             state.lifecycle = ArtifactRuntimeLifecycle::Degraded;
             state.accepting = false;
         }
+        drop(state);
+        self.report_tick(false);
     }
 
     pub(super) fn mark_degraded(&self) {
@@ -623,6 +639,18 @@ impl ArtifactWriterShared {
             state.lifecycle,
             ArtifactRuntimeLifecycle::Draining | ArtifactRuntimeLifecycle::Closed
         ) {
+            state.lifecycle = ArtifactRuntimeLifecycle::Degraded;
+            state.accepting = false;
+            state.last_error_at = Some(now_millis());
+        }
+    }
+
+    pub(super) fn mark_terminal_degraded(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
+        if state.lifecycle != ArtifactRuntimeLifecycle::Closed {
             state.lifecycle = ArtifactRuntimeLifecycle::Degraded;
             state.accepting = false;
             state.last_error_at = Some(now_millis());
@@ -751,6 +779,16 @@ impl ArtifactWriterShared {
             reconcile_missing: state.reconcile_missing,
             reconcile_corrupt: state.reconcile_corrupt,
             reconcile_errors: state.reconcile_errors,
+        }
+    }
+
+    fn report_tick(&self, succeeded: bool) {
+        if let Some(reporter) = self.task_reporter.as_ref() {
+            if succeeded {
+                reporter.tick_succeeded();
+            } else {
+                reporter.tick_failed();
+            }
         }
     }
 

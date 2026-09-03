@@ -302,4 +302,37 @@ mod tests {
         assert_eq!(document["status"], "invalid");
         assert!(document["effective_config"].is_null());
     }
+
+    #[test]
+    fn shutdown_cross_field_violation_makes_check_config_exit_one() {
+        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
+        let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
+        fs::write(
+            &paths.user_config_path,
+            format!(
+                "jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\nshutdown:\n  request_grace_seconds: 20\n  force_cancel_grace_seconds: 10\n  total_timeout_seconds: 30\n"
+            ),
+        )
+        .unwrap();
+
+        let result = check_config(&paths, OutputFormat::Json);
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.is_empty());
+        let document: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(document["status"], "invalid");
+        assert!(document["effective_config"].is_null());
+        assert!(
+            document["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| {
+                    item["field"] == "shutdown.total_timeout_seconds"
+                        && item["message"].as_str().is_some_and(|message| {
+                            message
+                                .contains("must be greater than the sum of request_grace_seconds")
+                        })
+                })
+        );
+    }
 }

@@ -10,6 +10,7 @@ mod metrics;
 mod prometheus;
 mod runtime;
 mod security;
+mod shutdown;
 pub mod spec;
 
 #[cfg(test)]
@@ -31,6 +32,7 @@ pub use prometheus::*;
 pub use report::*;
 pub use runtime::*;
 pub use security::*;
+pub use shutdown::*;
 
 #[derive(Clone, Deserialize)]
 pub struct FinalConfig {
@@ -67,6 +69,8 @@ pub struct FinalConfig {
     pub id: IdConfig,
     #[serde(default)]
     pub outbound_http: OutboundHttpConfig,
+    #[serde(default)]
+    pub shutdown: ShutdownConfig,
     #[serde(default)]
     pub proxy_request: ProxyRequestConfig,
     #[serde(default)]

@@ -376,7 +376,7 @@ pub(super) async fn handle_non_streaming_response(
             context.request_url = Some(url.to_string());
             context.llm_status = Some(status_code);
             context.completed_at = Some(completed_at);
-            context.overall_status = if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
+            context.overall_status = if proxy_error.code().is_cancellation() {
                 RequestEvidenceStatus::Cancelled
             } else {
                 RequestEvidenceStatus::Error

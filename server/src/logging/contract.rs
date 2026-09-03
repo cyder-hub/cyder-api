@@ -496,7 +496,8 @@ pub(crate) fn request_completion_level(
             | ProxyErrorCode::ConcurrencyLimitError
             | ProxyErrorCode::QuotaExhaustedError
             | ProxyErrorCode::CreditBalanceExhausted
-            | ProxyErrorCode::ClientCancelledError,
+            | ProxyErrorCode::ClientCancelledError
+            | ProxyErrorCode::GatewayShutdownError,
         )) => StructuredEventLevel::Info,
         Some(RequestCompletionError::Proxy(ProxyErrorCode::ServerError)) => {
             StructuredEventLevel::Error

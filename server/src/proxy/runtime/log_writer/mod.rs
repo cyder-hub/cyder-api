@@ -10,7 +10,7 @@ use tokio::sync::Mutex as TokioMutex;
 
 use {
     crate::proxy::{
-        ProxyError, ProxyErrorCode,
+        ProxyError,
         logging::{RequestEvidenceContext, RequestEvidenceStatus},
         request_context::ProxyRequestContext,
         runtime::route_resolver::ExecutionTarget,
@@ -101,7 +101,7 @@ pub(in crate::proxy) fn finalize_request_failure_context(
     proxy_error: &ProxyError,
 ) {
     context.completed_at = Some(Utc::now().timestamp_millis());
-    context.overall_status = if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
+    context.overall_status = if proxy_error.code().is_cancellation() {
         RequestEvidenceStatus::Cancelled
     } else {
         RequestEvidenceStatus::Error
@@ -158,7 +158,7 @@ pub(in crate::proxy) fn finish_request_evidence_error(
     proxy_error: &ProxyError,
 ) -> RequestEvidenceFinish {
     let error = request_error_facts(proxy_error);
-    if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
+    if proxy_error.code().is_cancellation() {
         evidence.finish_cancelled(
             proxy_error.stage(),
             proxy_error.response_visibility(),
@@ -178,7 +178,7 @@ pub(in crate::proxy) async fn finish_request_evidence_error_async(
     proxy_error: &ProxyError,
 ) -> RequestEvidenceFinish {
     let error = request_error_facts(proxy_error);
-    if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
+    if proxy_error.code().is_cancellation() {
         evidence
             .finish_cancelled_async(
                 proxy_error.stage(),
@@ -203,7 +203,7 @@ async fn finish_request_evidence_error_async_with_terminal_hook(
     on_terminal: impl FnOnce(),
 ) -> RequestEvidenceFinish {
     let error = request_error_facts(proxy_error);
-    if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
+    if proxy_error.code().is_cancellation() {
         evidence
             .finish_cancelled_async_with_terminal_hook(
                 proxy_error.stage(),

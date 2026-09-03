@@ -111,6 +111,7 @@ impl DownstreamResponseArtifactCapture {
 pub(super) fn partial_reason_for_proxy_error(error: &ProxyError) -> ArtifactPartialReasonV4 {
     match error.code() {
         ProxyErrorCode::ClientCancelledError => ArtifactPartialReasonV4::ClientCancelled,
+        ProxyErrorCode::GatewayShutdownError => ArtifactPartialReasonV4::ShutdownInterrupted,
         ProxyErrorCode::UpstreamTimeoutError => ArtifactPartialReasonV4::Timeout,
         _ => ArtifactPartialReasonV4::ExecutionInterrupted,
     }
@@ -123,6 +124,7 @@ pub(super) fn partial_reason_for_delivery_error(
         FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
             ArtifactPartialReasonV4::ClientCancelled
         }
+        FrameDeliveryError::GatewayShutdown => ArtifactPartialReasonV4::ShutdownInterrupted,
         FrameDeliveryError::Timeout { .. } => ArtifactPartialReasonV4::Timeout,
     }
 }
@@ -132,6 +134,7 @@ pub(super) fn partial_reason_for_termination(
 ) -> ArtifactPartialReasonV4 {
     match cause {
         ProxyTerminationCause::ClientCancelled => ArtifactPartialReasonV4::ClientCancelled,
+        ProxyTerminationCause::GatewayShutdown => ArtifactPartialReasonV4::ShutdownInterrupted,
         ProxyTerminationCause::Timeout { .. } => ArtifactPartialReasonV4::Timeout,
         ProxyTerminationCause::UpstreamError
         | ProxyTerminationCause::DownstreamError
@@ -204,4 +207,88 @@ pub(super) fn commit_streaming_response_headers(
     response_visibility.advance_to(ResponseVisibility::HeadersCommitted);
     release_worker(sessions);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_terminal_causes_map_to_closed_artifact_reasons() {
+        let client_error = ProxyError::gateway(
+            ProxyErrorCode::ClientCancelledError,
+            ExecutionStage::DownstreamSend,
+            ResponseVisibility::BodyStarted,
+            None,
+            "client disconnected",
+        );
+        let shutdown_error = ProxyError::gateway_shutdown(
+            ExecutionStage::DownstreamSend,
+            ResponseVisibility::BodyStarted,
+        );
+        let timeout_error = ProxyError::upstream_timeout(
+            TimeoutPhase::Total,
+            ExecutionStage::DownstreamSend,
+            ResponseVisibility::BodyStarted,
+            "total timeout",
+        );
+        assert_eq!(
+            partial_reason_for_proxy_error(&client_error),
+            ArtifactPartialReasonV4::ClientCancelled
+        );
+        assert_eq!(
+            partial_reason_for_proxy_error(&shutdown_error),
+            ArtifactPartialReasonV4::ShutdownInterrupted
+        );
+        assert_eq!(
+            partial_reason_for_proxy_error(&timeout_error),
+            ArtifactPartialReasonV4::Timeout
+        );
+
+        for (error, expected) in [
+            (
+                FrameDeliveryError::ClientCancelled,
+                ArtifactPartialReasonV4::ClientCancelled,
+            ),
+            (
+                FrameDeliveryError::GatewayShutdown,
+                ArtifactPartialReasonV4::ShutdownInterrupted,
+            ),
+            (
+                FrameDeliveryError::Timeout {
+                    phase: TimeoutPhase::Total,
+                },
+                ArtifactPartialReasonV4::Timeout,
+            ),
+            (
+                FrameDeliveryError::DownstreamDropped,
+                ArtifactPartialReasonV4::ClientCancelled,
+            ),
+        ] {
+            assert_eq!(partial_reason_for_delivery_error(error), expected);
+        }
+
+        for (cause, expected) in [
+            (
+                ProxyTerminationCause::ClientCancelled,
+                ArtifactPartialReasonV4::ClientCancelled,
+            ),
+            (
+                ProxyTerminationCause::GatewayShutdown,
+                ArtifactPartialReasonV4::ShutdownInterrupted,
+            ),
+            (
+                ProxyTerminationCause::Timeout {
+                    phase: TimeoutPhase::Total,
+                },
+                ArtifactPartialReasonV4::Timeout,
+            ),
+            (
+                ProxyTerminationCause::DownstreamError,
+                ArtifactPartialReasonV4::ExecutionInterrupted,
+            ),
+        ] {
+            assert_eq!(partial_reason_for_termination(cause), expected);
+        }
+    }
 }

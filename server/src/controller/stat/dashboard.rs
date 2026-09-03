@@ -3,7 +3,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::collections::HashSet;
 
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use chrono::Utc;
 use serde::Serialize;
 
@@ -33,7 +33,10 @@ use cyder_database::{
 };
 use cyder_domain::enums::FxRateProvider;
 
-use super::configured_timezone;
+use super::{
+    configured_timezone, reject_query,
+    task_supervision::{TaskSupervisionResponse, project_task_supervision},
+};
 
 #[derive(Serialize, Debug, Default)]
 pub(super) struct DashboardOverviewStats {
@@ -115,6 +118,7 @@ pub(super) struct DashboardResponse {
     top_providers: Vec<DashboardTopProviderItem>,
     top_models: Vec<DashboardTopModelItem>,
     transform_diagnostics: TransformDiagnosticsSummary,
+    task_supervision: TaskSupervisionResponse,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -339,7 +343,9 @@ async fn build_dashboard_operations_section(
 
 pub(super) async fn system_dashboard(
     State(app_state): State<Arc<AppState>>,
+    RawQuery(raw_query): RawQuery,
 ) -> Result<HttpResult<DashboardResponse>, ManagerApiError> {
+    reject_query(raw_query.as_deref())?;
     let evaluated_at = Utc::now().timestamp_millis();
     let timezone = configured_timezone(&app_state);
     let timezone = timezone.as_deref();
@@ -362,6 +368,8 @@ pub(super) async fn system_dashboard(
         .await
         .map(DashboardFxRateSignal::from)
         .map_err(|_| ManagerApiError::DatabaseFatal(None))?;
+    let task_supervision = project_task_supervision(app_state.task_supervision_snapshot())
+        .map_err(|error| error.into_manager_error())?;
 
     Ok(HttpResult::new(DashboardResponse {
         overview: DashboardOverviewStats::from(resources.overview),
@@ -375,5 +383,6 @@ pub(super) async fn system_dashboard(
         top_providers: operations_section.top_providers,
         top_models: operations_section.top_models,
         transform_diagnostics,
+        task_supervision,
     }))
 }

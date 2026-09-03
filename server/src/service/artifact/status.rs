@@ -76,6 +76,16 @@ pub(crate) struct ArtifactRuntimeSnapshot {
     pub(crate) reconcile_errors: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ArtifactDrainReport {
+    pub(crate) completed: bool,
+    pub(crate) completed_count: usize,
+    pub(crate) timed_out: bool,
+    pub(crate) aborted: usize,
+    pub(crate) unfinished: usize,
+    pub(crate) gaps: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

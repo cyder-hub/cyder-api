@@ -10,10 +10,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::proxy::{ProxyError, ProxyErrorCode, TimeoutPhase};
+use crate::service::lifecycle::{RequestCancellation, RequestCancellationCause};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProxyTerminationCause {
     ClientCancelled,
+    GatewayShutdown,
     Timeout { phase: TimeoutPhase },
     UpstreamError,
     DownstreamError,
@@ -73,13 +75,30 @@ struct CoordinatorState {
     total_watchdog: Option<TotalWatchdog>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct ProxyTerminationCoordinator {
     state: Arc<Mutex<CoordinatorState>>,
+    request_cancellation: RequestCancellation,
+}
+
+impl Default for ProxyTerminationCoordinator {
+    fn default() -> Self {
+        Self::with_request_cancellation(RequestCancellation::new())
+    }
 }
 
 impl ProxyTerminationCoordinator {
+    pub(crate) fn with_request_cancellation(request_cancellation: RequestCancellation) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(CoordinatorState::default())),
+            request_cancellation,
+        }
+    }
+
     pub(crate) fn try_terminate(&self, cause: ProxyTerminationCause) -> bool {
+        if !self.claim_request_terminal(cause) {
+            return false;
+        }
         let watchdog = {
             let mut state = self.lock();
             if state.terminal.is_some() {
@@ -101,6 +120,7 @@ impl ProxyTerminationCoordinator {
     pub(crate) fn try_terminate_error(&self, error: &ProxyError) -> bool {
         let cause = match error.code() {
             ProxyErrorCode::ClientCancelledError => ProxyTerminationCause::ClientCancelled,
+            ProxyErrorCode::GatewayShutdownError => ProxyTerminationCause::GatewayShutdown,
             ProxyErrorCode::UpstreamTimeoutError => ProxyTerminationCause::Timeout {
                 phase: error.timeout_phase().unwrap_or(TimeoutPhase::Total),
             },
@@ -141,6 +161,34 @@ impl ProxyTerminationCoordinator {
             .lock()
             .expect("proxy termination coordinator lock poisoned")
     }
+
+    fn claim_request_terminal(&self, cause: ProxyTerminationCause) -> bool {
+        match cause {
+            ProxyTerminationCause::ClientCancelled => {
+                self.request_cancellation.cancel_client()
+                    || self.request_cancellation.cause()
+                        == Some(RequestCancellationCause::ClientDisconnected)
+            }
+            ProxyTerminationCause::GatewayShutdown => {
+                self.request_cancellation.cancel_gateway()
+                    || self.request_cancellation.cause()
+                        == Some(RequestCancellationCause::GatewayShutdown)
+            }
+            ProxyTerminationCause::Timeout { .. }
+            | ProxyTerminationCause::UpstreamError
+            | ProxyTerminationCause::DownstreamError
+            | ProxyTerminationCause::Success => self.request_cancellation.claim_proxy_terminal(),
+        }
+    }
+}
+
+pub(crate) const fn cancellation_termination_cause(
+    cause: RequestCancellationCause,
+) -> ProxyTerminationCause {
+    match cause {
+        RequestCancellationCause::ClientDisconnected => ProxyTerminationCause::ClientCancelled,
+        RequestCancellationCause::GatewayShutdown => ProxyTerminationCause::GatewayShutdown,
+    }
 }
 
 /// Keep terminal cleanup alive when the total watchdog fires. The cleanup
@@ -161,8 +209,8 @@ pub(crate) async fn await_cleanup_with_total_watchdog<F>(
     tokio::pin!(cleanup);
     tokio::select! {
         biased;
-        _ = cancellation.cancelled() => {
-            coordinator.try_terminate(ProxyTerminationCause::ClientCancelled);
+        cause = cancellation.cancelled() => {
+            coordinator.try_terminate(cancellation_termination_cause(cause));
             cleanup.await;
         }
         () = &mut cleanup => {}
@@ -266,7 +314,7 @@ mod tests {
     async fn total_deadline_does_not_abort_cleanup_owner() {
         let cancellation = crate::proxy::cancellation::ProxyCancellationContext::new();
         assert!(cancellation.set_total_deadline(Instant::now() + Duration::from_millis(10)));
-        let coordinator = ProxyTerminationCoordinator::default();
+        let coordinator = cancellation.coordinator();
         let completed = Arc::new(AtomicBool::new(false));
         let completed_by_cleanup = Arc::clone(&completed);
 

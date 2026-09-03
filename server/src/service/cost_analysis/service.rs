@@ -61,6 +61,7 @@ impl CostAnalysisRefreshError {
 pub(crate) struct CostAnalysisService {
     pub(super) database: Arc<DatabaseRuntime>,
     pub(super) config: CostAnalysisConfig,
+    pub(super) rebuild_accepting: AtomicBool,
     pub(super) rebuild_active: AtomicBool,
     pub(super) rebuild_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub(super) reconciliation_retry_ids: Mutex<BTreeSet<i64>>,
@@ -75,6 +76,7 @@ impl CostAnalysisService {
         Self {
             database,
             config,
+            rebuild_accepting: AtomicBool::new(true),
             rebuild_active: AtomicBool::new(false),
             rebuild_tasks: Mutex::new(Vec::new()),
             reconciliation_retry_ids: Mutex::new(BTreeSet::new()),

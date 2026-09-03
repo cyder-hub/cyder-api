@@ -171,13 +171,49 @@ failure value is `runtime_state_unavailable`. Transform segment is
 ## Runtime Snapshot catalog
 
 Each scrape synchronously reads exactly one in-memory Snapshot from the
-Evidence Writer, Artifact Writer, and Database Runtime. These collectors do not
-perform async work, readiness probes, backend health checks, or database
-history queries.
+Evidence Writer, Artifact Writer, Database Runtime, and fixed Task Supervisor.
+These collectors do not perform async work, readiness probes, backend health
+checks, or database history queries.
 
 For compactness, names in the following tables omit the common `cyder_api_`
 prefix. Listed Counter bases receive `_total`; timestamp Gauges receive the
 shown final `_seconds` suffix.
+
+### Supervised tasks
+
+| Metric | Type | Labels or condition |
+| --- | --- | --- |
+| `supervised_task_state` | Gauge | `task_id,policy,state`; exactly one current state with value `1` for each of the 12 fixed tasks |
+| `supervised_task_last_success_timestamp_seconds` | Gauge | `task_id`; absent until a successful task tick is known |
+| `supervised_task_last_failure_timestamp_seconds` | Gauge | `task_id,category`; absent until a failure is known and exposes only the most recent category |
+| `supervised_task_failures_total` | Counter | `task_id,category`; absent while the corresponding in-process count is zero |
+
+The `task_id` catalog is fixed in this exact order:
+
+| Order | `task_id` | Policy |
+| --- | --- | --- |
+| 1 | `request_evidence_persistence` | `CRITICAL` |
+| 2 | `request_evidence_post_commit` | `DEGRADABLE` |
+| 3 | `request_artifact_writer` | `DEGRADABLE` |
+| 4 | `request_artifact_reconciler` | `DEGRADABLE` |
+| 5 | `catalog_memory_cache_cleanup` | `DEGRADABLE` |
+| 6 | `api_key_governance_reconciliation` | `DEGRADABLE` |
+| 7 | `metrics_reconciliation` | `DEGRADABLE` |
+| 8 | `cost_analysis_reconciliation` | `DEGRADABLE` |
+| 9 | `fx_rate_refresh` | `DEGRADABLE` |
+| 10 | `credit_replenishment` | `DEGRADABLE` |
+| 11 | `credit_runtime_reconciliation` | `DEGRADABLE` |
+| 12 | `manager_session_cleanup` | `DEGRADABLE` |
+
+`policy` is
+`CRITICAL|DEGRADABLE`; `state` is
+`DISABLED|STARTING|RUNNING|DEGRADED|FAILED|STOPPING|STOPPED`; and `category` is
+`TICK_FAILED|UNEXPECTED_RETURN|PANIC|JOIN_FAILED`. Millisecond timestamps are
+converted exactly to seconds. A scrape adds at most 84 supervised-task series:
+12 current states, 12 success times, 12 latest-failure times, and 48 category
+counters. It does not expose summary, `started_at`, restart counts, health,
+readiness, raw errors, panic payloads, Join errors, thread names, or task
+history.
 
 ### Evidence Writer
 

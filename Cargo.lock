@@ -924,6 +924,8 @@ dependencies = [
  "futures",
  "hmac 0.12.1",
  "httpdate",
+ "hyper",
+ "hyper-util",
  "ipnet",
  "jsonwebtoken 10.3.0",
  "log",

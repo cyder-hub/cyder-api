@@ -373,7 +373,10 @@ async fn r3_22_postgres_async_boundary() {
         0
     );
 
-    app_state.start_background_workers();
+    app_state
+        .start_background_workers()
+        .await
+        .expect("background workers should enter their run bodies");
     app_state.shutdown_persistence().await;
     let shutdown = runtime.snapshot();
     assert!(shutdown.shutting_down);

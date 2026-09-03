@@ -10,6 +10,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::service::lifecycle::{TaskReporter, TaskTickOutcome};
 use crate::service::request_evidence::{
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
 };
@@ -855,7 +856,24 @@ pub async fn run_credit_runtime_reconciliation_worker(
     service: Arc<CreditRuntimeService>,
     cancellation: CancellationToken,
 ) {
+    run_credit_runtime_reconciliation_worker_inner(service, cancellation, None).await;
+}
+
+pub(crate) async fn run_supervised_credit_runtime_reconciliation_worker(
+    service: Arc<CreditRuntimeService>,
+    cancellation: CancellationToken,
+    reporter: TaskReporter,
+) {
+    run_credit_runtime_reconciliation_worker_inner(service, cancellation, Some(reporter)).await;
+}
+
+async fn run_credit_runtime_reconciliation_worker_inner(
+    service: Arc<CreditRuntimeService>,
+    cancellation: CancellationToken,
+    reporter: Option<TaskReporter>,
+) {
     service.set_worker_running(true);
+    let _running = CreditRuntimeWorkerRunningGuard(Arc::clone(&service));
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(
         CREDIT_RUNTIME_RECONCILIATION_INTERVAL_SECONDS,
     ));
@@ -866,15 +884,37 @@ pub async fn run_credit_runtime_reconciliation_worker(
             _ = interval.tick() => {}
         }
         match service.reconcile_once().await {
-            Ok(result) if result.repaired > 0 || result.failed > 0 => crate::debug_event!(
-                "credit_runtime.reconciliation_completed",
-                scanned = result.scanned,
-                repaired = result.repaired,
-                failed = result.failed,
-            ),
-            Ok(_) => {}
-            Err(_error) => crate::warn_event!("credit_runtime.reconciliation_failed",),
+            Ok(result) => {
+                if let Some(reporter) = &reporter {
+                    reporter.report_tick_outcome(if result.failed == 0 {
+                        TaskTickOutcome::Succeeded
+                    } else {
+                        TaskTickOutcome::Failed
+                    });
+                }
+                if result.repaired > 0 || result.failed > 0 {
+                    crate::debug_event!(
+                        "credit_runtime.reconciliation_completed",
+                        scanned = result.scanned,
+                        repaired = result.repaired,
+                        failed = result.failed,
+                    );
+                }
+            }
+            Err(_error) => {
+                if let Some(reporter) = &reporter {
+                    reporter.report_tick_outcome(TaskTickOutcome::Failed);
+                }
+                crate::warn_event!("credit_runtime.reconciliation_failed",);
+            }
         }
     }
-    service.set_worker_running(false);
+}
+
+struct CreditRuntimeWorkerRunningGuard(Arc<CreditRuntimeService>);
+
+impl Drop for CreditRuntimeWorkerRunningGuard {
+    fn drop(&mut self) {
+        self.0.set_worker_running(false);
+    }
 }

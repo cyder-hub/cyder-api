@@ -13,8 +13,9 @@ pub(crate) use transform::*;
 #[cfg(test)]
 pub(crate) use writer::TestRequestRecordPersistedSinkHub;
 pub(crate) use writer::{
-    EvidenceAdmissionResult, EvidenceSubmission, EvidenceWriter, RequestRecordPersistedContext,
-    RequestRecordPersistedSink, RequestRecordPersistedSinkError, RequestRecordPersistedSinkFanout,
+    EvidenceAdmissionResult, EvidenceSubmission, EvidenceTaskReporters, EvidenceWriter,
+    RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
+    RequestRecordPersistedSinkFanout,
 };
 
 #[cfg(test)]

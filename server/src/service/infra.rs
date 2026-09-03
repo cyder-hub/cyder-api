@@ -1,7 +1,10 @@
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -157,6 +160,7 @@ impl HttpClientBundle {
 
 pub struct AppInfra {
     http_clients: Arc<HttpClientBundle>,
+    request_cleanup_accepting: AtomicBool,
     request_cleanup_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -172,6 +176,7 @@ impl AppInfra {
         );
         Self {
             http_clients,
+            request_cleanup_accepting: AtomicBool::new(true),
             request_cleanup_tasks: Mutex::new(Vec::new()),
         }
     }
@@ -190,6 +195,7 @@ impl AppInfra {
         );
         Self {
             http_clients,
+            request_cleanup_accepting: AtomicBool::new(true),
             request_cleanup_tasks: Mutex::new(Vec::new()),
         }
     }
@@ -231,6 +237,10 @@ impl AppInfra {
     }
 
     pub(crate) fn spawn_request_cleanup(&self, future: impl Future<Output = ()> + Send + 'static) {
+        if !self.request_cleanup_accepting.load(Ordering::Acquire) {
+            crate::error_event!("persistence.request_cleanup_rejected_after_close");
+            return;
+        }
         let handle = tokio::spawn(async move {
             if AssertUnwindSafe(future).catch_unwind().await.is_err() {
                 crate::error_event!("persistence.request_cleanup_panicked");
@@ -240,11 +250,33 @@ impl AppInfra {
             .request_cleanup_tasks
             .lock()
             .expect("request cleanup task registry lock poisoned");
+        if !self.request_cleanup_accepting.load(Ordering::Acquire) {
+            handle.abort();
+            crate::error_event!("persistence.request_cleanup_rejected_after_close");
+            return;
+        }
         tasks.retain(|task| !task.is_finished());
         tasks.push(handle);
     }
 
-    pub(crate) async fn drain_request_cleanup_tasks(&self, overdue_after: Duration) {
+    pub(crate) fn close_request_cleanup_admission(&self) {
+        self.request_cleanup_accepting
+            .store(false, Ordering::Release);
+    }
+
+    pub(crate) async fn drain_request_cleanup_tasks(
+        &self,
+        overdue_after: Duration,
+    ) -> RequestCleanupDrainReport {
+        self.drain_request_cleanup_tasks_until(tokio::time::Instant::now() + overdue_after)
+            .await
+    }
+
+    pub(crate) async fn drain_request_cleanup_tasks_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> RequestCleanupDrainReport {
+        self.close_request_cleanup_admission();
         let tasks = {
             let mut tasks = self
                 .request_cleanup_tasks
@@ -252,24 +284,53 @@ impl AppInfra {
                 .expect("request cleanup task registry lock poisoned");
             std::mem::take(&mut *tasks)
         };
-        for mut task in tasks {
-            let overdue = tokio::time::sleep(overdue_after);
-            tokio::pin!(overdue);
-            let result = tokio::select! {
-                result = &mut task => result,
-                () = &mut overdue => {
+        let task_count = tasks.len();
+        let mut report = RequestCleanupDrainReport::default();
+        let mut retained = Vec::new();
+        let mut tasks = tasks.into_iter();
+        while let Some(mut task) = tasks.next() {
+            let result = match tokio::time::timeout_at(deadline, &mut task).await {
+                Ok(result) => result,
+                Err(_) => {
+                    task.abort();
+                    report.aborted = report.aborted.saturating_add(1);
+                    report.unfinished = report.unfinished.saturating_add(1);
+                    retained.push(task);
+                    for task in tasks {
+                        task.abort();
+                        report.aborted = report.aborted.saturating_add(1);
+                        report.unfinished = report.unfinished.saturating_add(1);
+                        retained.push(task);
+                    }
+                    report.timed_out = true;
                     crate::warn_event!(
                         "persistence.request_cleanup_drain_overdue",
-                        operation_deadline_ms = overdue_after.as_millis(),
+                        unfinished = report.unfinished,
                     );
-                    task.await
+                    break;
                 }
             };
+            report.completed_count = report.completed_count.saturating_add(1);
             if let Err(_error) = result {
                 crate::error_event!("persistence.request_cleanup_join_failed",);
             }
         }
+        self.request_cleanup_tasks
+            .lock()
+            .expect("request cleanup task registry lock poisoned")
+            .extend(retained);
+        report.completed = !report.timed_out && report.completed_count == task_count;
+        report
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RequestCleanupDrainReport {
+    pub(crate) completed: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) completed_count: usize,
+    pub(crate) aborted: usize,
+    pub(crate) unfinished: usize,
 }
 
 fn duration_to_millis(duration: Duration) -> u64 {
@@ -355,7 +416,7 @@ fn build_http_client_with_resolver(
 mod tests {
     use std::io::Write as _;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use axum::{
         Router,
@@ -373,6 +434,57 @@ mod tests {
 
     use super::*;
     use crate::proxy::runtime::transport::test_support::ControlledResolver;
+
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_expired_deadline_aborts_retains_and_reaps_without_post_close_orphans() {
+        let infra = AppInfra::new_with_config(
+            OutboundHttpConfig::default(),
+            ProxyRequestConfig::default(),
+            None,
+        )
+        .await;
+        infra.spawn_request_cleanup(async { std::future::pending::<()>().await });
+
+        let report = infra
+            .drain_request_cleanup_tasks_until(tokio::time::Instant::now())
+            .await;
+        assert!(!report.completed);
+        assert!(report.timed_out);
+        assert_eq!(report.completed_count, 0);
+        assert_eq!(report.aborted, 1);
+        assert_eq!(report.unfinished, 1);
+        assert_eq!(
+            infra
+                .request_cleanup_tasks
+                .lock()
+                .expect("request cleanup registry should not poison")
+                .len(),
+            1
+        );
+
+        let post_close_polled = Arc::new(AtomicBool::new(false));
+        infra.spawn_request_cleanup({
+            let post_close_polled = Arc::clone(&post_close_polled);
+            async move {
+                post_close_polled.store(true, Ordering::Release);
+            }
+        });
+        tokio::task::yield_now().await;
+        assert!(!post_close_polled.load(Ordering::Acquire));
+
+        let repeated = infra
+            .drain_request_cleanup_tasks_until(tokio::time::Instant::now() + Duration::from_secs(1))
+            .await;
+        assert!(repeated.completed);
+        assert_eq!(repeated.completed_count, 1);
+        assert!(
+            infra
+                .request_cleanup_tasks
+                .lock()
+                .expect("request cleanup registry should not poison")
+                .is_empty()
+        );
+    }
 
     #[test]
     fn http_client_bundle_rejects_invalid_proxy_url() {

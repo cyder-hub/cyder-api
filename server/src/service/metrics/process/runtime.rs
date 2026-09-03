@@ -10,7 +10,9 @@ use prometheus_client::{
 };
 
 use crate::service::{
+    app_state::project_task_supervision_snapshot,
     artifact::{ArtifactRuntimeSnapshot, ArtifactWriter},
+    lifecycle::{AppLifecycle, TaskFailureCategory, TaskId, TaskSupervisionSnapshot},
     request_evidence::EvidenceWriter,
 };
 
@@ -41,6 +43,16 @@ trait DatabaseSnapshotSource: Send + Sync {
 impl DatabaseSnapshotSource for DatabaseRuntime {
     fn snapshot(&self) -> DatabaseRuntimeSnapshot {
         DatabaseRuntime::snapshot(self)
+    }
+}
+
+trait TaskSupervisionSnapshotSource: Send + Sync {
+    fn snapshot(&self) -> TaskSupervisionSnapshot;
+}
+
+impl TaskSupervisionSnapshotSource for AppLifecycle {
+    fn snapshot(&self) -> TaskSupervisionSnapshot {
+        self.task_supervision_snapshot()
     }
 }
 
@@ -75,17 +87,36 @@ struct BackendReasonLabels {
     reason: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, EncodeLabelSet)]
+struct SupervisedTaskStateLabels {
+    task_id: &'static str,
+    policy: &'static str,
+    state: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, EncodeLabelSet)]
+struct SupervisedTaskLabels {
+    task_id: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, EncodeLabelSet)]
+struct SupervisedTaskFailureLabels {
+    task_id: &'static str,
+    category: &'static str,
+}
+
 pub(super) struct RuntimeSnapshotCollector {
     evidence: Arc<dyn EvidenceSnapshotSource>,
     artifact: Arc<dyn ArtifactSnapshotSource>,
     database: Arc<dyn DatabaseSnapshotSource>,
+    task_supervision: Arc<dyn TaskSupervisionSnapshotSource>,
 }
 
 impl fmt::Debug for RuntimeSnapshotCollector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("RuntimeSnapshotCollector")
-            .field("sources", &"<synchronous runtime snapshots>")
+            .field("sources", &"<synchronous runtime and task snapshots>")
             .finish()
     }
 }
@@ -95,11 +126,13 @@ impl RuntimeSnapshotCollector {
         evidence: Arc<EvidenceWriter>,
         artifact: Arc<ArtifactWriter>,
         database: Arc<DatabaseRuntime>,
+        lifecycle: Arc<AppLifecycle>,
     ) -> Self {
         Self {
             evidence,
             artifact,
             database,
+            task_supervision: lifecycle,
         }
     }
 
@@ -108,11 +141,13 @@ impl RuntimeSnapshotCollector {
         evidence: Arc<dyn EvidenceSnapshotSource>,
         artifact: Arc<dyn ArtifactSnapshotSource>,
         database: Arc<dyn DatabaseSnapshotSource>,
+        task_supervision: Arc<dyn TaskSupervisionSnapshotSource>,
     ) -> Self {
         Self {
             evidence,
             artifact,
             database,
+            task_supervision,
         }
     }
 }
@@ -122,12 +157,139 @@ impl Collector for RuntimeSnapshotCollector {
         let evidence = self.evidence.snapshot();
         let artifact = self.artifact.snapshot();
         let database = self.database.snapshot();
+        let task_supervision = project_task_supervision_snapshot(
+            self.task_supervision.snapshot(),
+            &evidence,
+            &artifact,
+        );
 
         encode_evidence(&mut encoder, &evidence)?;
         encode_artifact(&mut encoder, &artifact)?;
         encode_database(&mut encoder, &database)?;
+        encode_task_supervision(&mut encoder, &task_supervision)?;
         Ok(())
     }
+}
+
+fn encode_task_supervision(
+    encoder: &mut DescriptorEncoder<'_>,
+    snapshot: &TaskSupervisionSnapshot,
+) -> Result<(), fmt::Error> {
+    let state_metric = ConstGauge::new(1_u64);
+    let mut state_encoder = encoder.encode_descriptor(
+        "supervised_task_state",
+        "Current lifecycle state of each fixed supervised task",
+        None,
+        state_metric.metric_type(),
+    )?;
+    for task in &snapshot.tasks {
+        state_metric.encode(state_encoder.encode_family(&SupervisedTaskStateLabels {
+            task_id: task.task_id.as_str(),
+            policy: task.policy.as_str(),
+            state: task.state.as_str(),
+        })?)?;
+    }
+    encode_labeled_timestamps(
+        encoder,
+        "supervised_task_last_success_timestamp",
+        "Unix timestamp of the last successful supervised task tick",
+        snapshot.tasks.iter().filter_map(|task| {
+            task.last_success_at.map(|timestamp| {
+                (
+                    SupervisedTaskLabels {
+                        task_id: task.task_id.as_str(),
+                    },
+                    timestamp,
+                )
+            })
+        }),
+    )?;
+    encode_labeled_timestamps(
+        encoder,
+        "supervised_task_last_failure_timestamp",
+        "Unix timestamp of the most recent supervised task failure",
+        snapshot
+            .tasks
+            .iter()
+            .map(|task| match (task.last_failure_at, task.failure_category) {
+                (Some(timestamp), Some(category)) => Ok(Some((
+                    SupervisedTaskFailureLabels {
+                        task_id: task.task_id.as_str(),
+                        category: category.as_str(),
+                    },
+                    timestamp,
+                ))),
+                (Some(_), None)
+                    if matches!(
+                        task.task_id,
+                        TaskId::RequestEvidencePersistence | TaskId::RequestArtifactWriter
+                    ) =>
+                {
+                    // Component-owned errors have an authoritative timestamp but no
+                    // Supervisor failure category. Their dedicated runtime metrics
+                    // retain the timestamp without inventing a task category.
+                    Ok(None)
+                }
+                (None, None) => Ok(None),
+                _ => Err(fmt::Error),
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten(),
+    )?;
+    encode_labeled_counters(
+        encoder,
+        "supervised_task_failures",
+        "Supervised task failures observed by fixed category",
+        snapshot.tasks.iter().flat_map(|task| {
+            TaskFailureCategory::ALL
+                .into_iter()
+                .filter_map(move |category| {
+                    let value = task.failure_counts.get(category);
+                    (value > 0).then_some((
+                        SupervisedTaskFailureLabels {
+                            task_id: task.task_id.as_str(),
+                            category: category.as_str(),
+                        },
+                        value,
+                    ))
+                })
+        }),
+    )?;
+    Ok(())
+}
+
+fn encode_labeled_timestamps<L, I>(
+    encoder: &mut DescriptorEncoder<'_>,
+    name: &'static str,
+    help: &'static str,
+    values: I,
+) -> Result<(), fmt::Error>
+where
+    L: EncodeLabelSet,
+    I: IntoIterator<Item = (L, i64)>,
+{
+    let values = values
+        .into_iter()
+        .map(|(labels, timestamp_ms)| {
+            if timestamp_ms < 0 {
+                Err(fmt::Error)
+            } else {
+                Ok((labels, timestamp_ms as f64 / 1_000.0))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if values.is_empty() {
+        return Ok(());
+    }
+    let unit = Unit::Seconds;
+    let metric = ConstGauge::new(0.0_f64);
+    let mut metric_encoder =
+        encoder.encode_descriptor(name, help, Some(&unit), metric.metric_type())?;
+    for (labels, value) in values {
+        ConstGauge::new(value).encode(metric_encoder.encode_family(&labels)?)?;
+    }
+    Ok(())
 }
 
 fn encode_evidence(
@@ -876,6 +1038,19 @@ mod tests {
         snapshot: DatabaseRuntimeSnapshot,
     }
 
+    #[derive(Debug)]
+    struct StaticTaskSupervisionSource {
+        calls: AtomicUsize,
+        snapshot: TaskSupervisionSnapshot,
+    }
+
+    impl TaskSupervisionSnapshotSource for StaticTaskSupervisionSource {
+        fn snapshot(&self) -> TaskSupervisionSnapshot {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.snapshot.clone()
+        }
+    }
+
     impl DatabaseSnapshotSource for StaticDatabaseSource {
         fn snapshot(&self) -> DatabaseRuntimeSnapshot {
             self.calls.fetch_add(1, Ordering::Relaxed);
@@ -887,6 +1062,7 @@ mod tests {
         evidence: Arc<StaticEvidenceSource>,
         artifact: Arc<StaticArtifactSource>,
         database: Arc<StaticDatabaseSource>,
+        task_supervision: Arc<StaticTaskSupervisionSource>,
     }
 
     impl Fixture {
@@ -894,6 +1070,20 @@ mod tests {
             evidence_snapshot: EvidenceWriterSnapshot,
             artifact_snapshot: ArtifactRuntimeSnapshot,
             database_snapshot: DatabaseRuntimeSnapshot,
+        ) -> (Self, String) {
+            Self::encode_with_task_supervision(
+                evidence_snapshot,
+                artifact_snapshot,
+                database_snapshot,
+                disabled_task_supervision_snapshot(),
+            )
+        }
+
+        fn encode_with_task_supervision(
+            evidence_snapshot: EvidenceWriterSnapshot,
+            artifact_snapshot: ArtifactRuntimeSnapshot,
+            database_snapshot: DatabaseRuntimeSnapshot,
+            task_supervision_snapshot: TaskSupervisionSnapshot,
         ) -> (Self, String) {
             let evidence = Arc::new(StaticEvidenceSource {
                 calls: AtomicUsize::new(0),
@@ -907,10 +1097,15 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 snapshot: database_snapshot,
             });
+            let task_supervision = Arc::new(StaticTaskSupervisionSource {
+                calls: AtomicUsize::new(0),
+                snapshot: task_supervision_snapshot,
+            });
             let collector = RuntimeSnapshotCollector::from_sources(
                 evidence.clone(),
                 artifact.clone(),
                 database.clone(),
+                task_supervision.clone(),
             );
             let mut registry = Registry::with_prefix("cyder_api");
             registry.register_collector(Box::new(collector));
@@ -921,6 +1116,7 @@ mod tests {
                     evidence,
                     artifact,
                     database,
+                    task_supervision,
                 },
                 body,
             )
@@ -930,7 +1126,74 @@ mod tests {
             assert_eq!(self.evidence.calls.load(Ordering::Relaxed), 1);
             assert_eq!(self.artifact.calls.load(Ordering::Relaxed), 1);
             assert_eq!(self.database.calls.load(Ordering::Relaxed), 1);
+            assert_eq!(self.task_supervision.calls.load(Ordering::Relaxed), 1);
         }
+    }
+
+    fn disabled_task_supervision_snapshot() -> TaskSupervisionSnapshot {
+        let supervisor = crate::service::lifecycle::TaskSupervisor::new();
+        for task_id in crate::service::lifecycle::TaskId::ALL {
+            supervisor
+                .register(task_id, task_id.policy(), false)
+                .expect("disabled fixed task should register");
+        }
+        supervisor.snapshot()
+    }
+
+    fn mixed_task_supervision_snapshot() -> TaskSupervisionSnapshot {
+        use crate::service::lifecycle::{TaskId, TaskState};
+
+        let supervisor = crate::service::lifecycle::TaskSupervisor::new();
+        let reporters = TaskId::ALL.map(|task_id| {
+            supervisor
+                .register(
+                    task_id,
+                    task_id.policy(),
+                    !matches!(
+                        task_id,
+                        TaskId::RequestEvidencePostCommit
+                            | TaskId::FxRateRefresh
+                            | TaskId::CreditReplenishment
+                            | TaskId::CreditRuntimeReconciliation
+                            | TaskId::ManagerSessionCleanup
+                    ),
+                )
+                .expect("mixed fixed task should register")
+        });
+
+        let evidence = &reporters[TaskId::RequestEvidencePersistence.index()];
+        evidence.entered_run_body();
+        evidence
+            .terminal_guard()
+            .report_terminal(TaskFailureCategory::Panic);
+
+        let artifact_writer = &reporters[TaskId::RequestArtifactWriter.index()];
+        artifact_writer.entered_run_body();
+
+        let artifact_reconciler = &reporters[TaskId::RequestArtifactReconciler.index()];
+        artifact_reconciler.entered_run_body();
+        artifact_reconciler.tick_failed();
+
+        let cache = &reporters[TaskId::CatalogMemoryCacheCleanup.index()];
+        cache.entered_run_body();
+        cache.request_stop();
+
+        let governance = &reporters[TaskId::ApiKeyGovernanceReconciliation.index()];
+        governance.entered_run_body();
+        governance.request_stop();
+        governance.terminal_guard().report_stopped();
+
+        let metrics = &reporters[TaskId::MetricsReconciliation.index()];
+        metrics.entered_run_body();
+        metrics.tick_failed();
+        metrics.tick_succeeded();
+
+        let snapshot = supervisor.snapshot();
+        assert_eq!(
+            snapshot.tasks[TaskId::RequestEvidencePersistence.index()].state,
+            TaskState::Failed
+        );
+        snapshot
     }
 
     fn full_evidence_snapshot() -> EvidenceWriterSnapshot {
@@ -1057,6 +1320,111 @@ mod tests {
             .filter(|line| !line.starts_with('#') && !line.is_empty())
             .map(|line| line.split_once(['{', ' ']).map_or(line, |(name, _)| name))
             .collect()
+    }
+
+    #[test]
+    fn supervised_tasks_encode_exact_current_states_sparse_times_and_failure_history() {
+        let task_snapshot = mixed_task_supervision_snapshot();
+        let (fixture, body) = Fixture::encode_with_task_supervision(
+            EvidenceWriterSnapshot::default(),
+            ArtifactRuntimeSnapshot::default(),
+            full_database_snapshot(),
+            task_snapshot,
+        );
+
+        fixture.assert_one_sync_read_each();
+        for expected in [
+            "cyder_api_supervised_task_state{task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"FAILED\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"DISABLED\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"DEGRADED\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"STOPPING\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"api_key_governance_reconciliation\",policy=\"DEGRADABLE\",state=\"STOPPED\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"cost_analysis_reconciliation\",policy=\"DEGRADABLE\",state=\"STARTING\"} 1",
+            "cyder_api_supervised_task_failures_total{task_id=\"request_evidence_persistence\",category=\"PANIC\"} 1",
+            "cyder_api_supervised_task_failures_total{task_id=\"request_artifact_reconciler\",category=\"TICK_FAILED\"} 1",
+            "cyder_api_supervised_task_failures_total{task_id=\"metrics_reconciliation\",category=\"TICK_FAILED\"} 1",
+        ] {
+            assert!(
+                body.lines().any(|line| line == expected),
+                "missing {expected} in:\n{body}"
+            );
+        }
+        assert!(body.lines().any(|line| {
+            line.starts_with(
+                "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"metrics_reconciliation\"}",
+            )
+        }));
+        assert!(body.lines().any(|line| {
+            line.starts_with(
+                "cyder_api_supervised_task_last_failure_timestamp_seconds{task_id=\"metrics_reconciliation\",category=\"TICK_FAILED\"}",
+            )
+        }));
+        assert_eq!(
+            body.matches("# HELP cyder_api_supervised_task_state ")
+                .count(),
+            1
+        );
+        assert_eq!(
+            body.matches("# HELP cyder_api_supervised_task_failures ")
+                .count(),
+            1
+        );
+        assert_eq!(
+            body.lines()
+                .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
+                .count(),
+            12
+        );
+        assert!(!body.contains(
+            "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_post_commit\"}"
+        ));
+        for forbidden in [
+            "supervised_task_started_at",
+            "supervised_task_summary",
+            "restart_count",
+            "panic_message",
+            "join_error",
+            "raw_error",
+        ] {
+            assert!(!body.contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn supervised_task_maximum_snapshot_is_exactly_84_series_with_millisecond_conversion() {
+        let mut evidence = EvidenceWriterSnapshot::default();
+        evidence.last_success_at = Some(2_000);
+        evidence.last_error_at = Some(3_000);
+        let mut artifact = ArtifactRuntimeSnapshot::default();
+        artifact.last_success_at = Some(2_000);
+        artifact.last_error_at = Some(3_000);
+        let (fixture, body) = Fixture::encode_with_task_supervision(
+            evidence,
+            artifact,
+            full_database_snapshot(),
+            TaskSupervisionSnapshot::maximum_metric_series_fixture(),
+        );
+
+        fixture.assert_one_sync_read_each();
+        let task_series = body
+            .lines()
+            .filter(|line| line.starts_with("cyder_api_supervised_task_") && !line.starts_with('#'))
+            .collect::<Vec<_>>();
+        assert_eq!(task_series.len(), 84);
+        assert_eq!(
+            task_series
+                .iter()
+                .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
+                .count(),
+            12
+        );
+        assert!(body.contains(
+            "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_persistence\"} 2.0\n"
+        ));
+        assert!(body.contains(
+            "cyder_api_supervised_task_last_failure_timestamp_seconds{task_id=\"request_evidence_persistence\",category=\"JOIN_FAILED\"} 3.0\n"
+        ));
     }
 
     #[test]

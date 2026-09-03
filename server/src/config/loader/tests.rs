@@ -359,6 +359,127 @@ fn client_identity_config_uses_safe_programmatic_and_generated_defaults() {
 }
 
 #[test]
+fn shutdown_defaults_overrides_report_and_reference_match_the_typed_contract() {
+    let defaults = crate::config::ShutdownConfig::default();
+    assert_eq!(defaults.request_grace_seconds, 60);
+    assert_eq!(defaults.force_cancel_grace_seconds, 15);
+    assert_eq!(defaults.total_timeout_seconds, 300);
+
+    let omitted = load_user_yaml("").expect("omitted shutdown block should use defaults");
+    assert_eq!(omitted.shutdown, defaults);
+
+    let custom = load_user_yaml(
+        "shutdown:\n  request_grace_seconds: 7\n  force_cancel_grace_seconds: 2\n  total_timeout_seconds: 30\n",
+    )
+    .expect("valid shutdown values should override code defaults");
+    assert_eq!(custom.shutdown.request_grace_seconds, 7);
+    assert_eq!(custom.shutdown.force_cancel_grace_seconds, 2);
+    assert_eq!(custom.shutdown.total_timeout_seconds, 30);
+
+    let serialized = serde_yaml::to_value(&custom).expect("effective config should serialize");
+    assert_eq!(serialized["shutdown"]["request_grace_seconds"], 7);
+    assert_eq!(serialized["shutdown"]["force_cancel_grace_seconds"], 2);
+    assert_eq!(serialized["shutdown"]["total_timeout_seconds"], 30);
+
+    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
+    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
+    let generated = code_default_yaml(&paths);
+    let generated: serde_yaml::Value =
+        serde_yaml::from_str(&generated).expect("generated defaults should parse");
+    assert_eq!(generated["shutdown"]["request_grace_seconds"], 60);
+    assert_eq!(generated["shutdown"]["force_cancel_grace_seconds"], 15);
+    assert_eq!(generated["shutdown"]["total_timeout_seconds"], 300);
+
+    let reference = include_str!("../../../../config.example.yaml");
+    assert_eq!(reference.matches("\nshutdown:\n").count(), 1);
+    let reference: serde_yaml::Value =
+        serde_yaml::from_str(reference).expect("tracked config example should parse");
+    assert_eq!(reference["shutdown"]["request_grace_seconds"], 60);
+    assert_eq!(reference["shutdown"]["force_cancel_grace_seconds"], 15);
+    assert_eq!(reference["shutdown"]["total_timeout_seconds"], 300);
+}
+
+#[test]
+fn shutdown_accepts_inclusive_single_field_boundaries() {
+    for config in [
+        crate::config::ShutdownConfig {
+            request_grace_seconds: 0,
+            force_cancel_grace_seconds: 1,
+            total_timeout_seconds: 30,
+        },
+        crate::config::ShutdownConfig {
+            request_grace_seconds: 0,
+            force_cancel_grace_seconds: 300,
+            total_timeout_seconds: 3_600,
+        },
+        crate::config::ShutdownConfig {
+            request_grace_seconds: 0,
+            force_cancel_grace_seconds: 1,
+            total_timeout_seconds: 3_600,
+        },
+    ] {
+        assert!(config.validate().is_ok(), "{config:?} should be valid");
+    }
+
+    let request_max = crate::config::ShutdownConfig {
+        request_grace_seconds: 3_600,
+        force_cancel_grace_seconds: 1,
+        total_timeout_seconds: 3_600,
+    };
+    assert_eq!(
+        request_max.validate().unwrap_err(),
+        "shutdown.total_timeout_seconds must be greater than the sum of request_grace_seconds and force_cancel_grace_seconds"
+    );
+}
+
+#[test]
+fn shutdown_rejects_out_of_range_null_wrong_type_and_cross_field_values() {
+    for (yaml, expected) in [
+        ("shutdown: null\n", "shutdown"),
+        (
+            "shutdown:\n  request_grace_seconds: null\n",
+            "shutdown.request_grace_seconds",
+        ),
+        (
+            "shutdown:\n  request_grace_seconds: 3601\n",
+            "shutdown.request_grace_seconds must be in 0..=3600",
+        ),
+        (
+            "shutdown:\n  force_cancel_grace_seconds: 0\n",
+            "shutdown.force_cancel_grace_seconds must be in 1..=300",
+        ),
+        (
+            "shutdown:\n  force_cancel_grace_seconds: 301\n",
+            "shutdown.force_cancel_grace_seconds must be in 1..=300",
+        ),
+        (
+            "shutdown:\n  total_timeout_seconds: 29\n",
+            "shutdown.total_timeout_seconds must be in 30..=3600",
+        ),
+        (
+            "shutdown:\n  total_timeout_seconds: 3601\n",
+            "shutdown.total_timeout_seconds must be in 30..=3600",
+        ),
+        (
+            "shutdown:\n  request_grace_seconds: 20\n  force_cancel_grace_seconds: 10\n  total_timeout_seconds: 30\n",
+            "shutdown.total_timeout_seconds must be greater than the sum of request_grace_seconds and force_cancel_grace_seconds",
+        ),
+        (
+            "shutdown:\n  request_grace_seconds: 18446744073709551615\n  force_cancel_grace_seconds: 18446744073709551615\n  total_timeout_seconds: 18446744073709551615\n",
+            "shutdown.request_grace_seconds must be in 0..=3600",
+        ),
+    ] {
+        let error = load_user_yaml(yaml)
+            .expect_err("invalid shutdown configuration must fail startup")
+            .to_string();
+        assert!(
+            error.contains(expected),
+            "unexpected error for {yaml:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn database_io_uses_generated_defaults_and_validates_all_boundaries() {
     let programmatic = crate::config::test_support::valid_config();
     assert_eq!(programmatic.db_pool_size, 5);

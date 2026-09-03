@@ -21,6 +21,7 @@ use cyder_domain::cost::analysis::MAX_ANALYSIS_RANGE_DAYS;
 #[cfg(test)]
 pub(crate) use export::COST_ANALYSIS_CSV_HEADERS;
 pub(crate) use export::CostAnalysisExportFile;
+pub(crate) use rebuild::CostAnalysisDrainReport;
 pub(crate) use service::*;
 pub use time::{
     CostAnalysisBucket, CostAnalysisBucketGranularity, CostAnalysisInterval, CostAnalysisTimezone,

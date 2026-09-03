@@ -128,6 +128,13 @@ outbound_http:
   connect_timeout_seconds: 10
   # Field: outbound_http.auxiliary_total_timeout_seconds — Auxiliary request total timeout
   auxiliary_total_timeout_seconds: 60
+shutdown:
+  # Field: shutdown.request_grace_seconds — Natural completion grace for dispatched requests
+  request_grace_seconds: 60
+  # Field: shutdown.force_cancel_grace_seconds — Forced request cancellation convergence grace
+  force_cancel_grace_seconds: 15
+  # Field: shutdown.total_timeout_seconds — Global shutdown hard timeout
+  total_timeout_seconds: 300
 proxy_request:
   timeouts:
     # Field: proxy_request.timeouts.request_send_seconds — Proxy request send timeout

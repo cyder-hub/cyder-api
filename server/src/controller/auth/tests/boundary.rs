@@ -105,6 +105,10 @@ async fn auth_http_sensitive_storage_failures_preserve_or_delete_browser_state_b
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;
+        app_state
+            .start_background_workers()
+            .await
+            .expect("auth fixture should satisfy the Manager startup barrier");
         let bootstrap = send(
             &app_state,
             json_request(
@@ -195,6 +199,7 @@ async fn auth_http_sensitive_storage_failures_preserve_or_delete_browser_state_b
             StatusCode::OK,
             "failed persistent mutations must not alter in-memory authentication state"
         );
+        app_state.shutdown_persistence().await;
     })
     .await;
 }
@@ -562,6 +567,10 @@ async fn manager_router_access_guard_enforces_the_in_memory_credential_epoch() {
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;
+        app_state
+            .start_background_workers()
+            .await
+            .expect("manager access fixture should satisfy the startup barrier");
         let public_status = send_manager(
             &app_state,
             empty_request(Method::GET, "/manager/api/auth/bootstrap/status"),
@@ -678,6 +687,7 @@ async fn manager_router_access_guard_enforces_the_in_memory_credential_epoch() {
         )
         .await;
         assert_error(revoked, StatusCode::UNAUTHORIZED, 1435).await;
+        app_state.shutdown_persistence().await;
     })
     .await;
 }

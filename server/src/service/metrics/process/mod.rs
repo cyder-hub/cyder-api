@@ -46,6 +46,7 @@ use cyder_domain::{
 use reconciliation::ReconciliationLastTick;
 use runtime::RuntimeSnapshotCollector;
 
+use crate::service::lifecycle::AppLifecycle;
 use crate::service::{artifact::ArtifactWriter, request_evidence::EvidenceWriter};
 
 pub(crate) const REQUEST_DURATION_BUCKETS_SECONDS: [f64; 14] = [
@@ -763,6 +764,7 @@ impl PrometheusExporter {
         evidence_writer: Arc<EvidenceWriter>,
         artifact_writer: Arc<ArtifactWriter>,
         database: Arc<DatabaseRuntime>,
+        lifecycle: Arc<AppLifecycle>,
         config: &PrometheusConfig,
     ) -> Option<Self> {
         let inner = process_metrics.inner.as_ref()?;
@@ -772,6 +774,7 @@ impl PrometheusExporter {
             evidence_writer,
             artifact_writer,
             database,
+            lifecycle,
         )));
         Some(Self::new(
             process_metrics.clone(),

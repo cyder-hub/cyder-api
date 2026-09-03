@@ -12,12 +12,14 @@ use tokio::time::Instant;
 use tower::ServiceExt;
 
 use super::{
-    ExecutionStage, ResponseVisibility, create_proxy_router,
+    ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ResponseVisibility,
+    create_proxy_router,
     direct_execution_regression::{
         DirectExecutionFixture, DownstreamAuth, RouterFixture, TestUpstream, fixtures,
         render_value, run_case,
     },
     request_context::X_REQUEST_ID,
+    router::public_proxy_cors_layer,
 };
 use {
     crate::config::ClientIdentityConfig,
@@ -69,6 +71,7 @@ struct ErrorContractFixture {
     rate_limit: GoldenScenario,
     capability: GoldenScenario,
     provider: GoldenScenario,
+    shutdown: GoldenScenario,
     internal: GoldenScenario,
     query_rejection: GoldenScenario,
     #[serde(default)]
@@ -429,6 +432,37 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
             );
             upstream.shutdown().await;
         });
+    }
+}
+
+#[tokio::test]
+async fn gateway_shutdown_contracts_match_four_protocol_golden_fixtures() {
+    for contract in contract_fixtures() {
+        let protocol = contract.protocol;
+        let app = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::post(move || async move {
+                    ProtocolErrorResponseAdapter::new(protocol, super::RequestId::new())
+                        .proxy_error_response(ProxyError::gateway_shutdown(
+                            ExecutionStage::Receive,
+                            ResponseVisibility::NotVisible,
+                        ))
+                }),
+            )
+            .layer(public_proxy_cors_layer());
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/")
+            .header(header::ORIGIN, TEST_ORIGIN)
+            .body(Body::empty())
+            .expect("shutdown contract request should build");
+        let response = app
+            .oneshot(request)
+            .await
+            .expect("shutdown contract router should respond");
+
+        assert_golden_response(response, &contract, &contract.shutdown, None).await;
     }
 }
 

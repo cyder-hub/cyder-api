@@ -4,6 +4,9 @@ use super::*;
 use tokio::sync::{Mutex as TokioMutex, Notify};
 use {
     crate::config::DatabaseIoConfig,
+    crate::service::lifecycle::{
+        CriticalTaskFault, TASK_CATALOG, TaskFailureCategory, TaskId, TaskState, TaskSupervisor,
+    },
     cyder_database::{
         TestDatabase, error::PersistenceError, runtime::DatabaseWorkload,
         test_support::TestPostgresAdvisoryLock,
@@ -14,6 +17,49 @@ use {
     },
     cyder_domain::request_evidence::*,
 };
+
+fn evidence_supervision(
+    persistence_enabled: bool,
+    post_commit_enabled: bool,
+) -> (Arc<TaskSupervisor>, EvidenceTaskReporters) {
+    let supervisor = TaskSupervisor::new();
+    let mut persistence = None;
+    let mut post_commit = None;
+    for entry in TASK_CATALOG {
+        let enabled = match entry.task_id {
+            TaskId::RequestEvidencePersistence => persistence_enabled,
+            TaskId::RequestEvidencePostCommit => post_commit_enabled,
+            _ => false,
+        };
+        let reporter = supervisor
+            .register(entry.task_id, entry.policy, enabled)
+            .expect("fixed Evidence task should register");
+        match entry.task_id {
+            TaskId::RequestEvidencePersistence => persistence = Some(reporter),
+            TaskId::RequestEvidencePostCommit => post_commit = Some(reporter),
+            _ => {}
+        }
+    }
+    supervisor.seal().expect("fixed test catalog should seal");
+    (
+        supervisor,
+        EvidenceTaskReporters {
+            persistence: persistence.expect("persistence reporter must be registered"),
+            post_commit: post_commit.expect("post-commit reporter must be registered"),
+        },
+    )
+}
+
+fn writer_shared_with_reporters(reporters: &EvidenceTaskReporters) -> Arc<WriterShared> {
+    Arc::new(WriterShared {
+        config: EvidenceWriterConfig::default(),
+        state: Mutex::new(WriterRuntimeState::default()),
+        log_throttle: Mutex::new(EvidenceLogThrottle::default()),
+        changed: Notify::new(),
+        persistence_task_reporter: Some(reporters.persistence.clone()),
+        post_commit_task_reporter: Some(reporters.post_commit.clone()),
+    })
+}
 
 fn record(request_id: &str) -> RequestRecord {
     RequestRecord::try_new(RequestRecordInput {
@@ -464,6 +510,8 @@ async fn dispatcher_supervisor_marks_unexpected_exit_failed_and_closes_admission
         state: Mutex::new(WriterRuntimeState::default()),
         log_throttle: Mutex::new(EvidenceLogThrottle::default()),
         changed: Notify::new(),
+        persistence_task_reporter: None,
+        post_commit_task_reporter: None,
     });
 
     supervise_dispatcher(
@@ -471,6 +519,7 @@ async fn dispatcher_supervisor_marks_unexpected_exit_failed_and_closes_admission
             panic!("scripted dispatcher panic sentinel");
         },
         Arc::clone(&shared),
+        None,
     )
     .await;
 
@@ -479,6 +528,275 @@ async fn dispatcher_supervisor_marks_unexpected_exit_failed_and_closes_admission
         shared.reserve_bytes(1),
         Err(EvidenceGapReason::WriterNotAccepting)
     ));
+}
+
+#[tokio::test]
+async fn persistence_panic_closes_authoritative_lifecycle_before_critical_fault_is_visible() {
+    let (supervisor, reporters) = evidence_supervision(true, false);
+    let shared = writer_shared_with_reporters(&reporters);
+    let (release_sender, release_receiver) = tokio::sync::oneshot::channel();
+    let mut fault_receiver = supervisor.subscribe_critical_fault();
+    let worker = tokio::spawn(supervise_dispatcher(
+        async move {
+            let _ = release_receiver.await;
+            panic!("supervised persistence panic canary");
+        },
+        Arc::clone(&shared),
+        Some(reporters.persistence.clone()),
+    ));
+    supervisor
+        .wait_for_startup()
+        .await
+        .expect("dispatcher run body should satisfy startup");
+
+    release_sender
+        .send(())
+        .expect("controlled dispatcher should still be waiting");
+    fault_receiver
+        .changed()
+        .await
+        .expect("critical fault sender must remain alive");
+
+    assert_eq!(shared.lifecycle(), EvidenceWriterLifecycle::Failed);
+    assert!(!shared.snapshot().lifecycle.accepting());
+    assert_eq!(
+        *fault_receiver.borrow(),
+        Some(CriticalTaskFault {
+            task_id: TaskId::RequestEvidencePersistence,
+            category: TaskFailureCategory::Panic,
+        })
+    );
+    worker
+        .await
+        .expect("supervisor wrapper should catch the panic");
+    let task = supervisor.snapshot().tasks[TaskId::RequestEvidencePersistence.index()];
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::Panic), 1);
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::JoinFailed), 0);
+}
+
+#[tokio::test]
+async fn persistence_panic_during_stop_remains_failed_and_critical() {
+    let (supervisor, reporters) = evidence_supervision(true, false);
+    let shared = writer_shared_with_reporters(&reporters);
+    assert!(reporters.persistence.entered_run_body());
+    assert!(supervisor.request_stop());
+
+    supervise_dispatcher(
+        async {
+            panic!("supervised persistence shutdown panic canary");
+        },
+        Arc::clone(&shared),
+        Some(reporters.persistence.clone()),
+    )
+    .await;
+
+    assert_eq!(shared.lifecycle(), EvidenceWriterLifecycle::Failed);
+    let task = supervisor.snapshot().tasks[TaskId::RequestEvidencePersistence.index()];
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(task.failure_category, Some(TaskFailureCategory::Panic));
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::Panic), 1);
+    assert_eq!(
+        *supervisor.subscribe_critical_fault().borrow(),
+        Some(CriticalTaskFault {
+            task_id: TaskId::RequestEvidencePersistence,
+            category: TaskFailureCategory::Panic,
+        })
+    );
+}
+
+#[tokio::test]
+async fn post_commit_panic_during_stop_remains_degraded() {
+    let (supervisor, reporters) = evidence_supervision(false, true);
+    assert!(reporters.post_commit.entered_run_body());
+    assert!(supervisor.request_stop());
+
+    sink::supervise_notification_worker(
+        async {
+            panic!("supervised post-commit shutdown panic canary");
+        },
+        Some(reporters.post_commit.clone()),
+    )
+    .await;
+
+    let task = supervisor.snapshot().tasks[TaskId::RequestEvidencePostCommit.index()];
+    assert_eq!(task.state, TaskState::Degraded);
+    assert_eq!(task.failure_category, Some(TaskFailureCategory::Panic));
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::Panic), 1);
+}
+
+#[tokio::test]
+async fn persistence_unexpected_return_is_critical_and_keeps_writer_as_the_lifecycle_authority() {
+    let (supervisor, reporters) = evidence_supervision(true, false);
+    let shared = writer_shared_with_reporters(&reporters);
+
+    supervise_dispatcher(
+        async {},
+        Arc::clone(&shared),
+        Some(reporters.persistence.clone()),
+    )
+    .await;
+
+    assert_eq!(shared.lifecycle(), EvidenceWriterLifecycle::Failed);
+    assert_eq!(
+        *supervisor.subscribe_critical_fault().borrow(),
+        Some(CriticalTaskFault {
+            task_id: TaskId::RequestEvidencePersistence,
+            category: TaskFailureCategory::UnexpectedReturn,
+        })
+    );
+    let task = supervisor.snapshot().tasks[TaskId::RequestEvidencePersistence.index()];
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(
+        task.failure_counts
+            .get(TaskFailureCategory::UnexpectedReturn),
+        1
+    );
+}
+
+#[test]
+fn persistence_and_post_commit_outcomes_drive_independent_degradation_and_recovery() {
+    let (supervisor, reporters) = evidence_supervision(true, true);
+    let shared = writer_shared_with_reporters(&reporters);
+    assert!(reporters.persistence.entered_run_body());
+    assert!(reporters.post_commit.entered_run_body());
+
+    let first = shared.next_sequence();
+    shared.complete(
+        SubmissionPhase::Queued,
+        first,
+        &RequestRecordId::parse("10000000-0000-4000-8000-000000000001")
+            .expect("request id should be valid"),
+        EvidenceSubmissionOutcome::AlreadyPersisted,
+        1,
+        None,
+    );
+    assert_eq!(
+        supervisor.snapshot().tasks[TaskId::RequestEvidencePersistence.index()].state,
+        TaskState::Running
+    );
+
+    let second = shared.next_sequence();
+    shared.record_gap(
+        second,
+        &RequestRecordId::parse("10000000-0000-4000-8000-000000000002")
+            .expect("request id should be valid"),
+        EvidenceGapReason::PermanentPersistenceError,
+        1,
+        Some(EvidenceErrorCategory::Execution),
+    );
+    assert_eq!(
+        supervisor.snapshot().tasks[TaskId::RequestEvidencePersistence.index()].state,
+        TaskState::Degraded
+    );
+
+    let third = shared.next_sequence();
+    shared.complete(
+        SubmissionPhase::Queued,
+        third,
+        &RequestRecordId::parse("10000000-0000-4000-8000-000000000003")
+            .expect("request id should be valid"),
+        EvidenceSubmissionOutcome::AlreadyPersisted,
+        1,
+        None,
+    );
+    let persistence = supervisor.snapshot().tasks[TaskId::RequestEvidencePersistence.index()];
+    assert_eq!(persistence.state, TaskState::Running);
+    assert_eq!(
+        persistence
+            .failure_counts
+            .get(TaskFailureCategory::TickFailed),
+        1
+    );
+
+    let fourth = shared.next_sequence();
+    shared.complete_notification(fourth, NotificationOutcome::Completed, false);
+    let fifth = shared.next_sequence();
+    shared.complete_notification(fifth, NotificationOutcome::Deferred, false);
+    let sixth = shared.next_sequence();
+    shared.complete_notification(sixth, NotificationOutcome::Completed, false);
+    let seventh = shared.next_sequence();
+    shared.complete_notification(seventh, NotificationOutcome::Failed, false);
+    let post_commit = supervisor.snapshot().tasks[TaskId::RequestEvidencePostCommit.index()];
+    assert_eq!(post_commit.state, TaskState::Degraded);
+    assert_eq!(
+        post_commit
+            .failure_counts
+            .get(TaskFailureCategory::TickFailed),
+        2
+    );
+    assert_eq!(shared.lifecycle(), EvidenceWriterLifecycle::Open);
+    assert!(supervisor.subscribe_critical_fault().borrow().is_none());
+}
+
+#[tokio::test]
+async fn persistence_join_failure_is_classified_after_authoritative_lifecycle_fails() {
+    let database = TestDatabase::new_sqlite_default("evidence-supervision-join.sqlite").await;
+    let (supervisor, reporters) = evidence_supervision(true, true);
+    let sink: Arc<dyn RequestRecordPersistedSink> = Arc::new(CapturingSink::default());
+    let writer = EvidenceWriter::with_config_sink_and_task_reporters(
+        database.runtime(),
+        EvidenceWriterConfig::default(),
+        sink,
+        reporters,
+    );
+    supervisor
+        .wait_for_startup()
+        .await
+        .expect("both Evidence run bodies should enter");
+
+    writer.abort_persistence_worker_for_test().await;
+    writer.close_and_drain().await;
+
+    assert_eq!(writer.snapshot().lifecycle, EvidenceWriterLifecycle::Failed);
+    assert_eq!(
+        *supervisor.subscribe_critical_fault().borrow(),
+        Some(CriticalTaskFault {
+            task_id: TaskId::RequestEvidencePersistence,
+            category: TaskFailureCategory::JoinFailed,
+        })
+    );
+    let task = supervisor.snapshot().tasks[TaskId::RequestEvidencePersistence.index()];
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::JoinFailed), 1);
+}
+
+#[tokio::test]
+async fn normal_evidence_drain_preserves_component_join_ownership_and_records_stopped() {
+    let database = TestDatabase::new_sqlite_default("evidence-supervision-drain.sqlite").await;
+    let (supervisor, reporters) = evidence_supervision(true, true);
+    let sink: Arc<dyn RequestRecordPersistedSink> = Arc::new(CapturingSink::default());
+    let writer = EvidenceWriter::with_config_sink_and_task_reporters(
+        database.runtime(),
+        EvidenceWriterConfig::default(),
+        sink,
+        reporters,
+    );
+    supervisor
+        .wait_for_startup()
+        .await
+        .expect("both Evidence run bodies should enter");
+
+    assert!(supervisor.request_stop());
+    assert_eq!(
+        supervisor.snapshot().tasks[TaskId::RequestEvidencePersistence.index()].state,
+        TaskState::Stopping
+    );
+    writer.close_and_drain().await;
+
+    let snapshot = supervisor.snapshot();
+    for task_id in [
+        TaskId::RequestEvidencePersistence,
+        TaskId::RequestEvidencePostCommit,
+    ] {
+        let task = snapshot.tasks[task_id.index()];
+        assert_eq!(task.state, TaskState::Stopped);
+        for category in TaskFailureCategory::ALL {
+            assert_eq!(task.failure_counts.get(category), 0);
+        }
+    }
+    assert_eq!(writer.snapshot().lifecycle, EvidenceWriterLifecycle::Closed);
+    assert!(supervisor.subscribe_critical_fault().borrow().is_none());
 }
 
 #[tokio::test]
@@ -1112,6 +1430,39 @@ async fn concurrent_close_calls_share_one_notification_aware_drain_report() {
     assert_eq!(snapshot.lifecycle, EvidenceWriterLifecycle::Closed);
     assert_eq!(snapshot.last_drain_report, Some(first_report));
     assert_eq!(snapshot.notification_pending, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_drain_deadline_aborts_owned_worker_and_repeated_close_reuses_report() {
+    let database = TestDatabase::new_sqlite_default("evidence-writer-expired-drain.sqlite").await;
+    let persister = Arc::new(FirstCallBlockingPersister::new());
+    let sleeper = Arc::new(CapturingSleeper::default());
+    let persister_dependency: Arc<dyn EvidencePersister> = persister.clone();
+    let sleeper_dependency: Arc<dyn RetrySleeper> = sleeper;
+    let writer = EvidenceWriter::with_test_dependencies(
+        database.runtime(),
+        EvidenceWriterConfig::default(),
+        persister_dependency,
+        sleeper_dependency,
+    );
+    assert!(writer.submit(record("1a000000-0000-4000-8000-000000000002")));
+    persister.started.notified().await;
+
+    let first = writer
+        .close_and_drain_until(tokio::time::Instant::now())
+        .await;
+    assert!(!first.completed);
+    assert_eq!(first.completed_count, 0);
+    assert!(first.timed_out);
+    assert!(first.aborted >= 1);
+    assert!(first.unfinished >= 1);
+    assert_eq!(writer.snapshot().last_drain_report, Some(first.clone()));
+
+    let repeated = writer
+        .close_and_drain_until(tokio::time::Instant::now())
+        .await;
+    assert_eq!(repeated, first);
+    persister.release.notify_waiters();
 }
 
 #[tokio::test]

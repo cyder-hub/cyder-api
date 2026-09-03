@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
+    response::IntoResponse,
 };
 use tower::ServiceExt;
 
@@ -10,6 +11,7 @@ use super::dashboard::{
     DashboardFxRateSignal, DashboardOverviewStats, DashboardRuntimeSummary,
     runtime_summary_from_items,
 };
+use super::task_supervision::{TaskSupervisionProjectionError, project_task_supervision};
 use crate::service::admin::fx_rate::{FxRateStatus, FxSourceHealth, FxSourceStateView};
 use crate::service::metrics::provider_runtime::{
     ProviderRuntimeItem, ProviderRuntimeLevel, ProviderRuntimeStatusCodeStat,
@@ -346,17 +348,21 @@ fn dashboard_fx_signal_is_actionable_and_excludes_provider_error_details() {
 }
 
 async fn send_dashboard(app_state: &Arc<AppState>) -> axum::response::Response {
+    send_stat(app_state, "/system/dashboard").await
+}
+
+async fn send_stat(app_state: &Arc<AppState>, uri: &str) -> axum::response::Response {
     super::routes()
         .with_state(Arc::clone(app_state))
         .oneshot(
             Request::builder()
                 .method(Method::GET)
-                .uri("/system/dashboard")
+                .uri(uri)
                 .body(Body::empty())
-                .expect("dashboard request should build"),
+                .expect("stat request should build"),
         )
         .await
-        .expect("dashboard router should respond")
+        .expect("stat router should respond")
 }
 
 async fn dashboard_json(response: axum::response::Response) -> serde_json::Value {
@@ -378,6 +384,10 @@ async fn dashboard_embeds_fixed_one_hour_transform_summary_with_shared_end_time(
                 ..MetricsConfig::default()
             }),
     );
+    app_state
+        .start_background_workers()
+        .await
+        .expect("dashboard fixture should satisfy the startup barrier");
 
     let response = send_dashboard(&app_state).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -405,6 +415,285 @@ async fn dashboard_embeds_fixed_one_hour_transform_summary_with_shared_end_time(
             .map(Vec::len),
         Some(9)
     );
+    app_state.shutdown_persistence().await;
+}
+
+#[tokio::test]
+async fn overview_and_dashboard_share_the_fixed_safe_task_supervision_projection() {
+    let database =
+        TestDatabase::new_sqlite_default("system-task-supervision-contract.sqlite").await;
+    let app_state = create_test_app_state(database.clone()).await;
+    app_state
+        .start_background_workers()
+        .await
+        .expect("system fixture should satisfy the startup barrier");
+
+    let overview = send_stat(&app_state, "/system/overview").await;
+    assert_eq!(overview.status(), StatusCode::OK);
+    let overview = dashboard_json(overview).await;
+    let dashboard = send_stat(&app_state, "/system/dashboard").await;
+    assert_eq!(dashboard.status(), StatusCode::OK);
+    let dashboard = dashboard_json(dashboard).await;
+    let projections = [
+        &overview["data"]["task_supervision"],
+        &dashboard["data"]["task_supervision"],
+    ];
+    let expected_ids = crate::service::lifecycle::TaskId::ALL.map(|task_id| task_id.as_str());
+
+    for projection in projections {
+        assert!(
+            projection["evaluated_at"]
+                .as_i64()
+                .is_some_and(|value| value >= 0)
+        );
+        let summary = projection["summary"]
+            .as_object()
+            .expect("task summary should be an object");
+        assert_eq!(summary.len(), 7);
+        assert_eq!(summary["total"], 12);
+        let classified = [
+            "disabled", "running", "degraded", "failed", "stopping", "stopped",
+        ]
+        .into_iter()
+        .map(|field| {
+            summary[field]
+                .as_u64()
+                .expect("summary count should be unsigned")
+        })
+        .sum::<u64>();
+        assert_eq!(classified, 12);
+
+        let tasks = projection["tasks"]
+            .as_array()
+            .expect("task list should be an array");
+        assert_eq!(tasks.len(), 12);
+        assert_eq!(
+            tasks
+                .iter()
+                .map(|task| task["task_id"].as_str().expect("task id should be text"))
+                .collect::<Vec<_>>(),
+            expected_ids
+        );
+        for task in tasks {
+            assert_eq!(task.as_object().expect("task should be an object").len(), 7);
+            assert_ne!(task["state"], "STARTING");
+            assert!(matches!(
+                task["policy"].as_str(),
+                Some("CRITICAL" | "DEGRADABLE")
+            ));
+            if task["state"] == "DISABLED" {
+                assert!(task["started_at"].is_null());
+                assert!(task["last_success_at"].is_null());
+                assert!(task["last_failure_at"].is_null());
+                assert!(task["failure_category"].is_null());
+            }
+            let serialized = task.to_string();
+            for forbidden in ["failure_counts", "last_error", "panic", "join_error"] {
+                assert!(!serialized.to_ascii_lowercase().contains(forbidden));
+            }
+        }
+    }
+
+    assert_eq!(
+        overview["data"]["task_supervision"]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| (&task["task_id"], &task["policy"]))
+            .collect::<Vec<_>>(),
+        dashboard["data"]["task_supervision"]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| (&task["task_id"], &task["policy"]))
+            .collect::<Vec<_>>()
+    );
+    app_state.shutdown_persistence().await;
+}
+
+#[tokio::test]
+async fn system_overview_and_dashboard_reject_every_query_parameter() {
+    let database = TestDatabase::new_sqlite_default("system-task-query-rejection.sqlite").await;
+    let app_state = create_test_app_state(database.clone()).await;
+
+    for uri in [
+        "/system/overview?task_id=private",
+        "/system/dashboard?state=FAILED",
+    ] {
+        let response = send_stat(&app_state, uri).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let body = dashboard_json(response).await;
+        assert_eq!(body["code"], 1001);
+        assert!(body.get("data").is_none());
+    }
+    app_state.shutdown_persistence().await;
+}
+
+#[tokio::test]
+async fn lifecycle_invariant_and_private_projection_detail_are_fail_closed_and_safe() {
+    const PRIVATE_CANARY: &str = "TASK_SUPERVISION_PRIVATE_CANARY_9F71";
+    let database = TestDatabase::new_sqlite_default("system-task-invariant.sqlite").await;
+    let app_state = create_test_app_state(database.clone()).await;
+    assert!(
+        project_task_supervision(app_state.task_supervision_snapshot()).is_err(),
+        "an unsealed test AppState still contains STARTING tasks"
+    );
+
+    let error = TaskSupervisionProjectionError::with_private_detail_for_test(PRIVATE_CANARY);
+    assert!(!format!("{error:?}").contains(PRIVATE_CANARY));
+    let response = error.into_manager_error().into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = dashboard_json(response).await;
+    assert_eq!(body["code"], 0);
+    assert_eq!(body["msg"], "internal server error");
+    assert!(!body.to_string().contains(PRIVATE_CANARY));
+    app_state.shutdown_persistence().await;
+}
+
+#[test]
+fn manager_system_openapi_matches_routes_closed_task_dto_and_error_contract() {
+    let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../docs/openapi/manager-system.openapi.yaml"
+    ))
+    .expect("manager System OpenAPI should parse");
+    assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.1"));
+    assert_eq!(
+        document["x-cyder-default-cache-control"].as_str(),
+        Some("no-store")
+    );
+
+    for (path, operation_id) in [
+        ("/ai/manager/api/system/overview", "getSystemOverview"),
+        ("/ai/manager/api/system/dashboard", "getSystemDashboard"),
+    ] {
+        let operation = &document["paths"][path]["get"];
+        assert_eq!(operation["operationId"].as_str(), Some(operation_id));
+        assert!(
+            operation.get("parameters").is_none(),
+            "{path} must not document query parameters"
+        );
+        for status in ["200", "400", "401", "500", "503"] {
+            assert!(
+                operation["responses"][status].is_mapping(),
+                "{path} {status}"
+            );
+        }
+        let codes = operation["x-cyder-error-codes"]
+            .as_sequence()
+            .expect("operation error codes should be a sequence")
+            .iter()
+            .filter_map(serde_yaml::Value::as_u64)
+            .collect::<Vec<_>>();
+        for code in [0, 1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436] {
+            assert!(
+                codes.contains(&code),
+                "{path} should declare error code {code}"
+            );
+        }
+    }
+    assert_eq!(
+        document["paths"]
+            .as_mapping()
+            .expect("paths should be a map")
+            .len(),
+        2
+    );
+
+    for response_name in [
+        "SystemOverviewSuccess",
+        "SystemDashboardSuccess",
+        "ManagerError",
+    ] {
+        assert_eq!(
+            document["components"]["responses"][response_name]["headers"]["Cache-Control"]["$ref"]
+                .as_str(),
+            Some("#/components/headers/NoStore")
+        );
+    }
+    for schema in document["components"]["schemas"]
+        .as_mapping()
+        .expect("schemas should be a map")
+        .values()
+    {
+        if schema["type"].as_str() == Some("object") {
+            assert_eq!(
+                schema["additionalProperties"].as_bool(),
+                Some(false),
+                "every object schema must be closed: {schema:?}"
+            );
+        }
+    }
+
+    let task_supervision = &document["components"]["schemas"]["TaskSupervision"];
+    assert_eq!(
+        task_supervision["properties"]["tasks"]["minItems"].as_u64(),
+        Some(12)
+    );
+    assert_eq!(
+        task_supervision["properties"]["tasks"]["maxItems"].as_u64(),
+        Some(12)
+    );
+    let task = &document["components"]["schemas"]["SupervisedTask"];
+    let required = task["required"]
+        .as_sequence()
+        .expect("task required fields should be a sequence")
+        .iter()
+        .filter_map(serde_yaml::Value::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        required,
+        [
+            "task_id",
+            "policy",
+            "state",
+            "started_at",
+            "last_success_at",
+            "last_failure_at",
+            "failure_category",
+        ]
+    );
+    assert_eq!(
+        task["properties"]["task_id"]["enum"]
+            .as_sequence()
+            .expect("task ids should be closed")
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        crate::service::lifecycle::TaskId::ALL
+            .into_iter()
+            .map(crate::service::lifecycle::TaskId::as_str)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        task["properties"]["policy"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        ["CRITICAL", "DEGRADABLE"]
+    );
+    assert_eq!(
+        task["properties"]["state"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "DISABLED", "STARTING", "RUNNING", "DEGRADED", "FAILED", "STOPPING", "STOPPED",
+        ]
+    );
+    let serialized = serde_yaml::to_string(task).expect("task schema should serialize");
+    for forbidden in [
+        "last_error",
+        "panic_message",
+        "join_error",
+        "failure_counts",
+    ] {
+        assert!(!serialized.contains(forbidden));
+    }
 }
 
 #[tokio::test]

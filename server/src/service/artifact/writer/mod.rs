@@ -1,9 +1,11 @@
 use std::{
     fmt,
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
+use futures::FutureExt;
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinHandle,
@@ -13,11 +15,12 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 use super::ArtifactStreamFinalOutcomeV4;
 use super::{
-    ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactFailureCodeV4,
+    ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactDrainReport, ArtifactFailureCodeV4,
     ArtifactManifestMetadata, ArtifactObjectBackend, ArtifactRuntimeSnapshot, ArtifactStore,
     ArtifactStreamCapture, ArtifactStreamCaptureRequestV4, ArtifactStreamSession,
     classify_object_store_error, log_object_store_error,
 };
+use crate::service::lifecycle::{TaskFailureCategory, TaskReporter, TaskTerminalGuard};
 use cyder_object_store::ObjectStoreError;
 use {crate::config::RequestArtifactConfig, cyder_domain::request_evidence::RequestRecordId};
 
@@ -49,6 +52,7 @@ use stream::{
 pub(crate) struct ArtifactWriter {
     sender: Mutex<Option<mpsc::Sender<ArtifactWriterCommand>>>,
     dispatcher: Mutex<Option<JoinHandle<()>>>,
+    terminal_guard: Option<TaskTerminalGuard>,
     blocking_executor: Arc<ArtifactBlockingExecutor>,
     worker_capacity: Arc<Semaphore>,
     force_shutdown: CancellationToken,
@@ -84,6 +88,22 @@ impl ArtifactWriter {
         Self::start_inner(
             backend.into_backend(),
             config,
+            None,
+            #[cfg(test)]
+            Arc::new(NoopArtifactWorkerHook),
+        )
+        .await
+    }
+
+    pub(crate) async fn start_with_task_reporter(
+        backend: impl ArtifactWriterBackendInput,
+        config: RequestArtifactConfig,
+        task_reporter: TaskReporter,
+    ) -> Self {
+        Self::start_inner(
+            backend.into_backend(),
+            config,
+            Some(task_reporter),
             #[cfg(test)]
             Arc::new(NoopArtifactWorkerHook),
         )
@@ -93,6 +113,7 @@ impl ArtifactWriter {
     async fn start_inner(
         backend: impl ArtifactWriterBackendInput,
         config: RequestArtifactConfig,
+        task_reporter: Option<TaskReporter>,
         #[cfg(test)] worker_hook: Arc<dyn ArtifactWorkerHook>,
     ) -> Self {
         let backend = backend.into_backend();
@@ -100,6 +121,7 @@ impl ArtifactWriter {
         let shared = Arc::new(ArtifactWriterShared::new(
             &config,
             backend.unknown_root_entries() > 0,
+            task_reporter.clone(),
         ));
         let initial_probe =
             run_capacity_probe(Arc::clone(&backend), Arc::clone(&worker_capacity)).await;
@@ -109,20 +131,26 @@ impl ArtifactWriter {
         let force_shutdown = CancellationToken::new();
         let completion_timeout = Duration::from_secs(config.completion_timeout_seconds);
         let blocking_executor = Arc::new(ArtifactBlockingExecutor::new(config.worker_concurrency));
-        let dispatcher = tokio::spawn(run_dispatcher(
-            receiver,
-            Arc::clone(&worker_capacity),
-            Arc::clone(&blocking_executor),
-            force_shutdown.clone(),
+        let terminal_guard = task_reporter.as_ref().map(TaskReporter::terminal_guard);
+        let dispatcher = tokio::spawn(supervise_dispatcher(
+            run_dispatcher(
+                receiver,
+                Arc::clone(&worker_capacity),
+                Arc::clone(&blocking_executor),
+                force_shutdown.clone(),
+                Arc::clone(&shared),
+                Arc::clone(&backend),
+                #[cfg(test)]
+                Arc::clone(&worker_hook),
+            ),
             Arc::clone(&shared),
-            Arc::clone(&backend),
-            #[cfg(test)]
-            Arc::clone(&worker_hook),
+            task_reporter,
         ));
 
         Self {
             sender: Mutex::new(Some(sender)),
             dispatcher: Mutex::new(Some(dispatcher)),
+            terminal_guard,
             blocking_executor,
             worker_capacity,
             force_shutdown,
@@ -231,12 +259,18 @@ impl ArtifactWriter {
     }
 
     #[cfg(test)]
-    pub(crate) async fn close_and_drain(&self) {
+    pub(crate) async fn close_and_drain(&self) -> ArtifactDrainReport {
         self.close_and_drain_until(tokio::time::Instant::now() + self.shutdown_drain_timeout)
-            .await;
+            .await
     }
 
-    pub(crate) async fn close_and_drain_until(&self, deadline: tokio::time::Instant) {
+    pub(crate) async fn close_and_drain_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> ArtifactDrainReport {
+        if let Some(guard) = self.terminal_guard.as_ref() {
+            guard.request_stop();
+        }
         self.shared.begin_draining();
         self.sender
             .lock()
@@ -249,19 +283,81 @@ impl ArtifactWriter {
             .take();
         let Some(mut dispatcher) = dispatcher else {
             self.shared.mark_closed();
-            return;
+            return ArtifactDrainReport {
+                completed: true,
+                completed_count: 1,
+                ..ArtifactDrainReport::default()
+            };
         };
 
-        if tokio::time::timeout_at(deadline, &mut dispatcher)
-            .await
-            .is_err()
-        {
-            self.force_shutdown.cancel();
-            let _ = dispatcher.await;
+        let (result, timed_out, aborted) =
+            match tokio::time::timeout_at(deadline, &mut dispatcher).await {
+                Ok(result) => (Some(result), false, 0),
+                Err(_) => {
+                    self.force_shutdown.cancel();
+                    dispatcher.abort();
+                    (None, true, 1)
+                }
+            };
+        let unsupervised_join_failure = result.as_ref().is_some_and(Result::is_err)
+            && self
+                .terminal_guard
+                .as_ref()
+                .is_none_or(|guard| !guard.stop_requested());
+        if unsupervised_join_failure {
+            self.shared.mark_terminal_degraded();
+        }
+        if let Some(terminal_guard) = self.terminal_guard.as_ref() {
+            if unsupervised_join_failure {
+                terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
+            } else if result.is_some() {
+                terminal_guard.report_stopped();
+            }
         }
         self.force_stream_sessions(ArtifactFailureCodeV4::ShutdownInterrupted);
         self.blocking_executor.close();
-        self.shared.mark_closed();
+        let snapshot = self.shared.snapshot();
+        let unfinished = snapshot
+            .queue_depth
+            .saturating_add(snapshot.in_flight)
+            .saturating_add(snapshot.active_stream_sessions)
+            .saturating_add(snapshot.queued_stream_batches)
+            .saturating_add(usize::from(timed_out));
+        if timed_out {
+            self.dispatcher
+                .lock()
+                .expect("Artifact Writer dispatcher mutex poisoned")
+                .replace(dispatcher);
+        }
+        if !timed_out {
+            self.shared.mark_closed();
+        }
+        ArtifactDrainReport {
+            completed: !timed_out && unfinished == 0,
+            completed_count: usize::from(!timed_out && unfinished == 0),
+            timed_out,
+            aborted,
+            unfinished,
+            gaps: snapshot.failure_total,
+        }
+    }
+
+    #[cfg(test)]
+    async fn abort_dispatcher_for_test(&self) {
+        let dispatcher = self
+            .dispatcher
+            .lock()
+            .expect("Artifact Writer dispatcher mutex poisoned")
+            .take();
+        if let Some(dispatcher) = dispatcher {
+            dispatcher.abort();
+            let result = dispatcher.await;
+            assert!(result.is_err(), "aborted dispatcher should fail its Join");
+            self.shared.mark_terminal_degraded();
+            if let Some(terminal_guard) = self.terminal_guard.as_ref() {
+                terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
+            }
+        }
     }
 
     fn capture_inner(
@@ -333,8 +429,11 @@ impl ArtifactWriter {
             metadata.artifact_kind,
         );
         let fallback = metadata.failed_manifest(ArtifactFailureCodeV4::WriterUnavailable);
-        let (completion, handle) =
-            ArtifactCaptureHandle::pending_owned(fallback, ownership.clone());
+        let (completion, handle) = ArtifactCaptureHandle::pending_owned(
+            fallback,
+            ownership.clone(),
+            self.force_shutdown.clone(),
+        );
         let submission = ArtifactSubmission {
             metadata,
             body: parts.body,
@@ -414,8 +513,11 @@ impl ArtifactWriter {
             metadata.artifact_kind,
         );
         let fallback = metadata.failed_manifest(ArtifactFailureCodeV4::WriterUnavailable);
-        let (completion, handle) =
-            ArtifactCaptureHandle::pending_owned(fallback, ownership.clone());
+        let (completion, handle) = ArtifactCaptureHandle::pending_owned(
+            fallback,
+            ownership.clone(),
+            self.force_shutdown.clone(),
+        );
         let core = Arc::new(ArtifactStreamCore::new(
             metadata,
             Arc::clone(&self.shared),
@@ -495,6 +597,39 @@ impl ArtifactWriter {
             core.release_disk_lease();
         }
         cores.clear();
+    }
+}
+
+async fn supervise_dispatcher<F>(
+    dispatcher: F,
+    shared: Arc<ArtifactWriterShared>,
+    task_reporter: Option<TaskReporter>,
+) where
+    F: std::future::Future<Output = ()> + Send,
+{
+    if let Some(reporter) = task_reporter.as_ref() {
+        reporter.entered_run_body();
+    }
+    let panicked = AssertUnwindSafe(dispatcher).catch_unwind().await.is_err();
+    let stop_requested = task_reporter
+        .as_ref()
+        .is_some_and(TaskReporter::stop_requested);
+    if panicked {
+        shared.mark_terminal_degraded();
+        if let Some(reporter) = task_reporter.as_ref() {
+            reporter
+                .terminal_guard()
+                .report_terminal(TaskFailureCategory::Panic);
+        }
+        crate::error_event!("artifact.writer_dispatcher_panicked");
+    } else if task_reporter.is_some() && !stop_requested {
+        shared.mark_terminal_degraded();
+        if let Some(reporter) = task_reporter.as_ref() {
+            reporter
+                .terminal_guard()
+                .report_terminal(TaskFailureCategory::UnexpectedReturn);
+        }
+        crate::error_event!("artifact.writer_dispatcher_returned");
     }
 }
 

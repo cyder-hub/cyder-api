@@ -1024,6 +1024,8 @@ mod observability;
 mod observability_boundary;
 #[path = "direct_execution_regression/prometheus.rs"]
 mod prometheus;
+#[path = "direct_execution_regression/shutdown.rs"]
+mod shutdown;
 #[path = "direct_execution_regression/streaming/mod.rs"]
 mod streaming;
 #[path = "direct_execution_regression/usage_cost_credit/mod.rs"]

@@ -26,11 +26,12 @@ use crate::service::cost_analysis::{
 use crate::service::credit_replenishment::CreditReplenishmentService;
 use crate::service::fx_rate::FxRateService;
 use crate::service::infra::AppInfra;
-use crate::service::lifecycle::{AppLifecycle, WorkerPolicy};
+use crate::service::lifecycle::{AppLifecycle, TaskId, TaskSupervisorError, WorkerPolicy};
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::request_evidence::{
-    EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink, RequestRecordPersistedSinkFanout,
+    EvidenceFinalizer, EvidenceTaskReporters, EvidenceWriter, RequestRecordPersistedSink,
+    RequestRecordPersistedSinkFanout,
 };
 use crate::service::runtime::{
     ProviderKeySelector, RuntimeStateBackendBundle, RuntimeStateBackendError,
@@ -67,6 +68,8 @@ pub(crate) enum AppStateInitializationError {
     DataDirectoryUnavailable,
     #[error("configured Cost Analysis timezone is invalid")]
     CostAnalysisTimezone(#[from] CostAnalysisTimezoneError),
+    #[error("background task supervision registration is invalid")]
+    TaskSupervision(#[from] TaskSupervisorError),
 }
 
 pub(crate) struct AppStateBuilder {
@@ -129,6 +132,15 @@ impl AppStateBuilder {
             artifact_temp_dir,
         } = self;
         let force_memory_runtime_state = force_memory_cache;
+        let lifecycle = Arc::new(AppLifecycle::new(worker_policy, config.shutdown.clone()));
+        let evidence_task_reporters = EvidenceTaskReporters {
+            persistence: lifecycle.register_task(TaskId::RequestEvidencePersistence, true)?,
+            post_commit: lifecycle.register_task(TaskId::RequestEvidencePostCommit, true)?,
+        };
+        let artifact_writer_reporter =
+            lifecycle.register_task(TaskId::RequestArtifactWriter, true)?;
+        let artifact_reconciler_reporter =
+            lifecycle.register_task(TaskId::RequestArtifactReconciler, true)?;
         let transform_context = TransformContext::new(Arc::clone(&id_generator));
         let cost_analysis_timezone =
             CostAnalysisTimezone::from_server_config(config.timezone.as_deref())?;
@@ -201,9 +213,10 @@ impl AppStateBuilder {
             return Err(AppStateInitializationError::ArtifactBackendMismatch);
         }
         let artifact_writer = Arc::new(
-            ArtifactWriter::start(
+            ArtifactWriter::start_with_task_reporter(
                 Arc::clone(&artifact_backend),
                 config.request_artifact.clone(),
+                artifact_writer_reporter,
             )
             .await,
         );
@@ -212,11 +225,12 @@ impl AppStateBuilder {
             Arc::clone(&artifact_writer),
             Arc::clone(&artifact_backend),
         ));
-        let artifact_reconciler = Arc::new(ArtifactReconciler::new(
+        let artifact_reconciler = Arc::new(ArtifactReconciler::new_with_task_reporter(
             Arc::clone(&database),
             Arc::clone(&artifact_writer),
             Arc::clone(&artifact_backend),
             &config.request_artifact,
+            artifact_reconciler_reporter,
         )?);
 
         #[cfg(test)]
@@ -267,10 +281,11 @@ impl AppStateBuilder {
         let writer_sink: Arc<dyn RequestRecordPersistedSink> = test_persisted_sink.clone();
         #[cfg(not(test))]
         let writer_sink = persisted_sink;
-        let evidence_writer = Arc::new(EvidenceWriter::with_config_and_sink(
+        let evidence_writer = Arc::new(EvidenceWriter::with_config_sink_and_task_reporters(
             Arc::clone(&database),
             config.evidence_writer.clone(),
             writer_sink,
+            evidence_task_reporters,
         ));
         let evidence_finalizer = Arc::new(EvidenceFinalizer::new_with_process_metrics(
             Arc::clone(&evidence_writer),
@@ -282,6 +297,7 @@ impl AppStateBuilder {
             Arc::clone(&evidence_writer),
             Arc::clone(&artifact_writer),
             Arc::clone(&database),
+            Arc::clone(&lifecycle),
             &config.prometheus,
         )
         .map(Arc::new);
@@ -296,6 +312,10 @@ impl AppStateBuilder {
 
         let catalog =
             Arc::new(CatalogService::new(Arc::clone(&database), force_memory_cache).await);
+        lifecycle.register_task(
+            TaskId::CatalogMemoryCacheCleanup,
+            catalog.memory_cache_cleanup_enabled(),
+        )?;
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
             &config.secret_encryption,
         ));
@@ -326,6 +346,19 @@ impl AppStateBuilder {
             Arc::clone(&runtime_backend.provider_key_cursor_store),
         )
         .await;
+        lifecycle.register_task(TaskId::ApiKeyGovernanceReconciliation, true)?;
+        lifecycle.register_task(TaskId::MetricsReconciliation, metrics.config().enabled)?;
+        lifecycle.register_task(TaskId::CostAnalysisReconciliation, true)?;
+        lifecycle.register_task(TaskId::FxRateRefresh, worker_policy.fx_rate)?;
+        lifecycle.register_task(
+            TaskId::CreditReplenishment,
+            worker_policy.credit_replenishment,
+        )?;
+        lifecycle.register_task(
+            TaskId::CreditRuntimeReconciliation,
+            worker_policy.credit_runtime,
+        )?;
+        lifecycle.register_task(TaskId::ManagerSessionCleanup, true)?;
 
         let persistence = PersistenceContext {
             database,
@@ -361,7 +394,6 @@ impl AppStateBuilder {
             timezone: config.timezone.clone(),
             cost_analysis_timezone,
         };
-        let lifecycle = Arc::new(AppLifecycle::new(worker_policy));
         #[cfg(test)]
         let test = TestContext {
             persisted_sink: test_persisted_sink,
@@ -423,6 +455,11 @@ impl TestAppStateBuilder {
 
     pub(crate) fn prometheus_config(mut self, config: crate::config::PrometheusConfig) -> Self {
         self.inner.config.prometheus = config;
+        self
+    }
+
+    pub(crate) fn shutdown_config(mut self, config: crate::config::ShutdownConfig) -> Self {
+        self.inner.config.shutdown = config;
         self
     }
 

@@ -6,10 +6,11 @@ use std::{
 };
 use uuid::Uuid;
 
-use super::ResponseVisibilityTracker;
+use super::{ProxyCancellationContext, ResponseVisibilityTracker};
 use crate::logging::RequestObservationContext;
 #[cfg(test)]
 use crate::logging::TestEventObserver;
+use crate::service::lifecycle::ProxyRequestGuard;
 use crate::service::metrics::process::ProcessMetrics;
 use crate::service::request_evidence::RequestEvidenceHandle;
 use cyder_domain::enums::{DownstreamProtocol, RequestOperation, RequestStreamMode};
@@ -18,6 +19,40 @@ pub(crate) const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-i
 pub(crate) const X_CLIENT_REQUEST_ID: HeaderName = HeaderName::from_static("x-client-request-id");
 
 const MAX_CLIENT_REQUEST_ID_LEN: usize = 64;
+
+#[derive(Clone)]
+pub(crate) struct ProxyRequestControl {
+    cancellation: ProxyCancellationContext,
+}
+
+impl std::fmt::Debug for ProxyRequestControl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProxyRequestControl")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProxyRequestControl {
+    pub(crate) fn new(guard: ProxyRequestGuard) -> Self {
+        let cancellation = ProxyCancellationContext::from_request_guard(guard);
+        Self { cancellation }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_cancellation(
+        guard: ProxyRequestGuard,
+        cancellation: ProxyCancellationContext,
+    ) -> Self {
+        Self {
+            cancellation: cancellation.with_request_guard(guard),
+        }
+    }
+
+    pub(crate) fn cancellation(&self) -> ProxyCancellationContext {
+        self.cancellation.clone()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProxyRouteMetadata {
@@ -96,6 +131,7 @@ pub(crate) struct ProxyRequestContext {
     pub(crate) received_at_ms: i64,
     pub(crate) received_at_instant: Instant,
     pub(crate) response_visibility: ResponseVisibilityTracker,
+    request_control: OnceLock<ProxyRequestControl>,
     evidence: OnceLock<RequestEvidenceHandle>,
     route_metadata: OnceLock<ProxyRouteMetadata>,
 }
@@ -168,6 +204,7 @@ impl ProxyRequestContext {
             received_at_ms: Utc::now().timestamp_millis(),
             received_at_instant: Instant::now(),
             response_visibility: ResponseVisibilityTracker::new(),
+            request_control: OnceLock::new(),
             evidence: OnceLock::new(),
             route_metadata: OnceLock::new(),
         }
@@ -175,6 +212,14 @@ impl ProxyRequestContext {
 
     pub(crate) fn observation(&self) -> Arc<RequestObservationContext> {
         Arc::clone(&self.observation)
+    }
+
+    pub(crate) fn attach_request_control(&self, control: ProxyRequestControl) -> bool {
+        self.request_control.set(control).is_ok()
+    }
+
+    pub(crate) fn request_control(&self) -> Option<ProxyRequestControl> {
+        self.request_control.get().cloned()
     }
 
     pub(crate) fn attach_evidence(&self, evidence: RequestEvidenceHandle) -> bool {

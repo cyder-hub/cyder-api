@@ -23,7 +23,62 @@ pub(super) async fn run_guarded_stream_worker(
     log_id: i64,
     worker_completed: oneshot::Sender<()>,
 ) {
-    let _worker_completion = StreamWorkerCompletion(Some(worker_completed));
+    let worker_completion = StreamWorkerCompletion(Some(worker_completed));
+    run_guarded_stream_worker_body(
+        app_state,
+        cancellation,
+        coordinator,
+        evidence_context,
+        public_model_identity,
+        response,
+        url,
+        status_code,
+        &mut api_key_request_lease,
+        downstream_protocol,
+        upstream_protocol,
+        reported_cost_profile,
+        proxy_timeouts,
+        sse_response_limits,
+        response_visibility,
+        response_committed,
+        sender,
+        request_id,
+        log_id,
+    )
+    .await;
+    complete_stream_worker_after(api_key_request_lease.release(), worker_completion).await;
+}
+
+async fn complete_stream_worker_after<F>(cleanup: F, completion: StreamWorkerCompletion)
+where
+    F: std::future::Future<Output = ()>,
+{
+    cleanup.await;
+    drop(completion);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_guarded_stream_worker_body(
+    app_state: Arc<AppState>,
+    cancellation: ProxyCancellationContext,
+    coordinator: ProxyTerminationCoordinator,
+    evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
+    public_model_identity: Option<String>,
+    response: reqwest::Response,
+    url: String,
+    status_code: StatusCode,
+    api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    reported_cost_profile: ReportedCostProfile,
+    proxy_timeouts: ProxyTimeoutConfig,
+    sse_response_limits: SseResponseConfig,
+    response_visibility: ResponseVisibilityTracker,
+    response_committed: oneshot::Receiver<StreamingResponseArtifactSessions>,
+    sender: mpsc::Sender<BodyFrame>,
+    request_id: RequestId,
+    log_id: i64,
+) {
     let stream_artifact_sessions = match response_committed.await {
         Ok(sessions) => sessions,
         Err(_) => {
@@ -81,9 +136,17 @@ pub(super) async fn run_guarded_stream_worker(
         );
         let read_result = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => {
-                upstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
-                downstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
+            cause = cancellation.cancelled() => {
+                let partial_reason = match cause {
+                    crate::service::lifecycle::RequestCancellationCause::ClientDisconnected => {
+                        ArtifactPartialReasonV4::ClientCancelled
+                    }
+                    crate::service::lifecycle::RequestCancellationCause::GatewayShutdown => {
+                        ArtifactPartialReasonV4::ShutdownInterrupted
+                    }
+                };
+                upstream_capture.finish_partial(partial_reason);
+                downstream_capture.finish_partial(partial_reason);
                 sync_stream_usage_to_evidence_context(
                     &evidence_context,
                     &mut transformer,
@@ -133,10 +196,14 @@ pub(super) async fn run_guarded_stream_worker(
                     format!("LLM stream exceeded the {phase:?} timeout"),
                 )),
                 None => {
-                    let partial_reason = if cancellation.is_cancelled() {
-                        ArtifactPartialReasonV4::ClientCancelled
-                    } else {
-                        ArtifactPartialReasonV4::ExecutionInterrupted
+                    let partial_reason = match cancellation.cancellation_cause() {
+                        Some(crate::service::lifecycle::RequestCancellationCause::ClientDisconnected) => {
+                            ArtifactPartialReasonV4::ClientCancelled
+                        }
+                        Some(crate::service::lifecycle::RequestCancellationCause::GatewayShutdown) => {
+                            ArtifactPartialReasonV4::ShutdownInterrupted
+                        }
+                        None => ArtifactPartialReasonV4::ExecutionInterrupted,
                     };
                     upstream_capture.finish_partial(partial_reason);
                     downstream_capture.finish_partial(partial_reason);
@@ -197,7 +264,7 @@ pub(super) async fn run_guarded_stream_worker(
                             &url,
                             status_code,
                             &response_visibility,
-                            &mut api_key_request_lease,
+                            api_key_request_lease,
                             &proxy_error,
                         )
                         .await;
@@ -224,7 +291,7 @@ pub(super) async fn run_guarded_stream_worker(
                     &url,
                     status_code,
                     &response_visibility,
-                    &mut api_key_request_lease,
+                    api_key_request_lease,
                     &proxy_error,
                 )
                 .await;
@@ -259,7 +326,7 @@ pub(super) async fn run_guarded_stream_worker(
                         &url,
                         status_code,
                         &response_visibility,
-                        &mut api_key_request_lease,
+                        api_key_request_lease,
                         &proxy_error,
                     )
                     .await;
@@ -338,7 +405,7 @@ pub(super) async fn run_guarded_stream_worker(
                             &url,
                             status_code,
                             &response_visibility,
-                            &mut api_key_request_lease,
+                            api_key_request_lease,
                             downstream_protocol,
                             &request_id,
                             &proxy_error,
@@ -415,7 +482,7 @@ pub(super) async fn run_guarded_stream_worker(
                             &url,
                             status_code,
                             &response_visibility,
-                            &mut api_key_request_lease,
+                            api_key_request_lease,
                             &proxy_error,
                         )
                         .await;
@@ -450,6 +517,7 @@ pub(super) async fn run_guarded_stream_worker(
                                 );
                                 return;
                             }
+                            FrameDeliveryError::GatewayShutdown => return,
                             FrameDeliveryError::Timeout { phase } => ProxyError::upstream_timeout(
                                 phase,
                                 ExecutionStage::DownstreamSend,
@@ -470,7 +538,7 @@ pub(super) async fn run_guarded_stream_worker(
                             &evidence_context,
                             &url,
                             status_code,
-                            &mut api_key_request_lease,
+                            api_key_request_lease,
                             &proxy_error,
                         )
                         .await;
@@ -499,7 +567,7 @@ pub(super) async fn run_guarded_stream_worker(
                             transformer,
                             &url,
                             status_code,
-                            &mut api_key_request_lease,
+                            api_key_request_lease,
                         )
                         .await;
                         return;
@@ -522,7 +590,7 @@ pub(super) async fn run_guarded_stream_worker(
                                 transformer,
                                 &url,
                                 status_code,
-                                &mut api_key_request_lease,
+                                api_key_request_lease,
                             )
                             .await;
                             return;
@@ -565,7 +633,7 @@ pub(super) async fn run_guarded_stream_worker(
                                 &evidence_context,
                                 &url,
                                 status_code,
-                                &mut api_key_request_lease,
+                                api_key_request_lease,
                                 &proxy_error,
                             )
                             .await;
@@ -607,7 +675,7 @@ pub(super) async fn run_guarded_stream_worker(
                 &url,
                 status_code,
                 &response_visibility,
-                &mut api_key_request_lease,
+                api_key_request_lease,
                 &proxy_error,
             )
             .await;
@@ -643,7 +711,7 @@ pub(super) async fn run_guarded_stream_worker(
             &url,
             status_code,
             &response_visibility,
-            &mut api_key_request_lease,
+            api_key_request_lease,
             downstream_protocol,
             &request_id,
             &proxy_error,
@@ -678,7 +746,7 @@ pub(super) async fn run_guarded_stream_worker(
                 &url,
                 status_code,
                 &response_visibility,
-                &mut api_key_request_lease,
+                api_key_request_lease,
                 downstream_protocol,
                 &request_id,
                 &proxy_error,
@@ -711,7 +779,7 @@ pub(super) async fn run_guarded_stream_worker(
                 &url,
                 status_code,
                 &response_visibility,
-                &mut api_key_request_lease,
+                api_key_request_lease,
                 &proxy_error,
             )
             .await;
@@ -733,6 +801,7 @@ pub(super) async fn run_guarded_stream_worker(
                     .await;
                     cancellation.cancel_now("downstream stopped consuming the guarded stream body");
                 }
+                FrameDeliveryError::GatewayShutdown => {}
                 FrameDeliveryError::Timeout { phase } => {
                     let proxy_error = ProxyError::upstream_timeout(
                         phase,
@@ -753,7 +822,7 @@ pub(super) async fn run_guarded_stream_worker(
                         &evidence_context,
                         &url,
                         status_code,
-                        &mut api_key_request_lease,
+                        api_key_request_lease,
                         &proxy_error,
                     )
                     .await;
@@ -792,7 +861,7 @@ pub(super) async fn run_guarded_stream_worker(
                 &url,
                 status_code,
                 &response_visibility,
-                &mut api_key_request_lease,
+                api_key_request_lease,
                 &proxy_error,
             )
             .await;
@@ -810,6 +879,7 @@ pub(super) async fn run_guarded_stream_worker(
                     .await;
                     cancellation.cancel_now("downstream stopped consuming the guarded stream body");
                 }
+                FrameDeliveryError::GatewayShutdown => {}
                 FrameDeliveryError::Timeout { phase } => {
                     let proxy_error = ProxyError::upstream_timeout(
                         phase,
@@ -830,7 +900,7 @@ pub(super) async fn run_guarded_stream_worker(
                         &evidence_context,
                         &url,
                         status_code,
-                        &mut api_key_request_lease,
+                        api_key_request_lease,
                         &proxy_error,
                     )
                     .await;
@@ -852,7 +922,40 @@ pub(super) async fn run_guarded_stream_worker(
         transformer,
         &url,
         status_code,
-        &mut api_key_request_lease,
+        api_key_request_lease,
     )
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn worker_completion_waits_for_owned_cleanup() {
+        let (release_cleanup, cleanup_released) = oneshot::channel();
+        let (completed, mut worker_completed) = oneshot::channel();
+        let task = tokio::spawn(complete_stream_worker_after(
+            async move {
+                cleanup_released
+                    .await
+                    .expect("cleanup gate should remain owned");
+            },
+            StreamWorkerCompletion(Some(completed)),
+        ));
+
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            worker_completed.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+
+        release_cleanup
+            .send(())
+            .expect("cleanup should still be waiting");
+        task.await.expect("completion ordering task should join");
+        worker_completed
+            .await
+            .expect("worker completion must follow cleanup");
+    }
 }

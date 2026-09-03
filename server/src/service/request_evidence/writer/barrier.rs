@@ -87,6 +87,17 @@ impl WriterShared {
         (true, barrier)
     }
 
+    pub(super) fn drain_progress(&self) -> (Option<SubmissionSequence>, BarrierTotals) {
+        let state = self
+            .state
+            .lock()
+            .expect("evidence writer state lock poisoned");
+        (
+            SubmissionSequence::new(state.completed_sequence),
+            Self::barrier_totals(&state),
+        )
+    }
+
     pub(super) fn barrier_totals(state: &WriterRuntimeState) -> BarrierTotals {
         BarrierTotals {
             inserted: state.inserted,

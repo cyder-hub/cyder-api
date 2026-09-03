@@ -69,6 +69,7 @@ fn assert_descriptor_and_label_allowlist(body: &str) {
         "cyder_api_artifact_writer_",
         "cyder_api_database_runtime_",
         "cyder_api_metrics_reconciliation_",
+        "cyder_api_supervised_task_",
     ];
     const ALLOWED_LABELS: &[&str] = &[
         "amount_kind",
@@ -83,6 +84,7 @@ fn assert_descriptor_and_label_allowlist(body: &str) {
         "downstream_protocol",
         "error_code",
         "failure",
+        "category",
         "family",
         "finality",
         "le",
@@ -99,6 +101,8 @@ fn assert_descriptor_and_label_allowlist(body: &str) {
         "stage",
         "state",
         "status",
+        "policy",
+        "task_id",
         "upstream_protocol",
     ];
 

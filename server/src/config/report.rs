@@ -241,6 +241,7 @@ pub(crate) fn redacted_effective_config(config: &FinalConfig) -> Value {
         "client_identity": config.client_identity,
         "id": config.id,
         "outbound_http": config.outbound_http,
+        "shutdown": config.shutdown,
         "proxy_request": config.proxy_request,
         "cache": config.cache,
         "runtime_state": config.runtime_state,

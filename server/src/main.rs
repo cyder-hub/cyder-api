@@ -3,6 +3,7 @@ use std::{
     net::SocketAddr,
     process::ExitCode,
     sync::Arc,
+    time::Duration,
 };
 
 use cyder_api::cli::{self, Command};
@@ -10,7 +11,8 @@ use cyder_api::config::{CONFIG, load_and_prepare_config};
 use cyder_api::controller::{create_application_router, log_anonymous_access_warning};
 use cyder_api::ingress::client_identity::ClientIdentityResolver;
 use cyder_api::logging::{self, THIRD_PARTY_DEBUG_ENV};
-use cyder_api::service::app_state::create_app_state;
+use cyder_api::service::app_state::{ServeOutcome, create_app_state};
+use cyder_api::service::http_server;
 use cyder_api::service::id_generator::install_process_id_generator;
 use cyder_api::service::secret_encryption::{
     ManagerTotpPreparationState, prepare_secrets_before_startup,
@@ -18,32 +20,86 @@ use cyder_api::service::secret_encryption::{
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_database::startup::StartupDatabaseConnection;
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
+struct ShutdownSignals {
     #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
+    terminate: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+}
 
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
+impl ShutdownSignals {
+    fn new() -> Self {
+        Self {
+            #[cfg(unix)]
+            terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("failed to install signal handler"),
+            #[cfg(unix)]
+            interrupt: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                .expect("failed to install signal handler"),
+        }
     }
-    cyder_api::info_event!(
-        "startup.shutdown_signal_received",
-        action = "graceful_shutdown"
-    );
+
+    async fn recv(&mut self) {
+        #[cfg(not(unix))]
+        {
+            tokio::signal::ctrl_c()
+                .await
+                .expect("failed to install Ctrl+C handler");
+        }
+
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                _ = self.interrupt.recv() => {},
+                _ = self.terminate.recv() => {},
+            }
+        }
+        cyder_api::info_event!(
+            "startup.shutdown_signal_received",
+            action = "graceful_shutdown"
+        );
+    }
+}
+
+async fn drive_shutdown_events(
+    app_state: Arc<cyder_api::service::app_state::AppState>,
+    first_outcome: tokio::sync::oneshot::Sender<ServeOutcome>,
+    mut signals: ShutdownSignals,
+) {
+    let critical_app_state = Arc::clone(&app_state);
+    let critical = async move {
+        critical_app_state
+            .select_shutdown_outcome(std::future::pending())
+            .await
+    };
+    tokio::pin!(critical);
+    let mut critical_seen = false;
+    let mut first_outcome = Some(first_outcome);
+    let mut shutdown_task = None;
+
+    loop {
+        let outcome = tokio::select! {
+            () = signals.recv() => app_state.notify_external_shutdown(),
+            outcome = &mut critical, if !critical_seen => {
+                critical_seen = true;
+                outcome
+            }
+        };
+        if let Some(sender) = first_outcome.take() {
+            let _ = sender.send(outcome);
+        }
+        if shutdown_task.is_none() {
+            let shutdown_app_state = Arc::clone(&app_state);
+            shutdown_task = Some(tokio::spawn(async move {
+                shutdown_app_state.shutdown_persistence().await
+            }));
+        }
+    }
+}
+
+struct ServeRunResult {
+    outcome: ServeOutcome,
+    runtime_shutdown_budget: Duration,
 }
 
 fn main() -> ExitCode {
@@ -98,11 +154,17 @@ fn run_serve() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    runtime.block_on(run_server());
-    ExitCode::SUCCESS
+    let result = runtime.block_on(run_server());
+    let exit_code = ExitCode::from(result.outcome.process_exit_code());
+    shutdown_runtime(runtime, result.runtime_shutdown_budget);
+    exit_code
 }
 
-async fn run_server() {
+fn shutdown_runtime(runtime: tokio::runtime::Runtime, remaining_budget: Duration) {
+    runtime.shutdown_timeout(remaining_budget);
+}
+
+async fn run_server() -> ServeRunResult {
     logging::init(&CONFIG.log_level);
     let addr = format!("{}:{}", &CONFIG.host, CONFIG.port);
     if matches!(
@@ -193,6 +255,17 @@ async fn run_server() {
         .await
         .unwrap_or_else(|error| panic!("initial database readiness probe failed: {error}"));
     let app_state = create_app_state(database, id_generator).await;
+    if let Err(error) = app_state.start_background_workers().await {
+        cyder_api::error_event!(
+            "startup.task_supervision_failed",
+            failure_category = error.as_str(),
+        );
+        let runtime_shutdown_budget = app_state.shutdown_persistence().await;
+        return ServeRunResult {
+            outcome: ServeOutcome::CriticalTaskShutdown,
+            runtime_shutdown_budget,
+        };
+    }
     let client_identity_resolver =
         std::sync::Arc::new(ClientIdentityResolver::new(&CONFIG.client_identity));
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -202,7 +275,13 @@ async fn run_server() {
         .local_addr()
         .map(|addr| addr.to_string())
         .unwrap_or(addr.clone());
-    let shutdown_app_state = std::sync::Arc::clone(&app_state);
+    let (shutdown_outcome_sender, shutdown_outcome_receiver) = tokio::sync::oneshot::channel();
+    let shutdown_signals = ShutdownSignals::new();
+    let shutdown_driver = tokio::spawn(drive_shutdown_events(
+        Arc::clone(&app_state),
+        shutdown_outcome_sender,
+        shutdown_signals,
+    ));
     cyder_api::info_event!(
         "startup.server_started",
         target_addr = &target_addr,
@@ -210,27 +289,92 @@ async fn run_server() {
         log_level = &CONFIG.log_level,
     );
     log_anonymous_access_warning(&app_state, &target_addr);
-    axum::serve(
+    let http_report = http_server::run(
         listener,
         create_application_router(
             Arc::clone(&app_state),
             Arc::clone(&client_identity_resolver),
             &CONFIG.base_path,
         )
-        .with_state(app_state) // Call with_state before into_make_service
+        .with_state(Arc::clone(&app_state))
         .into_make_service_with_connect_info::<SocketAddr>(),
+        Arc::clone(&app_state),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    .expect("failed to start server");
+    .await;
+    cyder_api::info_event!(
+        "startup.http_server_stopped",
+        accepted = http_report.accepted,
+        completed = http_report.completed,
+        failed = http_report.failed,
+        aborted = http_report.aborted,
+        unfinished = http_report.unfinished,
+        accept_errors = http_report.accept_errors,
+    );
 
     cyder_api::info_event!(
         "startup.server_shutdown_waiting",
         background_task = "persistence_drain",
     );
-    shutdown_app_state.shutdown_persistence().await;
+    let runtime_shutdown_budget = app_state.shutdown_persistence().await;
     cyder_api::info_event!(
         "startup.server_shutdown_complete",
         background_task = "persistence_drain",
     );
+    shutdown_driver.abort();
+    let _ = shutdown_driver.await;
+    let outcome = shutdown_outcome_receiver
+        .await
+        .unwrap_or(ServeOutcome::CriticalTaskShutdown);
+    ServeRunResult {
+        outcome,
+        runtime_shutdown_budget,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{Arc, Condvar, Mutex, mpsc},
+        time::Duration,
+    };
+
+    #[test]
+    fn runtime_shutdown_timeout_does_not_wait_for_a_controlled_blocking_task() {
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_sender, started_receiver) = mpsc::channel();
+        let (returned_sender, returned_receiver) = mpsc::channel();
+        let task_release = Arc::clone(&release);
+        let owner = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime should build");
+            runtime.spawn_blocking(move || {
+                started_sender
+                    .send(())
+                    .expect("test owner should receive blocking start");
+                let (released, changed) = &*task_release;
+                let mut released = released.lock().expect("release lock should not poison");
+                while !*released {
+                    released = changed
+                        .wait(released)
+                        .expect("release lock should not poison while waiting");
+                }
+            });
+            started_receiver
+                .recv()
+                .expect("blocking task should enter before runtime shutdown");
+            super::shutdown_runtime(runtime, Duration::ZERO);
+            returned_sender
+                .send(())
+                .expect("test should observe bounded runtime shutdown");
+        });
+
+        let returned = returned_receiver.recv_timeout(Duration::from_secs(2));
+        let (released, changed) = &*release;
+        *released.lock().expect("release lock should not poison") = true;
+        changed.notify_all();
+        owner.join().expect("runtime owner thread should finish");
+        returned.expect("zero remaining budget must return without waiting for blocking work");
+    }
 }

@@ -230,7 +230,7 @@ impl ProtocolErrorResponseAdapter {
         };
         let route_metadata = context.route_metadata();
         context.observation().complete(&RequestCompletionFacts {
-            request_status: if error.code() == ProxyErrorCode::ClientCancelledError {
+            request_status: if error.code().is_cancellation() {
                 RequestRecordStatus::Cancelled
             } else {
                 RequestRecordStatus::Error
@@ -526,6 +526,7 @@ const fn openai_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::UpstreamRateLimitError => "rate_limit_error",
         ProxyErrorCode::RequestPatchConflictError
         | ProxyErrorCode::BillingServiceUnavailable
+        | ProxyErrorCode::GatewayShutdownError
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
@@ -560,6 +561,7 @@ const fn anthropic_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::UpstreamRateLimitError => "rate_limit_error",
         ProxyErrorCode::RequestPatchConflictError
         | ProxyErrorCode::BillingServiceUnavailable
+        | ProxyErrorCode::GatewayShutdownError
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
@@ -596,7 +598,9 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
         | ProxyErrorCode::DownstreamSendError => "INTERNAL",
-        ProxyErrorCode::BillingServiceUnavailable => "UNAVAILABLE",
+        ProxyErrorCode::BillingServiceUnavailable | ProxyErrorCode::GatewayShutdownError => {
+            "UNAVAILABLE"
+        }
         ProxyErrorCode::UpstreamAuthenticationError
         | ProxyErrorCode::UpstreamUnexpectedStatusError
         | ProxyErrorCode::UpstreamConnectError

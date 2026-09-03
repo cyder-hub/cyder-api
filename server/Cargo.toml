@@ -25,6 +25,8 @@ dashmap = "6.1.0"
 flate2 = "1.1.8"
 futures = "0.3.31"
 hmac = "0.12.1"
+hyper = { version = "1.7.0", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1.17", features = ["server-auto", "service", "tokio"] }
 httpdate = "1.0.3"
 ipnet = { version = "2.11.0", features = ["serde"] }
 jsonwebtoken = { version = "10.3.0", features = ["aws_lc_rs"] }
@@ -57,10 +59,10 @@ csv = "1"
 log = "0.4.28"
 mime = { workspace = true }
 tempfile = "3.24.0"
+tower = { version = "0.5.2", features = ["util"] }
 
 [dev-dependencies]
 cyder-database = { workspace = true, features = ["test-support"] }
 cyder-domain = { workspace = true, features = ["test-support"] }
 cyder-object-store = { workspace = true, features = ["test-support"] }
 tokio = { version = "1.49.0", features = ["test-util"] }
-tower = { version = "0.5.2", features = ["util"] }

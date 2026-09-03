@@ -128,23 +128,29 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     assert!(transport_body.contains("spawn_request_cleanup("));
     assert!(transport_body.contains("crate::logging::with_request_observation_scope("));
     let request_cleanup = shutdown
-        .find("phase_started(ShutdownPhase::RequestCleanup)")
+        .find("phase_started(lifecycle, PersistenceShutdownPhase::RequestCleanup)")
         .unwrap();
-    let artifact_drain = shutdown
-        .find("phase_started(ShutdownPhase::RequestArtifactDrain)")
-        .unwrap();
-    let finalization = shutdown
-        .find("phase_started(ShutdownPhase::RequestEvidenceFinalization)")
-        .unwrap();
-    let evidence_drain = shutdown
-        .find("phase_started(ShutdownPhase::RequestRecordDrain)")
-        .unwrap();
-    let reconciler = shutdown
-        .find("phase_started(ShutdownPhase::RequestArtifactReconciler)")
-        .unwrap();
-    let database = shutdown
-        .find("phase_started(ShutdownPhase::DatabaseRuntime)")
-        .unwrap();
+    let after_cleanup = &shutdown[request_cleanup..];
+    let reconciler = request_cleanup
+        + after_cleanup
+            .find("PersistenceShutdownPhase::RequestArtifactReconciler")
+            .unwrap();
+    let artifact_drain = reconciler
+        + shutdown[reconciler..]
+            .find("phase_started(lifecycle, PersistenceShutdownPhase::RequestArtifactDrain)")
+            .unwrap();
+    let finalization = artifact_drain
+        + shutdown[artifact_drain..]
+            .find("PersistenceShutdownPhase::RequestEvidenceFinalization")
+            .unwrap();
+    let evidence_drain = finalization
+        + shutdown[finalization..]
+            .find("phase_started(lifecycle, PersistenceShutdownPhase::RequestRecordDrain)")
+            .unwrap();
+    let database = evidence_drain
+        + shutdown[evidence_drain..]
+            .find("phase_started(lifecycle, PersistenceShutdownPhase::DatabaseRuntime)")
+            .unwrap();
     assert!(
         request_cleanup < reconciler
             && reconciler < artifact_drain

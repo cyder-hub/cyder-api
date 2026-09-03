@@ -55,6 +55,46 @@ type ProviderApiKeysInvalidationHook = Arc<
         + Sync,
 >;
 
+struct CatalogMemoryCaches {
+    api_key: MemoryCacheBackend<CacheApiKey>,
+    models_catalog: MemoryCacheBackend<CacheModelsCatalog>,
+    provider: MemoryCacheBackend<CacheProvider>,
+    model: MemoryCacheBackend<CacheModel>,
+    promotion_timeline: MemoryCacheBackend<CachePromotionTimeline>,
+    rate_card_timeline: MemoryCacheBackend<CacheRateCardTimeline>,
+    published_rate_card_version: MemoryCacheBackend<CachePublishedVersionSnapshot>,
+    provider_api_keys: MemoryCacheBackend<Vec<CacheProviderKey>>,
+}
+
+impl CatalogMemoryCaches {
+    fn cleanup_expired(&self) -> usize {
+        [
+            self.api_key.cleanup_expired(),
+            self.models_catalog.cleanup_expired(),
+            self.provider.cleanup_expired(),
+            self.model.cleanup_expired(),
+            self.promotion_timeline.cleanup_expired(),
+            self.rate_card_timeline.cleanup_expired(),
+            self.published_rate_card_version.cleanup_expired(),
+            self.provider_api_keys.cleanup_expired(),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add)
+    }
+}
+
+struct CatalogCacheRepositories {
+    api_key: CacheRepo<CacheApiKey>,
+    models_catalog: CacheRepo<CacheModelsCatalog>,
+    provider: CacheRepo<CacheProvider>,
+    model: CacheRepo<CacheModel>,
+    promotion_timeline: CacheRepo<CachePromotionTimeline>,
+    rate_card_timeline: CacheRepo<CacheRateCardTimeline>,
+    published_rate_card_version: CacheRepo<CachePublishedVersionSnapshot>,
+    provider_api_keys: CacheRepo<Vec<CacheProviderKey>>,
+    memory: Option<CatalogMemoryCaches>,
+}
+
 #[derive(Clone)]
 enum ProviderApiKeyRuntimeSnapshot {
     Trusted(Arc<Vec<CacheProviderKey>>),
@@ -176,6 +216,12 @@ pub struct CatalogCacheBackendStatus {
     pub fallback_reason: Option<String>,
 }
 
+impl CatalogCacheBackendStatus {
+    pub(crate) fn memory_cache_cleanup_enabled(&self) -> bool {
+        self.effective_backend == CacheBackendType::Memory
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum CatalogRateCardResolutionError {
     #[error(transparent)]
@@ -212,6 +258,7 @@ pub struct CatalogService {
     rate_card_timeline_cache: CacheRepo<CacheRateCardTimeline>,
     published_rate_card_version_cache: CacheRepo<CachePublishedVersionSnapshot>,
     provider_api_keys_cache: CacheRepo<Vec<CacheProviderKey>>,
+    memory_caches: Option<CatalogMemoryCaches>,
     backend_status: CatalogCacheBackendStatus,
     negative_cache_ttl: Duration,
     provider_api_keys_invalidation_hook:
@@ -275,16 +322,62 @@ impl CatalogService {
             }
         }
 
+        let repositories = match pool {
+            Some(pool) => CatalogCacheRepositories {
+                api_key: Self::create_redis_repo(ttl, pool),
+                models_catalog: Self::create_redis_repo(ttl, pool),
+                provider: Self::create_redis_repo(ttl, pool),
+                model: Self::create_redis_repo(ttl, pool),
+                promotion_timeline: Self::create_redis_repo(ttl, pool),
+                rate_card_timeline: Self::create_redis_repo(ttl, pool),
+                published_rate_card_version: Self::create_redis_repo(ttl, pool),
+                provider_api_keys: Self::create_redis_repo(ttl, pool),
+                memory: None,
+            },
+            None => {
+                let (api_key, api_key_memory) = Self::create_memory_repo(ttl);
+                let (models_catalog, models_catalog_memory) = Self::create_memory_repo(ttl);
+                let (provider, provider_memory) = Self::create_memory_repo(ttl);
+                let (model, model_memory) = Self::create_memory_repo(ttl);
+                let (promotion_timeline, promotion_timeline_memory) = Self::create_memory_repo(ttl);
+                let (rate_card_timeline, rate_card_timeline_memory) = Self::create_memory_repo(ttl);
+                let (published_rate_card_version, published_rate_card_version_memory) =
+                    Self::create_memory_repo(ttl);
+                let (provider_api_keys, provider_api_keys_memory) = Self::create_memory_repo(ttl);
+                CatalogCacheRepositories {
+                    api_key,
+                    models_catalog,
+                    provider,
+                    model,
+                    promotion_timeline,
+                    rate_card_timeline,
+                    published_rate_card_version,
+                    provider_api_keys,
+                    memory: Some(CatalogMemoryCaches {
+                        api_key: api_key_memory,
+                        models_catalog: models_catalog_memory,
+                        provider: provider_memory,
+                        model: model_memory,
+                        promotion_timeline: promotion_timeline_memory,
+                        rate_card_timeline: rate_card_timeline_memory,
+                        published_rate_card_version: published_rate_card_version_memory,
+                        provider_api_keys: provider_api_keys_memory,
+                    }),
+                }
+            }
+        };
+
         Self {
             database,
-            api_key_cache: Self::create_repo(ttl, pool),
-            models_catalog_cache: Self::create_repo(ttl, pool),
-            provider_cache: Self::create_repo(ttl, pool),
-            model_cache: Self::create_repo(ttl, pool),
-            promotion_timeline_cache: Self::create_repo(ttl, pool),
-            rate_card_timeline_cache: Self::create_repo(ttl, pool),
-            published_rate_card_version_cache: Self::create_repo(ttl, pool),
-            provider_api_keys_cache: Self::create_repo(ttl, pool),
+            api_key_cache: repositories.api_key,
+            models_catalog_cache: repositories.models_catalog,
+            provider_cache: repositories.provider,
+            model_cache: repositories.model,
+            promotion_timeline_cache: repositories.promotion_timeline,
+            rate_card_timeline_cache: repositories.rate_card_timeline,
+            published_rate_card_version_cache: repositories.published_rate_card_version,
+            provider_api_keys_cache: repositories.provider_api_keys,
+            memory_caches: repositories.memory,
             backend_status,
             negative_cache_ttl,
             provider_api_keys_invalidation_hook: tokio::sync::RwLock::new(None),
@@ -309,6 +402,18 @@ impl CatalogService {
 
     pub fn backend_status(&self) -> CatalogCacheBackendStatus {
         self.backend_status.clone()
+    }
+
+    pub(crate) fn memory_cache_cleanup_enabled(&self) -> bool {
+        let enabled = self.backend_status.memory_cache_cleanup_enabled();
+        debug_assert_eq!(enabled, self.memory_caches.is_some());
+        enabled
+    }
+
+    pub(crate) fn cleanup_expired_memory_cache_entries(&self) -> usize {
+        self.memory_caches
+            .as_ref()
+            .map_or(0, CatalogMemoryCaches::cleanup_expired)
     }
 
     pub(crate) fn database(&self) -> Arc<DatabaseRuntime> {
@@ -366,7 +471,18 @@ impl CatalogService {
         *self.provider_api_keys_invalidation_hook.write().await = Some(hook);
     }
 
-    fn create_repo<T>(ttl: Option<Duration>, pool: Option<&RedisPool>) -> CacheRepo<T>
+    fn create_memory_repo<T>(ttl: Option<Duration>) -> (CacheRepo<T>, MemoryCacheBackend<T>)
+    where
+        T: Serialize + DeserializeOwned + Send + Sync + Clone + 'static,
+    {
+        let backend = MemoryCacheBackend::new();
+        (
+            Arc::new(CacheRepository::new(backend.clone(), ttl)),
+            backend,
+        )
+    }
+
+    fn create_redis_repo<T>(ttl: Option<Duration>, pool: &RedisPool) -> CacheRepo<T>
     where
         T: Serialize
             + DeserializeOwned
@@ -377,22 +493,18 @@ impl CatalogService {
             + bincode::Encode
             + bincode::Decode<()>,
     {
-        if let Some(pool) = pool {
-            let redis_config = CONFIG
-                .redis
-                .as_ref()
-                .expect("Redis config should exist if pool exists");
-            let key_prefix = format!(
-                "{}{}{}",
-                redis_config.key_prefix,
-                CONFIG.cache.catalog_redis_key_prefix(),
-                CATALOG_CACHE_SCHEMA_PREFIX,
-            );
-            let backend = RedisCacheBackend::new(pool.clone(), key_prefix);
-            Arc::new(CacheRepository::new(backend, ttl))
-        } else {
-            Arc::new(CacheRepository::new(MemoryCacheBackend::new(), ttl))
-        }
+        let redis_config = CONFIG
+            .redis
+            .as_ref()
+            .expect("Redis config should exist if pool exists");
+        let key_prefix = format!(
+            "{}{}{}",
+            redis_config.key_prefix,
+            CONFIG.cache.catalog_redis_key_prefix(),
+            CATALOG_CACHE_SCHEMA_PREFIX,
+        );
+        let backend = RedisCacheBackend::new(pool.clone(), key_prefix);
+        Arc::new(CacheRepository::new(backend, ttl))
     }
 
     async fn clear_retired_catalog_cache_namespace(

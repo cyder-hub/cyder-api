@@ -1,5 +1,6 @@
 mod dashboard;
 mod overview;
+mod task_supervision;
 mod usage;
 
 #[cfg(test)]
@@ -13,6 +14,16 @@ use crate::service::app_state::{AppState, StateRouter, create_state_router};
 
 fn configured_timezone(app_state: &Arc<AppState>) -> Option<String> {
     app_state.timezone().map(ToOwned::to_owned)
+}
+
+fn reject_query(raw_query: Option<&str>) -> Result<(), crate::controller::error::ManagerApiError> {
+    if raw_query.is_some() {
+        Err(crate::controller::error::ManagerApiError::ParamInvalid(
+            None,
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 pub(super) fn routes() -> StateRouter {

@@ -24,6 +24,8 @@ The codebase already has:
 - versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
 - provider runtime aggregation and dashboard operational signals
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
+- fixed 12-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
+- bounded two-stage process shutdown with stop-accept, a linearized dispatch fence, request/stream grace and force cancellation, ordered persistence/worker/database drain, and an absolute global deadline
 - request patch rules with explain/conflict/runtime trace
 - request-level log persistence with status, timing, and token summaries
 
@@ -40,9 +42,11 @@ configuration layers, or disabled skeletons. Future designs must begin from
 explicit domain contracts and respect the ownership rules in
 [`docs/backend-architecture.md`](docs/backend-architecture.md).
 
-The most important remaining capability work is manager auth hardening and
-careful productization of transform diagnostics without recreating the retired
-request bundle contract.
+R9.2 single-instance task supervision and R9.3 two-stage graceful shutdown are
+complete. R9.4—R9.11 Portable Config, deployment, security, capacity, Schema
+freeze/rebase, and release work remain separate and are not implied by the
+lifecycle runtime. Manager auth hardening remains a later priority and must not
+recreate the retired request bundle contract.
 
 When deciding what to build next, bias toward those areas.
 

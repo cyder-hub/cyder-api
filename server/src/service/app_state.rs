@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::Router;
 use chrono::Utc;
@@ -7,14 +7,21 @@ use cyder_transform::TransformContext;
 use thiserror::Error;
 
 use crate::service::admin::AdminServices;
-use crate::service::artifact::{ArtifactReader, ArtifactReconciler, ArtifactWriter};
+use crate::service::artifact::{
+    ArtifactReader, ArtifactReconciler, ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot,
+    ArtifactWriter,
+};
 use crate::service::cache::CacheError;
 use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::{CostAnalysisService, CostAnalysisTimezone};
 use crate::service::credit_replenishment::CreditReplenishmentService;
 use crate::service::fx_rate::FxRateService;
 use crate::service::infra::AppInfra;
-use crate::service::lifecycle::AppLifecycle;
+use crate::service::lifecycle::{
+    AppLifecycle, InvalidShutdownPhaseTransition, LifecycleSnapshot, LifecycleStartupError,
+    ProxyRequestGuard, ProxyRequestRegistrationError, ShutdownCause, ShutdownPhase,
+    TaskFailureCategory, TaskId, TaskState, TaskSupervisionSnapshot,
+};
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
@@ -24,6 +31,7 @@ use crate::service::runtime::{
 };
 use crate::service::secret_encryption::SecretEncryptionService;
 use cyder_database::runtime::DatabaseRuntime;
+use cyder_domain::request_evidence::EvidenceWriterSnapshot;
 
 #[cfg(test)]
 use crate::config::RequestArtifactConfig;
@@ -98,6 +106,36 @@ pub struct AppState {
     lifecycle: Arc<AppLifecycle>,
     #[cfg(test)]
     test: TestContext,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskStartupError {
+    RegistrationInvariant,
+    CriticalTask,
+}
+
+impl TaskStartupError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RegistrationInvariant => "registration_invariant",
+            Self::CriticalTask => "critical_task",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServeOutcome {
+    ExternalShutdown,
+    CriticalTaskShutdown,
+}
+
+impl ServeOutcome {
+    pub const fn process_exit_code(self) -> u8 {
+        match self {
+            Self::ExternalShutdown => 0,
+            Self::CriticalTaskShutdown => 1,
+        }
+    }
 }
 
 impl AppState {
@@ -178,6 +216,60 @@ impl AppState {
 
     pub(crate) fn evidence_writer(&self) -> &Arc<EvidenceWriter> {
         &self.persistence.evidence_writer
+    }
+
+    pub(crate) fn task_supervision_snapshot(&self) -> TaskSupervisionSnapshot {
+        let evidence = self.evidence_writer().snapshot();
+        let artifact = self.artifact_writer().runtime_snapshot();
+        project_task_supervision_snapshot(
+            self.lifecycle.task_supervision_snapshot(),
+            &evidence,
+            &artifact,
+        )
+    }
+
+    pub(crate) fn lifecycle_snapshot(&self) -> LifecycleSnapshot {
+        self.lifecycle.lifecycle_snapshot()
+    }
+
+    pub(crate) fn subscribe_lifecycle(&self) -> tokio::sync::watch::Receiver<LifecycleSnapshot> {
+        self.lifecycle.subscribe_lifecycle()
+    }
+
+    pub(crate) fn proxy_lifecycle(&self) -> Arc<AppLifecycle> {
+        Arc::clone(&self.lifecycle)
+    }
+
+    pub(crate) fn register_proxy_request(
+        &self,
+    ) -> Result<ProxyRequestGuard, ProxyRequestRegistrationError> {
+        self.lifecycle.register_proxy_request()
+    }
+
+    pub(crate) async fn wait_for_proxy_requests_idle(&self) {
+        self.lifecycle.wait_for_proxy_requests_idle().await;
+    }
+
+    pub(crate) fn advance_shutdown_phase(
+        &self,
+        phase: ShutdownPhase,
+    ) -> Result<LifecycleSnapshot, InvalidShutdownPhaseTransition> {
+        self.lifecycle.advance_shutdown_phase(phase)
+    }
+
+    pub(crate) fn advance_for_elapsed_shutdown_deadline(&self) -> LifecycleSnapshot {
+        self.lifecycle.advance_for_elapsed_shutdown_deadline()
+    }
+
+    pub(crate) fn remaining_shutdown_budget(&self) -> Option<Duration> {
+        self.lifecycle.remaining_shutdown_budget()
+    }
+
+    pub(crate) fn clamp_shutdown_deadline(
+        &self,
+        component_deadline: tokio::time::Instant,
+    ) -> tokio::time::Instant {
+        self.lifecycle.clamp_shutdown_deadline(component_deadline)
     }
 
     pub(crate) fn evidence_finalizer(&self) -> &Arc<EvidenceFinalizer> {
@@ -313,7 +405,6 @@ impl AppState {
             Arc::clone(&self.persistence.database),
             config,
         ));
-        self.lifecycle = Arc::new(AppLifecycle::new(Default::default()));
         self
     }
 
@@ -325,7 +416,10 @@ impl AppState {
     ) -> Self {
         self.runtime.backend_status = Arc::new(status);
         self.runtime.backend_health = Arc::new(health);
-        self.lifecycle = Arc::new(AppLifecycle::new(Default::default()));
+        self.lifecycle = Arc::new(AppLifecycle::new(
+            Default::default(),
+            crate::config::ShutdownConfig::default(),
+        ));
         self
     }
 
@@ -364,8 +458,8 @@ impl AppState {
         let _ = self.evidence_writer().flush().await;
     }
 
-    pub async fn shutdown_persistence(&self) {
-        self.lifecycle.shutdown(self).await;
+    pub async fn shutdown_persistence(&self) -> Duration {
+        self.lifecycle.shutdown(self).await.remaining_budget
     }
 
     pub async fn runtime_state_backend_operator_status(&self) -> RuntimeStateBackendOperatorStatus {
@@ -389,13 +483,97 @@ impl AppState {
         )
     }
 
-    pub fn start_background_workers(self: &Arc<Self>) {
-        self.lifecycle.start(self);
+    pub async fn start_background_workers(self: &Arc<Self>) -> Result<(), TaskStartupError> {
+        match self.lifecycle.start(self).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.lifecycle.begin_startup_failure(error);
+                Err(match error {
+                    LifecycleStartupError::RegistrationInvariant => {
+                        TaskStartupError::RegistrationInvariant
+                    }
+                    LifecycleStartupError::CriticalTask(_) => TaskStartupError::CriticalTask,
+                })
+            }
+        }
+    }
+
+    pub async fn select_shutdown_outcome<F>(&self, external_signal: F) -> ServeOutcome
+    where
+        F: Future<Output = ()>,
+    {
+        serve_outcome(self.lifecycle.select_shutdown_cause(external_signal).await)
+    }
+
+    pub fn notify_external_shutdown(&self) -> ServeOutcome {
+        let cause = self.lifecycle.begin_shutdown(ShutdownCause::ExternalSignal);
+        if self.lifecycle.lifecycle_snapshot().phase == ShutdownPhase::Draining {
+            self.lifecycle
+                .advance_shutdown_phase(ShutdownPhase::RequestGrace)
+                .expect("external shutdown must advance DRAINING to REQUEST_GRACE");
+        }
+        serve_outcome(cause)
     }
 
     #[cfg(test)]
     pub(crate) async fn tick_manager_session_cleanup(&self) -> Option<usize> {
         self.lifecycle.tick_manager_session_cleanup(self).await
+    }
+}
+
+fn serve_outcome(cause: ShutdownCause) -> ServeOutcome {
+    match cause {
+        ShutdownCause::ExternalSignal => ServeOutcome::ExternalShutdown,
+        ShutdownCause::CriticalTask(_) => ServeOutcome::CriticalTaskShutdown,
+    }
+}
+
+pub(crate) fn project_task_supervision_snapshot(
+    mut supervision: TaskSupervisionSnapshot,
+    evidence: &EvidenceWriterSnapshot,
+    artifact: &ArtifactRuntimeSnapshot,
+) -> TaskSupervisionSnapshot {
+    let task = supervision.task_mut(TaskId::RequestEvidencePersistence);
+    task.last_success_at = evidence.last_success_at;
+    task.last_failure_at = latest_timestamp(task.last_failure_at, evidence.last_error_at);
+
+    let task = supervision.task_mut(TaskId::RequestArtifactWriter);
+    task.last_success_at = artifact.last_success_at;
+    task.last_failure_at = latest_timestamp(task.last_failure_at, artifact.last_error_at);
+    task.state = artifact_supervision_state(artifact.lifecycle, task.state, task.failure_category);
+
+    supervision.recompute_summary();
+    supervision
+}
+
+fn latest_timestamp(first: Option<i64>, second: Option<i64>) -> Option<i64> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.max(second)),
+        (first, second) => first.or(second),
+    }
+}
+
+fn artifact_supervision_state(
+    lifecycle: ArtifactRuntimeLifecycle,
+    current: TaskState,
+    failure_category: Option<TaskFailureCategory>,
+) -> TaskState {
+    let abnormal_terminal = matches!(
+        failure_category,
+        Some(
+            TaskFailureCategory::UnexpectedReturn
+                | TaskFailureCategory::Panic
+                | TaskFailureCategory::JoinFailed
+        )
+    );
+    match lifecycle {
+        ArtifactRuntimeLifecycle::Starting | ArtifactRuntimeLifecycle::Open => current,
+        ArtifactRuntimeLifecycle::Degraded if current == TaskState::Running => TaskState::Degraded,
+        ArtifactRuntimeLifecycle::Degraded => current,
+        ArtifactRuntimeLifecycle::Draining if !abnormal_terminal => TaskState::Stopping,
+        ArtifactRuntimeLifecycle::Draining => current,
+        ArtifactRuntimeLifecycle::Closed if !abnormal_terminal => TaskState::Stopped,
+        ArtifactRuntimeLifecycle::Closed => current,
     }
 }
 
@@ -441,8 +619,6 @@ pub async fn create_app_state(
             .transform_context()
             .shares_id_generator(app_state.id_generator())
     );
-    #[cfg(not(test))]
-    app_state.start_background_workers();
     app_state
 }
 

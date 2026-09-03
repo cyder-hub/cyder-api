@@ -8,7 +8,7 @@ use super::{
     DeploymentConfig, DownstreamSecretMode, EvidenceWriterConfig, IdConfig, MetricsConfig,
     OutboundHttpConfig, PrometheusConfig, ProxyRequestConfig, RedisConfig, RequestArtifactConfig,
     RequestArtifactLocalBackendConfig, RequestArtifactS3BackendConfig, RuntimeStateConfig,
-    paths::ConfigPaths,
+    ShutdownConfig, paths::ConfigPaths,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,6 +457,18 @@ provider!(
 provider!(
     default_outbound_http_auxiliary_total_timeout_seconds,
     OutboundHttpConfig::default().auxiliary_total_timeout_seconds
+);
+provider!(
+    default_shutdown_request_grace_seconds,
+    ShutdownConfig::default().request_grace_seconds
+);
+provider!(
+    default_shutdown_force_cancel_grace_seconds,
+    ShutdownConfig::default().force_cancel_grace_seconds
+);
+provider!(
+    default_shutdown_total_timeout_seconds,
+    ShutdownConfig::default().total_timeout_seconds
 );
 provider!(
     default_proxy_request_send_seconds,
@@ -1182,6 +1194,36 @@ static FIELDS: &[FieldSpec] = &[
         "Auxiliary request total timeout"
     ),
     field!(
+        "shutdown.request_grace_seconds",
+        Some(default_shutdown_request_grace_seconds),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Natural completion grace for dispatched requests"
+    ),
+    field!(
+        "shutdown.force_cancel_grace_seconds",
+        Some(default_shutdown_force_cancel_grace_seconds),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Forced request cancellation convergence grace"
+    ),
+    field!(
+        "shutdown.total_timeout_seconds",
+        Some(default_shutdown_total_timeout_seconds),
+        Code,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Global shutdown hard timeout"
+    ),
+    field!(
         "proxy_request.timeouts.request_send_seconds",
         Some(default_proxy_request_send_seconds),
         Code,
@@ -1450,7 +1492,7 @@ mod tests {
             .map(|field| field.path)
             .collect::<BTreeSet<_>>();
         assert_eq!(canonical.len(), ConfigSpec::canonical_fields().count());
-        assert_eq!(canonical.len(), 93);
+        assert_eq!(canonical.len(), 96);
 
         for required in [
             "jwt_secret",
@@ -1461,6 +1503,9 @@ mod tests {
             "request_artifact.backend.secret_access_key",
             "redis.url",
             "cache.catalog.redis.key_prefix",
+            "shutdown.request_grace_seconds",
+            "shutdown.force_cancel_grace_seconds",
+            "shutdown.total_timeout_seconds",
         ] {
             assert!(canonical.contains(required), "missing spec for {required}");
         }

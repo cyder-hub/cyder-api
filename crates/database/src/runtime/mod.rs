@@ -16,6 +16,8 @@ mod execution;
 mod health;
 mod lifecycle;
 
+pub use lifecycle::DatabaseDrainReport;
+
 pub use admission::DatabaseWorkload;
 pub use backend::DatabaseBackendKind;
 pub(crate) use backend::RuntimeConnection;

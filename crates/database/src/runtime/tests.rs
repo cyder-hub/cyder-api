@@ -838,6 +838,51 @@ async fn caller_cancellation_keeps_started_operation_tracked_until_shutdown_drai
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn expired_shutdown_deadline_reports_unfinished_operation_and_repeat_is_bounded() {
+    let database =
+        TestDatabase::new_sqlite("runtime-expired-shutdown.sqlite", 1, runtime_config(2)).await;
+    let runtime = database.runtime();
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let caller = hold_operation(
+        Arc::clone(&runtime),
+        DatabaseWorkload::Foreground,
+        Arc::clone(&started),
+        Arc::clone(&release),
+    );
+    started.notified().await;
+    caller.abort();
+    let _ = caller.await;
+
+    let report = runtime
+        .close_and_drain_until(tokio::time::Instant::now())
+        .await;
+    assert!(!report.completed);
+    assert_eq!(report.completed_count, 0);
+    assert!(report.timed_out);
+    assert_eq!(report.aborted, 0);
+    assert_eq!(report.unfinished, 1);
+    assert!(runtime.snapshot().shutting_down);
+
+    let repeated = runtime
+        .close_and_drain_until(tokio::time::Instant::now())
+        .await;
+    assert!(repeated.timed_out);
+    assert_eq!(repeated.unfinished, 1);
+
+    release.notify_one();
+    while runtime.snapshot().active != 0 {
+        tokio::task::yield_now().await;
+    }
+    let reaped = runtime
+        .close_and_drain_until(tokio::time::Instant::now())
+        .await;
+    assert!(reaped.completed);
+    assert_eq!(reaped.completed_count, 1);
+    assert_eq!(reaped.unfinished, 0);
+}
+
 #[tokio::test]
 async fn operation_admitted_before_shutdown_cannot_register_after_drain() {
     let database =

@@ -15,10 +15,7 @@ use {
     crate::logging::{StructuredEventLevel, TestEventObserver},
     crate::proxy::{
         ResponseVisibility,
-        error::{
-            ExecutionStage, ProxyError, ProxyErrorCode, ProxyErrorCodeExt, TimeoutPhase,
-            UpstreamErrorPayload,
-        },
+        error::{ExecutionStage, ProxyError, ProxyErrorCode, TimeoutPhase, UpstreamErrorPayload},
         request_context::{ProxyRequestContext, RequestId, X_REQUEST_ID},
     },
     cyder_domain::enums::DownstreamProtocol,
@@ -236,7 +233,7 @@ struct ExpectedProxyContract {
     retry_after: Option<&'static str>,
 }
 
-const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 28] = [
+const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 29] = [
     ExpectedProxyContract {
         code: ProxyErrorCode::AuthenticationError,
         stable_code: "authentication_error",
@@ -420,6 +417,15 @@ const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 28] = [
             "invalid_request_error",
             "CANCELLED",
         ],
+        upstream: None,
+        retry_after: None,
+    },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::GatewayShutdownError,
+        stable_code: "gateway_shutdown_error",
+        status: 503,
+        message: "The gateway is shutting down.",
+        categories: ["server_error", "server_error", "api_error", "UNAVAILABLE"],
         upstream: None,
         retry_after: None,
     },
@@ -631,6 +637,9 @@ fn synthetic_error(expected: &ExpectedProxyContract) -> ProxyError {
             fixture.payload(),
             "synthetic upstream contract fixture",
         ),
+        None if expected.code == ProxyErrorCode::GatewayShutdownError => {
+            ProxyError::gateway_shutdown(ExecutionStage::Governance, ResponseVisibility::NotVisible)
+        }
         None => ProxyError::gateway(
             expected.code,
             ExecutionStage::Governance,
@@ -810,7 +819,7 @@ async fn assert_exact_contract(
 }
 
 #[tokio::test]
-async fn protocol_error_contracts_cover_all_112_proxy_and_8_router_combinations() {
+async fn protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations() {
     assert_eq!(EXPECTED_PROXY_CONTRACTS.len(), ProxyErrorCode::ALL.len());
     assert_eq!(EXPECTED_ROUTER_CONTRACTS.len(), RouterRejection::ALL.len());
     assert_eq!(DownstreamProtocol::ALL.len(), 4);
@@ -839,7 +848,7 @@ async fn protocol_error_contracts_cover_all_112_proxy_and_8_router_combinations(
             proxy_combinations += 1;
         }
     }
-    assert_eq!(proxy_combinations, 112);
+    assert_eq!(proxy_combinations, 116);
 
     let mut router_combinations = 0;
     for (expected, actual_rejection) in EXPECTED_ROUTER_CONTRACTS.iter().zip(RouterRejection::ALL) {

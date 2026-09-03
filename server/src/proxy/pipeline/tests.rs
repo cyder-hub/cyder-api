@@ -1,7 +1,7 @@
 use super::{
     ExecutionPlanBuildError, ModelSource, RequestEvidenceDropFinalizer, StreamMode,
-    execution_plan_build_error, execution_plan_build_error_kind, log_execution_plan_build_failure,
-    resolve_model_source, resolve_stream_mode,
+    await_registered_execution, execution_plan_build_error, execution_plan_build_error_kind,
+    log_execution_plan_build_failure, resolve_model_source, resolve_stream_mode,
 };
 use cyder_domain::request_evidence::{ApiKeySnapshot, normalize_url};
 use serde_json::json;
@@ -15,12 +15,48 @@ use {
     crate::service::request_evidence::{
         EvidenceWriter, RequestEvidenceHandle, RequestEvidenceStart,
     },
+    crate::{
+        config::ShutdownConfig,
+        service::lifecycle::{
+            AppLifecycle, CriticalTaskFault, ShutdownCause, TaskFailureCategory, TaskId,
+            WorkerPolicy,
+        },
+    },
     cyder_database::{TestDatabase, request_record::RequestRecordRepository},
     cyder_domain::enums::{
         ActualResponseMode, DownstreamProtocol, RequestOperation, RequestRecordStatus,
         RequestStreamMode,
     },
 };
+
+#[tokio::test]
+async fn injected_request_cancellation_preempts_a_pending_pipeline_execution() {
+    let lifecycle = Arc::new(AppLifecycle::new(
+        WorkerPolicy::default(),
+        ShutdownConfig::default(),
+    ));
+    let guard = lifecycle.register_proxy_request().unwrap();
+    let cancellation = ProxyCancellationContext::from_request_cancellation(guard.cancellation());
+    let request_context = Arc::new(crate::proxy::ProxyRequestContext::from_headers(
+        &axum::http::HeaderMap::new(),
+    ));
+    let task = tokio::spawn(await_registered_execution(
+        cancellation,
+        request_context,
+        std::future::pending(),
+    ));
+    lifecycle.begin_shutdown(ShutdownCause::CriticalTask(CriticalTaskFault {
+        task_id: TaskId::RequestEvidencePersistence,
+        category: TaskFailureCategory::Panic,
+    }));
+
+    let error = task.await.unwrap().unwrap_err();
+    assert_eq!(error.code(), ProxyErrorCode::GatewayShutdownError);
+    assert_eq!(error.stage(), ExecutionStage::Receive);
+    assert_eq!(error.response_visibility(), ResponseVisibility::NotVisible);
+    drop(guard);
+    assert_eq!(lifecycle.lifecycle_snapshot().proxy_requests.active, 0);
+}
 
 #[test]
 fn resolve_model_source_reads_request_body_field() {
@@ -218,5 +254,72 @@ async fn dropping_an_authenticated_operation_future_submits_cancelled_evidence()
             .unwrap()
             .is_empty()
     );
+    writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn shutdown_first_authenticated_drop_submits_gateway_cancelled_evidence() {
+    let database = TestDatabase::new_sqlite_default("pipeline-shutdown-drop-evidence.sqlite").await;
+    let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+    let request_id = "66952bb0-bb14-4e1a-9155-2896565818cc";
+    let evidence = RequestEvidenceHandle::try_new(
+        Arc::clone(&writer),
+        RequestEvidenceStart {
+            request_id: request_id.to_string(),
+            observation: crate::logging::RequestObservationContext::for_test(request_id),
+            client_request_id: None,
+            api_key: ApiKeySnapshot {
+                id: 1,
+                name: "test key".to_string(),
+                key_prefix: "cyde".to_string(),
+                key_last4: "last".to_string(),
+            },
+            client_ip: Some("127.0.0.1".to_string()),
+            operation: RequestOperation::ModelsList,
+            downstream_protocol: DownstreamProtocol::Openai,
+            stream_mode: RequestStreamMode::NonStreaming,
+            downstream_method: "GET".to_string(),
+            downstream_request_url: normalize_url("/ai/openai/v1/models"),
+            received_at: 1_700_000_000_000,
+            received_instant: Instant::now(),
+        },
+    )
+    .expect("request evidence should construct");
+    let lifecycle = Arc::new(AppLifecycle::new(
+        WorkerPolicy::default(),
+        ShutdownConfig::default(),
+    ));
+    let request_guard = lifecycle.register_proxy_request().unwrap();
+    let cancellation =
+        ProxyCancellationContext::from_request_cancellation(request_guard.cancellation());
+    cancellation.set_stage(ExecutionStage::Governance);
+    lifecycle.begin_shutdown(ShutdownCause::CriticalTask(CriticalTaskFault {
+        task_id: TaskId::RequestEvidencePersistence,
+        category: TaskFailureCategory::Panic,
+    }));
+
+    drop(RequestEvidenceDropFinalizer::new(
+        cancellation,
+        evidence,
+        ResponseVisibilityTracker::new(),
+    ));
+    let _ = writer.flush().await;
+
+    let row = RequestRecordRepository::get_by_request_id(&database, request_id)
+        .await
+        .expect("shutdown drop finalizer should persist terminal evidence");
+    assert_eq!(row.status, RequestRecordStatus::Cancelled);
+    assert_eq!(row.terminal_stage, ExecutionStage::Governance);
+    assert_eq!(row.visibility, ResponseVisibility::NotVisible);
+    assert_eq!(row.error_code.as_deref(), Some("gateway_shutdown_error"));
+    assert_eq!(row.actual_response_mode, ActualResponseMode::NotFormed);
+    assert_eq!(row.downstream_http_status, None);
+    assert!(
+        RequestRecordRepository::get_artifacts_by_request_id(&database, request_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(request_guard);
     writer.close_and_drain().await;
 }

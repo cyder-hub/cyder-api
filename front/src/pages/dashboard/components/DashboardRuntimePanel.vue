@@ -10,8 +10,14 @@ import type {
   DashboardResourceItem,
   DashboardRuntimeBackendDisplayRow,
   DashboardRuntimeItem,
+  DashboardTaskFailureCategoryLabel,
+  DashboardTaskPolicyClass,
+  DashboardTaskPolicyLabel,
+  DashboardTaskStateClass,
+  DashboardTaskStateLabel,
 } from "../types";
-import type { RuntimeStateBackendStatus } from "@/services/types";
+import type { RuntimeStateBackendStatus, TaskSupervision } from "@/services/types";
+import DashboardTaskSupervision from "./DashboardTaskSupervision.vue";
 
 const props = defineProps<{
   loading: boolean;
@@ -26,6 +32,12 @@ const props = defineProps<{
   runtimeBackendBadgeClass: string;
   runtimeBadgeClass: (key: string) => string;
   formatDateTime: DashboardFormatDateTime;
+  taskSupervision: TaskSupervision;
+  taskPolicyBadgeClass: DashboardTaskPolicyClass;
+  taskPolicyLabel: DashboardTaskPolicyLabel;
+  taskStateBadgeClass: DashboardTaskStateClass;
+  taskStateLabel: DashboardTaskStateLabel;
+  taskFailureCategoryLabel: DashboardTaskFailureCategoryLabel;
 }>();
 
 const emit = defineEmits<{
@@ -195,5 +207,18 @@ const { t: $t } = useI18n();
         </template>
       </div>
     </section>
+
+    <DashboardTaskSupervision
+      class="xl:col-span-2"
+      :loading="props.loading"
+      :error="props.error"
+      :task-supervision="props.taskSupervision"
+      :format-date-time="props.formatDateTime"
+      :task-policy-badge-class="props.taskPolicyBadgeClass"
+      :task-policy-label="props.taskPolicyLabel"
+      :task-state-badge-class="props.taskStateBadgeClass"
+      :task-state-label="props.taskStateLabel"
+      :task-failure-category-label="props.taskFailureCategoryLabel"
+    />
   </div>
 </template>

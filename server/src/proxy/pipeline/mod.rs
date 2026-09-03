@@ -1,5 +1,5 @@
 use cyder_domain::request_evidence::{ApiKeySnapshot, ArtifactKindV4, normalize_url};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, future::Future, sync::Arc};
 
 use axum::{body::Body, extract::Request, http::HeaderMap, response::Response};
 
@@ -12,7 +12,7 @@ use super::{
     generation::{GenerationExecutionInput, execute_generation_proxy, extract_model_from_request},
     models::execute_models_listing,
     request::{ParsedProxyRequest, parse_json_request},
-    request_context::{ProxyRequestContext, ProxyRouteMetadata},
+    request_context::{ProxyRequestContext, ProxyRequestControl, ProxyRouteMetadata},
     response_materializer::{DownstreamArtifactApplicability, materialize_error_response},
     runtime::{
         log_writer::{finish_request_evidence_error, finish_request_evidence_error_async},
@@ -120,14 +120,14 @@ impl Drop for RequestEvidenceDropFinalizer {
         }
 
         let reason = "Client disconnected before proxy request completed.";
-        let error = ProxyError::gateway(
-            ProxyErrorCode::ClientCancelledError,
+        self.cancellation.cancel_now(reason);
+        if self.cancellation.cancellation_cause().is_none() {
+            return;
+        }
+        let error = self.cancellation.cancellation_error_now(
             self.cancellation.current_stage(),
             self.response_visibility.current(),
-            None,
-            reason,
         );
-        self.cancellation.cancel_now(reason);
         finish_request_evidence_error(&self.evidence, &error);
     }
 }
@@ -261,6 +261,38 @@ impl OperationAdapter {
                     "proxy request context unavailable",
                 )
             })?;
+        let request_control = request
+            .extensions()
+            .get::<ProxyRequestControl>()
+            .cloned()
+            .ok_or_else(|| {
+                ProxyError::gateway(
+                    ProxyErrorCode::ServerError,
+                    ExecutionStage::Receive,
+                    ResponseVisibility::NotVisible,
+                    None,
+                    "proxy request lifecycle control unavailable",
+                )
+            })?;
+        let cancellation = request_control.cancellation();
+        let execution = self.execute_registered(
+            app_state,
+            query_params,
+            request,
+            Arc::clone(&request_context),
+            cancellation.clone(),
+        );
+        await_registered_execution(cancellation, request_context, execution).await
+    }
+
+    async fn execute_registered(
+        self,
+        app_state: Arc<AppState>,
+        query_params: HashMap<String, String>,
+        request: Request<Body>,
+        request_context: Arc<ProxyRequestContext>,
+        cancellation: ProxyCancellationContext,
+    ) -> Result<Response<Body>, ProxyError> {
         let client_ip_addr = request
             .extensions()
             .get::<ClientIdentity>()
@@ -361,14 +393,6 @@ impl OperationAdapter {
             original_headers,
             request_context,
         };
-        #[cfg(test)]
-        let cancellation = request
-            .extensions()
-            .get::<ProxyCancellationContext>()
-            .cloned()
-            .unwrap_or_else(ProxyCancellationContext::new);
-        #[cfg(not(test))]
-        let cancellation = ProxyCancellationContext::new();
         let timing_origin_set =
             cancellation.set_timing_origin(context.request_context.received_at_instant);
         debug_assert!(
@@ -495,6 +519,37 @@ impl OperationAdapter {
         }?;
 
         Ok(result.api_key)
+    }
+}
+
+async fn await_registered_execution<F>(
+    cancellation: ProxyCancellationContext,
+    request_context: Arc<ProxyRequestContext>,
+    execution: F,
+) -> Result<Response<Body>, ProxyError>
+where
+    F: Future<Output = Result<Response<Body>, ProxyError>>,
+{
+    let cancellation_waiter = cancellation.clone();
+    tokio::pin!(execution);
+    tokio::select! {
+        biased;
+        _ = cancellation_waiter.cancelled() => {
+            if request_context.evidence().is_some() {
+                // Once Evidence exists, the operation owns transport, settlement,
+                // and lease finalizers. Keep that owner alive so its typed
+                // cancellation path can converge all facts before returning.
+                execution.await
+            } else {
+                Err(cancellation
+                    .cancellation_error(
+                        cancellation.current_stage(),
+                        request_context.response_visibility.current(),
+                    )
+                    .await)
+            }
+        }
+        result = &mut execution => result,
     }
 }
 

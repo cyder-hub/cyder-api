@@ -44,6 +44,8 @@ pub(super) async fn finalize_streaming_error_and_release(
 pub(super) fn stream_io_error(proxy_error: &ProxyError) -> std::io::Error {
     let kind = if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
         std::io::ErrorKind::ConnectionAborted
+    } else if proxy_error.code() == ProxyErrorCode::GatewayShutdownError {
+        std::io::ErrorKind::Interrupted
     } else if proxy_error.code() == ProxyErrorCode::UpstreamTimeoutError {
         std::io::ErrorKind::TimedOut
     } else {
@@ -65,7 +67,10 @@ pub(super) fn watchdog_timeout_phase(
             } else {
                 match coordinator.terminal() {
                     Some(ProxyTerminationCause::Timeout { phase }) => Some(phase),
-                    Some(ProxyTerminationCause::ClientCancelled) => None,
+                    Some(
+                        ProxyTerminationCause::ClientCancelled
+                        | ProxyTerminationCause::GatewayShutdown,
+                    ) => None,
                     _ => Some(TimeoutPhase::Total),
                 }
             }
@@ -208,6 +213,7 @@ pub(super) async fn finalize_guarded_stream_failure_delivery(
         Err(FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped) => {
             cancellation.cancel_now("downstream stopped consuming the guarded response body");
         }
+        Err(FrameDeliveryError::GatewayShutdown) => {}
         Err(FrameDeliveryError::Timeout { phase }) => {
             let terminal_error = if proxy_error.timeout_phase() == Some(phase) {
                 proxy_error.clone()

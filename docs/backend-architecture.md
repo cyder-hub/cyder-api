@@ -20,7 +20,7 @@ Inside cyder-api:
 controller → service → cyder-database + cyder-domain + cyder-object-store
 proxy      → service + cyder-database + cyder-domain + cyder-transform
 config + ingress + logging + utils support the owning application layers
-main composes DatabaseRuntime, AppState, routers, and graceful shutdown
+main composes DatabaseRuntime, AppState, routers, the owned HTTP runtime, and bounded shutdown
 ```
 
 - `cyder-domain` owns business types, validation, state transitions, shared ID
@@ -81,7 +81,8 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
 | `server/src/service/admin` | Manager use cases, including Logical Model CRUD/rename/report, quick publish, target switch, public-name/lifecycle Preview/Apply, and Provider/Model/Source/Patch/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
-| `server/src/service/lifecycle` | Periodic-worker registry and ordered graceful shutdown |
+| `server/src/service/lifecycle` | Fixed 12-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
+| `server/src/service/http_server.rs` | Project-owned Hyper/Hyper-util accept and connection runtime; stops accept at draining, requests per-connection graceful close, and aborts/reaps remaining connections at force cancellation |
 | `server/src/service/metrics` | Two explicit metrics domains: `MetricsService` owns persistent historical rollups/read models, while `metrics/process` owns the per-AppState current-process Prometheus Registry, typed recorders, bounded entity collectors, runtime snapshot projection, and exporter |
 | `server/src/service/runtime` | Provider-key selection, API-key governance, credit admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
@@ -104,11 +105,17 @@ receives narrow configuration, secret-transform and ID-generation contracts.
    logging, Tokio services, global config, path preparation, or external
    clients. No arguments and explicit `serve` then initialize logging, validate
    config, prepare local paths, perform database and Secret preparation,
-   connect `DatabaseRuntime`, build `AppState`, mount routers, and drain
-   persistence on shutdown.
+   connect `DatabaseRuntime`, build `AppState`, pass the supervised-task startup
+   barrier, bind and mount routers, and concurrently drive the owned HTTP
+   runtime plus lifecycle shutdown. Unix SIGTERM/SIGINT streams are installed
+   before the startup event; after the bounded owner drain, the remaining
+   global budget is passed to Tokio `Runtime::shutdown_timeout`.
 2. `service::app_state::create_app_state` delegates construction to
-   `service::bootstrap::AppStateBuilder`; `AppState` is the shared dependency
-   container for HTTP handlers and supervised workers.
+   `service::bootstrap::AppStateBuilder`; the builder creates `AppLifecycle`
+   before component-owned Writer tasks spawn and registers every fixed task.
+   `AppState` is the shared dependency container for HTTP handlers and
+   supervised workers. Production explicitly starts, seals, and awaits the
+   catalog before listener bind; tests opt in to worker startup.
 3. `controller::create_manager_router` and `controller::create_system_router`
    own management/system HTTP entry points. `proxy::create_proxy_router` owns
    `/openai`, `/responses`, `/anthropic`, and `/gemini` below the base path.
@@ -128,9 +135,12 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
    at most one `EvidenceEnvelopeV12` to the bounded writer.
-6. `service/lifecycle` owns periodic workers and the ordered drain of workers,
-   analysis rebuilds, request cleanup, Artifact work, evidence finalization,
-   evidence persistence, and the database runtime.
+6. `service/lifecycle` owns task registration, execution-state supervision,
+   critical-fault notification, periodic workers, and the ordered drain of
+   workers, analysis rebuilds, request cleanup, Artifact work, evidence
+   finalization, evidence persistence, and the database runtime. Evidence and
+   Artifact components retain their queue, lifecycle, handle, deadline, abort,
+   drain, and Join ownership.
 
 Every public proxy request also owns one `RequestObservationContext`. The outer
 protocol middleware creates its canonical Request ID; authentication, frozen
@@ -141,6 +151,101 @@ outcome; HTTP response formation is only `proxy.http_response_ready`. Early
 failures without Request Evidence use the same completion latch. The exact
 schema, safety, level, Manager-event, and verification contracts are in
 [`docs/observability.md`](observability.md).
+
+## Single-instance task supervision boundary
+
+`AppLifecycle` owns one in-process `TaskSupervisor` with the following fixed
+catalog and order. It is not a scheduler, persisted history, dependency-health
+model, or multi-instance coordination protocol.
+
+| Order | Task ID | Policy |
+| --- | --- | --- |
+| 1 | `request_evidence_persistence` | `CRITICAL` |
+| 2 | `request_evidence_post_commit` | `DEGRADABLE` |
+| 3 | `request_artifact_writer` | `DEGRADABLE` |
+| 4 | `request_artifact_reconciler` | `DEGRADABLE` |
+| 5 | `catalog_memory_cache_cleanup` | `DEGRADABLE` |
+| 6 | `api_key_governance_reconciliation` | `DEGRADABLE` |
+| 7 | `metrics_reconciliation` | `DEGRADABLE` |
+| 8 | `cost_analysis_reconciliation` | `DEGRADABLE` |
+| 9 | `fx_rate_refresh` | `DEGRADABLE` |
+| 10 | `credit_replenishment` | `DEGRADABLE` |
+| 11 | `credit_runtime_reconciliation` | `DEGRADABLE` |
+| 12 | `manager_session_cleanup` | `DEGRADABLE` |
+
+The Supervisor owns registration, the closed execution state/failure category,
+monotonic timestamps and counters, terminal detection, and the critical-fault
+signal. Registry-owned periodic workers run through its wrapper. Evidence and
+Artifact tasks instead receive reporters and terminal guards, while the owning
+components keep their authoritative business lifecycle and Join handles. A
+normal stop passes through `STOPPING` and becomes `STOPPED` only after the
+owner joins the task; an already terminal `FAILED` or `DEGRADED` task is not
+rewritten as healthy shutdown.
+
+Startup registration is sealed and cannot change at runtime. Before listener
+bind, the barrier waits for every enabled task to enter its run body and leave
+`STARTING`; it does not wait for a first business tick. An early critical
+Evidence persistence failure prevents bind. An early degradable failure stays
+visible as `DEGRADED` without blocking service. During service, the first
+external signal or critical fault selects the shutdown cause. Evidence marks
+its existing lifecycle failed before publishing a critical fault. External
+shutdown exits `0`; a Supervisor critical fault exits `1` after using the same
+bounded shutdown path.
+
+The existing Manager System Overview and Dashboard endpoints project the same
+current snapshot in catalog order, and the Dashboard embeds a read-only
+desktop/mobile view. Prometheus reads the same in-memory snapshot. None of
+these surfaces offers task actions, raw errors, restart, dynamic IDs, or task
+history. `/ready` first rejects every phase after `RUNNING`, otherwise performs
+the R8.3 Database Runtime plus Evidence Writer accepting checks and then
+rechecks the phase; no degradable task is added to readiness. `/health` remains
+dependency-free liveness while the process is alive.
+
+## Two-stage process shutdown boundary
+
+`AppLifecycle` is the single monotonic owner of shutdown cause, phase, and
+absolute deadlines. The fixed sequence is:
+
+```text
+RUNNING -> DRAINING -> REQUEST_GRACE -> FORCE_CANCEL
+        -> PERSISTENCE_DRAIN -> WORKER_DEPENDENCY_STOP -> EXIT
+```
+
+At `DRAINING`, readiness fails, the owned HTTP runtime stops accepting, and
+the request registry closes registration and dispatch admission under the same
+lock. A request that already won its one-shot dispatch permission may make its
+single upstream call; a shutdown-first request is rejected before dispatch.
+The four public protocol surfaces share typed cancellation and a response Body
+guard, so request ownership extends through Body EOF, error, or drop.
+
+Already-dispatched requests may finish during `REQUEST_GRACE`. At
+`FORCE_CANCEL`, the lifecycle cancels remaining upstream, stream, and client
+work and the HTTP owner aborts/reaps remaining connections. First terminal
+cause wins: a pre-commit gateway shutdown projects the protocol-native 503
+`gateway_shutdown_error`, while a committed stream keeps its HTTP status and
+records shutdown interruption without overwriting an earlier client cancel,
+timeout, upstream failure, or success. Usage, Cost, Credit, Artifact, response
+visibility, upstream outcome, API-key/concurrency leases, and the unique
+RequestRecord continue to be finalized by their existing owners.
+
+Persistence shutdown is owner-driven and deadline-clamped in this order:
+request cleanup, Artifact Reconciler, Artifact Writer, Evidence Finalizer,
+RequestRecord Writer, Cost Analysis rebuilds, periodic workers, and Database
+Runtime. Each owner stops admission, returns a bounded completion/timeout/
+abort/unfinished/gap report, and retains authority over any aborted JoinHandle;
+the lifecycle does not copy queue state. The startup-only `shutdown` YAML group
+defaults to 60 seconds request grace, 15 seconds force-cancel grace, and a
+300-second total timeout. It has no environment override. A second signal
+escalates immediately to force cancellation without changing the first cause;
+later signals are audited once and never bypass persistence. Deployment-level
+termination grace remains R9.6's responsibility and must exceed the application
+deadline.
+
+R9.3 added no route, Manager/UI action, Prometheus series, Redis key, retry, or
+fallback path. Its only authorized schema change is the paired SQLite/
+PostgreSQL migration that admits `gateway_shutdown_error` in the existing
+RequestRecord cancellation CHECK; it adds no table, column, or index. R9.4 and
+later release work remain separate.
 
 ## Current-process metrics boundary
 
@@ -157,9 +262,10 @@ existing `RequestObservationContext` completion CAS records one terminal
 request observation and releases in-flight state, including failure and
 cancellation paths. `EvidenceFinalizer` projects immutable Usage, Cost,
 governance, and Transform facts before asynchronous writer admission. Custom
-collectors synchronously whitelist Evidence Writer, Artifact Writer, and
-Database Runtime snapshot fields; a scrape does not run a readiness probe,
-backend health check, or database history query.
+collectors synchronously whitelist Evidence Writer, Artifact Writer, Database
+Runtime, and the fixed Task Supervisor snapshot fields; a scrape does not run
+a readiness probe, backend health check, or database history query. The four
+Supervisor families have a hard ceiling of 84 additional series.
 
 `GET /metrics` is disabled by default. When enabled it shares the main listener
 at the fixed root path and optionally requires a dedicated Bearer secret from

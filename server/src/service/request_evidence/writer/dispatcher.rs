@@ -103,13 +103,36 @@ impl Drop for BufferedSubmission {
     }
 }
 
-pub(super) async fn supervise_dispatcher<F>(dispatcher: F, shared: Arc<WriterShared>)
-where
+pub(super) async fn supervise_dispatcher<F>(
+    dispatcher: F,
+    shared: Arc<WriterShared>,
+    task_reporter: Option<TaskReporter>,
+) where
     F: Future<Output = ()> + Send,
 {
-    if AssertUnwindSafe(dispatcher).catch_unwind().await.is_err() {
+    if let Some(reporter) = task_reporter.as_ref() {
+        reporter.entered_run_body();
+    }
+    let panicked = AssertUnwindSafe(dispatcher).catch_unwind().await.is_err();
+    let stop_requested = task_reporter
+        .as_ref()
+        .is_some_and(TaskReporter::stop_requested);
+    if panicked {
         shared.transition_to_failed();
+        if let Some(reporter) = task_reporter.as_ref() {
+            reporter
+                .terminal_guard()
+                .report_terminal(TaskFailureCategory::Panic);
+        }
         crate::error_event!("persistence.request_record_dispatcher_panicked");
+    } else if task_reporter.is_some() && !stop_requested {
+        shared.transition_to_failed();
+        if let Some(reporter) = task_reporter.as_ref() {
+            reporter
+                .terminal_guard()
+                .report_terminal(TaskFailureCategory::UnexpectedReturn);
+        }
+        crate::error_event!("persistence.request_record_dispatcher_returned");
     }
 }
 

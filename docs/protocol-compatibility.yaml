@@ -53,8 +53,8 @@ downstream_error_contracts:
 evidence:
   - id: error-contract-unit
     kind: test
-    reference: "proxy::error::response::tests::protocol_error_contracts_cover_all_112_proxy_and_8_router_combinations"
-    summary: "Exhaustively pins all 112 ProxyError and 8 Router Rejection protocol envelopes, code paths, headers, and upstream extensions."
+    reference: "proxy::error::response::tests::protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations"
+    summary: "Exhaustively pins all 116 ProxyError and 8 Router Rejection protocol envelopes, code paths, headers, and upstream extensions."
   - id: error-contract-golden
     kind: test
     reference: "proxy::error_contract_regression::four_downstream_error_contracts_match_golden_fixtures"

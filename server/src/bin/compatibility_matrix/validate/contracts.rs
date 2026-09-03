@@ -72,7 +72,7 @@ fn expected_transform_runtime_contract() -> TransformRuntimeContract {
 const REQUIRED_ERROR_EVIDENCE: [(&str, &str); 10] = [
     (
         "error-contract-unit",
-        "proxy::error::response::tests::protocol_error_contracts_cover_all_112_proxy_and_8_router_combinations",
+        "proxy::error::response::tests::protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations",
     ),
     (
         "error-contract-golden",

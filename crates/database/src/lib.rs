@@ -87,6 +87,8 @@ mod r5_4_migration_tests;
 mod r7_1_migration_tests;
 #[cfg(test)]
 mod r8_4_migration_tests;
+#[cfg(test)]
+mod r9_3_migration_tests;
 
 pub(crate) enum DbType {
     Postgres,

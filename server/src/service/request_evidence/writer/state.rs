@@ -172,6 +172,8 @@ pub(super) struct WriterShared {
     pub(super) state: Mutex<WriterRuntimeState>,
     pub(super) log_throttle: Mutex<EvidenceLogThrottle>,
     pub(super) changed: tokio::sync::Notify,
+    pub(super) persistence_task_reporter: Option<TaskReporter>,
+    pub(super) post_commit_task_reporter: Option<TaskReporter>,
 }
 
 impl WriterShared {
@@ -371,6 +373,7 @@ impl WriterShared {
     ) {
         let now = now_ms();
         let mut gap_reason = None;
+        let mut task_tick_succeeded = false;
         let mut completes_sequence = true;
         let mut state = self
             .state
@@ -392,6 +395,7 @@ impl WriterShared {
                     totals.inserted = totals.inserted.saturating_add(1);
                 });
                 completes_sequence = false;
+                task_tick_succeeded = true;
             }
             EvidenceSubmissionOutcome::AlreadyPersisted => {
                 state.already_persisted = state.already_persisted.saturating_add(1);
@@ -399,6 +403,7 @@ impl WriterShared {
                 Self::update_barriers(&mut state, sequence, |totals| {
                     totals.already_persisted = totals.already_persisted.saturating_add(1);
                 });
+                task_tick_succeeded = true;
             }
             EvidenceSubmissionOutcome::Conflict(reason) => {
                 state.conflicts = state.conflicts.saturating_add(1);
@@ -436,6 +441,13 @@ impl WriterShared {
             }
         }
         drop(state);
+        if let Some(reporter) = self.persistence_task_reporter.as_ref() {
+            if task_tick_succeeded {
+                reporter.tick_succeeded();
+            } else {
+                reporter.tick_failed();
+            }
+        }
         if let Some(reason) = gap_reason {
             self.log_gap(reason, now);
         }
@@ -472,6 +484,9 @@ impl WriterShared {
             totals.gaps = totals.gaps.saturating_add(1);
         });
         drop(state);
+        if let Some(reporter) = self.persistence_task_reporter.as_ref() {
+            reporter.tick_failed();
+        }
         self.log_gap(reason, now);
         self.mark_sequence_completed(sequence);
         self.changed.notify_waiters();
@@ -595,6 +610,16 @@ impl WriterShared {
                     Self::update_barriers(&mut state, sequence, |totals| {
                         totals.notification_failed = totals.notification_failed.saturating_add(1);
                     });
+                }
+            }
+        }
+        if let Some(reporter) = self.post_commit_task_reporter.as_ref() {
+            match outcome {
+                NotificationOutcome::Completed => {
+                    reporter.tick_succeeded();
+                }
+                NotificationOutcome::Deferred | NotificationOutcome::Failed => {
+                    reporter.tick_failed();
                 }
             }
         }

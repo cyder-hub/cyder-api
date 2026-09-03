@@ -14,6 +14,120 @@ fn metric_sum_for_protocol(body: &str, metric_name: &str, protocol: &str) -> f64
 }
 
 #[tokio::test]
+async fn draining_rejects_all_protocol_surfaces_before_auth_with_safe_cancelled_observation() {
+    let database = TestDatabase::new_sqlite_default("proxy-four-protocol-draining.sqlite").await;
+    let app_state = create_test_app_state(database.clone()).await;
+    app_state.secret_encryption().reset_decrypt_call_count();
+    assert_eq!(
+        app_state.notify_external_shutdown(),
+        crate::service::app_state::ServeOutcome::ExternalShutdown
+    );
+    let cases = [
+        (
+            "/openai/v1/models",
+            DownstreamProtocol::Openai,
+            "server_error",
+        ),
+        (
+            "/responses/v1/models",
+            DownstreamProtocol::Responses,
+            "server_error",
+        ),
+        (
+            "/anthropic/v1/models",
+            DownstreamProtocol::Anthropic,
+            "api_error",
+        ),
+        (
+            "/gemini/v1/models",
+            DownstreamProtocol::Gemini,
+            "UNAVAILABLE",
+        ),
+    ];
+
+    for (path, protocol, category) in cases {
+        let observer = crate::logging::TestEventObserver::default();
+        let mut draining = request(path, header::AUTHORIZATION.as_str(), None);
+        draining.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://client.example"),
+        );
+        draining.extensions_mut().insert(observer.clone());
+        let response = create_proxy_router_for_app_state(client_identity_resolver(), &app_state)
+            .with_state(Arc::clone(&app_state))
+            .oneshot(draining)
+            .await
+            .expect("draining proxy request should respond");
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_public_cors_response(&response);
+        assert_protocol_error_body(response, protocol, "gateway_shutdown_error", category).await;
+        let completions = observer.events_for("proxy.request_completed");
+        assert_eq!(completions.len(), 1, "{path}");
+        assert_eq!(completions[0].field("request_status"), Some("CANCELLED"));
+        assert_eq!(completions[0].field("stage"), Some("receive"));
+        assert_eq!(
+            completions[0].field("error_code"),
+            Some("gateway_shutdown_error")
+        );
+        assert_eq!(completions[0].field("downstream_http_status"), Some("503"));
+        assert_eq!(
+            app_state.lifecycle_snapshot().proxy_requests.active,
+            0,
+            "rejected request must not register: {path}"
+        );
+    }
+
+    assert_eq!(
+        app_state.secret_encryption().decrypt_call_count(),
+        0,
+        "draining rejection must precede authentication and secret decryption"
+    );
+}
+
+#[tokio::test]
+async fn four_protocol_models_bodies_hold_registration_without_dispatch_permission() {
+    let database = TestDatabase::new_sqlite_default("proxy-models-lifecycle-body.sqlite").await;
+    let created =
+        cyder_database::api_key::ApiKeyRepository::create_test_aggregate(&database, &payload())
+            .await
+            .expect("proxy key should create");
+    let api_key = created.reveal.api_key;
+    let app_state = create_test_app_state(database.clone()).await;
+    let cases = [
+        ("/openai/v1/models", header::AUTHORIZATION.as_str()),
+        ("/responses/v1/models", header::AUTHORIZATION.as_str()),
+        ("/anthropic/v1/models", "x-api-key"),
+        ("/gemini/v1/models", "x-goog-api-key"),
+    ];
+
+    for (path, header_name) in cases {
+        let response = create_proxy_router_for_app_state(client_identity_resolver(), &app_state)
+            .with_state(Arc::clone(&app_state))
+            .oneshot(request(path, header_name, Some(&api_key)))
+            .await
+            .expect("models request should respond");
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let snapshot = app_state.lifecycle_snapshot().proxy_requests;
+        assert_eq!(snapshot.active, 1, "body must own the registration: {path}");
+        assert_eq!(
+            snapshot.pre_dispatch, 1,
+            "models remains pre-dispatch: {path}"
+        );
+        assert_eq!(snapshot.dispatched, 0, "models never dispatches: {path}");
+
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("models response body should read");
+        assert_eq!(
+            app_state.lifecycle_snapshot().proxy_requests.active,
+            0,
+            "body EOF must unregister: {path}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn four_protocol_proxy_metrics_are_exact_once_for_success_and_controlled_errors() {
     let database = TestDatabase::new_sqlite_default("proxy-four-protocol-metrics.sqlite").await;
     let created =

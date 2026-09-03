@@ -5,6 +5,7 @@ mod types;
 
 pub use memory_store::MemoryCreditRuntimeStore;
 pub use redis_store::RedisCreditRuntimeStore;
+pub(crate) use service::run_supervised_credit_runtime_reconciliation_worker;
 pub use service::{
     CREDIT_RUNTIME_RECONCILIATION_INTERVAL_SECONDS, CreditAdmissionError,
     CreditRuntimeAccountMutation, CreditRuntimeLease, CreditRuntimeMutationError,

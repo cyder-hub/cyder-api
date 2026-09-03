@@ -391,10 +391,10 @@ impl TerminalOutcome {
         visibility: ResponseVisibility,
         error: ErrorFacts,
     ) -> Result<Self, RequestRecordValidationError> {
-        if error.code == ProxyErrorCode::ClientCancelledError {
+        if error.code.is_cancellation() {
             return Err(invalid(
                 "outcome.error_code",
-                "client_cancelled_error requires CANCELLED status",
+                "cancellation error codes require CANCELLED status",
             ));
         }
         Ok(Self {
@@ -411,10 +411,10 @@ impl TerminalOutcome {
         visibility: ResponseVisibility,
         error: ErrorFacts,
     ) -> Result<Self, RequestRecordValidationError> {
-        if error.code != ProxyErrorCode::ClientCancelledError {
+        if !error.code.is_cancellation() {
             return Err(invalid(
                 "outcome.error_code",
-                "CANCELLED status requires client_cancelled_error",
+                "CANCELLED status requires a cancellation error code",
             ));
         }
         Ok(Self {
@@ -1012,6 +1012,16 @@ mod tests {
                 phase
             );
         }
+        for code in ProxyErrorCode::ALL {
+            let json = serde_json::to_string(&code).expect("proxy error code should serialize");
+            assert_eq!(json, format!("\"{}\"", code.as_str()));
+            assert_eq!(
+                serde_json::from_str::<ProxyErrorCode>(&json)
+                    .expect("proxy error code should parse"),
+                code
+            );
+        }
+        assert!(serde_json::from_str::<ProxyErrorCode>("\"unknown_error\"").is_err());
     }
 
     #[test]
@@ -1048,6 +1058,28 @@ mod tests {
                 .status,
             RequestRecordStatus::Cancelled
         );
+
+        let mut shutdown = success_input();
+        shutdown.outcome = TerminalOutcome::cancelled(
+            ExecutionStage::UpstreamResponse,
+            ResponseVisibility::NotVisible,
+            ErrorFacts::try_new(
+                ProxyErrorCode::GatewayShutdownError,
+                503,
+                None,
+                None,
+                "The gateway is shutting down.",
+            )
+            .expect("gateway shutdown facts should build"),
+        )
+        .expect("gateway shutdown should be a cancellation");
+        assert_eq!(
+            RequestRecord::try_new(shutdown)
+                .expect("gateway shutdown should be valid")
+                .outcome
+                .status,
+            RequestRecordStatus::Cancelled
+        );
     }
 
     #[test]
@@ -1057,6 +1089,14 @@ mod tests {
                 ExecutionStage::Parse,
                 ResponseVisibility::NotVisible,
                 error_facts(ProxyErrorCode::ClientCancelledError),
+            )
+            .is_err()
+        );
+        assert!(
+            TerminalOutcome::error(
+                ExecutionStage::Parse,
+                ResponseVisibility::NotVisible,
+                error_facts(ProxyErrorCode::GatewayShutdownError),
             )
             .is_err()
         );

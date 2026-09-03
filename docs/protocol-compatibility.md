@@ -233,7 +233,7 @@ Contract evidence: r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r
 
 | ID | Kind | Reference | Summary |
 | --- | --- | --- | --- |
-| `error-contract-unit` | test | `proxy::error::response::tests::protocol_error_contracts_cover_all_112_proxy_and_8_router_combinations` | Exhaustively pins all 112 ProxyError and 8 Router Rejection protocol envelopes, code paths, headers, and upstream extensions. |
+| `error-contract-unit` | test | `proxy::error::response::tests::protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations` | Exhaustively pins all 116 ProxyError and 8 Router Rejection protocol envelopes, code paths, headers, and upstream extensions. |
 | `error-contract-golden` | test | `proxy::error_contract_regression::four_downstream_error_contracts_match_golden_fixtures` | Exercises authentic Provider 429 responses through all four real downstream routers with complete protocol bodies and one upstream call. |
 | `error-contract-router` | test | `proxy::error_contract_regression::router_and_ingress_rejections_use_protocol_contracts` | Exercises four-protocol ingress, extractor, utility, 404, 405, CORS, and retired-protocol boundaries through the real router. |
 | `billing-error-contract` | test | `proxy::error::response::tests::credit_balance_exhausted_has_exact_four_protocol_safe_detail_golden` | Pins the four public 429 balance-detail envelopes, negative JSON-safe micros, replenishment timestamp, Retry-After, and private-detail exclusion. |

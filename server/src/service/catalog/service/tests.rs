@@ -12,6 +12,7 @@ use crate::service::cache::types::{
     CachePromotionTimelineEntry, CachePublishedVersionSnapshot, CacheRateCardTimeline,
 };
 use crate::service::catalog::keys::CacheKey;
+use crate::service::lifecycle::{TaskId, TaskState, TaskSupervisor};
 use chrono::Utc;
 use cyder_database::provider::NewProvider;
 use cyder_database::provider::NewUpstreamSource;
@@ -230,6 +231,98 @@ fn catalog_cache_backend_status_exposes_test_isolation() {
     assert_eq!(status.configured_backend, CacheBackendType::Redis);
     assert_eq!(status.effective_backend, CacheBackendType::Memory);
     assert_eq!(status.fallback_reason.as_deref(), Some("test_isolation"));
+}
+
+#[test]
+fn catalog_memory_cleanup_registration_follows_the_effective_backend() {
+    for (status, expected_state) in [
+        (
+            select_catalog_cache_backend_status(CacheBackendType::Memory, false, true, true),
+            TaskState::Running,
+        ),
+        (
+            select_catalog_cache_backend_status(CacheBackendType::Redis, false, true, true),
+            TaskState::Disabled,
+        ),
+        (
+            select_catalog_cache_backend_status(CacheBackendType::Redis, false, true, false),
+            TaskState::Running,
+        ),
+    ] {
+        let supervisor = TaskSupervisor::new();
+        let reporter = supervisor
+            .register(
+                TaskId::CatalogMemoryCacheCleanup,
+                TaskId::CatalogMemoryCacheCleanup.policy(),
+                status.memory_cache_cleanup_enabled(),
+            )
+            .expect("fixed Catalog cleanup task should register");
+        if status.memory_cache_cleanup_enabled() {
+            assert!(reporter.entered_run_body());
+        }
+        assert_eq!(
+            supervisor.snapshot().tasks[TaskId::CatalogMemoryCacheCleanup.index()].state,
+            expected_state
+        );
+    }
+}
+
+#[tokio::test]
+async fn catalog_memory_sweep_covers_all_eight_caches_and_preserves_live_entries() {
+    let database = TestDatabase::new_sqlite_default("catalog-memory-cache-sweep.sqlite").await;
+    let catalog = CatalogService::new(database.runtime(), true).await;
+
+    macro_rules! seed_expired {
+        ($cache:expr, $key:literal) => {
+            $cache
+                .set_negative($key, Duration::ZERO)
+                .await
+                .expect("expired Catalog cache entry should seed");
+        };
+    }
+    seed_expired!(catalog.api_key_cache, "expired-api-key");
+    seed_expired!(catalog.models_catalog_cache, "expired-models-catalog");
+    seed_expired!(catalog.provider_cache, "expired-provider");
+    seed_expired!(catalog.model_cache, "expired-model");
+    seed_expired!(
+        catalog.promotion_timeline_cache,
+        "expired-promotion-timeline"
+    );
+    seed_expired!(
+        catalog.rate_card_timeline_cache,
+        "expired-rate-card-timeline"
+    );
+    seed_expired!(
+        catalog.published_rate_card_version_cache,
+        "expired-published-rate-card-version"
+    );
+    seed_expired!(catalog.provider_api_keys_cache, "expired-provider-api-keys");
+    catalog
+        .api_key_cache
+        .set_negative("live-api-key", Duration::from_secs(60))
+        .await
+        .expect("live Catalog cache entry should seed");
+
+    assert!(catalog.memory_cache_cleanup_enabled());
+    assert_eq!(catalog.cleanup_expired_memory_cache_entries(), 8);
+    assert!(
+        catalog
+            .api_key_cache
+            .get_entry("expired-api-key")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        catalog
+            .api_key_cache
+            .get_entry("live-api-key")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(CacheEntry::Negative)
+    ));
+    assert_eq!(catalog.cleanup_expired_memory_cache_entries(), 0);
 }
 
 #[test]

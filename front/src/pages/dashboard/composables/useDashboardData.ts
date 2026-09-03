@@ -4,6 +4,10 @@ import type {
   DashboardKpiSection,
   DashboardResponse,
   DashboardRuntimeSummary,
+  DashboardResourcesSection,
+  SupervisedTaskFailureCategory,
+  SupervisedTaskPolicy,
+  SupervisedTaskState,
 } from "../../../services/types/dashboard.ts";
 import type { ProviderRuntimeLevel } from "../../../services/types/providerRuntime.ts";
 import type { RuntimeStateBackendStatus } from "../../../services/types/shared.ts";
@@ -24,6 +28,47 @@ import type {
 } from "../types";
 
 const identityTranslate: DashboardTranslator = (key) => key;
+
+export const TASK_POLICY_LABEL_KEYS: Record<SupervisedTaskPolicy, string> = {
+  CRITICAL: "dashboard.taskSupervision.policy.CRITICAL",
+  DEGRADABLE: "dashboard.taskSupervision.policy.DEGRADABLE",
+};
+
+export const TASK_POLICY_BADGE_CLASSES: Record<SupervisedTaskPolicy, string> = {
+  CRITICAL: "border-gray-400 bg-gray-100 text-gray-900 hover:bg-gray-100",
+  DEGRADABLE: "border-gray-200 bg-white text-gray-600 hover:bg-white",
+};
+
+export const TASK_STATE_LABEL_KEYS: Record<SupervisedTaskState, string> = {
+  DISABLED: "dashboard.taskSupervision.state.DISABLED",
+  STARTING: "dashboard.taskSupervision.state.STARTING",
+  RUNNING: "dashboard.taskSupervision.state.RUNNING",
+  DEGRADED: "dashboard.taskSupervision.state.DEGRADED",
+  FAILED: "dashboard.taskSupervision.state.FAILED",
+  STOPPING: "dashboard.taskSupervision.state.STOPPING",
+  STOPPED: "dashboard.taskSupervision.state.STOPPED",
+};
+
+export const TASK_STATE_BADGE_CLASSES: Record<SupervisedTaskState, string> = {
+  DISABLED: "border-gray-200 bg-gray-100 text-gray-600 hover:bg-gray-100",
+  STARTING: "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-50",
+  RUNNING: "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-50",
+  DEGRADED: "border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-50",
+  FAILED: "border-red-200 bg-red-50 text-red-700 hover:bg-red-50",
+  STOPPING: "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-50",
+  STOPPED: "border-gray-300 bg-gray-50 text-gray-700 hover:bg-gray-50",
+};
+
+export const TASK_FAILURE_CATEGORY_LABEL_KEYS: Record<
+  SupervisedTaskFailureCategory,
+  string
+> = {
+  TICK_FAILED: "dashboard.taskSupervision.failureCategory.TICK_FAILED",
+  UNEXPECTED_RETURN:
+    "dashboard.taskSupervision.failureCategory.UNEXPECTED_RETURN",
+  PANIC: "dashboard.taskSupervision.failureCategory.PANIC",
+  JOIN_FAILED: "dashboard.taskSupervision.failureCategory.JOIN_FAILED",
+};
 
 export function buildEmptyDashboard(): DashboardResponse {
   return {
@@ -65,6 +110,19 @@ export function buildEmptyDashboard(): DashboardResponse {
       no_traffic_count: 0,
     },
     runtime_state_backend: buildDefaultRuntimeStateBackendStatus(),
+    task_supervision: {
+      evaluated_at: 0,
+      summary: {
+        total: 0,
+        disabled: 0,
+        running: 0,
+        degraded: 0,
+        failed: 0,
+        stopping: 0,
+        stopped: 0,
+      },
+      tasks: [],
+    },
     operational_signals: {
       degraded_providers: [],
       top_error_providers: [],
@@ -96,13 +154,14 @@ export function buildEmptyDashboardKpiSection(): DashboardKpiSection {
   };
 }
 
-export function buildEmptyDashboardResourcesSection() {
+export function buildEmptyDashboardResourcesSection(): DashboardResourcesSection {
   const dashboard = buildEmptyDashboard();
   return {
     overview: dashboard.overview,
     today: dashboard.today,
     runtime: dashboard.runtime,
     runtime_state_backend: dashboard.runtime_state_backend,
+    task_supervision: dashboard.task_supervision,
   };
 }
 
@@ -171,6 +230,7 @@ export function useDashboardData(options: UseDashboardDataOptions) {
         today: dashboard.today,
         runtime: dashboard.runtime,
         runtime_state_backend: dashboard.runtime_state_backend,
+        task_supervision: dashboard.task_supervision,
       };
       operationsSection.value = {
         operational_signals: dashboard.operational_signals,
@@ -216,7 +276,30 @@ export function useDashboardData(options: UseDashboardDataOptions) {
     `${formatLatency(value)} · ${formatSampleCount(sampleCount)}`;
 
   const formatDateTime = (value: number | null | undefined) =>
-    formatTimestamp(value) || "-";
+    formatTimestamp(value) || t("common.notAvailable");
+
+  const taskPolicyLabel = (policy: SupervisedTaskPolicy) =>
+    t(TASK_POLICY_LABEL_KEYS[policy]);
+
+  const taskPolicyBadgeClass = (policy: SupervisedTaskPolicy) =>
+    TASK_POLICY_BADGE_CLASSES[policy];
+
+  const taskStateLabel = (state: SupervisedTaskState) =>
+    t(TASK_STATE_LABEL_KEYS[state]);
+
+  const taskStateBadgeClass = (state: SupervisedTaskState) =>
+    TASK_STATE_BADGE_CLASSES[state];
+
+  const taskFailureCategoryLabel = (
+    category: SupervisedTaskFailureCategory | null,
+  ) =>
+    category == null
+      ? t("common.notAvailable")
+      : t(TASK_FAILURE_CATEGORY_LABEL_KEYS[category]);
+
+  const taskSupervision = computed(
+    () => resourcesSection.value.task_supervision,
+  );
 
   const runtimeWindowLabel = (window: DashboardRuntimeSummary["window"]) =>
     t(`providerRuntimePage.window.${window}`);
@@ -501,5 +584,11 @@ export function useDashboardData(options: UseDashboardDataOptions) {
     runtimeBadgeClass,
     runtimeItems,
     runtimeLevelBadgeClass,
+    taskFailureCategoryLabel,
+    taskPolicyBadgeClass,
+    taskPolicyLabel,
+    taskStateBadgeClass,
+    taskStateLabel,
+    taskSupervision,
   };
 }

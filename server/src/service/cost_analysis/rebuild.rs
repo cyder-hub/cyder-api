@@ -61,6 +61,17 @@ impl CostAnalysisService {
             }
         };
         let projection_epoch = rebuilding_state.active_epoch;
+        let mut rebuild_tasks = self
+            .rebuild_tasks
+            .lock()
+            .expect("cost analysis rebuild task mutex should not be poisoned");
+        if !self.rebuild_accepting.load(Ordering::Acquire) {
+            drop(rebuild_tasks);
+            self.fail_rebuild(&rebuilding_state, "REBUILD_SHUTDOWN")
+                .await;
+            self.rebuild_active.store(false, Ordering::Release);
+            return Err(CostAnalysisError::Storage);
+        }
         let service = Arc::clone(self);
         let handle = tokio::spawn(async move {
             let guard = RebuildActiveGuard(Arc::clone(&service));
@@ -101,30 +112,72 @@ impl CostAnalysisService {
             }
             drop(guard);
         });
-        self.rebuild_tasks
-            .lock()
-            .expect("cost analysis rebuild task mutex should not be poisoned")
-            .push(handle);
+        rebuild_tasks.push(handle);
         Ok(CostAnalysisRebuildResult {
             outcome: RebuildStartOutcome::Started,
             projection_epoch,
         })
     }
 
-    pub(crate) async fn cancel_rebuild_tasks(&self) {
-        let handles = std::mem::take(
-            &mut *self
+    pub(crate) async fn cancel_rebuild_tasks(&self) -> CostAnalysisDrainReport {
+        self.cancel_rebuild_tasks_until(
+            tokio::time::Instant::now() + self.database.operation_deadline(),
+        )
+        .await
+    }
+
+    pub(crate) async fn cancel_rebuild_tasks_until(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> CostAnalysisDrainReport {
+        let handles = {
+            let mut tasks = self
                 .rebuild_tasks
                 .lock()
-                .expect("cost analysis rebuild task mutex should not be poisoned"),
-        );
-        for handle in handles {
+                .expect("cost analysis rebuild task mutex should not be poisoned");
+            self.rebuild_accepting.store(false, Ordering::Release);
+            std::mem::take(&mut *tasks)
+        };
+        let task_count = handles.len();
+        let mut report = CostAnalysisDrainReport::default();
+        let mut retained = Vec::new();
+        let mut handles = handles.into_iter();
+        while let Some(mut handle) = handles.next() {
+            let was_finished = handle.is_finished();
             handle.abort();
-            let _ = handle.await;
+            if !was_finished {
+                report.aborted = report.aborted.saturating_add(1);
+            }
+            match tokio::time::timeout_at(deadline, &mut handle).await {
+                Ok(_) => report.completed_count = report.completed_count.saturating_add(1),
+                Err(_) => {
+                    report.timed_out = true;
+                    report.unfinished = report.unfinished.saturating_add(1);
+                    retained.push(handle);
+                    for handle in handles {
+                        if !handle.is_finished() {
+                            report.aborted = report.aborted.saturating_add(1);
+                        }
+                        handle.abort();
+                        report.unfinished = report.unfinished.saturating_add(1);
+                        retained.push(handle);
+                    }
+                    break;
+                }
+            }
         }
+        self.rebuild_tasks
+            .lock()
+            .expect("cost analysis rebuild task mutex should not be poisoned")
+            .extend(retained);
+        report.completed = !report.timed_out && report.completed_count == task_count;
+        report
     }
 
     fn acquire_rebuild(&self) -> Result<(), CostAnalysisError> {
+        if !self.rebuild_accepting.load(Ordering::Acquire) {
+            return Err(CostAnalysisError::RebuildInProgress);
+        }
         self.rebuild_active
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
@@ -409,6 +462,15 @@ impl CostAnalysisService {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CostAnalysisDrainReport {
+    pub(crate) completed: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) completed_count: usize,
+    pub(crate) aborted: usize,
+    pub(crate) unfinished: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -423,6 +485,55 @@ mod tests {
         },
         cyder_domain::request_evidence::EvidenceEnvelopeV11,
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn rebuild_expired_deadline_aborts_retains_and_closes_admission() {
+        let database = TestDatabase::new_sqlite_default("cost-analysis-expired-drain.sqlite").await;
+        let service = Arc::new(CostAnalysisService::new(
+            database.runtime(),
+            CostAnalysisConfig::default(),
+        ));
+        service
+            .rebuild_tasks
+            .lock()
+            .expect("rebuild task registry should not poison")
+            .push(tokio::spawn(async { std::future::pending::<()>().await }));
+
+        let first = service
+            .cancel_rebuild_tasks_until(tokio::time::Instant::now())
+            .await;
+        assert!(!first.completed);
+        assert!(first.timed_out);
+        assert_eq!(first.completed_count, 0);
+        assert_eq!(first.aborted, 1);
+        assert_eq!(first.unfinished, 1);
+        assert_eq!(
+            service
+                .rebuild_tasks
+                .lock()
+                .expect("rebuild task registry should not poison")
+                .len(),
+            1
+        );
+        assert_eq!(
+            service.start_rebuild().await,
+            Err(CostAnalysisError::RebuildInProgress)
+        );
+
+        tokio::task::yield_now().await;
+        let repeated = service
+            .cancel_rebuild_tasks_until(tokio::time::Instant::now() + Duration::from_secs(1))
+            .await;
+        assert!(repeated.completed);
+        assert_eq!(repeated.completed_count, 1);
+        assert!(
+            service
+                .rebuild_tasks
+                .lock()
+                .expect("rebuild task registry should not poison")
+                .is_empty()
+        );
+    }
 
     async fn insert_request(database: &TestDatabase, suffix: u64, received_at: i64) -> i64 {
         let request_id = format!("75b00000-0000-4000-8000-{suffix:012x}");

@@ -298,6 +298,62 @@ async fn sqlite_persist_envelope_is_atomic_idempotent_and_first_writer_wins() {
 }
 
 #[tokio::test]
+async fn sqlite_gateway_shutdown_error_code_round_trips_and_filters_after_constraint_migration() {
+    let database = TestDatabase::new_sqlite_default("gateway-shutdown-error-code.sqlite").await;
+    let runtime = database.runtime();
+    let request_id = "9a1cc9e5-12f7-45eb-a020-71a0b742fef9";
+    let mut record = success_record(request_id, 1_700_000_009_000);
+    record.upstream_outcome = UpstreamOutcome::Indeterminate;
+    record.downstream_http_status = Some(503);
+    record.outcome = TerminalOutcome::cancelled(
+        ExecutionStage::UpstreamResponse,
+        ResponseVisibility::NotVisible,
+        ErrorFacts::try_new(
+            ProxyErrorCode::GatewayShutdownError,
+            503,
+            None,
+            None,
+            "The gateway is shutting down.",
+        )
+        .expect("gateway shutdown error facts should be valid"),
+    )
+    .expect("gateway shutdown should form a cancelled terminal outcome");
+    let shutdown_envelope = envelope(record);
+
+    RequestRecordRepository::persist_envelope(runtime.as_ref(), &shutdown_envelope)
+        .await
+        .expect("gateway shutdown Envelope should persist");
+
+    let row = RequestRecordRepository::get_by_request_id(runtime.as_ref(), request_id)
+        .await
+        .expect("gateway shutdown RequestRecord should read back");
+    assert_eq!(row.status, RequestRecordStatus::Cancelled);
+    assert_eq!(row.error_code.as_deref(), Some("gateway_shutdown_error"));
+    assert_eq!(row.error_http_status, Some(503));
+    assert_eq!(row.downstream_http_status, Some(503));
+
+    let page = RequestRecordRepository::list(
+        runtime.as_ref(),
+        RequestRecordListQuery {
+            filters: RequestRecordListFilters {
+                error_code: Some(ProxyErrorCode::GatewayShutdownError),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("typed gateway shutdown error filter should query");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].request_id, request_id);
+    assert_eq!(page.items[0].status, RequestRecordStatus::Cancelled);
+    assert_eq!(
+        page.items[0].error_code.as_deref(),
+        Some("gateway_shutdown_error")
+    );
+}
+
+#[tokio::test]
 async fn sqlite_usage_fact_settlement_is_atomic_exactly_once_and_gap_explicit() {
     let database = TestDatabase::new_sqlite_default("usage-fact-settlement.sqlite").await;
     let runtime = database.runtime();

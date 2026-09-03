@@ -14,6 +14,7 @@ pub(crate) struct ArtifactCaptureHandle {
     receiver: oneshot::Receiver<ArtifactInitialManifestV4>,
     fallback: ArtifactInitialManifestV4,
     ownership: Option<ArtifactOwnershipGuard>,
+    writer_shutdown: Option<CancellationToken>,
 }
 
 impl ArtifactCaptureHandle {
@@ -36,19 +37,21 @@ impl ArtifactCaptureHandle {
     pub(crate) fn pending(
         fallback: ArtifactInitialManifestV4,
     ) -> (ArtifactCaptureCompletion, Self) {
-        Self::pending_inner(fallback, None)
+        Self::pending_inner(fallback, None, None)
     }
 
     pub(super) fn pending_owned(
         fallback: ArtifactInitialManifestV4,
         ownership: ArtifactOwnershipGuard,
+        writer_shutdown: CancellationToken,
     ) -> (ArtifactCaptureCompletion, Self) {
-        Self::pending_inner(fallback, Some(ownership))
+        Self::pending_inner(fallback, Some(ownership), Some(writer_shutdown))
     }
 
     fn pending_inner(
         fallback: ArtifactInitialManifestV4,
         ownership: Option<ArtifactOwnershipGuard>,
+        writer_shutdown: Option<CancellationToken>,
     ) -> (ArtifactCaptureCompletion, Self) {
         let (sender, receiver) = oneshot::channel();
         (
@@ -59,6 +62,7 @@ impl ArtifactCaptureHandle {
                 receiver,
                 fallback,
                 ownership,
+                writer_shutdown,
             },
         )
     }
@@ -69,12 +73,17 @@ impl ArtifactCaptureHandle {
     ) -> Result<ArtifactInitialManifestV4, ArtifactCaptureResolutionError> {
         let Self {
             receiver,
-            fallback: _,
+            fallback,
             ownership: _,
+            writer_shutdown,
         } = self;
-        receiver
-            .await
-            .map_err(|_| ArtifactCaptureResolutionError::CompletionUnavailable)
+        match receiver.await {
+            Ok(manifest) => Ok(manifest),
+            Err(_) if writer_shutdown.is_some_and(|shutdown| shutdown.is_cancelled()) => {
+                Ok(fallback.failed_with(ArtifactFailureCodeV4::ShutdownInterrupted))
+            }
+            Err(_) => Err(ArtifactCaptureResolutionError::CompletionUnavailable),
+        }
     }
 
     pub(crate) async fn resolve_for_finalization(
@@ -85,10 +94,17 @@ impl ArtifactCaptureHandle {
             receiver,
             fallback,
             ownership,
+            writer_shutdown,
         } = self;
         let manifest = tokio::select! {
             biased;
-            result = receiver => result.unwrap_or(fallback),
+            result = receiver => result.unwrap_or_else(|_| {
+                if writer_shutdown.is_some_and(|shutdown| shutdown.is_cancelled()) {
+                    fallback.failed_with(ArtifactFailureCodeV4::ShutdownInterrupted)
+                } else {
+                    fallback
+                }
+            }),
             () = shutdown.cancelled() => {
                 fallback.failed_with(ArtifactFailureCodeV4::ShutdownInterrupted)
             }

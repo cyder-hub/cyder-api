@@ -21,6 +21,9 @@ use crate::service::artifact::{
     ArtifactRuntimeLifecycle, ArtifactS3MemoryAccount, ArtifactS3StreamWriteError,
     local::test_object_store,
 };
+use crate::service::lifecycle::{
+    TASK_CATALOG, TaskFailureCategory, TaskId, TaskReporter, TaskState, TaskSupervisor,
+};
 
 const REQUEST_IDS: [&str; 8] = [
     "1f1cc9e5-12f7-45eb-a020-71a0b742fef5",
@@ -64,6 +67,28 @@ fn root_fixture() -> (tempfile::TempDir, Arc<cyder_object_store::ObjectStore>) {
     (temp, root)
 }
 
+fn writer_supervision() -> (Arc<TaskSupervisor>, TaskReporter) {
+    let supervisor = TaskSupervisor::new();
+    let mut writer = None;
+    for entry in TASK_CATALOG {
+        let reporter = supervisor
+            .register(
+                entry.task_id,
+                entry.policy,
+                entry.task_id == TaskId::RequestArtifactWriter,
+            )
+            .expect("fixed Artifact task should register");
+        if entry.task_id == TaskId::RequestArtifactWriter {
+            writer = Some(reporter);
+        }
+    }
+    supervisor.seal().expect("fixed test catalog should seal");
+    (
+        supervisor,
+        writer.expect("Artifact Writer reporter must be registered"),
+    )
+}
+
 fn request(index: usize, body: Bytes) -> ArtifactCaptureRequestV4 {
     ArtifactCaptureRequestV4::try_new(
         REQUEST_IDS[index],
@@ -97,6 +122,134 @@ async fn wait_until(mut predicate: impl FnMut() -> bool) {
             .unwrap();
     }
     assert!(predicate(), "condition did not become true");
+}
+
+#[tokio::test]
+async fn supervised_writer_reports_business_failure_recovery_and_owner_join() {
+    let (_temp, root) = root_fixture();
+    let (supervisor, reporter) = writer_supervision();
+    let writer = ArtifactWriter::start_with_task_reporter(root, config(), reporter).await;
+    supervisor
+        .wait_for_startup()
+        .await
+        .expect("dispatcher run body should satisfy startup");
+
+    assert_eq!(
+        writer
+            .capture(request(0, Bytes::from_static(b"supervised-success")))
+            .resolve()
+            .await
+            .expect("capture handle should resolve")
+            .capture_outcome(),
+        ArtifactCaptureOutcomeV4::Complete
+    );
+    writer
+        .shared
+        .record_failure(ArtifactFailureCodeV4::WriterUnavailable);
+    assert_eq!(
+        supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()].state,
+        TaskState::Degraded
+    );
+    writer.shared.record_success();
+    let recovered = supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()];
+    assert_eq!(recovered.state, TaskState::Running);
+    assert!(recovered.last_failure_at.is_some());
+    assert_eq!(
+        recovered
+            .failure_counts
+            .get(TaskFailureCategory::TickFailed),
+        1
+    );
+
+    assert!(supervisor.request_stop());
+    writer.close_and_drain().await;
+    let stopped = supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()];
+    assert_eq!(stopped.state, TaskState::Stopped);
+    assert_eq!(
+        writer.runtime_snapshot().lifecycle,
+        ArtifactRuntimeLifecycle::Closed
+    );
+}
+
+#[tokio::test]
+async fn supervised_writer_panic_marks_domain_degraded_before_terminal_classification() {
+    let (supervisor, reporter) = writer_supervision();
+    let shared = Arc::new(ArtifactWriterShared::new(
+        &config(),
+        false,
+        Some(reporter.clone()),
+    ));
+    shared.apply_probe(Ok(None), true);
+
+    supervise_dispatcher(
+        async {
+            panic!("Artifact dispatcher panic payload must remain private");
+        },
+        Arc::clone(&shared),
+        Some(reporter),
+    )
+    .await;
+
+    assert_eq!(
+        shared.snapshot().lifecycle,
+        ArtifactRuntimeLifecycle::Degraded
+    );
+    let task = supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()];
+    assert_eq!(task.state, TaskState::Degraded);
+    assert_eq!(task.failure_category, Some(TaskFailureCategory::Panic));
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::Panic), 1);
+    assert!(supervisor.subscribe_critical_fault().borrow().is_none());
+}
+
+#[tokio::test]
+async fn supervised_writer_panic_during_stop_remains_degraded() {
+    let (supervisor, reporter) = writer_supervision();
+    let shared = Arc::new(ArtifactWriterShared::new(
+        &config(),
+        false,
+        Some(reporter.clone()),
+    ));
+    shared.apply_probe(Ok(None), true);
+    assert!(reporter.entered_run_body());
+    assert!(supervisor.request_stop());
+
+    supervise_dispatcher(
+        async {
+            panic!("Artifact dispatcher shutdown panic canary");
+        },
+        Arc::clone(&shared),
+        Some(reporter),
+    )
+    .await;
+
+    assert_eq!(
+        shared.snapshot().lifecycle,
+        ArtifactRuntimeLifecycle::Degraded
+    );
+    let task = supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()];
+    assert_eq!(task.state, TaskState::Degraded);
+    assert_eq!(task.failure_category, Some(TaskFailureCategory::Panic));
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::Panic), 1);
+}
+
+#[tokio::test]
+async fn supervised_writer_join_failure_is_terminal_degraded_without_restart() {
+    let (_temp, root) = root_fixture();
+    let (supervisor, reporter) = writer_supervision();
+    let writer = ArtifactWriter::start_with_task_reporter(root, config(), reporter).await;
+    supervisor
+        .wait_for_startup()
+        .await
+        .expect("dispatcher run body should satisfy startup");
+
+    writer.abort_dispatcher_for_test().await;
+    writer.close_and_drain().await;
+
+    let task = supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()];
+    assert_eq!(task.state, TaskState::Degraded);
+    assert_eq!(task.failure_category, Some(TaskFailureCategory::JoinFailed));
+    assert_eq!(task.failure_counts.get(TaskFailureCategory::JoinFailed), 1);
+    assert!(supervisor.subscribe_critical_fault().borrow().is_none());
 }
 
 struct BlockingHook {
@@ -365,7 +518,7 @@ async fn stream_queue_capacity_failure_preserves_prior_prefix_as_partial() {
     let mut test_config = config();
     test_config.queue_capacity = 1;
     let hook = Arc::new(BlockingHook::new());
-    let writer = ArtifactWriter::start_inner(root, test_config, hook.clone()).await;
+    let writer = ArtifactWriter::start_inner(root, test_config, None, hook.clone()).await;
     let (mut session, handle) = writer.start_stream(stream_request(0)).into_parts();
     hook.wait_started().await;
     session
@@ -434,7 +587,8 @@ async fn stream_plaintext_failure_is_immediate_and_injected_write_failure_is_typ
     writer.close_and_drain().await;
 
     let (_temp, root) = root_fixture();
-    let writer = ArtifactWriter::start_inner(root, config(), Arc::new(FailStreamAppendHook)).await;
+    let writer =
+        ArtifactWriter::start_inner(root, config(), None, Arc::new(FailStreamAppendHook)).await;
     let (mut session, handle) = writer.start_stream(stream_request(0)).into_parts();
     session.try_append(Bytes::from_static(b"write")).unwrap();
     assert_eq!(
@@ -562,7 +716,7 @@ async fn stream_completion_timeout_starts_only_when_terminal_is_requested() {
     let hook = Arc::new(BlockingHook::new());
     let mut writer_config = config();
     writer_config.completion_timeout_seconds = 120;
-    let writer = ArtifactWriter::start_inner(root, writer_config, hook.clone()).await;
+    let writer = ArtifactWriter::start_inner(root, writer_config, None, hook.clone()).await;
     let (session, handle) = writer.start_stream(stream_request(0)).into_parts();
     hook.wait_started().await;
     tokio::time::advance(Duration::from_secs(121)).await;
@@ -593,7 +747,7 @@ async fn stream_completion_timeout_starts_only_when_terminal_is_requested() {
 async fn stream_worker_panic_resolves_once_and_unwinds_session_reservations() {
     let (_temp, root) = root_fixture();
     let hook = Arc::new(PanicHook(AtomicBool::new(false)));
-    let writer = ArtifactWriter::start_inner(root, config(), hook).await;
+    let writer = ArtifactWriter::start_inner(root, config(), None, hook).await;
     let (session, handle) = writer.start_stream(stream_request(0)).into_parts();
     assert_eq!(
         handle.resolve().await.unwrap().failure_code(),
@@ -749,7 +903,7 @@ async fn plaintext_reservation_transfers_to_capture_without_double_counting() {
     let hook = Arc::new(BlockingHook::new());
     let mut writer_config = config();
     writer_config.max_buffered_plaintext_bytes = 10;
-    let writer = ArtifactWriter::start_inner(root, writer_config, hook.clone()).await;
+    let writer = ArtifactWriter::start_inner(root, writer_config, None, hook.clone()).await;
     let mut reservation = writer
         .try_reserve_plaintext(10)
         .expect("decoded hard-limit reservation should fit");
@@ -815,7 +969,7 @@ async fn item_and_plaintext_admission_are_immediate_bounded_and_raii_released() 
     let mut writer_config = config();
     writer_config.queue_capacity = 1;
     writer_config.max_buffered_plaintext_bytes = 10;
-    let writer = ArtifactWriter::start_inner(root, writer_config, hook.clone()).await;
+    let writer = ArtifactWriter::start_inner(root, writer_config, None, hook.clone()).await;
 
     let first = writer.capture(request(0, Bytes::from_static(b"12345678")));
     hook.wait_started().await;
@@ -849,7 +1003,7 @@ async fn item_and_plaintext_admission_are_immediate_bounded_and_raii_released() 
     let mut writer_config = config();
     writer_config.queue_capacity = 2;
     writer_config.max_buffered_plaintext_bytes = 10;
-    let writer = ArtifactWriter::start_inner(root, writer_config, hook.clone()).await;
+    let writer = ArtifactWriter::start_inner(root, writer_config, None, hook.clone()).await;
     let first = writer.capture(request(3, Bytes::from_static(b"12345678")));
     hook.wait_started().await;
     let byte_rejected = writer.capture(request(4, Bytes::from_static(b"12345678")));
@@ -893,7 +1047,7 @@ async fn disk_reservation_fail_closes_then_explicit_probe_recovers_only_new_requ
 async fn concurrent_disk_reservations_never_oversell_cached_free_space() {
     let (_temp, root) = root_fixture();
     let hook = Arc::new(BlockingHook::new());
-    let writer = ArtifactWriter::start_inner(root, config(), hook.clone()).await;
+    let writer = ArtifactWriter::start_inner(root, config(), None, hook.clone()).await;
     writer.shared.set_capacity_for_test(ArtifactObjectCapacity {
         total_bytes: 1_000,
         free_bytes: 300,
@@ -989,7 +1143,7 @@ async fn timeout_freezes_once_and_late_worker_only_releases_resources() {
     let hook = Arc::new(BlockingHook::new());
     let mut writer_config = config();
     writer_config.completion_timeout_seconds = 120;
-    let writer = ArtifactWriter::start_inner(root, writer_config, hook.clone()).await;
+    let writer = ArtifactWriter::start_inner(root, writer_config, None, hook.clone()).await;
     let handle = writer.capture(request(0, Bytes::from_static(b"slow")));
     hook.wait_started().await;
     let queued = writer.capture(request(1, Bytes::from_static(b"queued behind slow")));
@@ -1021,7 +1175,7 @@ async fn timeout_freezes_once_and_late_worker_only_releases_resources() {
 async fn worker_panic_returns_typed_failure_and_unwinds_every_reservation() {
     let (_temp, root) = root_fixture();
     let hook = Arc::new(PanicHook(AtomicBool::new(false)));
-    let writer = ArtifactWriter::start_inner(root, config(), hook).await;
+    let writer = ArtifactWriter::start_inner(root, config(), None, hook).await;
     let manifest = writer
         .capture(request(0, Bytes::from_static(b"panic")))
         .resolve()
@@ -1045,10 +1199,13 @@ async fn worker_panic_returns_typed_failure_and_unwinds_every_reservation() {
 async fn shutdown_timeout_freezes_running_and_queued_handles_without_leaking_budgets() {
     let (_temp, root) = root_fixture();
     let hook = Arc::new(BlockingHook::new());
+    let (supervisor, reporter) = writer_supervision();
     let mut writer_config = config();
     writer_config.completion_timeout_seconds = 360;
     writer_config.shutdown_drain_timeout_seconds = 120;
-    let writer = Arc::new(ArtifactWriter::start_inner(root, writer_config, hook.clone()).await);
+    let writer = Arc::new(
+        ArtifactWriter::start_inner(root, writer_config, Some(reporter), hook.clone()).await,
+    );
     let running = writer.capture(request(0, Bytes::from_static(b"running")));
     hook.wait_started().await;
     let queued = writer.capture(request(1, Bytes::from_static(b"queued")));
@@ -1059,7 +1216,12 @@ async fn shutdown_timeout_freezes_running_and_queued_handles_without_leaking_bud
         tokio::task::yield_now().await;
     }
     tokio::time::advance(Duration::from_secs(121)).await;
-    shutdown.await.unwrap();
+    let report = shutdown.await.unwrap();
+    assert!(!report.completed);
+    assert_eq!(report.completed_count, 0);
+    assert!(report.timed_out);
+    assert_eq!(report.aborted, 1);
+    assert!(report.unfinished >= 1);
     assert_eq!(
         running.resolve().await.unwrap().failure_code(),
         Some(ArtifactFailureCodeV4::ShutdownInterrupted)
@@ -1067,6 +1229,15 @@ async fn shutdown_timeout_freezes_running_and_queued_handles_without_leaking_bud
     assert_eq!(
         queued.resolve().await.unwrap().failure_code(),
         Some(ArtifactFailureCodeV4::ShutdownInterrupted)
+    );
+    assert_eq!(
+        writer.runtime_snapshot().lifecycle,
+        ArtifactRuntimeLifecycle::Draining,
+        "a timed-out owner-retained dispatcher must remain STOPPING"
+    );
+    assert_eq!(
+        supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()].state,
+        TaskState::Stopping
     );
     hook.release();
     wait_until(|| {
@@ -1079,7 +1250,22 @@ async fn shutdown_timeout_freezes_running_and_queued_handles_without_leaking_bud
     .await;
     assert_eq!(
         writer.runtime_snapshot().lifecycle,
+        ArtifactRuntimeLifecycle::Draining,
+        "releasing the blocking operation does not replace the owner's required Join"
+    );
+    let repeated = writer
+        .close_and_drain_until(tokio::time::Instant::now())
+        .await;
+    assert!(repeated.completed);
+    assert_eq!(repeated.completed_count, 1);
+    assert_eq!(repeated.unfinished, 0);
+    assert_eq!(
+        writer.runtime_snapshot().lifecycle,
         ArtifactRuntimeLifecycle::Closed
+    );
+    assert_eq!(
+        supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()].state,
+        TaskState::Stopped
     );
 }
 
@@ -1101,7 +1287,7 @@ fn timed_out_blocking_write_does_not_hold_tokio_runtime_shutdown() {
             writer_config.completion_timeout_seconds = 360;
             writer_config.shutdown_drain_timeout_seconds = 0;
             let writer =
-                ArtifactWriter::start_inner(root, writer_config, worker_hook.clone()).await;
+                ArtifactWriter::start_inner(root, writer_config, None, worker_hook.clone()).await;
             let _running = writer.capture(request(0, Bytes::from_static(b"blocked")));
             worker_hook.wait_started().await;
             writer.close_and_drain().await;
@@ -1163,7 +1349,7 @@ fn gzip_reservation_bound_and_free_threshold_use_checked_conservative_arithmetic
 
 #[test]
 fn unbounded_backend_probe_accepts_without_synthetic_disk_arithmetic() {
-    let shared = Arc::new(ArtifactWriterShared::new(&config(), false));
+    let shared = Arc::new(ArtifactWriterShared::new(&config(), false, None));
     shared.apply_probe(Ok(None), true);
     let snapshot = shared.snapshot();
     assert_eq!(snapshot.lifecycle, ArtifactRuntimeLifecycle::Open);

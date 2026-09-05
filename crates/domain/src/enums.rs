@@ -345,6 +345,8 @@ pub enum ProxyErrorCode {
     CreditBalanceExhausted,
     #[serde(rename = "service_unavailable")]
     BillingServiceUnavailable,
+    #[serde(rename = "configuration_restart_required")]
+    ConfigurationRestartRequiredError,
     ClientCancelledError,
     GatewayShutdownError,
     ServerError,
@@ -364,7 +366,7 @@ pub enum ProxyErrorCode {
 }
 
 impl ProxyErrorCode {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::AuthenticationError,
         Self::ApiKeyDisabledError,
         Self::ApiKeyExpiredError,
@@ -378,6 +380,7 @@ impl ProxyErrorCode {
         Self::QuotaExhaustedError,
         Self::CreditBalanceExhausted,
         Self::BillingServiceUnavailable,
+        Self::ConfigurationRestartRequiredError,
         Self::ClientCancelledError,
         Self::GatewayShutdownError,
         Self::ServerError,
@@ -411,6 +414,7 @@ impl ProxyErrorCode {
             Self::QuotaExhaustedError => "quota_exhausted_error",
             Self::CreditBalanceExhausted => "credit_balance_exhausted",
             Self::BillingServiceUnavailable => "service_unavailable",
+            Self::ConfigurationRestartRequiredError => "configuration_restart_required",
             Self::ClientCancelledError => "client_cancelled_error",
             Self::GatewayShutdownError => "gateway_shutdown_error",
             Self::ServerError => "server_error",

@@ -526,6 +526,7 @@ const fn openai_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::UpstreamRateLimitError => "rate_limit_error",
         ProxyErrorCode::RequestPatchConflictError
         | ProxyErrorCode::BillingServiceUnavailable
+        | ProxyErrorCode::ConfigurationRestartRequiredError
         | ProxyErrorCode::GatewayShutdownError
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
@@ -561,6 +562,7 @@ const fn anthropic_error_type(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::UpstreamRateLimitError => "rate_limit_error",
         ProxyErrorCode::RequestPatchConflictError
         | ProxyErrorCode::BillingServiceUnavailable
+        | ProxyErrorCode::ConfigurationRestartRequiredError
         | ProxyErrorCode::GatewayShutdownError
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
@@ -598,9 +600,9 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
         | ProxyErrorCode::DownstreamSendError => "INTERNAL",
-        ProxyErrorCode::BillingServiceUnavailable | ProxyErrorCode::GatewayShutdownError => {
-            "UNAVAILABLE"
-        }
+        ProxyErrorCode::BillingServiceUnavailable
+        | ProxyErrorCode::ConfigurationRestartRequiredError
+        | ProxyErrorCode::GatewayShutdownError => "UNAVAILABLE",
         ProxyErrorCode::UpstreamAuthenticationError
         | ProxyErrorCode::UpstreamUnexpectedStatusError
         | ProxyErrorCode::UpstreamConnectError

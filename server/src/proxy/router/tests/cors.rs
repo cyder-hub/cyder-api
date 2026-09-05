@@ -1,6 +1,48 @@
 use super::*;
 
 #[tokio::test]
+async fn restart_required_mode_still_serves_successful_cors_preflights() {
+    let database = TestDatabase::new_sqlite_default("proxy-restart-cors-preflight.sqlite").await;
+    let app_state = create_test_app_state(database).await;
+    app_state.portable_config_runtime().mark_restart_required();
+    let mut request = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/openai/v1/chat/completions")
+        .header(header::ORIGIN, "https://client.example")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+        .header(
+            header::ACCESS_CONTROL_REQUEST_HEADERS,
+            "authorization,x-client-header",
+        )
+        .body(Body::empty())
+        .expect("restart preflight should build");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 31_305))));
+
+    let response = create_proxy_router_for_app_state(client_identity_resolver(), &app_state)
+        .with_state(Arc::clone(&app_state))
+        .oneshot(request)
+        .await
+        .expect("restart preflight should respond");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_METHODS)
+            .and_then(|value| value.to_str().ok()),
+        Some("GET,POST")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+            .and_then(|value| value.to_str().ok()),
+        Some("authorization,x-client-header")
+    );
+}
+
+#[tokio::test]
 async fn proxy_public_cors_covers_four_protocols_errors_404_and_preflight() {
     let database = TestDatabase::new_sqlite_default("proxy-public-cors.sqlite").await;
     (async {

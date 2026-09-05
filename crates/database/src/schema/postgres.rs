@@ -1284,6 +1284,21 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    use diesel::sql_types::{Int4, Int8, Text};
+
+    portable_config_import_receipt (manifest_id) {
+        manifest_id -> Text,
+        package_digest -> Text,
+        container_version -> Int4,
+        resource_schema_version -> Int4,
+        exported_at -> Int8,
+        applied_at -> Int8,
+        module_counts_json -> Text,
+        apply_summary_json -> Text,
+    }
+}
+
 diesel::joinable!(api_key_acl_rule -> api_key (api_key_id));
 diesel::joinable!(api_key_acl_rule -> logical_model (logical_model_id));
 diesel::joinable!(api_key_acl_rule -> model (model_id));
@@ -1383,6 +1398,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     model_source_binding,
     provider,
     provider_api_key,
+    portable_config_import_receipt,
     promotion,
     rate_card,
     rate_card_price_band,

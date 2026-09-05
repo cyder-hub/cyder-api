@@ -9,6 +9,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Network,
+  PackageOpen,
   Server,
   ShieldCheck,
   RefreshCw,
@@ -114,6 +115,13 @@ export const navItems: NavItem[] = [
     navKey: "security",
     i18nKey: "sidebar.security",
     icon: ShieldCheck,
+    section: "governance",
+  },
+  {
+    path: "/portable-config",
+    navKey: "portableConfig",
+    i18nKey: "sidebar.portableConfig",
+    icon: PackageOpen,
     section: "governance",
   },
 ];

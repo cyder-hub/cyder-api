@@ -1,0 +1,1 @@
+DROP TABLE portable_config_import_receipt;

@@ -27,6 +27,11 @@ main composes DatabaseRuntime, AppState, routers, the owned HTTP runtime, and bo
   generation, and immutable evidence contracts. It has no default features and
   must not depend on Diesel, database schema, Tokio, application configuration,
   service, controller, proxy, or transform code.
+- `cyder-domain::portable_config::v1` owns the frozen, database-independent
+  Portable Config V1 wire/semantic contract, strict validation, reference
+  graph, and compatibility dispositions. It is a long-lived reader contract;
+  it must not depend on database rows/schema, Manager DTOs, or current writer
+  shapes.
 - `cyder-database` maps domain contracts to SQLite/PostgreSQL and owns Diesel
   adapters/schema, transactions, repositories, migrations, database runtime,
   and startup DB access. Its optional `test-support` feature is never enabled
@@ -70,7 +75,8 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | Path | Owner and responsibility |
 | --- | --- |
 | `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
-| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
+| `crates/domain/src/portable_config/v1` | Frozen Portable Config V1 Manifest/Module/Resource wire contracts, semantic model, strict parser-facing validation, references/counts and golden fixture; no database/schema/Manager dependency |
+| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, Portable Config snapshot/eligibility/apply adapters, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
 | `crates/database/migrations` | Four embedded SQLite/PostgreSQL clean/upgrade migration histories owned by `cyder-database` |
 | `crates/database/tests` | Focused R7.2—R7.6 clean/populated migration integration contracts; PostgreSQL cases use dedicated test databases |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, reported-cost wire observation, and transform quality contracts |
@@ -80,6 +86,8 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/cli.rs`, `server/src/main.rs` | Fixed single-binary command grammar and synchronous offline dispatch before logging/Tokio/global config; `main.rs` alone continues into serve composition |
 | `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
 | `server/src/service/admin` | Manager use cases, including Logical Model CRUD/rename/report, quick publish, target switch, public-name/lifecycle Preview/Apply, and Provider/Model/Source/Patch/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
+| `server/src/service/admin/portable_config` | Portable Config codec/crypto, Export/Inspect/Preview/Apply/Status orchestration, explicit V1 translator/planner, safe projections, target ID/Secret remapping and restart-required response semantics; it does not own generic CRUD or runtime hot reload |
+| `server/src/service/portable_config_runtime.rs` | Process-local restart-required latch and activation projection owned by `AppState`; it is cleared by a fresh process and never persisted as configuration |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Fixed 12-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
 | `server/src/service/http_server.rs` | Project-owned Hyper/Hyper-util accept and connection runtime; stops accept at draining, requests per-connection graceful close, and aborts/reaps remaining connections at force cancellation |
@@ -97,6 +105,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, terminal visibility, and the final Header sanitizer immediately before real dispatch |
 | `server/src/proxy/runtime/log_writer` | Terminal RequestRecord/evidence projection into the evidence service |
 | `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, and the real-wire Provider Source Check adapter |
+| `server/src/controller/portable_config` | Strict Manager Portable Config routes, multipart/body limits, secret-governance reauthentication boundary, no-store/download headers, stable error mapping, and safe Inspect/Preview/Apply/Status DTO adaptation |
 
 ## Runtime entry points
 

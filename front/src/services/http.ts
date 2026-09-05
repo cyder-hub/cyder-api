@@ -4,12 +4,12 @@ import axios, {
   type RawAxiosResponseHeaders,
   type AxiosResponseHeaders,
 } from "axios";
-import { useAuthStore } from "@/store/authStore";
+import { useAuthStore } from "../store/authStore.ts";
 import {
   recoverManagerAccess,
   restoreManagerSession,
   revokeManagerSession,
-} from "./authRuntime";
+} from "./authRuntime.ts";
 import {
   applyManagerAuthBrowserHeaders,
   createHttpAuthRefreshHandler,
@@ -18,8 +18,8 @@ import {
   type HttpAuthRefreshDependencies,
   type HttpAuthRefreshError,
   type RetriableHttpRequest,
-} from "./httpAuthRefresh";
-import { getAccessToken } from "./authTokens";
+} from "./httpAuthRefresh.ts";
+import { getAccessToken } from "./authTokens.ts";
 
 const apiClient = axios.create({
   headers: {

@@ -24,6 +24,7 @@ use crate::service::lifecycle::{
 };
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
+use crate::service::portable_config_runtime::PortableConfigRuntimeState;
 use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
 use crate::service::runtime::{
     ApiKeyGovernanceService, CreditRuntimeService, ProviderKeySelector, RuntimeStateBackendHealth,
@@ -104,6 +105,7 @@ pub struct AppState {
     prometheus_exporter: Option<Arc<PrometheusExporter>>,
     settings: RequestSettings,
     lifecycle: Arc<AppLifecycle>,
+    portable_config_runtime: Arc<PortableConfigRuntimeState>,
     #[cfg(test)]
     test: TestContext,
 }
@@ -193,6 +195,7 @@ impl AppState {
             prometheus_exporter,
             settings,
             lifecycle,
+            portable_config_runtime: Arc::new(PortableConfigRuntimeState::new()),
             #[cfg(test)]
             test,
         }
@@ -310,6 +313,10 @@ impl AppState {
 
     pub(crate) fn process_metrics(&self) -> &Arc<ProcessMetrics> {
         &self.process_metrics
+    }
+
+    pub(crate) fn portable_config_runtime(&self) -> &Arc<PortableConfigRuntimeState> {
+        &self.portable_config_runtime
     }
 
     pub(crate) fn prometheus_exporter(&self) -> Option<&Arc<PrometheusExporter>> {
@@ -625,6 +632,22 @@ pub async fn create_app_state(
 #[cfg(test)]
 pub(crate) async fn create_test_app_state(test_database: TestDatabase) -> Arc<AppState> {
     create_configured_app_state(AppState::new_for_test(test_database).await).await
+}
+
+#[cfg(test)]
+pub(crate) async fn create_test_app_state_with_secret_encryption_key(
+    test_database: TestDatabase,
+    encryption_key: &str,
+) -> Arc<AppState> {
+    let secret_encryption = serde_yaml::from_str(&format!(
+        "downstream_mode: recoverable\nencryption_key: '{encryption_key}'\n"
+    ))
+    .expect("test secret encryption config should parse");
+    let app_state = crate::service::bootstrap::TestAppStateBuilder::new(test_database)
+        .secret_encryption_config(secret_encryption)
+        .build()
+        .await;
+    create_configured_app_state(app_state).await
 }
 
 async fn create_configured_app_state(app_state: AppState) -> Arc<AppState> {

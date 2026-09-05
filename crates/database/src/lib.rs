@@ -42,6 +42,7 @@ pub mod manager_auth;
 pub mod metrics;
 pub mod model;
 pub mod model_source_binding;
+pub mod portable_config;
 pub mod promotion;
 pub mod provider;
 pub mod provider_runtime;
@@ -89,6 +90,8 @@ mod r7_1_migration_tests;
 mod r8_4_migration_tests;
 #[cfg(test)]
 mod r9_3_migration_tests;
+#[cfg(test)]
+mod r9_4_r9_5_migration_tests;
 
 pub(crate) enum DbType {
     Postgres,

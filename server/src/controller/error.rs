@@ -14,6 +14,7 @@ pub enum ManagerApiError {
     ApiKeySecretUnavailable,
     ProviderApiKeySecretUnavailable,
     ProviderRuntimeRefreshFailed,
+    PortableConfigRestartRequired,
     LogicalPublicNameConflict {
         public_name: String,
         owners: Vec<cyder_database::logical_public_name::LogicalPublicNameConflictOwner>,
@@ -704,6 +705,17 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
+            ManagerApiError::PortableConfigRestartRequired => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "code": 1559,
+                        "symbol": "PORTABLE_CONFIG_RESTART_REQUIRED",
+                        "msg": "portable config changed the runtime configuration; restart is required",
+                    })),
+                )
+                    .into_response();
+            }
             error => return simple_manager_error_response(error),
         }
     }
@@ -792,7 +804,8 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::PublicNamePreviewRequired { .. }
             | ManagerApiError::ModelsCatalogUnavailable
             | ManagerApiError::ModelAvailabilityInvariant
-            | ManagerApiError::RuntimeSyncFailed(_) => {
+            | ManagerApiError::RuntimeSyncFailed(_)
+            | ManagerApiError::PortableConfigRestartRequired => {
                 unreachable!("structured Manager errors are handled before simple errors")
             }
             ManagerApiError::Unauthorized(msg) => (

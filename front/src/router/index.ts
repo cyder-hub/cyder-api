@@ -74,6 +74,17 @@ const router = createRouter({
           },
         },
         {
+          path: "portable-config",
+          name: "PortableConfig",
+          component: () => import("@/pages/portable-config/PortableConfigPage.vue"),
+          meta: {
+            titleKey: "portableConfigPage.title",
+            navKey: "portableConfig",
+            navGroup: "governance",
+            operatorPriority: "secondary",
+          },
+        },
+        {
           path: "provider",
           name: "Provider",
           component: () => import("@/pages/provider/ProviderPage.vue"),

@@ -10,6 +10,7 @@ pub mod credit;
 pub mod fx;
 pub mod logical_model;
 pub mod model;
+pub mod portable_config;
 pub mod provider;
 pub mod request_evidence;
 pub mod request_patch;

@@ -77,6 +77,10 @@ where
         log_shutdown_readiness();
         return readiness_response_for_status(false);
     }
+    if app_state.portable_config_runtime().restart_required() {
+        log_portable_config_restart_readiness();
+        return readiness_response_for_status(false);
+    }
 
     let database_ready = match readiness_probe(Arc::clone(&app_state)).await {
         Ok(()) => true,
@@ -93,6 +97,10 @@ where
         log_shutdown_readiness();
         return readiness_response_for_status(false);
     }
+    if app_state.portable_config_runtime().restart_required() {
+        log_portable_config_restart_readiness();
+        return readiness_response_for_status(false);
+    }
 
     let evidence_writer_lifecycle = app_state.evidence_writer().snapshot().lifecycle;
     if !evidence_writer_lifecycle.accepting() {
@@ -103,6 +111,11 @@ where
         );
     }
 
+    if app_state.portable_config_runtime().restart_required() {
+        log_portable_config_restart_readiness();
+        return readiness_response_for_status(false);
+    }
+
     readiness_response(database_ready, evidence_writer_lifecycle)
 }
 
@@ -111,6 +124,14 @@ fn log_shutdown_readiness() {
         "system.readiness_degraded",
         component = "lifecycle",
         reason = "shutdown_in_progress",
+    );
+}
+
+fn log_portable_config_restart_readiness() {
+    crate::warn_event!(
+        "system.readiness_degraded",
+        component = "portable_config",
+        reason = "restart_required",
     );
 }
 
@@ -270,6 +291,62 @@ mod tests {
                 app_state.advance_shutdown_phase(*next).unwrap();
             }
         }
+    }
+
+    #[tokio::test]
+    async fn portable_config_restart_latch_fails_ready_before_and_after_the_probe() {
+        let app_state = create_test_app_state(
+            TestDatabase::new_sqlite_default("system-ready-portable-config-restart.sqlite").await,
+        )
+        .await;
+        app_state.portable_config_runtime().mark_restart_required();
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+
+        let response = ready_handler_with_probe(Arc::clone(&app_state), {
+            let probe_calls = Arc::clone(&probe_calls);
+            move |_| async move {
+                probe_calls.fetch_add(1, Ordering::AcqRel);
+                Ok::<(), PersistenceError>(())
+            }
+        })
+        .await
+        .into_response();
+        assert_status_response(
+            response,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"status": "error"}),
+        )
+        .await;
+        assert_eq!(probe_calls.load(Ordering::Acquire), 0);
+        assert_status_response(
+            health_handler().await.into_response(),
+            StatusCode::OK,
+            json!({"status": "ok"}),
+        )
+        .await;
+
+        let app_state = create_test_app_state(
+            TestDatabase::new_sqlite_default("system-ready-portable-config-race.sqlite").await,
+        )
+        .await;
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let response = ready_handler_with_probe(Arc::clone(&app_state), {
+            let probe_calls = Arc::clone(&probe_calls);
+            move |app_state| async move {
+                probe_calls.fetch_add(1, Ordering::AcqRel);
+                app_state.portable_config_runtime().mark_restart_required();
+                Ok::<(), PersistenceError>(())
+            }
+        })
+        .await
+        .into_response();
+        assert_status_response(
+            response,
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"status": "error"}),
+        )
+        .await;
+        assert_eq!(probe_calls.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test]

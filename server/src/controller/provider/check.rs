@@ -387,6 +387,9 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         ManagerApiError::ProviderRuntimeRefreshFailed => {
             "provider configuration was committed, but runtime refresh failed".to_string()
         }
+        ManagerApiError::PortableConfigRestartRequired => {
+            "portable config changed the runtime configuration; restart is required".to_string()
+        }
         ManagerApiError::LogicalPublicNameConflict { .. } => {
             "Logical public name is already in use".to_string()
         }

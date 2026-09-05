@@ -1519,7 +1519,7 @@ fn validate_provider_secret(value: String) -> Result<SensitiveSecret, ProviderAd
     Ok(SensitiveSecret::new(value))
 }
 
-fn secret_mask_parts(secret: &str) -> (String, String) {
+pub(crate) fn secret_mask_parts(secret: &str) -> (String, String) {
     let characters = secret.chars().collect::<Vec<_>>();
     let visible_budget = characters.len().saturating_sub(1);
     let prefix_len = visible_budget.div_ceil(2).min(4);

@@ -57,6 +57,7 @@ pub fn create_proxy_router(client_identity_resolver: Arc<ClientIdentityResolver>
             WorkerPolicy::default(),
             crate::config::ShutdownConfig::default(),
         )),
+        Arc::new(crate::service::portable_config_runtime::PortableConfigRuntimeState::new()),
     )
 }
 
@@ -68,6 +69,7 @@ pub fn create_proxy_router_for_app_state(
         client_identity_resolver,
         Arc::clone(app_state.process_metrics()),
         app_state.proxy_lifecycle(),
+        Arc::clone(app_state.portable_config_runtime()),
     )
 }
 
@@ -75,12 +77,16 @@ fn create_proxy_router_with_process_metrics(
     client_identity_resolver: Arc<ClientIdentityResolver>,
     process_metrics: Arc<ProcessMetrics>,
     lifecycle: Arc<AppLifecycle>,
+    portable_config_runtime: Arc<
+        crate::service::portable_config_runtime::PortableConfigRuntimeState,
+    >,
 ) -> StateRouter {
     let openai = ProtocolSurface::new(
         DownstreamProtocol::Openai,
         Arc::clone(&client_identity_resolver),
         Arc::clone(&process_metrics),
         Arc::clone(&lifecycle),
+        Arc::clone(&portable_config_runtime),
     )
     .bind(create_openai_router());
     let responses = ProtocolSurface::new(
@@ -88,6 +94,7 @@ fn create_proxy_router_with_process_metrics(
         Arc::clone(&client_identity_resolver),
         Arc::clone(&process_metrics),
         Arc::clone(&lifecycle),
+        Arc::clone(&portable_config_runtime),
     )
     .bind(create_responses_router());
     let anthropic = ProtocolSurface::new(
@@ -95,6 +102,7 @@ fn create_proxy_router_with_process_metrics(
         Arc::clone(&client_identity_resolver),
         Arc::clone(&process_metrics),
         Arc::clone(&lifecycle),
+        Arc::clone(&portable_config_runtime),
     )
     .bind(create_anthropic_router());
     let gemini = ProtocolSurface::new(
@@ -102,6 +110,7 @@ fn create_proxy_router_with_process_metrics(
         client_identity_resolver,
         process_metrics,
         lifecycle,
+        portable_config_runtime,
     )
     .bind(create_gemini_router());
 

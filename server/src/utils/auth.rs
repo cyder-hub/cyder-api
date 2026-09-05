@@ -486,7 +486,33 @@ pub async fn authorization_access_middleware(
 ) -> Result<Response<Body>, AccessGuardError> {
     let token_data = validate_access_headers(&app_state, req.headers())?;
     req.extensions_mut().insert(token_data);
-    Ok(next.run(req).await)
+    let runtime = app_state.portable_config_runtime();
+    let mutation_permit = if manager_mutation_requires_admission(&req) {
+        let Some(permit) = runtime.admit_manager_mutation().await else {
+            return Ok(
+                crate::controller::ManagerApiError::PortableConfigRestartRequired.into_response(),
+            );
+        };
+        Some(permit)
+    } else {
+        if !runtime.manager_request_is_allowed(req.uri().path()) {
+            return Ok(
+                crate::controller::ManagerApiError::PortableConfigRestartRequired.into_response(),
+            );
+        }
+        None
+    };
+    let response = next.run(req).await;
+    drop(mutation_permit);
+    Ok(response)
+}
+
+fn manager_mutation_requires_admission(req: &Request) -> bool {
+    !matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    ) && !req.uri().path().ends_with("/portable-config/inspect")
+        && !req.uri().path().ends_with("/portable-config/import/apply")
 }
 
 pub fn validate_access_headers(

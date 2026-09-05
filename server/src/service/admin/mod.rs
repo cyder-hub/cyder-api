@@ -32,6 +32,7 @@ pub mod lifecycle;
 pub mod logical_model;
 pub mod model;
 pub mod mutation;
+pub mod portable_config;
 pub mod promotion;
 pub mod provider;
 pub mod rate_card;
@@ -66,6 +67,9 @@ pub struct AdminServices {
     pub transform_diagnostics: Arc<TransformDiagnosticsAdminService>,
     pub rate_card: Arc<RateCardAdminService>,
     pub secret_encryption: Arc<SecretEncryptionService>,
+    pub portable_config: Arc<portable_config::PortableConfigExportService>,
+    pub portable_config_preview: Arc<portable_config::PortableConfigPreviewService>,
+    pub portable_config_apply: Arc<portable_config::PortableConfigApplyService>,
 }
 
 impl AdminServices {
@@ -98,6 +102,20 @@ impl AdminServices {
     ) -> Self {
         let database = catalog.database();
         let mutation_runner = Arc::new(AdminMutationRunner::new(catalog));
+        let portable_config_crypto = Arc::new(portable_config::PortableConfigCrypto::new());
+        let portable_config = Arc::new(
+            portable_config::PortableConfigExportService::new_with_crypto(
+                Arc::clone(&database),
+                Arc::clone(&secret_encryption),
+                Arc::clone(&portable_config_crypto),
+            ),
+        );
+        let portable_config_apply = Arc::new(portable_config::PortableConfigApplyService::new(
+            Arc::clone(&database),
+            Arc::clone(&secret_encryption),
+            portable_config.crypto(),
+            Arc::clone(database.id_generator()),
+        ));
 
         Self {
             auth: Arc::new(
@@ -131,8 +149,16 @@ impl AdminServices {
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
             request_record: Arc::new(RequestRecordReadService::new(Arc::clone(&database))),
-            transform_diagnostics: Arc::new(TransformDiagnosticsAdminService::new(database)),
+            transform_diagnostics: Arc::new(TransformDiagnosticsAdminService::new(Arc::clone(
+                &database,
+            ))),
             rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
+            portable_config_preview: Arc::new(portable_config::PortableConfigPreviewService::new(
+                Arc::clone(&database),
+                portable_config.crypto(),
+            )),
+            portable_config,
+            portable_config_apply,
             secret_encryption,
         }
     }

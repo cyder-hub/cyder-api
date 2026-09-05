@@ -2,7 +2,9 @@ use super::lifecycle_body::guard_response_body;
 use super::*;
 #[cfg(test)]
 use crate::proxy::ProxyCancellationContext;
+use crate::proxy::request_context::RequestId;
 use crate::service::lifecycle::ProxyRequestRegistrationError;
+use crate::service::portable_config_runtime::PortableConfigRuntimeState;
 
 /// Owns terminal observation while a request has not formed Request Evidence yet.
 /// Once Evidence exists, its request-scoped finalizer owns cancellation instead.
@@ -81,6 +83,7 @@ pub(super) struct ProtocolSurface {
     client_identity_resolver: Arc<ClientIdentityResolver>,
     process_metrics: Arc<ProcessMetrics>,
     lifecycle: Arc<AppLifecycle>,
+    portable_config_runtime: Arc<PortableConfigRuntimeState>,
 }
 
 impl ProtocolSurface {
@@ -89,12 +92,14 @@ impl ProtocolSurface {
         client_identity_resolver: Arc<ClientIdentityResolver>,
         process_metrics: Arc<ProcessMetrics>,
         lifecycle: Arc<AppLifecycle>,
+        portable_config_runtime: Arc<PortableConfigRuntimeState>,
     ) -> Self {
         Self {
             downstream_protocol,
             client_identity_resolver,
             process_metrics,
             lifecycle,
+            portable_config_runtime,
         }
     }
 
@@ -103,6 +108,7 @@ impl ProtocolSurface {
         let resolver = self.client_identity_resolver;
         let process_metrics = self.process_metrics;
         let lifecycle = self.lifecycle;
+        let portable_config_runtime = self.portable_config_runtime;
 
         router
             .layer(middleware::from_fn(move |request, next| {
@@ -120,6 +126,25 @@ impl ProtocolSurface {
                         .await
                 }
             }))
+            .layer(middleware::from_fn(move |request, next| {
+                let process_metrics = Arc::clone(&process_metrics);
+                async move {
+                    request_identity_middleware(downstream_protocol, process_metrics, request, next)
+                        .await
+                }
+            }))
+            .layer(middleware::from_fn(move |request, next| {
+                let portable_config_runtime = Arc::clone(&portable_config_runtime);
+                async move {
+                    portable_config_restart_gate(
+                        portable_config_runtime,
+                        downstream_protocol,
+                        request,
+                        next,
+                    )
+                    .await
+                }
+            }))
             .layer(SetResponseHeaderLayer::overriding(
                 CACHE_CONTROL,
                 HeaderValue::from_static("no-store"),
@@ -128,14 +153,47 @@ impl ProtocolSurface {
                 HeaderName::from_static("x-content-type-options"),
                 HeaderValue::from_static("nosniff"),
             ))
-            .layer(middleware::from_fn(move |request, next| {
-                let process_metrics = Arc::clone(&process_metrics);
-                async move {
-                    request_identity_middleware(downstream_protocol, process_metrics, request, next)
-                        .await
-                }
-            }))
     }
+}
+
+async fn portable_config_restart_gate(
+    runtime: Arc<PortableConfigRuntimeState>,
+    downstream_protocol: DownstreamProtocol,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    // CORS preflights must reach the shared CORS layer even while protocol
+    // traffic is isolated. The browser will then send the real request, which
+    // receives the typed restart-required response below.
+    if request.method() == Method::OPTIONS {
+        return next.run(request).await;
+    }
+    if runtime.restart_required() {
+        let mut response = ProtocolErrorResponseAdapter::new(downstream_protocol, RequestId::new())
+            .proxy_error_response(ProxyError::configuration_restart_required());
+        // The gate intentionally runs before client identity/authentication,
+        // so the normal CORS layer is below it and cannot see this response.
+        // Preserve the public proxy CORS contract for browser clients without
+        // moving identity failures into the CORS boundary.
+        if request.headers().contains_key("origin") {
+            response.headers_mut().insert(
+                HeaderName::from_static("access-control-allow-origin"),
+                HeaderValue::from_static("*"),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("access-control-expose-headers"),
+                HeaderValue::from_static("*"),
+            );
+            response.headers_mut().insert(
+                HeaderName::from_static("vary"),
+                HeaderValue::from_static(
+                    "origin, access-control-request-method, access-control-request-headers",
+                ),
+            );
+        }
+        return response;
+    }
+    next.run(request).await
 }
 
 async fn request_lifecycle_middleware(

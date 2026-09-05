@@ -15,6 +15,7 @@ pub mod infra;
 pub(crate) mod lifecycle;
 pub mod metrics;
 pub mod model_availability;
+pub(crate) mod portable_config_runtime;
 pub mod provider_credential;
 pub(crate) mod provider_http;
 pub(crate) mod rating_context;

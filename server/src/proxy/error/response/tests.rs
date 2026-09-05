@@ -233,7 +233,7 @@ struct ExpectedProxyContract {
     retry_after: Option<&'static str>,
 }
 
-const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 29] = [
+const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 30] = [
     ExpectedProxyContract {
         code: ProxyErrorCode::AuthenticationError,
         stable_code: "authentication_error",
@@ -402,6 +402,15 @@ const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 29] = [
         stable_code: "service_unavailable",
         status: 503,
         message: "The service is temporarily unavailable.",
+        categories: ["server_error", "server_error", "api_error", "UNAVAILABLE"],
+        upstream: None,
+        retry_after: None,
+    },
+    ExpectedProxyContract {
+        code: ProxyErrorCode::ConfigurationRestartRequiredError,
+        stable_code: "configuration_restart_required",
+        status: 503,
+        message: "The gateway configuration requires a process restart.",
         categories: ["server_error", "server_error", "api_error", "UNAVAILABLE"],
         upstream: None,
         retry_after: None,
@@ -848,7 +857,7 @@ async fn protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations(
             proxy_combinations += 1;
         }
     }
-    assert_eq!(proxy_combinations, 116);
+    assert_eq!(proxy_combinations, 120);
 
     let mut router_combinations = 0;
     for (expected, actual_rejection) in EXPECTED_ROUTER_CONTRACTS.iter().zip(RouterRejection::ALL) {

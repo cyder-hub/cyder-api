@@ -1,6 +1,6 @@
-import { useAuthStore } from "@/store/authStore";
-import type { ManagerReauthStatus } from "./types";
-import { authErrorCode } from "./authErrors";
+import { useAuthStore } from "../store/authStore.ts";
+import type { ManagerReauthStatus } from "./types/auth";
+import { authErrorCode } from "./authErrors.ts";
 
 export const MANAGER_REAUTH_REQUIRED_CODE = 1491;
 export const MANAGER_REAUTH_METHOD_CHANGED_CODE = 1492;

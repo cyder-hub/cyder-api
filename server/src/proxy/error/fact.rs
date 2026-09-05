@@ -102,9 +102,9 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             | Self::QuotaExhaustedError
             | Self::CreditBalanceExhausted
             | Self::UpstreamRateLimitError => StatusCode::TOO_MANY_REQUESTS,
-            Self::BillingServiceUnavailable | Self::GatewayShutdownError => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::BillingServiceUnavailable
+            | Self::ConfigurationRestartRequiredError
+            | Self::GatewayShutdownError => StatusCode::SERVICE_UNAVAILABLE,
             Self::ClientCancelledError => {
                 StatusCode::from_u16(499).expect("499 should be a valid status code")
             }
@@ -142,6 +142,9 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             Self::QuotaExhaustedError => "The API key quota was exhausted.",
             Self::CreditBalanceExhausted => "The API key credit balance is exhausted.",
             Self::BillingServiceUnavailable => "The service is temporarily unavailable.",
+            Self::ConfigurationRestartRequiredError => {
+                "The gateway configuration requires a process restart."
+            }
             Self::ClientCancelledError => "The client cancelled the request.",
             Self::GatewayShutdownError => "The gateway is shutting down.",
             Self::ServerError => "The gateway encountered an internal error.",
@@ -185,6 +188,7 @@ impl ProxyErrorCodeExt for ProxyErrorCode {
             | Self::QuotaExhaustedError
             | Self::CreditBalanceExhausted
             | Self::ClientCancelledError
+            | Self::ConfigurationRestartRequiredError
             | Self::GatewayShutdownError => ProxyLogLevel::Debug,
             Self::RequestPatchConflictError
             | Self::ServerError
@@ -324,6 +328,16 @@ impl ProxyError {
             response_hints: ErrorResponseHints::default(),
             timeout_phase: None,
         }
+    }
+
+    pub(crate) fn configuration_restart_required() -> Self {
+        Self::gateway(
+            ProxyErrorCode::ConfigurationRestartRequiredError,
+            ExecutionStage::Receive,
+            super::visibility::ResponseVisibility::NotVisible,
+            None,
+            "portable config changed the runtime configuration; restart is required",
+        )
     }
 
     pub(crate) fn upstream_timeout(
@@ -511,7 +525,7 @@ mod tests {
 
     #[test]
     fn stable_error_metadata_is_exhaustive_and_unique() {
-        assert_eq!(ProxyErrorCode::ALL.len(), 29);
+        assert_eq!(ProxyErrorCode::ALL.len(), 30);
         let codes = ProxyErrorCode::ALL
             .iter()
             .map(|code| code.as_str())
@@ -525,6 +539,7 @@ mod tests {
                         code,
                         ProxyErrorCode::CreditBalanceExhausted
                             | ProxyErrorCode::BillingServiceUnavailable
+                            | ProxyErrorCode::ConfigurationRestartRequiredError
                     )
             );
             assert!(!code.default_public_message().is_empty());
@@ -665,6 +680,10 @@ mod tests {
             ),
             (
                 ProxyErrorCode::BillingServiceUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyErrorCode::ConfigurationRestartRequiredError,
                 StatusCode::SERVICE_UNAVAILABLE,
             ),
             (

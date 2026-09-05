@@ -9,7 +9,7 @@ default-run = "cyder-api"
 async-stream = "0.3.6"
 async-trait = "0.1.89"
 argon2 = "0.5.3"
-axum = { version = "0.8.8", features = ["macros"] }
+axum = { version = "0.8.8", features = ["macros", "multipart"] }
 base64 = "0.22.1"
 bincode = { workspace = true }
 bytes = { workspace = true }

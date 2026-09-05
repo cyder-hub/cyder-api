@@ -20,6 +20,7 @@ use fx_rate::create_fx_rate_router;
 use logical_model::create_logical_model_router;
 use metrics::create_metrics_router;
 use model::create_model_controller_router;
+use portable_config::create_portable_config_router;
 use promotion::create_promotion_router;
 use provider::create_provider_router;
 use provider_runtime::create_provider_runtime_router;
@@ -46,6 +47,7 @@ mod fx_rate;
 mod lifecycle;
 mod logical_model;
 mod model;
+mod portable_config;
 mod prometheus;
 mod promotion;
 mod provider;
@@ -56,7 +58,7 @@ mod request_record;
 mod stat;
 mod system;
 
-use error::ManagerApiError;
+pub(crate) use error::ManagerApiError;
 pub(crate) use prometheus::create_prometheus_router;
 pub use prometheus::log_anonymous_access_warning;
 pub use system::create_system_router;
@@ -119,6 +121,7 @@ fn create_manager_router_with_public_dir(
             .merge(create_fx_rate_router())
             .merge(create_provider_router())
             .merge(create_provider_runtime_router())
+            .merge(create_portable_config_router())
             .merge(create_promotion_router())
             .merge(create_api_key_management_router())
             .merge(create_logical_model_router())
@@ -224,6 +227,114 @@ mod tests {
             .oneshot(request)
             .await
             .expect("manager router should respond")
+    }
+
+    #[tokio::test]
+    async fn restart_required_manager_gate_preserves_auth_inspect_and_ui_access() {
+        let database =
+            TestDatabase::new_sqlite_default("manager-portable-config-restart-required.sqlite")
+                .await;
+        let app_state = create_test_app_state(database).await;
+        let tokens = app_state
+            .admin()
+            .auth
+            .bootstrap("manager portable config restart required")
+            .await
+            .expect("manager bootstrap should succeed");
+        let public_dir = tempfile::tempdir().expect("manager public fixture should create");
+        fs::write(
+            public_dir.path().join("index.html"),
+            "<html>portable config</html>",
+        )
+        .expect("index fixture should write");
+        app_state.portable_config_runtime().mark_restart_required();
+
+        let blocked = send(
+            &app_state,
+            request(
+                Method::GET,
+                "/manager/api/system/overview",
+                Some(&tokens.access_token),
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&blocked);
+        assert_manager_security(&blocked);
+        let blocked_body = to_bytes(blocked.into_body(), usize::MAX)
+            .await
+            .expect("restart-required manager body should read");
+        let blocked_body: serde_json::Value =
+            serde_json::from_slice(&blocked_body).expect("restart-required body should be JSON");
+        assert_eq!(blocked_body["code"], 1559);
+        assert_eq!(blocked_body["symbol"], "PORTABLE_CONFIG_RESTART_REQUIRED");
+
+        let auth_status = send(
+            &app_state,
+            request(
+                Method::GET,
+                "/manager/api/auth/bootstrap/status",
+                None,
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_eq!(auth_status.status(), StatusCode::OK);
+        assert_no_store(&auth_status);
+
+        let inspect = send(
+            &app_state,
+            request(
+                Method::POST,
+                "/manager/api/portable-config/inspect",
+                Some(&tokens.access_token),
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_ne!(inspect.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&inspect);
+
+        let apply = send(
+            &app_state,
+            request(
+                Method::POST,
+                "/manager/api/portable-config/import/apply",
+                Some(&tokens.access_token),
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_ne!(apply.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&apply);
+
+        let blocked_export = send(
+            &app_state,
+            request(
+                Method::POST,
+                "/manager/api/portable-config/export",
+                Some(&tokens.access_token),
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_eq!(blocked_export.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&blocked_export);
+
+        let ui = send_with_public_dir(
+            &app_state,
+            request(Method::GET, "/manager/ui/", None, Body::empty()),
+            public_dir.path(),
+        )
+        .await;
+        assert_eq!(ui.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(ui.into_body(), usize::MAX)
+                .await
+                .expect("manager UI body should read"),
+            "<html>portable config</html>"
+        );
     }
 
     #[tokio::test]

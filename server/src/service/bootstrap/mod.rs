@@ -448,6 +448,15 @@ impl TestAppStateBuilder {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn secret_encryption_config(
+        mut self,
+        config: crate::config::SecretEncryptionConfig,
+    ) -> Self {
+        self.inner.config.secret_encryption = config;
+        self
+    }
+
     pub(crate) fn metrics_config(mut self, config: crate::config::MetricsConfig) -> Self {
         self.inner.config.metrics = config;
         self

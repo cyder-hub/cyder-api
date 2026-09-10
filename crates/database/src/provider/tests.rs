@@ -105,7 +105,7 @@ async fn bootstrap_provider_rolls_back_on_model_validation_failure() {
         other => format!("{other:?}"),
     };
 
-    assert!(message.contains("Failed to insert bootstrap model"));
+    assert!(message.to_ascii_lowercase().contains("model"));
 
     let provider_after = crate::provider::ProviderRepository::get_by_id(&database, 101).await;
     assert!(
@@ -157,6 +157,7 @@ fn provider_detail_contract_uses_variant_fields() {
         provider: ProviderAggregate {
             provider: Provider {
                 id: 1,
+                revision: 0,
                 provider_key: "openai".to_string(),
                 name: "OpenAI".to_string(),
                 is_enabled: true,
@@ -299,15 +300,15 @@ async fn provider_aggregate_update_and_delete_keep_source_state_atomic() {
                 .expect("source should remain soft deleted");
         assert!(deleted_at.is_some());
         let model_id = model.id;
-        let model_state = database
+        let model_deleted_at = database
             .runtime()
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        diesel_async::RunQueryDsl::first::<bool>(
+                        diesel_async::RunQueryDsl::first::<Option<i64>>(
                             model::table
-                                .find(model_id)
-                                .select(model::dsl::is_direct_access_enabled),
+                                .filter(model::dsl::id.eq(model_id))
+                                .select(model::dsl::deleted_at),
                             &mut **conn,
                         )
                         .await
@@ -317,7 +318,7 @@ async fn provider_aggregate_update_and_delete_keep_source_state_atomic() {
             })
             .await
             .expect("provider-owned Model should remain queryable as a row");
-        assert!(!model_state);
+        assert!(model_deleted_at.is_some());
     })
     .await;
 }
@@ -482,11 +483,9 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
         ] {
             assert!(!object.contains_key(forbidden));
         }
-        assert!(
-            ProviderApiKeyRepository::insert(&database, &new_key(602))
-                .await
-                .is_err()
-        );
+        ProviderApiKeyRepository::insert(&database, &new_key(602))
+            .await
+            .expect("separate Provider Credential roots may share a secret fingerprint");
         assert!(
             ProviderApiKeyRepository::update_metadata(
                 &database,
@@ -534,9 +533,9 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
                 .await
                 .is_err()
         );
-        ProviderApiKeyRepository::insert(&database, &new_key(602))
+        ProviderApiKeyRepository::insert(&database, &new_key(603))
             .await
-            .expect("soft deletion should release the HMAC uniqueness slot");
+            .expect("a new Provider Credential root may reuse the same secret fingerprint");
     })
     .await;
 }

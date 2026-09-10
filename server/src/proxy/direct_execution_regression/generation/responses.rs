@@ -472,7 +472,7 @@ fn responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_down
 }
 
 #[test]
-fn responses_target_falls_back_to_model_name_when_real_model_name_is_absent() {
+fn responses_target_uses_the_terminal_upstream_model_name() {
     let (_, fixture) = responses_target_fixtures()
         .into_iter()
         .find(|(name, _)| *name == "responses")
@@ -484,10 +484,11 @@ fn responses_target_falls_back_to_model_name_when_real_model_name_is_absent() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let upstream_model_name = "responses-terminal-upstream".to_string();
         router
-            .update_model_real_name(None)
+            .update_model_upstream_name(upstream_model_name.clone())
             .await
-            .expect("real model name should clear");
+            .expect("terminal upstream model name should update");
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -501,7 +502,7 @@ fn responses_target_falls_back_to_model_name_when_real_model_name_is_absent() {
         assert_eq!(captured.len(), 1);
         let body: Value =
             serde_json::from_slice(&captured[0].body).expect("request should be JSON");
-        assert_eq!(body["model"], router.model_name);
+        assert_eq!(body["model"], upstream_model_name);
         assert_eq!(body["store"], false);
         assert_eq!(captured[0].path, "/v1/responses");
         router.wait_for_record(RequestRecordStatus::Error).await;

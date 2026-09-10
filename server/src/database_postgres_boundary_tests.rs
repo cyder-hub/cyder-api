@@ -1,5 +1,5 @@
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ModelSnapshot, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
+    ApiKeySnapshot, ModelSnapshot, ProviderCredentialSnapshot, ProviderSnapshot, RequestRecord,
     RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSelectionReason,
     SourceSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
 };
@@ -287,6 +287,8 @@ async fn r3_22_postgres_async_boundary() {
         client_request_id: None,
         api_key: ApiKeySnapshot {
             id: authenticated.api_key.id,
+            version_id: authenticated.api_key.version_id,
+            credential_id: authenticated.api_key.credential_id,
             name: authenticated.api_key.name.clone(),
             key_prefix: authenticated.api_key.key_prefix.clone(),
             key_last4: authenticated.api_key.key_last4.clone(),
@@ -304,11 +306,13 @@ async fn r3_22_postgres_async_boundary() {
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
                 id: cached_provider.id,
+                version_id: cached_provider.version_id,
                 provider_key: cached_provider.provider_key.clone(),
                 name: cached_provider.name.clone(),
             },
             model: ModelSnapshot {
                 id: cached_model.id,
+                version_id: cached_model.version_id,
                 name: cached_model.model_name.clone(),
                 real_model_name: cached_model
                     .real_model_name
@@ -318,11 +322,12 @@ async fn r3_22_postgres_async_boundary() {
             },
             source: Some(SourceSnapshot {
                 id: cached_source.id,
+                version_id: cached_source.version_id,
                 profile_type: cached_source.profile_type,
                 base_url: normalize_url(&cached_source.base_url),
                 upstream_protocol: UpstreamProtocol::Openai,
                 selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_key: Some(ProviderKeySnapshot {
+                provider_credential: Some(ProviderCredentialSnapshot {
                     id: provider.created_key.id,
                     key_prefix: provider.created_key.key_prefix.clone(),
                     key_last4: provider.created_key.key_last4.clone(),
@@ -341,6 +346,7 @@ async fn r3_22_postgres_async_boundary() {
         timing: RequestTiming::try_new(RequestTimingInput {
             received_at: request_context.received_at_ms,
             total_duration_ms: 10,
+            upstream_request_sent_at: Some(request_context.received_at_ms + 1),
             upstream_request_sent_after_ms: Some(1),
             upstream_response_headers_after_ms: Some(2),
             upstream_first_body_chunk_after_ms: Some(3),

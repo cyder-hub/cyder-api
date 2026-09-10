@@ -61,12 +61,12 @@ impl CatalogService {
         };
 
         let mut provider_id_to_key: HashMap<i64, String> = HashMap::new();
-        match cyder_database::provider::ProviderRepository::list_all(&self.database).await {
+        match ProviderVersionedRepository::list(&self.database).await {
             Ok(providers) => {
                 provider_count = providers.len();
                 for provider in providers {
-                    provider_id_to_key.insert(provider.id, provider.provider_key.clone());
-                    let cache_item = CacheProvider::from(provider);
+                    provider_id_to_key.insert(provider.root.id, provider.root.provider_key.clone());
+                    let cache_item = CacheProvider::from(&provider);
                     catalog_providers.push(cache_item.clone());
                     let _ = self
                         .provider_cache
@@ -90,18 +90,11 @@ impl CatalogService {
             }
         }
 
-        match cyder_database::model::ModelRepository::list_all(&self.database).await {
+        match ModelVersionedRepository::list(&self.database).await {
             Ok(models) => {
                 model_count = models.len();
                 for model in models {
-                    let Ok(cache_item) = self.load_cache_model(model).await else {
-                        increment_failure_counter(
-                            &mut failure_counts,
-                            "model_source_binding_snapshot",
-                        );
-                        models_catalog_load_succeeded = false;
-                        continue;
-                    };
+                    let cache_item = CacheModel::from_versioned(&model);
                     catalog_models.push(cache_item.clone());
                     let _ = self
                         .model_cache
@@ -163,13 +156,10 @@ impl CatalogService {
             }
         }
 
-        match LogicalModelRepository::list(&self.database, LogicalModelListFilter::default()).await
-        {
+        match LogicalModelVersionedRepository::list(&self.database).await {
             Ok(logical_models) => {
-                catalog_logical_models = logical_models
-                    .into_iter()
-                    .map(CacheLogicalModel::from)
-                    .collect();
+                catalog_logical_models =
+                    logical_models.iter().map(CacheLogicalModel::from).collect();
             }
             Err(_) => {
                 increment_failure_counter(&mut failure_counts, "logical_model_list");
@@ -321,8 +311,13 @@ impl CatalogService {
         if self.model_cache.clear().await.is_err() {
             failed_repos.push("model_cache");
         }
-        if self.promotion_timeline_cache.clear().await.is_err() {
-            failed_repos.push("promotion_timeline_cache");
+        if self
+            .pricing_adjustment_timeline_cache
+            .clear()
+            .await
+            .is_err()
+        {
+            failed_repos.push("pricing_adjustment_timeline_cache");
         }
         if self.rate_card_timeline_cache.clear().await.is_err() {
             failed_repos.push("rate_card_timeline_cache");

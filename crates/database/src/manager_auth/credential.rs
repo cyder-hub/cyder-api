@@ -2,12 +2,19 @@ use std::fmt;
 
 use diesel::prelude::*;
 
-use super::instance::{ManagerAuthInstance, NewManagerAuthInstance};
+use super::instance::{
+    ManagerAuthInstance, NewManagerAuthInstance, NewStoredManagerAuthInstance,
+    StoredManagerAuthInstance,
+};
 use super::recovery::NewManagerTotpRecoveryCode;
 use crate::runtime::{
     DatabaseRuntime, DatabaseWorkload, RuntimeConnection, db_execute as async_db_execute,
 };
-use cyder_domain::auth::{ExpectedManagerTotpState, MANAGER_ID, MANAGER_SUBJECT};
+use cyder_domain::auth::{
+    ExpectedManagerTotpState, MANAGER_CREDENTIAL_SINGLETON_ID, MANAGER_ID, MANAGER_SUBJECT,
+    validate_manager_credential_epoch, validate_manager_credential_fields,
+    validate_manager_recovery_code_record, validate_manager_totp_envelope,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ManagerCredential {
@@ -25,7 +32,7 @@ pub struct ManagerCredential {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ManagerTotpSecret {
     pub secret_ciphertext: Vec<u8>,
     pub secret_nonce: Vec<u8>,
@@ -115,10 +122,9 @@ mod _postgres_model {
 
     #[derive(Queryable, Selectable, Identifiable)]
     #[diesel(table_name = manager_credential)]
-    #[diesel(primary_key(manager_id))]
+    #[diesel(primary_key(singleton_id))]
     pub(super) struct ManagerCredentialDb {
-        manager_id: i64,
-        manager_subject: String,
+        singleton_id: i16,
         password_verifier: String,
         credential_epoch: String,
         totp_secret_ciphertext: Option<Vec<u8>>,
@@ -134,8 +140,7 @@ mod _postgres_model {
     #[derive(Insertable)]
     #[diesel(table_name = manager_credential)]
     pub(super) struct NewManagerCredentialDb {
-        manager_id: i64,
-        manager_subject: String,
+        singleton_id: i16,
         password_verifier: String,
         credential_epoch: String,
         created_at: i64,
@@ -145,8 +150,8 @@ mod _postgres_model {
     impl ManagerCredentialDb {
         pub(super) fn from_db(self) -> ManagerCredential {
             ManagerCredential {
-                manager_id: self.manager_id,
-                manager_subject: self.manager_subject,
+                manager_id: MANAGER_ID,
+                manager_subject: MANAGER_SUBJECT.to_string(),
                 password_verifier: self.password_verifier,
                 credential_epoch: self.credential_epoch,
                 totp_secret_ciphertext: self.totp_secret_ciphertext,
@@ -164,8 +169,7 @@ mod _postgres_model {
     impl NewManagerCredentialDb {
         pub(super) fn from_new(value: &NewManagerCredential) -> Self {
             Self {
-                manager_id: MANAGER_ID,
-                manager_subject: MANAGER_SUBJECT.to_string(),
+                singleton_id: MANAGER_CREDENTIAL_SINGLETON_ID,
                 password_verifier: value.password_verifier.clone(),
                 credential_epoch: value.credential_epoch.clone(),
                 created_at: value.now,
@@ -181,10 +185,9 @@ mod _sqlite_model {
 
     #[derive(Queryable, Selectable, Identifiable)]
     #[diesel(table_name = manager_credential)]
-    #[diesel(primary_key(manager_id))]
+    #[diesel(primary_key(singleton_id))]
     pub(super) struct ManagerCredentialDb {
-        manager_id: i64,
-        manager_subject: String,
+        singleton_id: i16,
         password_verifier: String,
         credential_epoch: String,
         totp_secret_ciphertext: Option<Vec<u8>>,
@@ -200,8 +203,7 @@ mod _sqlite_model {
     #[derive(Insertable)]
     #[diesel(table_name = manager_credential)]
     pub(super) struct NewManagerCredentialDb {
-        manager_id: i64,
-        manager_subject: String,
+        singleton_id: i16,
         password_verifier: String,
         credential_epoch: String,
         created_at: i64,
@@ -211,8 +213,8 @@ mod _sqlite_model {
     impl ManagerCredentialDb {
         pub(super) fn from_db(self) -> ManagerCredential {
             ManagerCredential {
-                manager_id: self.manager_id,
-                manager_subject: self.manager_subject,
+                manager_id: MANAGER_ID,
+                manager_subject: MANAGER_SUBJECT.to_string(),
                 password_verifier: self.password_verifier,
                 credential_epoch: self.credential_epoch,
                 totp_secret_ciphertext: self.totp_secret_ciphertext,
@@ -230,8 +232,7 @@ mod _sqlite_model {
     impl NewManagerCredentialDb {
         pub(super) fn from_new(value: &NewManagerCredential) -> Self {
             Self {
-                manager_id: MANAGER_ID,
-                manager_subject: MANAGER_SUBJECT.to_string(),
+                singleton_id: MANAGER_CREDENTIAL_SINGLETON_ID,
                 password_verifier: value.password_verifier.clone(),
                 credential_epoch: value.credential_epoch.clone(),
                 created_at: value.now,
@@ -265,11 +266,7 @@ fn map_insert_error(error: diesel::result::Error) -> ManagerCredentialRepository
 macro_rules! revoke_active_async {
     ($conn:expr, $now:expr, $reason:expr) => {{
         let query = diesel::update(
-            manager_auth_instance::table.filter(
-                manager_auth_instance::dsl::manager_id
-                    .eq(MANAGER_ID)
-                    .and(manager_auth_instance::dsl::revoked_at.is_null()),
-            ),
+            manager_auth_instance::table.filter(manager_auth_instance::dsl::revoked_at.is_null()),
         )
         .set((
             manager_auth_instance::dsl::revoked_at.eq(Some($now)),
@@ -283,12 +280,15 @@ macro_rules! revoke_active_async {
 
 macro_rules! insert_session_async {
     ($conn:expr, $new_session:expr) => {{
+        let row = NewStoredManagerAuthInstance::try_from_domain($new_session)
+            .map_err(|error| ManagerCredentialRepositoryError::Storage(error.to_string()))?;
         let query = diesel::insert_into(manager_auth_instance::table)
-            .values(NewManagerAuthInstanceDb::to_db($new_session))
-            .returning(ManagerAuthInstanceDb::as_returning());
-        diesel_async::RunQueryDsl::get_result::<ManagerAuthInstanceDb>(query, &mut *$conn)
+            .values(NewStoredManagerAuthInstanceDb::to_db(&row))
+            .returning(StoredManagerAuthInstanceDb::as_returning());
+        diesel_async::RunQueryDsl::get_result::<StoredManagerAuthInstanceDb>(query, &mut *$conn)
             .await
-            .map(ManagerAuthInstanceDb::from_db)
+            .map(StoredManagerAuthInstanceDb::from_db)
+            .map(StoredManagerAuthInstance::into_domain)
             .map_err(|error| storage_error("session insert failed", error))
     }};
 }
@@ -299,7 +299,7 @@ macro_rules! require_lifecycle_update_async {
             updated
         } else {
             let query = manager_credential::table
-                .filter(manager_credential::dsl::manager_id.eq(MANAGER_ID))
+                .filter(manager_credential::dsl::singleton_id.eq(1_i16))
                 .select(manager_credential::dsl::credential_epoch);
             let epoch = diesel_async::RunQueryDsl::first::<String>(query, &mut *$conn)
                 .await
@@ -318,8 +318,8 @@ macro_rules! require_lifecycle_update_async {
 macro_rules! install_totp_async_body {
     ($conn:expr, $expected_epoch:expr, $expected_state:expr, $new_epoch:expr, $totp:expr, $recovery_codes:expr, $new_session:expr, $now:expr, $revoke_reason:expr) => {{
         let target = manager_credential::table.filter(
-            manager_credential::dsl::manager_id
-                .eq(MANAGER_ID)
+            manager_credential::dsl::singleton_id
+                .eq(1_i16)
                 .and(manager_credential::dsl::credential_epoch.eq($expected_epoch)),
         );
         let updated = match $expected_state {
@@ -379,10 +379,7 @@ macro_rules! install_totp_async_body {
         }
         .map_err(|error| storage_error("TOTP credential install failed", error))?;
         let credential = require_lifecycle_update_async!($conn, $expected_epoch, updated).from_db();
-        let query = diesel::delete(
-            manager_totp_recovery_code::table
-                .filter(manager_totp_recovery_code::dsl::manager_id.eq(MANAGER_ID)),
-        );
+        let query = diesel::delete(manager_totp_recovery_code::table);
         diesel_async::RunQueryDsl::execute(query, &mut *$conn)
             .await
             .map_err(|error| storage_error("old recovery code deletion failed", error))?;
@@ -410,8 +407,8 @@ macro_rules! disable_totp_async_body {
     ($conn:expr, $expected_epoch:expr, $new_epoch:expr, $new_session:expr, $now:expr, $revoke_reason:expr) => {{
         let query = diesel::update(
             manager_credential::table.filter(
-                manager_credential::dsl::manager_id
-                    .eq(MANAGER_ID)
+                manager_credential::dsl::singleton_id
+                    .eq(1_i16)
                     .and(manager_credential::dsl::credential_epoch.eq($expected_epoch))
                     .and(manager_credential::dsl::totp_secret_ciphertext.is_not_null()),
             ),
@@ -433,10 +430,7 @@ macro_rules! disable_totp_async_body {
                 .optional()
                 .map_err(|error| storage_error("TOTP disable failed", error))?;
         let credential = require_lifecycle_update_async!($conn, $expected_epoch, updated).from_db();
-        let query = diesel::delete(
-            manager_totp_recovery_code::table
-                .filter(manager_totp_recovery_code::dsl::manager_id.eq(MANAGER_ID)),
-        );
+        let query = diesel::delete(manager_totp_recovery_code::table);
         diesel_async::RunQueryDsl::execute(query, &mut *$conn)
             .await
             .map_err(|error| storage_error("recovery code deletion failed", error))?;
@@ -453,8 +447,8 @@ macro_rules! disable_totp_async_body {
 macro_rules! consume_recovery_async_body {
     ($conn:expr, $expected_epoch:expr, $code_id:expr, $expected_verifier:expr, $now:expr, $revoke_reason:expr) => {{
         let active_credential = manager_credential::table.filter(
-            manager_credential::dsl::manager_id
-                .eq(MANAGER_ID)
+            manager_credential::dsl::singleton_id
+                .eq(1_i16)
                 .and(manager_credential::dsl::credential_epoch.eq($expected_epoch))
                 .and(manager_credential::dsl::totp_secret_ciphertext.is_not_null()),
         );
@@ -462,7 +456,6 @@ macro_rules! consume_recovery_async_body {
             manager_totp_recovery_code::table.filter(
                 manager_totp_recovery_code::dsl::code_id
                     .eq($code_id)
-                    .and(manager_totp_recovery_code::dsl::manager_id.eq(MANAGER_ID))
                     .and(manager_totp_recovery_code::dsl::code_verifier.eq($expected_verifier))
                     .and(diesel::dsl::exists(active_credential)),
             ),
@@ -472,7 +465,7 @@ macro_rules! consume_recovery_async_body {
             .map_err(|error| storage_error("recovery code consumption failed", error))?;
         if deleted != 1 {
             let query = manager_credential::table
-                .filter(manager_credential::dsl::manager_id.eq(MANAGER_ID))
+                .filter(manager_credential::dsl::singleton_id.eq(1_i16))
                 .select((
                     manager_credential::dsl::credential_epoch,
                     manager_credential::dsl::totp_secret_ciphertext.is_not_null(),
@@ -531,7 +524,7 @@ impl ManagerCredential {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         let query = manager_credential::table
-                            .filter(manager_credential::dsl::manager_id.eq(MANAGER_ID))
+                            .filter(manager_credential::dsl::singleton_id.eq(1_i16))
                             .select(ManagerCredentialDb::as_select());
                         diesel_async::RunQueryDsl::first::<ManagerCredentialDb>(query, &mut **conn)
                             .await
@@ -555,7 +548,7 @@ impl ManagerCredential {
                     async_db_execute!(connection as conn, {
                         let query = diesel::update(
                             manager_credential::table
-                                .filter(manager_credential::dsl::manager_id.eq(MANAGER_ID)),
+                                .filter(manager_credential::dsl::singleton_id.eq(1_i16)),
                         )
                         .set((
                             manager_credential::dsl::totp_secret_ciphertext
@@ -595,7 +588,7 @@ impl ManagerCredential {
                     async_db_execute!(connection as conn, {
                         let query = diesel::update(
                             manager_credential::table
-                                .filter(manager_credential::dsl::manager_id.eq(MANAGER_ID)),
+                                .filter(manager_credential::dsl::singleton_id.eq(1_i16)),
                         )
                         .set(manager_credential::dsl::totp_secret_ciphertext.eq(Some(vec![1_u8])));
                         diesel_async::RunQueryDsl::execute(query, &mut **conn)
@@ -609,6 +602,33 @@ impl ManagerCredential {
     }
 
     pub async fn insert_once(
+        database: &DatabaseRuntime,
+        new_credential: NewManagerCredential,
+    ) -> Result<Self, ManagerCredentialRepositoryError> {
+        validate_new_credential(&new_credential)?;
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let query = diesel::insert_into(manager_credential::table)
+                            .values(NewManagerCredentialDb::from_new(&new_credential))
+                            .returning(ManagerCredentialDb::as_returning());
+                        diesel_async::RunQueryDsl::get_result::<ManagerCredentialDb>(
+                            query,
+                            &mut **conn,
+                        )
+                        .await
+                        .map(ManagerCredentialDb::from_db)
+                        .map_err(map_insert_error)
+                    })
+                })
+            })
+            .await
+    }
+
+    /// Inserts deliberately malformed credential data for startup fail-closed tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn insert_unchecked_for_test(
         database: &DatabaseRuntime,
         new_credential: NewManagerCredential,
     ) -> Result<Self, ManagerCredentialRepositoryError> {
@@ -637,6 +657,7 @@ impl ManagerCredential {
         expected_epoch: &str,
         rotated: RotatedManagerCredential,
     ) -> Result<Self, ManagerCredentialRepositoryError> {
+        validate_rotated_credential(&rotated)?;
         let expected_epoch = expected_epoch.to_string();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -644,7 +665,7 @@ impl ManagerCredential {
                     async_db_execute!(connection as conn, {
                         let query = diesel::update(
                             manager_credential::table.filter(
-                                manager_credential::dsl::manager_id.eq(MANAGER_ID).and(
+                                manager_credential::dsl::singleton_id.eq(1_i16).and(
                                     manager_credential::dsl::credential_epoch.eq(&expected_epoch),
                                 ),
                             ),
@@ -684,8 +705,8 @@ impl ManagerCredential {
                     async_db_execute!(connection as conn, {
                         let query = diesel::update(
                             manager_credential::table.filter(
-                                manager_credential::dsl::manager_id
-                                    .eq(MANAGER_ID)
+                                manager_credential::dsl::singleton_id
+                                    .eq(1_i16)
                                     .and(
                                         manager_credential::dsl::credential_epoch
                                             .eq(&expected_epoch),
@@ -726,7 +747,7 @@ impl ManagerCredential {
                             return Ok(updated.from_db());
                         }
                         let query = manager_credential::table
-                            .filter(manager_credential::dsl::manager_id.eq(MANAGER_ID))
+                            .filter(manager_credential::dsl::singleton_id.eq(1_i16))
                             .select((
                                 manager_credential::dsl::credential_epoch,
                                 manager_credential::dsl::totp_last_accepted_step,
@@ -761,6 +782,8 @@ impl ManagerCredential {
         new_session: NewManagerAuthInstance,
         revoke_reason: &str,
     ) -> Result<ManagerCredentialSessionMutation, ManagerCredentialRepositoryError> {
+        validate_new_credential(&new_credential)?;
+        validate_new_session(&new_credential.credential_epoch, &new_session)?;
         let revoke_reason = revoke_reason.to_string();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -772,7 +795,7 @@ impl ManagerCredential {
                                 manager_auth_instance, manager_credential,
                             };
                             use crate::manager_auth::instance::_postgres_model::{
-                                ManagerAuthInstanceDb, NewManagerAuthInstanceDb,
+                                NewStoredManagerAuthInstanceDb, StoredManagerAuthInstanceDb,
                             };
                             use _postgres_model::{ManagerCredentialDb, NewManagerCredentialDb};
                             conn.transaction(async move |conn| {
@@ -802,7 +825,7 @@ impl ManagerCredential {
                                 manager_auth_instance, manager_credential,
                             };
                             use crate::manager_auth::instance::_sqlite_model::{
-                                ManagerAuthInstanceDb, NewManagerAuthInstanceDb,
+                                NewStoredManagerAuthInstanceDb, StoredManagerAuthInstanceDb,
                             };
                             use _sqlite_model::{ManagerCredentialDb, NewManagerCredentialDb};
                             conn.transaction(async move |conn| {
@@ -840,6 +863,8 @@ impl ManagerCredential {
         new_session: NewManagerAuthInstance,
         revoke_reason: &str,
     ) -> Result<ManagerCredentialSessionMutation, ManagerCredentialRepositoryError> {
+        validate_rotated_credential(&rotated)?;
+        validate_new_session(&rotated.credential_epoch, &new_session)?;
         let expected_epoch = expected_epoch.to_string();
         let revoke_reason = revoke_reason.to_string();
         database
@@ -852,13 +877,13 @@ impl ManagerCredential {
                                 manager_auth_instance, manager_credential,
                             };
                             use crate::manager_auth::instance::_postgres_model::{
-                                ManagerAuthInstanceDb, NewManagerAuthInstanceDb,
+                                NewStoredManagerAuthInstanceDb, StoredManagerAuthInstanceDb,
                             };
                             use _postgres_model::ManagerCredentialDb;
                             conn.transaction(async move |conn| {
                                 let query = diesel::update(
                                     manager_credential::table.filter(
-                                        manager_credential::dsl::manager_id.eq(MANAGER_ID).and(
+                                        manager_credential::dsl::singleton_id.eq(1_i16).and(
                                             manager_credential::dsl::credential_epoch
                                                 .eq(&expected_epoch),
                                         ),
@@ -897,13 +922,13 @@ impl ManagerCredential {
                                 manager_auth_instance, manager_credential,
                             };
                             use crate::manager_auth::instance::_sqlite_model::{
-                                ManagerAuthInstanceDb, NewManagerAuthInstanceDb,
+                                NewStoredManagerAuthInstanceDb, StoredManagerAuthInstanceDb,
                             };
                             use _sqlite_model::ManagerCredentialDb;
                             conn.transaction(async move |conn| {
                                 let query = diesel::update(
                                     manager_credential::table.filter(
-                                        manager_credential::dsl::manager_id.eq(MANAGER_ID).and(
+                                        manager_credential::dsl::singleton_id.eq(1_i16).and(
                                             manager_credential::dsl::credential_epoch
                                                 .eq(&expected_epoch),
                                         ),
@@ -955,7 +980,7 @@ impl ManagerCredential {
         now: i64,
         revoke_reason: &str,
     ) -> Result<ManagerCredentialSessionMutation, ManagerCredentialRepositoryError> {
-        validate_totp_lifecycle_input(new_epoch, &recovery_codes, &new_session)?;
+        validate_totp_lifecycle_input(new_epoch, &totp, &recovery_codes, &new_session)?;
         let expected_epoch = expected_epoch.to_string();
         let new_epoch = new_epoch.to_string();
         let revoke_reason = revoke_reason.to_string();
@@ -964,7 +989,7 @@ impl ManagerCredential {
             match connection {
                 RuntimeConnection::Postgres(conn) => {
                     use crate::_postgres_schema::{manager_auth_instance, manager_credential, manager_totp_recovery_code};
-                    use crate::manager_auth::instance::_postgres_model::{ManagerAuthInstanceDb, NewManagerAuthInstanceDb};
+                    use crate::manager_auth::instance::_postgres_model::{NewStoredManagerAuthInstanceDb, StoredManagerAuthInstanceDb};
                     use crate::manager_auth::recovery::_postgres_model::NewManagerTotpRecoveryCodeDb;
                     use _postgres_model::ManagerCredentialDb;
                     conn.transaction(async move |conn| {
@@ -973,7 +998,7 @@ impl ManagerCredential {
                 }
                 RuntimeConnection::Sqlite(conn) => {
                     use crate::_sqlite_schema::{manager_auth_instance, manager_credential, manager_totp_recovery_code};
-                    use crate::manager_auth::instance::_sqlite_model::{ManagerAuthInstanceDb, NewManagerAuthInstanceDb};
+                    use crate::manager_auth::instance::_sqlite_model::{NewStoredManagerAuthInstanceDb, StoredManagerAuthInstanceDb};
                     use crate::manager_auth::recovery::_sqlite_model::NewManagerTotpRecoveryCodeDb;
                     use _sqlite_model::ManagerCredentialDb;
                     conn.transaction(async move |conn| {
@@ -1007,7 +1032,7 @@ impl ManagerCredential {
                                 manager_totp_recovery_code,
                             };
                             use crate::manager_auth::instance::_postgres_model::{
-                                ManagerAuthInstanceDb, NewManagerAuthInstanceDb,
+                                NewStoredManagerAuthInstanceDb, StoredManagerAuthInstanceDb,
                             };
                             use _postgres_model::ManagerCredentialDb;
                             conn.transaction(async move |conn| {
@@ -1028,7 +1053,7 @@ impl ManagerCredential {
                                 manager_totp_recovery_code,
                             };
                             use crate::manager_auth::instance::_sqlite_model::{
-                                ManagerAuthInstanceDb, NewManagerAuthInstanceDb,
+                                NewStoredManagerAuthInstanceDb, StoredManagerAuthInstanceDb,
                             };
                             use _sqlite_model::ManagerCredentialDb;
                             conn.transaction(async move |conn| {
@@ -1057,6 +1082,9 @@ impl ManagerCredential {
         now: i64,
         revoke_reason: &str,
     ) -> Result<ManagerRecoveryStartMutation, ManagerCredentialRepositoryError> {
+        validate_manager_recovery_code_record(code_id, expected_verifier, now).map_err(
+            |error| ManagerCredentialRepositoryError::ContractViolation(error.to_string()),
+        )?;
         let expected_epoch = expected_epoch.to_string();
         let code_id = code_id.to_string();
         let expected_verifier = expected_verifier.to_string();
@@ -1109,10 +1137,38 @@ impl ManagerCredential {
 
 const RECOVERY_CODE_COUNT: usize = 10;
 
+fn validate_new_credential(
+    credential: &NewManagerCredential,
+) -> Result<(), ManagerCredentialRepositoryError> {
+    validate_manager_credential_fields(&credential.password_verifier, &credential.credential_epoch)
+        .map_err(|error| ManagerCredentialRepositoryError::ContractViolation(error.to_string()))?;
+    if credential.now < 0 {
+        return Err(ManagerCredentialRepositoryError::ContractViolation(
+            "manager credential timestamp must be non-negative Unix seconds".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_rotated_credential(
+    credential: &RotatedManagerCredential,
+) -> Result<(), ManagerCredentialRepositoryError> {
+    validate_manager_credential_fields(&credential.password_verifier, &credential.credential_epoch)
+        .map_err(|error| ManagerCredentialRepositoryError::ContractViolation(error.to_string()))?;
+    if credential.now < 0 {
+        return Err(ManagerCredentialRepositoryError::ContractViolation(
+            "manager credential timestamp must be non-negative Unix seconds".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_new_session(
     new_epoch: &str,
     new_session: &NewManagerAuthInstance,
 ) -> Result<(), ManagerCredentialRepositoryError> {
+    validate_manager_credential_epoch(new_epoch)
+        .map_err(|error| ManagerCredentialRepositoryError::ContractViolation(error.to_string()))?;
     if new_session.manager_id != MANAGER_ID
         || new_session.manager_subject != MANAGER_SUBJECT
         || new_session.credential_epoch != new_epoch
@@ -1129,10 +1185,22 @@ fn validate_new_session(
 
 fn validate_totp_lifecycle_input(
     new_epoch: &str,
+    totp: &ManagerTotpSecret,
     recovery_codes: &[NewManagerTotpRecoveryCode],
     new_session: &NewManagerAuthInstance,
 ) -> Result<(), ManagerCredentialRepositoryError> {
     validate_new_session(new_epoch, new_session)?;
+    validate_manager_credential_epoch(new_epoch)
+        .map_err(|error| ManagerCredentialRepositoryError::ContractViolation(error.to_string()))?;
+    validate_manager_totp_envelope(
+        &totp.secret_ciphertext,
+        &totp.secret_nonce,
+        totp.secret_format_version,
+        &totp.secret_key_fingerprint,
+        totp.last_accepted_step,
+        totp.enabled_at,
+    )
+    .map_err(|error| ManagerCredentialRepositoryError::ContractViolation(error.to_string()))?;
     if recovery_codes.len() != RECOVERY_CODE_COUNT {
         return Err(ManagerCredentialRepositoryError::ContractViolation(
             "TOTP lifecycle must install exactly ten recovery code verifiers".to_string(),
@@ -1147,6 +1215,12 @@ fn validate_totp_lifecycle_input(
         return Err(ManagerCredentialRepositoryError::ContractViolation(
             "TOTP recovery code identifiers must be unique".to_string(),
         ));
+    }
+    for code in recovery_codes {
+        validate_manager_recovery_code_record(&code.code_id, &code.code_verifier, code.created_at)
+            .map_err(|error| {
+                ManagerCredentialRepositoryError::ContractViolation(error.to_string())
+            })?;
     }
     Ok(())
 }

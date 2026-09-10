@@ -10,6 +10,8 @@ diesel.toml
 
 # build
 /target
+__pycache__/
+*.py[cod]
 
 # for ide
 # Xtask build artifacts

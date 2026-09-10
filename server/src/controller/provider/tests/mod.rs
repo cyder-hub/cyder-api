@@ -33,7 +33,7 @@ use cyder_domain::enums::{
 };
 use cyder_domain::model::{Model, ModelSourceBindingInput, ModelSourceConfig};
 use cyder_domain::provider::{
-    Provider, ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
+    Provider, ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem, UpstreamSource,
 };
 use cyder_domain::request_patch::{
     RequestPatchRuleInput, RequestPatchSource, RequestPatchVariantInput, RequestPatchVariantOrigin,
@@ -54,11 +54,12 @@ fn request_patch(
         value_json: value.map(|item| serde_json::to_string(&item).unwrap()),
         source: RequestPatchSource::Variant {
             variant_id: id,
+            version_id: id,
             origin: RequestPatchVariantOrigin::SourceBase,
         },
-        source_rule_id: Some(id),
+        source_rule_ordinal: Some(1),
         source_origin: Some(RequestPatchVariantOrigin::SourceBase),
-        overridden_rule_ids: Vec::new(),
+        overridden_rules: Vec::new(),
         overridden_sources: Vec::new(),
         description: None,
     }
@@ -105,7 +106,7 @@ async fn response_json(response: axum::response::Response) -> Value {
 fn sample_bootstrap_result() -> super::BootstrapProviderResult {
     super::BootstrapProviderResult {
         provider: sample_provider(UpstreamProfileType::Openai, "https://api.example.com/v1"),
-        created_key: ProviderApiKeySummary {
+        created_key: ProviderCredentialSummary {
             id: 2,
             provider_id: 1,
             description: Some("bootstrap key".to_string()),
@@ -118,6 +119,8 @@ fn sample_bootstrap_result() -> super::BootstrapProviderResult {
         created_model: Model {
             id: 3,
             provider_id: 1,
+            current_version_id: 1,
+            revision: 0,
             model_name: "gpt-4o-mini".to_string(),
             real_model_name: None,
             model_kind: cyder_domain::enums::ModelKind::Chat,
@@ -143,6 +146,7 @@ fn sample_provider(profile_type: UpstreamProfileType, endpoint: &str) -> Provide
             created_at: 0,
             updated_at: 0,
             provider_api_key_mode: ProviderApiKeyMode::Queue,
+            revision: 0,
         },
         upstream_sources: vec![UpstreamSource {
             id: 2,

@@ -70,7 +70,7 @@ const PLAN_SELECTED_REQUIRED: &[&str] = &[
     "upstream_protocol",
     "selection_reason",
 ];
-const PLAN_SELECTED_OPTIONAL: &[&str] = &["logical_model_id", "logical_model_revision"];
+const PLAN_SELECTED_OPTIONAL: &[&str] = &["logical_model_id", "logical_model_version_no"];
 const PLAN_BUILD_FAILED_REQUIRED: &[&str] = &[
     "request_id",
     "api_key_id",
@@ -552,6 +552,7 @@ impl std::fmt::Debug for RequestObservationContext {
 }
 
 impl RequestObservationContext {
+    #[cfg(test)]
     pub(crate) fn new(request_id: RequestId) -> Self {
         Self::new_with_process_metrics(
             request_id,

@@ -738,7 +738,7 @@ static FIELDS: &[FieldSpec] = &[
         Optional,
         Always,
         None,
-        "Metrics rollup bucket width"
+        "Metrics rollup bucket width; fixed at 60 seconds"
     ),
     field!(
         "metrics.ingest_batch_size",

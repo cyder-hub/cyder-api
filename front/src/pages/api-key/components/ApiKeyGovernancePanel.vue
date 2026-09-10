@@ -150,7 +150,7 @@ const logicalModelById = computed(
       <div v-else class="space-y-3">
         <div
           v-for="rule in detail.acl_rules"
-          :key="rule.id"
+          :key="rule.rule_order"
           class="rounded-lg bg-gray-50/70 px-4 py-3"
         >
           <div class="flex flex-wrap items-center gap-2">
@@ -158,7 +158,7 @@ const logicalModelById = computed(
               {{ actionLabel(rule.effect, t) }}
             </Badge>
             <Badge variant="secondary" class="text-[11px]">
-              {{ scopeLabel(rule.scope, t) }}
+              {{ scopeLabel(rule.target_kind, t) }}
             </Badge>
             <Badge
               :class="
@@ -193,7 +193,7 @@ const logicalModelById = computed(
             {{ logicalAclRuleSummary(rule, logicalModelById, t) }}
           </p>
           <Button
-            v-if="rule.scope === 'LOGICAL_MODEL' && rule.logical_model_id && logicalModelById.has(rule.logical_model_id)"
+            v-if="rule.target_kind === 'LOGICAL_MODEL' && rule.logical_model_id && logicalModelById.has(rule.logical_model_id)"
             as-child
             variant="outline"
             size="sm"
@@ -206,16 +206,16 @@ const logicalModelById = computed(
             </RouterLink>
           </Button>
           <p
-            v-else-if="rule.scope === 'LOGICAL_MODEL' && rule.logical_model_id"
+            v-else-if="rule.target_kind === 'LOGICAL_MODEL' && rule.logical_model_id"
             class="mt-2 text-xs leading-5 text-amber-700"
           >
             {{ t("apiKeyPage.rule.logicalUnavailable") }}
           </p>
           <p class="mt-1 text-xs text-gray-500">
-            {{ t("apiKeyPage.rule.priority", { value: rule.priority }) }}
+            {{ t("apiKeyPage.rule.priority", { value: rule.rule_order }) }}
           </p>
-          <p v-if="rule.description" class="mt-2 text-sm text-gray-500">
-            {{ rule.description }}
+          <p v-if="rule.note" class="mt-2 text-sm text-gray-500">
+            {{ rule.note }}
           </p>
         </div>
       </div>

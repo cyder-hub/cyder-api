@@ -7,7 +7,9 @@
 pub mod compatibility;
 pub mod preview;
 pub mod v1;
+pub mod v2;
 
+pub use crate::payload::MAX_PORTABLE_RECEIPT_BYTES;
 pub use compatibility::{
     CompatibilityDisposition, CompatibilityDispositionKind, CurrentVersionTranslation,
     CurrentVersionTranslator,
@@ -17,14 +19,15 @@ pub use preview::{
     PortableConfigStatus, PreviewResponse, PreviewState, SafeDownstreamApiKeyPreview,
     SafeInsertSummary, SafeLastImport, SafeLogicalModelPreview, SafeModelRateCardBindingPreview,
     SafeModuleSummary, SafePatchVariantPreview, SafePhysicalModelPreview, SafePreviewDetails,
-    SafePromotionPreview, SafeProviderCredentialPreview, SafeProviderPreview, SafeRateCardPreview,
-    SafeRateVersionPreview, SafeSourcePreview,
+    SafePricingAdjustmentPreview, SafeProviderCredentialPreview, SafeProviderPreview,
+    SafeRateCardPreview, SafeRateVersionPreview, SafeSourcePreview,
 };
 pub use v1::{
     CONTAINER_VERSION, MAX_MANIFEST_COUNT, MAX_METADATA_BYTES, MAX_PACKAGE_BYTES,
     MAX_RESOURCE_BYTES, RESOURCE_SCHEMA_VERSION, V1Manifest, V1ManifestModules, V1ModuleKind,
     V1Secret, V1SecretCredential, V1VerifierCredential, canonical_json_bytes, validate_manifest,
 };
+pub use v2::*;
 
 /// The exact number and order of modules is part of the V1 wire contract.
 pub const MODULE_COUNT: usize = 6;

@@ -17,9 +17,9 @@ use crate::service::secret_encryption::SecretEncryptionService;
 use crate::utils::auth::decode_access_token;
 use cyder_database::TestDatabase;
 use cyder_database::api_key::CreateApiKeyPayload;
-use cyder_database::api_key_rollup::{
-    ApiKeyRollupRepository, NewApiKeyRollupDaily, NewApiKeyRollupMonthly, day_bucket_start,
-    month_bucket_start,
+use cyder_database::api_key_rollup::ApiKeyQuotaRollupRepository;
+use cyder_domain::api_key::{
+    ApiKeyQuotaRollup, ApiKeyQuotaWindowKind, day_bucket_start, month_bucket_start,
 };
 use cyder_domain::enums::Action;
 
@@ -231,33 +231,31 @@ async fn api_key_runtime_contract_exposes_known_lower_bounds_and_usage_gaps() {
     .expect("runtime API key should create");
     let api_key_id = created.detail.id;
     let now_ms = Utc::now().timestamp_millis();
-    ApiKeyRollupRepository::upsert_daily(
+    ApiKeyQuotaRollupRepository::upsert_exact(
         database.runtime().as_ref(),
-        &NewApiKeyRollupDaily {
+        &ApiKeyQuotaRollup::try_new(
             api_key_id,
-            day_bucket: day_bucket_start(now_ms),
-            request_count: 4,
-            known_token_lower_bound: 41,
-            token_usage_gap_count: 2,
-            last_request_at: Some(now_ms),
-            created_at: now_ms,
-            updated_at: now_ms,
-        },
+            ApiKeyQuotaWindowKind::Day,
+            day_bucket_start(now_ms),
+            4,
+            41,
+            2,
+        )
+        .expect("daily quota rollup fixture should be valid"),
     )
     .await
     .expect("daily runtime rollup should insert");
-    ApiKeyRollupRepository::upsert_monthly(
+    ApiKeyQuotaRollupRepository::upsert_exact(
         database.runtime().as_ref(),
-        &NewApiKeyRollupMonthly {
+        &ApiKeyQuotaRollup::try_new(
             api_key_id,
-            month_bucket: month_bucket_start(now_ms),
-            request_count: 7,
-            known_token_lower_bound: 73,
-            token_usage_gap_count: 3,
-            last_request_at: Some(now_ms),
-            created_at: now_ms,
-            updated_at: now_ms,
-        },
+            ApiKeyQuotaWindowKind::Month,
+            month_bucket_start(now_ms),
+            7,
+            73,
+            3,
+        )
+        .expect("monthly quota rollup fixture should be valid"),
     )
     .await
     .expect("monthly runtime rollup should insert");
@@ -292,7 +290,7 @@ async fn manager_api_key_openapi_matches_routes_safe_dtos_and_errors() {
     ))
     .expect("manager API key OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.5"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.6"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
@@ -384,6 +382,25 @@ async fn manager_api_key_openapi_matches_routes_safe_dtos_and_errors() {
         .filter_map(serde_yaml::Value::as_str)
         .collect::<Vec<_>>();
     assert!(acl_required.contains(&"logical_model_id"));
+    assert!(acl_required.contains(&"target_kind"));
+    assert!(acl_required.contains(&"rule_order"));
+    assert!(!acl_required.contains(&"scope"));
+    assert!(!acl_required.contains(&"priority"));
+    let acl_properties = document["components"]["schemas"]["ApiKeyAclRuleInput"]["properties"]
+        .as_mapping()
+        .expect("API key ACL input properties");
+    for field in ["target_kind", "rule_order", "note"] {
+        assert!(acl_properties.contains_key(serde_yaml::Value::from(field)));
+    }
+    for retired in ["scope", "priority", "description", "id"] {
+        assert!(!acl_properties.contains_key(serde_yaml::Value::from(retired)));
+    }
+    let summary_properties = document["components"]["schemas"]["ApiKeySummary"]["properties"]
+        .as_mapping()
+        .expect("API key summary properties");
+    for field in ["current_version_id", "credential_id", "revision"] {
+        assert!(summary_properties.contains_key(serde_yaml::Value::from(field)));
+    }
     assert_eq!(
         document["components"]["schemas"]["RuntimeSyncFailedError"]["properties"]
             ["committed"]["const"]

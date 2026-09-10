@@ -8,8 +8,8 @@ use {
     crate::config::{DatabaseIoConfig, EvidenceWriterConfig},
     crate::service::metrics::process::{ProcessMetrics, PrometheusExporter},
     cyder_database::{
-        TestDatabase, error::PersistenceError, request_record::RequestRecordRepository,
-        runtime::DatabaseWorkload,
+        TestDatabase as DatabaseFixture, error::PersistenceError,
+        request_record::RequestRecordRepository, runtime::DatabaseWorkload,
     },
     cyder_domain::enums::{
         ModelKind, ProxyErrorCode, RequestRecordStatus, UpstreamProfileType, UpstreamProtocol,
@@ -23,6 +23,26 @@ use {
     },
     cyder_transform::{TransformDiagnosticCollector, TransformDiagnosticFact, transform_failure},
 };
+
+struct TestDatabase;
+
+impl TestDatabase {
+    async fn new_sqlite_default(file_name: &str) -> DatabaseFixture {
+        let database = DatabaseFixture::new_sqlite_default(file_name).await;
+        database.seed_terminal_evidence_identity_fixture().await;
+        database
+    }
+
+    async fn new_sqlite(
+        file_name: &str,
+        pool_size: u32,
+        config: DatabaseIoConfig,
+    ) -> DatabaseFixture {
+        let database = DatabaseFixture::new_sqlite(file_name, pool_size, config).await;
+        database.seed_terminal_evidence_identity_fixture().await;
+        database
+    }
+}
 
 #[test]
 fn regressed_cumulative_snapshot_field_cannot_be_rehydrated() {
@@ -67,8 +87,10 @@ fn start(request_id: &str) -> RequestEvidenceStart {
         observation: crate::logging::RequestObservationContext::for_test(request_id),
         client_request_id: Some("client-1".to_string()),
         api_key: ApiKeySnapshot {
-            id: 1,
-            name: "test key".to_string(),
+            id: 101,
+            version_id: 102,
+            credential_id: 103,
+            name: "deleted-later-api-key".to_string(),
             key_prefix: "cyde".to_string(),
             key_last4: "last".to_string(),
         },
@@ -88,26 +110,39 @@ fn metered_start(request_id: &str, operation: RequestOperation) -> RequestEviden
     start.operation = operation;
     start.stream_mode = RequestStreamMode::NonStreaming;
     start.downstream_method = "POST".to_string();
-    start.downstream_request_url = normalize_url("/ai/openai/v1/metered");
+    let route = match operation {
+        RequestOperation::Generation => "/ai/openai/v1/chat/completions",
+        RequestOperation::Embedding => "/ai/openai/v1/embeddings",
+        RequestOperation::Rerank => "/ai/openai/v1/rerank",
+        RequestOperation::CountTokens => {
+            start.downstream_protocol = DownstreamProtocol::Gemini;
+            "/ai/gemini/v1beta/models/gateway-model:countTokens"
+        }
+        RequestOperation::ModelsList => "/ai/openai/v1/models",
+    };
+    start.downstream_request_url = normalize_url(route);
     start.received_instant = Instant::now() - Duration::from_millis(100);
     start
 }
 
-fn metered_target(id: i64, protocol: UpstreamProtocol, model_kind: ModelKind) -> TargetSnapshot {
+fn metered_target(_id: i64, protocol: UpstreamProtocol, model_kind: ModelKind) -> TargetSnapshot {
     TargetSnapshot {
         provider: ProviderSnapshot {
-            id,
-            provider_key: format!("provider-{id}"),
-            name: format!("Provider {id}"),
+            id: 201,
+            version_id: 202,
+            provider_key: "provider-key".to_string(),
+            name: "deleted-later-provider".to_string(),
         },
         model: ModelSnapshot {
-            id,
-            name: format!("model-{id}"),
-            real_model_name: format!("upstream-model-{id}"),
+            id: 301,
+            version_id: 302,
+            name: "gateway-model".to_string(),
+            real_model_name: "upstream-model".to_string(),
             model_kind,
         },
         source: Some(SourceSnapshot {
-            id,
+            id: 401,
+            version_id: 402,
             profile_type: match protocol {
                 UpstreamProtocol::Openai => UpstreamProfileType::Openai,
                 UpstreamProtocol::Responses => UpstreamProfileType::Responses,
@@ -117,7 +152,7 @@ fn metered_target(id: i64, protocol: UpstreamProtocol, model_kind: ModelKind) ->
             base_url: normalize_url("https://upstream.example/v1"),
             upstream_protocol: protocol,
             selection_reason: SourceSelectionReason::ProtocolMatch,
-            provider_key: None,
+            provider_credential: None,
         }),
     }
 }
@@ -125,16 +160,16 @@ fn metered_target(id: i64, protocol: UpstreamProtocol, model_kind: ModelKind) ->
 fn freeze_test_dispatch_cost(
     handle: &RequestEvidenceHandle,
     profile: UsageProducerProfile,
-    target_id: i64,
+    _target_id: i64,
 ) {
     assert!(handle.begin_reported_cost_observation(ReportedCostProfile::None));
     let context = if profile.billability() == UsageBillability::Billable {
         Some(
             RatingContextSnapshot::try_new(
                 1_700_000_000_001,
-                target_id,
-                target_id,
-                target_id,
+                201,
+                301,
+                401,
                 None,
                 None,
                 None,
@@ -187,6 +222,7 @@ fn prepared_metered_handle(
     );
     freeze_test_dispatch_cost(&handle, UsageProducerProfile::OpenAiGeneration, target_id);
     assert!(handle.record_timing(RequestEvidenceTimingFacts {
+        upstream_request_sent_at: Some(1_700_000_000_001),
         upstream_request_sent_after_ms: Some(1),
         upstream_response_headers_after_ms: Some(2),
         upstream_first_body_chunk_after_ms: Some(3),
@@ -345,9 +381,9 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
         handle.freeze_rating_context(Some(
             RatingContextSnapshot::try_new(
                 1_700_000_000_001,
-                1,
-                1,
-                1,
+                201,
+                301,
+                401,
                 None,
                 None,
                 None,
@@ -357,6 +393,7 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
         ))
     );
     assert!(handle.record_timing(RequestEvidenceTimingFacts {
+        upstream_request_sent_at: Some(1_700_000_000_001),
         upstream_request_sent_after_ms: Some(1),
         upstream_response_headers_after_ms: Some(2),
         upstream_first_body_chunk_after_ms: Some(3),
@@ -450,13 +487,13 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
     assert_eq!(completions[0].field("operation"), Some("MODELS_LIST"));
     assert_eq!(completions[0].field("error_code"), None);
     assert_eq!(
-        RequestRecordRepository::receipt_schema_version_for_test(
+        RequestRecordRepository::evidence_schema_version_for_test(
             &database,
             "9f1cc9e5-12f7-45eb-a020-71a0b742fef9",
         )
         .await
         .expect("production finalizer receipt should load"),
-        12
+        13
     );
     assert!(
         cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -570,14 +607,15 @@ async fn logical_snapshot_recording_is_validated_idempotent_and_never_overwritte
         start("4e1cc9e5-12f7-45eb-a020-71a0b742fef4"),
     )
     .expect("handle should construct");
-    let snapshot = LogicalModelSnapshot::try_new(41, "public-model".to_string(), 7).unwrap();
+    let snapshot = LogicalModelSnapshot::try_new(41, 410, "public-model".to_string(), 7).unwrap();
     assert!(handle.record_logical_model(snapshot.clone()));
     assert!(handle.record_logical_model(snapshot.clone()));
     assert!(!handle.record_logical_model(
-        LogicalModelSnapshot::try_new(41, "renamed-model".to_string(), 8).unwrap()
+        LogicalModelSnapshot::try_new(41, 411, "renamed-model".to_string(), 8).unwrap()
     ));
     assert!(!handle.record_logical_model(LogicalModelSnapshot {
         id: 0,
+        version_id: 0,
         name: "bad/name".to_string(),
         revision: -1,
     }));
@@ -598,7 +636,7 @@ async fn logical_pre_dispatch_failure_persists_v12_snapshot_without_physical_tar
     .expect("handle should construct");
     assert!(handle.record_requested_model("public-model", "public-model", None));
     assert!(handle.record_logical_model(
-        LogicalModelSnapshot::try_new(41, "public-model".to_string(), 7).unwrap()
+        LogicalModelSnapshot::try_new(601, 602, "public-model".to_string(), 7).unwrap()
     ));
     let error = ErrorFacts::try_new(
         ProxyErrorCode::UnsupportedCapabilityError,
@@ -623,19 +661,19 @@ async fn logical_pre_dispatch_failure_persists_v12_snapshot_without_physical_tar
     let row = RequestRecordRepository::get_by_request_id(&database, request_id)
         .await
         .expect("logical pre-send failure should persist");
-    assert_eq!(row.logical_model_id, Some(41));
+    assert_eq!(row.logical_model_id, Some(601));
     assert_eq!(
-        row.logical_model_name_snapshot.as_deref(),
+        row.logical_model_public_name.as_deref(),
         Some("public-model")
     );
-    assert_eq!(row.logical_model_revision, Some(7));
+    assert_eq!(row.logical_model_version_no, Some(7));
     assert_eq!(row.model_id, None);
     assert_eq!(row.upstream_outcome, UpstreamOutcome::NotDispatched);
     assert_eq!(
-        RequestRecordRepository::receipt_schema_version_for_test(&database, request_id)
+        RequestRecordRepository::evidence_schema_version_for_test(&database, request_id)
             .await
             .unwrap(),
-        12
+        13
     );
     writer.close_and_drain().await;
 }
@@ -709,6 +747,7 @@ async fn dispatch_boundary_creates_one_profiled_fact_and_preserves_explicit_outc
             "a second dispatch draft must be rejected",
         );
         assert!(handle.record_timing(RequestEvidenceTimingFacts {
+            upstream_request_sent_at: Some(1_700_000_000_001),
             upstream_request_sent_after_ms: Some(1),
             upstream_response_headers_after_ms: Some(2),
             upstream_first_body_chunk_after_ms: Some(3),
@@ -836,6 +875,7 @@ async fn dispatched_application_failure_preserves_failed_outcome_and_partial_fac
     );
     freeze_test_dispatch_cost(&handle, UsageProducerProfile::OpenAiGeneration, 1);
     assert!(handle.record_timing(RequestEvidenceTimingFacts {
+        upstream_request_sent_at: Some(1_700_000_000_001),
         upstream_request_sent_after_ms: Some(1),
         upstream_response_headers_after_ms: Some(2),
         upstream_first_body_chunk_after_ms: Some(3),
@@ -1768,7 +1808,7 @@ async fn downstream_construction_failure_persists_structured_terminal_record() {
     assert_eq!(row.visibility, ResponseVisibility::NotVisible);
     assert_eq!(row.error_code.as_deref(), Some("downstream_send_error"));
     assert!(row.provider_id.is_none());
-    assert!(row.upstream_request_url.is_none());
+    assert!(row.upstream_request_target.is_none());
     handle.inner.writer.close_and_drain().await;
 }
 

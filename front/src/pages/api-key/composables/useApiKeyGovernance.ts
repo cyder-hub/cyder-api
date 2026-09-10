@@ -84,13 +84,13 @@ interface UseApiKeyGovernanceOptions {
 function getEmptyRule(): EditableRule {
   return {
     effect: "ALLOW",
-    scope: "PROVIDER",
-    priority: "0",
+    target_kind: "PROVIDER",
+    rule_order: "1",
     provider_id: null,
     model_id: null,
     logical_model_id: null,
     is_enabled: true,
-    description: "",
+    note: "",
   };
 }
 
@@ -200,7 +200,7 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
         .filter((modelItem) => modelItem.provider_id === item.id)
         .map((modelItem) => ({
           value: modelItem.id,
-          label: modelItem.model_name,
+          label: modelItem.public_name,
           providerId: item.id,
         })),
     })),
@@ -230,8 +230,8 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
     options.logicalModels.value
       .map((item) => ({
         value: item.logical_model.id,
-        label: item.logical_model.name,
-        targetLabel: `${item.target.provider.provider_key}/${item.target.model_name}`,
+        label: item.logical_model.public_name,
+        targetLabel: `${item.target.provider.provider_key}/${item.target.public_name}`,
         isEnabled: item.logical_model.is_enabled,
         targetEnabled: item.target.is_enabled,
         providerEnabled: item.target.provider.is_enabled,
@@ -247,17 +247,16 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
 
   function normalizeEditableRule(rule: ApiKeyAclRule): EditableRule {
     return {
-      id: rule.id,
       effect: rule.effect,
-      scope: rule.scope,
-      priority: String(rule.priority),
+      target_kind: rule.target_kind,
+      rule_order: String(rule.rule_order),
       provider_id:
         rule.provider_id ??
         (rule.model_id ? modelToProviderMap.value.get(rule.model_id) ?? null : null),
       model_id: rule.model_id,
       logical_model_id: rule.logical_model_id,
       is_enabled: rule.is_enabled,
-      description: rule.description ?? "",
+      note: rule.note ?? "",
     };
   }
 
@@ -290,11 +289,16 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
   }
 
   function addRule() {
-    editingData.value.acl_rules.push(getEmptyRule());
+    const rule = getEmptyRule();
+    rule.rule_order = String(editingData.value.acl_rules.length + 1);
+    editingData.value.acl_rules.push(rule);
   }
 
   function removeRule(index: number) {
     editingData.value.acl_rules.splice(index, 1);
+    editingData.value.acl_rules.forEach((rule, ruleIndex) => {
+      rule.rule_order = String(ruleIndex + 1);
+    });
   }
 
   function updateRuleScope(index: number, scope: string) {
@@ -306,7 +310,7 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
     const rule = editingData.value.acl_rules[index];
     rule.provider_id = providerId === "none" ? null : Number(providerId);
 
-    if (rule.scope === "MODEL" && rule.model_id) {
+    if (rule.target_kind === "MODEL" && rule.model_id) {
       const isStillVisible = modelOptionsForRule(rule).some(
         (option) => option.value === rule.model_id,
       );
@@ -372,9 +376,16 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
       };
 
       if (editingData.value.id) {
+        const expectedRevision = options.initialData.value?.revision;
+        if (expectedRevision === undefined) {
+          throw new Error("API Key revision is unavailable");
+        }
         const response = await apiKeyService.updateApiKey(
           editingData.value.id,
-          payloadBase as ApiKeyUpdatePayload,
+          {
+            ...payloadBase,
+            expected_revision: expectedRevision,
+          } as ApiKeyUpdatePayload,
         );
         options.emitSaveSuccess({ detail: response });
       } else {
@@ -522,7 +533,10 @@ export function useApiKeyGovernance(options: UseApiKeyGovernanceOptions) {
     try {
       options.setIssuedSecret(
         await runWithSecretGovernanceReauth(() =>
-          apiKeyService.rotateApiKey(id),
+          apiKeyService.rotateApiKey(id, {
+            expected_revision:
+              options.apiKeys.value.find((item) => item.id === id)?.revision ?? -1,
+          }),
         ),
       );
       await options.refreshList(id);
@@ -541,7 +555,10 @@ export function useApiKeyGovernance(options: UseApiKeyGovernanceOptions) {
   async function handleDeleteKey(id: number): Promise<boolean> {
     try {
       await runWithSecretGovernanceReauth(() =>
-        apiKeyService.deleteApiKey(id),
+        apiKeyService.deleteApiKey(id, {
+          expected_revision:
+            options.apiKeys.value.find((item) => item.id === id)?.revision ?? -1,
+        }),
       );
       if (options.selectedKeyId.value === id) {
         options.selectedKeyId.value = null;

@@ -227,7 +227,7 @@ fn responses_target_credential_request_never_follows_redirects() {
 }
 
 #[test]
-fn responses_target_invalid_base_url_fails_before_credentials_and_network() {
+fn responses_invalid_base_url_is_rejected_by_terminal_catalog_before_credentials() {
     let (_, fixture) = responses_target_fixtures()
         .into_iter()
         .find(|(name, _)| *name == "responses")
@@ -265,16 +265,15 @@ fn responses_target_invalid_base_url_fails_before_credentials_and_network() {
         let body: Value = serde_json::from_slice(&body).expect("response should be JSON");
         assert_eq!(
             downstream_error_code(&body, fixture.protocol),
-            Some("provider_configuration_error")
+            Some("server_error")
         );
         assert!(!body.to_string().contains("base-url-private-marker"));
         assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_record(RequestRecordStatus::Error).await;
-        assert_eq!(
-            log.error_code.as_deref(),
-            Some("provider_configuration_error")
-        );
+        let log = router
+            .wait_for_record_without_source(RequestRecordStatus::Error)
+            .await;
+        assert_eq!(log.error_code.as_deref(), Some("server_error"));
         assert!(
             !log.error_summary
                 .unwrap_or_default()

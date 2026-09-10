@@ -471,6 +471,12 @@ async fn export_returns_exact_binary_contract_and_low_sensitivity_key_counts() {
         ),
     )
     .await;
+    if response.status() != StatusCode::OK {
+        panic!(
+            "portable config export failed: {}",
+            response_json(response).await
+        );
+    }
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers().get(header::CACHE_CONTROL),
@@ -739,7 +745,8 @@ async fn preview_reauth_expiry_returns_existing_1491_before_parsing_file() {
 }
 
 #[tokio::test]
-async fn status_and_apply_preserve_receipt_on_response_loss_and_set_restart_state() {
+async fn r99_portable_recovery_status_and_apply_preserve_receipt_on_response_loss_and_set_restart_state()
+ {
     let database =
         TestDatabase::new_sqlite_default("controller-portable-config-apply.sqlite").await;
     let app_state = create_test_app_state(database).await;
@@ -850,9 +857,9 @@ async fn status_and_apply_preserve_receipt_on_response_loss_and_set_restart_stat
     assert_eq!(retry["data"]["outcome"], "ALREADY_APPLIED_RESTART_REQUIRED");
     assert_eq!(retry["data"]["last_import"], first["data"]["last_import"]);
 
-    let mut different_manifest: cyder_domain::portable_config::v1::V1Manifest =
+    let mut different_manifest: cyder_domain::portable_config::V2Manifest =
         serde_json::from_str(include_str!(
-            "../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
+            "../../../../crates/domain/src/portable_config/v2/fixtures/r9_9_v2_manifest.json"
         ))
         .expect("fixture manifest should parse");
     different_manifest.manifest_id = "123e4567-e89b-42d3-a456-426614174001".to_string();
@@ -893,7 +900,8 @@ async fn status_and_apply_preserve_receipt_on_response_loss_and_set_restart_stat
 }
 
 #[tokio::test]
-async fn apply_rejects_expected_mismatches_and_strict_multipart_without_writes() {
+async fn r99_portable_recovery_apply_rejects_expected_mismatches_and_strict_multipart_without_writes()
+ {
     let database =
         TestDatabase::new_sqlite_default("controller-portable-config-apply-boundary.sqlite").await;
     let app_state = create_test_app_state(database).await;
@@ -930,7 +938,7 @@ async fn apply_rejects_expected_mismatches_and_strict_multipart_without_writes()
 
     let mismatches = [
         (
-            "2",
+            "3",
             manifest_id.as_str(),
             package_digest.as_str(),
             plan_fingerprint.as_str(),
@@ -1115,7 +1123,7 @@ fn portable_config_openapi_is_independent_and_registers_all_http_contracts() {
     ))
     .expect("portable config OpenAPI should parse");
     assert_eq!(document["openapi"], "3.1.0");
-    assert_eq!(document["info"]["version"], "1.0.0-pre.1");
+    assert_eq!(document["info"]["version"], "1.0.0-pre.2");
     assert!(document["paths"]["/ai/manager/api/portable-config/inspect"]["post"].is_mapping());
     assert!(document["paths"]["/ai/manager/api/portable-config/export"]["post"].is_mapping());
     assert!(

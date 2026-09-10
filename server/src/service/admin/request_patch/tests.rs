@@ -262,7 +262,7 @@ async fn r53_destructive_suffix_mutations_use_admin_preview_apply_and_catalog_fe
         )
         .await
         .unwrap();
-    assert_eq!(applied.variant.suffix.as_deref(), Some("slow"));
+    assert_eq!(applied.variant.current_suffix.as_deref(), Some("slow"));
     assert!(
         runner
             .drain_mutation_events()

@@ -97,8 +97,7 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
         assert_eq!(record.model_id, Some(router.model_id));
         assert_eq!(record.source_id, Some(router.source_id));
         assert!(record.provider_key_id.is_none());
-        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
-        assert!(record.upstream_request_url.is_some());
+        assert!(record.upstream_request_target.is_some());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(record.upstream_http_status.is_none());
         assert!(upstream.requests().await.is_empty());

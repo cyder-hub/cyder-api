@@ -9,8 +9,8 @@ const models = [
     provider_id: 2,
     provider_key: "anthropic",
     provider_name: "Anthropic",
-    model_name: "claude-3-5-sonnet",
-    real_model_name: null,
+    public_name: "claude-3-5-sonnet",
+    upstream_model_name: "claude-3-5-sonnet",
     is_enabled: true,
   },
   {
@@ -18,8 +18,8 @@ const models = [
     provider_id: 1,
     provider_key: "openai",
     provider_name: "OpenAI",
-    model_name: "gpt-4o",
-    real_model_name: "gpt-4o-2024-08-06",
+    public_name: "gpt-4o",
+    upstream_model_name: "gpt-4o-2024-08-06",
     is_enabled: true,
   },
 ];

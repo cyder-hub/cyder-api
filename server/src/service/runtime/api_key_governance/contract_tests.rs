@@ -23,6 +23,9 @@ const TEST_REDIS_STATE_TTL: Duration = Duration::from_secs(60);
 fn cache_api_key(id: i64) -> CacheApiKey {
     CacheApiKey {
         id,
+        version_id: id * 10,
+        credential_id: id * 10 + 1,
+        revision: 0,
         api_key_hash: format!("hash-{id}"),
         key_prefix: "cyder-prefix".to_string(),
         key_last4: "1234".to_string(),
@@ -340,6 +343,37 @@ async fn assert_same_bucket_baseline_contract(store: Arc<dyn ApiKeyRuntimeStore>
     assert_eq!(snapshot.daily_token_usage_gap_count, 3);
     assert_eq!(snapshot.monthly_known_token_lower_bound, 45);
     assert_eq!(snapshot.monthly_token_usage_gap_count, 4);
+
+    let older_ms = now_ms - 40 * 86_400_000;
+    store
+        .reconcile_rollup_baseline(
+            api_key.id,
+            &ApiKeyRollupBaseline {
+                day_bucket: day_bucket_start(older_ms),
+                daily_request_count: 999,
+                daily_known_token_lower_bound: 999,
+                daily_token_usage_gap_count: 999,
+                month_bucket: month_bucket_start(older_ms),
+                monthly_known_token_lower_bound: 999,
+                monthly_token_usage_gap_count: 999,
+            },
+        )
+        .await
+        .expect("late old window should be ignored");
+    let after_late_old_window = store
+        .snapshot(api_key.id)
+        .await
+        .expect("snapshot after late old window");
+    assert_eq!(after_late_old_window.day_bucket, snapshot.day_bucket);
+    assert_eq!(
+        after_late_old_window.daily_request_count,
+        snapshot.daily_request_count
+    );
+    assert_eq!(after_late_old_window.month_bucket, snapshot.month_bucket);
+    assert_eq!(
+        after_late_old_window.monthly_known_token_lower_bound,
+        snapshot.monthly_known_token_lower_bound
+    );
 }
 
 #[tokio::test]

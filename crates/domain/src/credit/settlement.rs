@@ -2,13 +2,15 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    cost::{rate_card::CurrencyCode, rating::RatingStatus},
+    cost::rating::RatingStatus,
     enums::{
         AccountCurrency, BillingMode, CostNonBillableReason, CreditSettlementStatus,
         CreditTransactionKind,
     },
     fx::{FxRatio, FxRatioError},
 };
+
+pub const CREDIT_SETTLEMENT_SCHEMA_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -30,15 +32,47 @@ impl CreditSettlementFailureReason {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CreditSettlementDraft {
+    pub schema_version: u16,
+    pub api_key_id: i64,
     pub credit_account_id: i64,
     pub fx_rate_fact_id: i64,
     pub status: CreditSettlementStatus,
-    pub source_currency: Option<CurrencyCode>,
-    pub source_amount_picos: Option<i64>,
     pub account_currency: AccountCurrency,
     pub converted_amount_picos: Option<i64>,
-    pub unknown_exposure_delta: u64,
     pub failure_reason: Option<CreditSettlementFailureReason>,
+}
+
+impl CreditSettlementDraft {
+    pub fn validate(&self) -> Result<(), SettlementContractError> {
+        if self.schema_version != CREDIT_SETTLEMENT_SCHEMA_VERSION {
+            return Err(SettlementContractError::UnsupportedSchemaVersion);
+        }
+        if self.api_key_id <= 0 || self.credit_account_id <= 0 || self.fx_rate_fact_id <= 0 {
+            return Err(SettlementContractError::InvalidIdentity);
+        }
+        let valid = match self.status {
+            CreditSettlementStatus::Settled | CreditSettlementStatus::PartiallySettled => {
+                self.converted_amount_picos
+                    .is_some_and(|amount| amount >= 0)
+                    && self.failure_reason.is_none()
+            }
+            CreditSettlementStatus::Unsettled => {
+                self.converted_amount_picos.is_none() && self.failure_reason.is_some()
+            }
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(SettlementContractError::InvalidSettlementShape)
+        }
+    }
+
+    pub const fn adds_unknown_exposure(&self) -> bool {
+        matches!(
+            self.status,
+            CreditSettlementStatus::PartiallySettled | CreditSettlementStatus::Unsettled
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -63,16 +97,16 @@ pub struct TerminalCreditSettlementDraft {
 
 impl TerminalCreditSettlementDraft {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn from_metered_cost(
+    pub fn from_metered_cost(
+        api_key_id: i64,
         credit_account_id: i64,
         fx_rate_fact_id: i64,
-        source_currency: CurrencyCode,
         account_currency: AccountCurrency,
         ratio: FxRatio,
         rating_status: RatingStatus,
         source_amount_picos: Option<i64>,
     ) -> Result<Self, SettlementContractError> {
-        if credit_account_id <= 0 || fx_rate_fact_id <= 0 {
+        if api_key_id <= 0 || credit_account_id <= 0 || fx_rate_fact_id <= 0 {
             return Err(SettlementContractError::InvalidIdentity);
         }
         let basis = SettlementBasis::from_metered_rating(rating_status, source_amount_picos)?;
@@ -118,14 +152,13 @@ impl TerminalCreditSettlementDraft {
         let debit = converted_amount_picos.unwrap_or_default();
         Ok(Self {
             settlement: CreditSettlementDraft {
+                schema_version: CREDIT_SETTLEMENT_SCHEMA_VERSION,
+                api_key_id,
                 credit_account_id,
                 fx_rate_fact_id,
                 status,
-                source_currency: basis.source_amount_picos.map(|_| source_currency),
-                source_amount_picos: basis.source_amount_picos,
                 account_currency,
                 converted_amount_picos,
-                unknown_exposure_delta,
                 failure_reason,
             },
             transaction,
@@ -137,10 +170,13 @@ impl TerminalCreditSettlementDraft {
                 unknown_exposure_delta,
             },
         })
+        .inspect(|draft| {
+            debug_assert!(draft.settlement.validate().is_ok());
+        })
     }
 
     pub const fn is_unknown(&self) -> bool {
-        self.settlement.unknown_exposure_delta != 0
+        self.settlement.adds_unknown_exposure()
     }
 }
 
@@ -216,6 +252,8 @@ impl SettlementBasis {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum SettlementContractError {
+    #[error("unsupported credit settlement schema version")]
+    UnsupportedSchemaVersion,
     #[error("settlement account and FX fact identifiers must be positive")]
     InvalidIdentity,
     #[error("metered source cost must be non-negative")]
@@ -230,6 +268,8 @@ pub enum SettlementContractError {
     ArithmeticOverflow,
     #[error("settlement FX conversion violated the frozen positive-ratio contract")]
     InvalidFxConversion,
+    #[error("settlement status, amount, and failure reason disagree")]
+    InvalidSettlementShape,
 }
 
 #[cfg(test)]
@@ -310,11 +350,10 @@ mod tests {
 
     #[test]
     fn terminal_settlement_draft_covers_positive_zero_partial_unknown_and_overflow() {
-        let usd = CurrencyCode::parse("USD").unwrap();
         let positive = TerminalCreditSettlementDraft::from_metered_cost(
+            9,
             10,
             20,
-            usd.clone(),
             AccountCurrency::Cny,
             FxRatio::try_new(7, 1).unwrap(),
             RatingStatus::Rated,
@@ -322,6 +361,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(positive.settlement.status, CreditSettlementStatus::Settled);
+        assert_eq!(
+            positive.settlement.schema_version,
+            CREDIT_SETTLEMENT_SCHEMA_VERSION
+        );
+        assert_eq!(positive.settlement.api_key_id, 9);
         assert_eq!(positive.settlement.converted_amount_picos, Some(21));
         assert_eq!(positive.transaction.unwrap().amount_picos, -21);
         assert_eq!(positive.projection.available_amount_delta_picos, -21);
@@ -329,9 +373,9 @@ mod tests {
         assert!(!positive.is_unknown());
 
         let zero = TerminalCreditSettlementDraft::from_metered_cost(
+            9,
             10,
             20,
-            usd.clone(),
             AccountCurrency::Usd,
             FxRatio::same_currency(),
             RatingStatus::Rated,
@@ -343,9 +387,9 @@ mod tests {
         assert_eq!(zero.projection.available_amount_delta_picos, 0);
 
         let partial = TerminalCreditSettlementDraft::from_metered_cost(
+            9,
             10,
             20,
-            usd.clone(),
             AccountCurrency::Cny,
             FxRatio::try_new(7, 1).unwrap(),
             RatingStatus::PartiallyRated,
@@ -356,7 +400,7 @@ mod tests {
             partial.settlement.status,
             CreditSettlementStatus::PartiallySettled
         );
-        assert_eq!(partial.settlement.unknown_exposure_delta, 1);
+        assert!(partial.settlement.adds_unknown_exposure());
         assert_eq!(partial.transaction.unwrap().amount_picos, -14);
 
         for (status, reason) in [
@@ -370,9 +414,9 @@ mod tests {
             ),
         ] {
             let unknown = TerminalCreditSettlementDraft::from_metered_cost(
+                9,
                 10,
                 20,
-                usd.clone(),
                 AccountCurrency::Cny,
                 FxRatio::try_new(7, 1).unwrap(),
                 status,
@@ -386,9 +430,9 @@ mod tests {
         }
 
         let overflow = TerminalCreditSettlementDraft::from_metered_cost(
+            9,
             10,
             20,
-            usd,
             AccountCurrency::Cny,
             FxRatio::try_new(i64::MAX, 1).unwrap(),
             RatingStatus::Rated,
@@ -404,5 +448,39 @@ mod tests {
             Some(CreditSettlementFailureReason::FxConversionOverflow)
         );
         assert!(overflow.transaction.is_none());
+    }
+
+    #[test]
+    fn terminal_settlement_row_shape_is_closed_and_versioned() {
+        let valid = CreditSettlementDraft {
+            schema_version: CREDIT_SETTLEMENT_SCHEMA_VERSION,
+            api_key_id: 9,
+            credit_account_id: 10,
+            fx_rate_fact_id: 20,
+            status: CreditSettlementStatus::Unsettled,
+            account_currency: AccountCurrency::Usd,
+            converted_amount_picos: None,
+            failure_reason: Some(CreditSettlementFailureReason::Unrated),
+        };
+        assert_eq!(valid.validate(), Ok(()));
+
+        let mut invalid = valid.clone();
+        invalid.schema_version += 1;
+        assert_eq!(
+            invalid.validate(),
+            Err(SettlementContractError::UnsupportedSchemaVersion)
+        );
+        invalid = valid.clone();
+        invalid.converted_amount_picos = Some(0);
+        assert_eq!(
+            invalid.validate(),
+            Err(SettlementContractError::InvalidSettlementShape)
+        );
+        invalid = valid;
+        invalid.api_key_id = 0;
+        assert_eq!(
+            invalid.validate(),
+            Err(SettlementContractError::InvalidIdentity)
+        );
     }
 }

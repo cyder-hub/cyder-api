@@ -4,13 +4,11 @@ use bincode::{Decode, Encode};
 // reducing memory footprint and improving cache performance.
 
 use cyder_database::request_patch::RequestPatchVariantAggregate;
-use cyder_domain::api_key::{ApiKey, ApiKeyAclRule};
 use cyder_domain::enums::{
     Action, BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RuleScope,
     UpstreamProfileType,
 };
 use cyder_domain::logical_model::LogicalPublicNameEntry;
-use cyder_domain::model::ModelSourceBinding;
 use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 use serde::{Deserialize, Serialize, de};
 use serde_with::serde_as;
@@ -29,6 +27,9 @@ pub enum CacheEntry<T: Clone + Serialize + de::DeserializeOwned> {
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
 pub struct CacheApiKey {
     pub id: i64,
+    pub version_id: i64,
+    pub credential_id: i64,
+    pub revision: i64,
     pub api_key_hash: String,
     pub key_prefix: String,
     pub key_last4: String,
@@ -62,6 +63,7 @@ pub struct CacheModelRateCardBinding {
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheModel {
     pub id: i64,
+    pub version_id: i64,
     pub provider_id: i64,
     pub model_name: String,
     pub real_model_name: Option<String>,
@@ -79,6 +81,7 @@ pub struct CacheModel {
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheLogicalModel {
     pub id: i64,
+    pub version_id: i64,
     pub name: String,
     pub model_kind: ModelKind,
     pub target_model_id: i64,
@@ -103,81 +106,69 @@ pub struct CacheRateCardTimeline {
     pub versions: Vec<CachePublishedVersionRef>,
 }
 
-/// Arbitrary-time Promotion timeline. Phase and effective winner are deliberately
-/// derived by callers for each pricing timestamp and are never cached.
+/// Model-only Pricing Adjustment timeline. Overlap is rejected at write time;
+/// the cache still validates every selected entry before rating.
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CachePromotionTimelineEntry {
-    pub promotion_id: i64,
-    pub revision: i64,
-    pub multiplier_ppm: i64,
+pub struct CachePricingAdjustmentEntry {
+    pub id: i64,
+    pub model_id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub factor_ppm: i64,
     pub starts_at: i64,
-    pub ends_at: Option<i64>,
+    pub ends_at: i64,
+    pub stopped_at: Option<i64>,
+    pub created_at: i64,
 }
 
-impl CachePromotionTimelineEntry {
+impl CachePricingAdjustmentEntry {
+    pub fn effective_end(&self) -> i64 {
+        self.stopped_at.unwrap_or(self.ends_at)
+    }
+
     pub fn try_into_snapshot(
         self,
-        target: cyder_domain::cost::promotion::PromotionTarget,
-    ) -> Result<cyder_domain::cost::promotion::PromotionSnapshot, String> {
-        let multiplier =
-            cyder_domain::cost::promotion::PromotionMultiplier::from_ppm(self.multiplier_ppm)
-                .map_err(|error| error.to_string())?;
-        cyder_domain::cost::promotion::PromotionSnapshot::try_new(
-            self.promotion_id,
-            self.revision,
-            target,
-            multiplier,
-            self.starts_at,
-            self.ends_at,
-            None,
-            None,
+        pricing_at: i64,
+    ) -> Result<cyder_domain::cost::rating::PricingAdjustmentSnapshot, String> {
+        let model_id = self.model_id;
+        let adjustment = cyder_domain::cost::rate_card::PricingAdjustmentV1 {
+            id: self.id,
+            model_id,
+            name: self.name,
+            description: self.description,
+            factor_ppm: self.factor_ppm,
+            starts_at: self.starts_at,
+            ends_at: self.ends_at,
+            stopped_at: self.stopped_at,
+            created_at: self.created_at,
+        };
+        cyder_domain::cost::rating::PricingAdjustmentSnapshot::try_new(
+            &adjustment,
+            model_id,
+            pricing_at,
         )
         .map_err(|error| error.to_string())
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CachePromotionTimeline {
-    pub scope: String,
-    pub target_id: i64,
-    pub entries: Vec<CachePromotionTimelineEntry>,
+pub struct CachePricingAdjustmentTimeline {
+    pub model_id: i64,
+    pub entries: Vec<CachePricingAdjustmentEntry>,
 }
 
-impl CachePromotionTimeline {
-    pub fn target(&self) -> Result<cyder_domain::cost::promotion::PromotionTarget, String> {
-        match self.scope.as_str() {
-            "PROVIDER" => cyder_domain::cost::promotion::PromotionTarget::provider(self.target_id)
-                .map_err(|error| error.to_string()),
-            "MODEL" => cyder_domain::cost::promotion::PromotionTarget::model(self.target_id)
-                .map_err(|error| error.to_string()),
-            _ => Err("cached Promotion timeline has an unknown scope".to_string()),
-        }
-    }
-
-    pub fn resolve(&self, pricing_at: i64) -> Result<Option<CachePromotionTimelineEntry>, String> {
-        let target = self.target()?;
-        let mut winner = None;
-        for entry in &self.entries {
-            let snapshot = entry.clone().try_into_snapshot(target)?;
-            if snapshot.is_effective_at(pricing_at)
-                && winner
-                    .as_ref()
-                    .is_none_or(|selected: &CachePromotionTimelineEntry| {
-                        (entry.starts_at, entry.promotion_id)
-                            > (selected.starts_at, selected.promotion_id)
-                    })
-            {
-                winner = Some(entry.clone());
-            }
-        }
-        Ok(winner)
+impl CachePricingAdjustmentTimeline {
+    pub fn resolve(&self, pricing_at: i64) -> Option<CachePricingAdjustmentEntry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.starts_at <= pricing_at && pricing_at < entry.effective_end())
+            .cloned()
     }
 
     pub fn next_change_after(&self, pricing_at: i64) -> Option<i64> {
         self.entries
             .iter()
-            .flat_map(|entry| [Some(entry.starts_at), entry.ends_at])
-            .flatten()
+            .flat_map(|entry| [entry.starts_at, entry.effective_end()])
             .filter(|boundary| *boundary > pricing_at)
             .min()
     }
@@ -217,176 +208,70 @@ impl CacheRateCardTimeline {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheRateCardPriceItem {
-    pub meter: String,
-    pub amount_picos: i64,
-    pub pricing_quantity: i64,
-    pub charge_trigger: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheRateCardPriceBand {
-    pub min_total_input_tokens: i64,
-    pub items: Vec<CacheRateCardPriceItem>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheRateCardTouWindow {
-    pub weekday: i16,
-    pub start_minute: i16,
-    pub end_minute: i16,
-    pub multiplier_ppm: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CachePublishedVersionSnapshot {
     pub rate_card_id: i64,
     pub version_id: i64,
     pub version_number: i64,
-    pub revision: i64,
     pub model_kind: ModelKind,
     pub currency_code: String,
     pub effective_from: i64,
-    pub base: CacheRateCardPriceBand,
-    pub tiers: Vec<CacheRateCardPriceBand>,
-    pub tou_windows: Vec<CacheRateCardTouWindow>,
+    pub pricing_schema_version: u32,
+    pub pricing_payload: String,
+    pub payload_hash: Vec<u8>,
 }
 
 impl CachePublishedVersionSnapshot {
-    pub fn from_domain(snapshot: &cyder_domain::cost::rate_card::PublishedVersionSnapshot) -> Self {
-        let config = snapshot.config().config();
+    pub fn from_persisted(
+        root: &cyder_domain::cost::rate_card::RateCardRootV1,
+        version: &cyder_domain::cost::rate_card::RateCardVersionV1,
+    ) -> Self {
         Self {
-            rate_card_id: snapshot.rate_card_id(),
-            version_id: snapshot.version_id(),
-            version_number: snapshot.version_number().get(),
-            revision: snapshot.revision().get(),
-            model_kind: snapshot.model_kind(),
-            currency_code: snapshot.currency().as_str().to_string(),
-            effective_from: snapshot.effective_from(),
-            base: cache_band(
-                config
-                    .base
-                    .as_ref()
-                    .expect("published config always contains a Base band"),
-            ),
-            tiers: config.tiers.iter().map(cache_band).collect(),
-            tou_windows: config
-                .tou_windows
-                .iter()
-                .map(|window| CacheRateCardTouWindow {
-                    weekday: window.weekday,
-                    start_minute: window.start_minute,
-                    end_minute: window.end_minute,
-                    multiplier_ppm: window.multiplier_ppm,
-                })
-                .collect(),
+            rate_card_id: root.id,
+            version_id: version.id,
+            version_number: version.version_no,
+            model_kind: root.model_kind,
+            currency_code: root.currency_code.as_str().to_string(),
+            effective_from: version.effective_from,
+            pricing_schema_version: version.pricing_schema_version,
+            pricing_payload: version.pricing_payload.clone(),
+            payload_hash: version.payload_hash.as_bytes().to_vec(),
         }
     }
 
-    pub fn try_into_domain(
+    pub fn try_into_rating_snapshot(
         self,
-    ) -> Result<cyder_domain::cost::rate_card::PublishedVersionSnapshot, String> {
+    ) -> Result<cyder_domain::cost::rating::RateCardVersionSnapshot, String> {
+        let digest = cyder_domain::canonical::ContentDigest::try_from_slice(&self.payload_hash)
+            .map_err(|error| error.to_string())?;
+        if self.pricing_schema_version != cyder_domain::cost::rate_card::PRICING_SCHEMA_VERSION {
+            return Err("unsupported cached Pricing schema version".to_string());
+        }
         let currency = cyder_domain::cost::rate_card::CurrencyCode::parse(&self.currency_code)
             .map_err(|error| error.to_string())?;
-        let config = cyder_domain::cost::rate_card::RateCardConfigCandidate {
-            effective_from: Some(self.effective_from),
-            base: Some(domain_band(self.base)?),
-            tiers: self
-                .tiers
-                .into_iter()
-                .map(domain_band)
-                .collect::<Result<_, _>>()?,
-            tou_windows: self
-                .tou_windows
-                .into_iter()
-                .map(|window| cyder_domain::cost::rate_card::TouWindowCandidate {
-                    weekday: window.weekday,
-                    start_minute: window.start_minute,
-                    end_minute: window.end_minute,
-                    multiplier_ppm: window.multiplier_ppm,
-                })
-                .collect(),
-        };
-        let config = cyder_domain::cost::rate_card::ValidatedPublishedConfig::try_new(
+        let pricing = cyder_domain::cost::rate_card::ValidatedPricingPayloadV1::decode(
             self.model_kind,
-            config,
+            &self.pricing_payload,
+            digest,
         )
         .map_err(|error| error.to_string())?;
-        cyder_domain::cost::rate_card::PublishedVersionSnapshot::try_new(
+        cyder_domain::cost::rating::RateCardVersionSnapshot::try_new(
             self.rate_card_id,
             self.version_id,
             self.version_number,
-            self.revision,
             self.model_kind,
             currency,
             self.effective_from,
-            config,
+            pricing,
         )
         .map_err(|error| error.to_string())
     }
-}
-
-fn cache_band(band: &cyder_domain::cost::rate_card::PriceBandCandidate) -> CacheRateCardPriceBand {
-    CacheRateCardPriceBand {
-        min_total_input_tokens: band.min_total_input_tokens,
-        items: band
-            .items
-            .iter()
-            .map(|item| CacheRateCardPriceItem {
-                meter: item.meter.as_str().to_string(),
-                amount_picos: item.amount_picos,
-                pricing_quantity: item.pricing_quantity,
-                charge_trigger: item.charge_trigger.map(|trigger| match trigger {
-                    cyder_domain::cost::rate_card::ChargeTrigger::UpstreamSuccess => {
-                        "UPSTREAM_SUCCESS".to_string()
-                    }
-                    cyder_domain::cost::rate_card::ChargeTrigger::UpstreamDispatched => {
-                        "UPSTREAM_DISPATCHED".to_string()
-                    }
-                }),
-            })
-            .collect(),
-    }
-}
-
-fn domain_band(
-    band: CacheRateCardPriceBand,
-) -> Result<cyder_domain::cost::rate_card::PriceBandCandidate, String> {
-    use std::str::FromStr;
-
-    Ok(cyder_domain::cost::rate_card::PriceBandCandidate {
-        min_total_input_tokens: band.min_total_input_tokens,
-        items: band
-            .items
-            .into_iter()
-            .map(|item| {
-                let meter = cyder_domain::usage::UsageMeter::from_str(&item.meter)
-                    .map_err(|error| error.to_string())?;
-                let charge_trigger = match item.charge_trigger.as_deref() {
-                    None => None,
-                    Some("UPSTREAM_SUCCESS") => {
-                        Some(cyder_domain::cost::rate_card::ChargeTrigger::UpstreamSuccess)
-                    }
-                    Some("UPSTREAM_DISPATCHED") => {
-                        Some(cyder_domain::cost::rate_card::ChargeTrigger::UpstreamDispatched)
-                    }
-                    Some(value) => return Err(format!("invalid charge trigger {value}")),
-                };
-                Ok(cyder_domain::cost::rate_card::PriceItemCandidate {
-                    meter,
-                    amount_picos: item.amount_picos,
-                    pricing_quantity: item.pricing_quantity,
-                    charge_trigger,
-                })
-            })
-            .collect::<Result<_, String>>()?,
-    })
 }
 
 /// Cached provider with only essential fields
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
 pub struct CacheProvider {
     pub id: i64,
+    pub version_id: i64,
     pub provider_key: String,
     pub name: String,
     pub provider_api_key_mode: ProviderApiKeyMode,
@@ -398,6 +283,7 @@ pub struct CacheProvider {
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheUpstreamSource {
     pub id: i64,
+    pub version_id: i64,
     pub profile_type: UpstreamProfileType,
     pub reported_cost_profile: ReportedCostProfile,
     pub base_url: String,
@@ -412,22 +298,23 @@ pub struct CacheUpstreamSource {
     pub is_default: bool,
 }
 
-impl From<cyder_domain::provider::UpstreamSource> for CacheUpstreamSource {
-    fn from(source: cyder_domain::provider::UpstreamSource) -> Self {
+impl From<&cyder_domain::provider::SourceAggregate> for CacheUpstreamSource {
+    fn from(source: &cyder_domain::provider::SourceAggregate) -> Self {
         Self {
-            id: source.id,
-            profile_type: source.profile_type,
-            reported_cost_profile: source.reported_cost_profile,
-            base_url: source.base_url,
-            use_proxy: source.use_proxy,
-            chat_completions_enabled: source.chat_completions_enabled,
-            chat_completions_path_override: source.chat_completions_path_override,
-            embeddings_enabled: source.embeddings_enabled,
-            embeddings_path_override: source.embeddings_path_override,
-            rerank_enabled: source.rerank_enabled,
-            rerank_path_override: source.rerank_path_override,
-            is_enabled: source.is_enabled,
-            is_default: source.is_default,
+            id: source.root.id,
+            version_id: source.current.id,
+            profile_type: source.root.profile_type,
+            reported_cost_profile: source.current.reported_cost_profile,
+            base_url: source.current.base_url.clone(),
+            use_proxy: source.current.use_proxy,
+            chat_completions_enabled: source.current.chat_completions_enabled,
+            chat_completions_path_override: source.current.chat_completions_path_override.clone(),
+            embeddings_enabled: source.current.embeddings_enabled,
+            embeddings_path_override: source.current.embeddings_path_override.clone(),
+            rerank_enabled: source.current.rerank_enabled,
+            rerank_path_override: source.current.rerank_path_override.clone(),
+            is_enabled: source.current.is_enabled,
+            is_default: false,
         }
     }
 }
@@ -502,17 +389,19 @@ pub(crate) fn catalog_request_patch_variant(
 ) -> CatalogRequestPatchVariant {
     CatalogRequestPatchVariant {
         id: aggregate.variant.id,
+        version_id: aggregate.variant.current_version_id,
         source_id: aggregate.variant.source_id,
         model_id: aggregate.variant.model_id,
-        suffix: aggregate.variant.suffix,
-        enabled: aggregate.variant.enabled,
+        suffix: aggregate.variant.current_suffix,
+        enabled: aggregate.variant.is_enabled,
         expose_in_models: aggregate.variant.expose_in_models,
         rules: aggregate
             .rules
             .into_iter()
             .map(|rule| CatalogRequestPatchRule {
-                id: rule.id,
-                variant_id: rule.variant_id,
+                variant_id: aggregate.variant.id,
+                version_id: rule.version_id,
+                ordinal: rule.ordinal,
                 placement: rule.placement,
                 target: rule.target,
                 operation: rule.operation,
@@ -528,9 +417,64 @@ pub(crate) fn catalog_request_patch_variant(
 // Conversion implementations from database types to cache types
 
 impl CacheApiKey {
-    pub fn from_db(row: ApiKey, acl_rules: Vec<ApiKeyAclRule>) -> Self {
+    pub fn from_versioned(
+        aggregate: &cyder_domain::api_key::VersionedApiKeyAggregate,
+    ) -> Result<Self, cyder_domain::api_key::VersionedApiKeyError> {
+        aggregate.validate()?;
+        let credential = aggregate.active_credential()?;
+        let api_key_hash = credential
+            .api_key_hash
+            .clone()
+            .ok_or(cyder_domain::api_key::VersionedApiKeyError::InvalidCredential)?;
+        Ok(Self {
+            id: aggregate.root.id,
+            version_id: aggregate.current.id,
+            credential_id: credential.id,
+            revision: aggregate.root.revision,
+            api_key_hash,
+            key_prefix: credential.key_prefix.clone(),
+            key_last4: credential.key_last4.clone(),
+            name: aggregate.current.name.clone(),
+            description: aggregate.root.description.clone(),
+            default_action: aggregate.current.default_action.clone(),
+            is_enabled: aggregate.current.is_enabled,
+            expires_at: aggregate.current.expires_at,
+            rate_limit_rpm: aggregate.current.rate_limit_rpm,
+            max_concurrent_requests: aggregate.current.max_concurrent_requests,
+            quota_daily_requests: aggregate.current.quota_daily_requests,
+            quota_daily_tokens: aggregate.current.quota_daily_tokens,
+            quota_monthly_tokens: aggregate.current.quota_monthly_tokens,
+            acl_rules: aggregate
+                .acl
+                .iter()
+                .map(|rule| CacheApiKeyAclRule {
+                    id: i64::from(rule.rule_order),
+                    effect: rule.effect.clone(),
+                    priority: rule.rule_order,
+                    scope: rule.target_kind.clone(),
+                    provider_id: rule.provider_id,
+                    model_id: rule.model_id,
+                    logical_model_id: rule.logical_model_id,
+                    is_enabled: rule.is_enabled,
+                    description: rule.note.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    pub fn is_active_at(&self, now_ms: i64) -> bool {
+        self.is_enabled && self.expires_at.is_none_or(|expires_at| expires_at > now_ms)
+    }
+
+    pub fn from_current_projection(
+        row: cyder_domain::api_key::ApiKey,
+        acl_rules: Vec<cyder_domain::api_key::ApiKeyAclRule>,
+    ) -> Self {
         Self {
             id: row.id,
+            version_id: row.current_version_id,
+            credential_id: row.credential_id,
+            revision: row.revision,
             api_key_hash: row.api_key_hash,
             key_prefix: row.key_prefix,
             key_last4: row.key_last4,
@@ -544,62 +488,65 @@ impl CacheApiKey {
             quota_daily_requests: row.quota_daily_requests,
             quota_daily_tokens: row.quota_daily_tokens,
             quota_monthly_tokens: row.quota_monthly_tokens,
-            acl_rules: acl_rules.into_iter().map(Into::into).collect(),
+            acl_rules: acl_rules
+                .into_iter()
+                .map(|rule| CacheApiKeyAclRule {
+                    id: i64::from(rule.priority),
+                    effect: rule.effect,
+                    priority: rule.priority,
+                    scope: rule.scope,
+                    provider_id: rule.provider_id,
+                    model_id: rule.model_id,
+                    logical_model_id: rule.logical_model_id,
+                    is_enabled: rule.is_enabled,
+                    description: rule.description,
+                })
+                .collect(),
         }
-    }
-
-    pub fn is_active_at(&self, now_ms: i64) -> bool {
-        self.is_enabled && self.expires_at.is_none_or(|expires_at| expires_at > now_ms)
     }
 }
 
 impl CacheModel {
-    pub fn from_db_with_bindings(
-        db: cyder_domain::model::Model,
-        source_bindings: Vec<ModelSourceBinding>,
-    ) -> Self {
-        Self::from_db_with_bindings_and_rate_card(db, source_bindings, None)
-    }
-
-    pub fn from_db_with_bindings_and_rate_card(
-        db: cyder_domain::model::Model,
-        source_bindings: Vec<ModelSourceBinding>,
-        rate_card_binding: Option<cyder_database::rate_card::PersistedModelRateCardBinding>,
-    ) -> Self {
+    pub fn from_versioned(db: &cyder_domain::model::VersionedModelAggregate) -> Self {
         Self {
-            id: db.id,
-            provider_id: db.provider_id,
-            real_model_name: db.real_model_name,
-            model_name: db.model_name,
-            model_kind: db.model_kind,
-            billing_mode: db.billing_mode,
-            source_selection_mode: db.source_selection_mode,
-            source_bindings: source_bindings
-                .into_iter()
+            id: db.root.id,
+            version_id: db.current.id,
+            provider_id: db.root.provider_id,
+            real_model_name: Some(db.current.upstream_model_name.clone()),
+            model_name: db.current.public_name.clone(),
+            model_kind: db.root.model_kind,
+            billing_mode: db.root.billing_mode,
+            source_selection_mode: db.current.source_selection_mode.clone(),
+            source_bindings: db
+                .bindings
+                .iter()
                 .map(|binding| CacheModelSourceBinding {
                     source_id: binding.source_id,
                     is_default: binding.is_default,
                 })
                 .collect(),
-            rate_card_binding: rate_card_binding.map(|binding| CacheModelRateCardBinding {
-                rate_card_id: binding.rate_card_id,
-                revision: binding.revision.get(),
+            rate_card_binding: db.root.current_rate_card_id.map(|rate_card_id| {
+                CacheModelRateCardBinding {
+                    rate_card_id,
+                    revision: db.root.revision,
+                }
             }),
-            is_enabled: db.is_enabled,
-            is_direct_access_enabled: db.is_direct_access_enabled,
+            is_enabled: db.current.is_enabled,
+            is_direct_access_enabled: db.current.direct_access_enabled,
         }
     }
 }
 
-impl From<cyder_database::logical_model::StoredLogicalModelDetail> for CacheLogicalModel {
-    fn from(detail: cyder_database::logical_model::StoredLogicalModelDetail) -> Self {
+impl From<&cyder_domain::logical_model::VersionedLogicalModelAggregate> for CacheLogicalModel {
+    fn from(detail: &cyder_domain::logical_model::VersionedLogicalModelAggregate) -> Self {
         Self {
-            id: detail.logical_model.id,
-            name: detail.logical_model.name,
-            model_kind: detail.logical_model.model_kind,
-            target_model_id: detail.logical_model.target_model_id,
-            is_enabled: detail.logical_model.is_enabled,
-            revision: detail.logical_model.revision,
+            id: detail.root.id,
+            version_id: detail.current.id,
+            name: detail.current.public_name.clone(),
+            model_kind: detail.root.model_kind,
+            target_model_id: detail.current.target_model_id,
+            is_enabled: detail.current.is_enabled,
+            revision: detail.root.revision,
         }
     }
 }
@@ -607,56 +554,65 @@ impl From<cyder_database::logical_model::StoredLogicalModelDetail> for CacheLogi
 #[cfg(test)]
 mod tests {
     use super::{
-        CacheModel, CacheModelRateCardBinding, CacheModelSourceBinding, CachePromotionTimeline,
-        CachePromotionTimelineEntry, CachePublishedVersionRef, CachePublishedVersionSnapshot,
-        CacheRateCardPriceBand, CacheRateCardPriceItem, CacheRateCardTimeline,
-        CacheRateCardTouWindow,
+        CacheModel, CacheModelRateCardBinding, CacheModelSourceBinding,
+        CachePricingAdjustmentEntry, CachePricingAdjustmentTimeline, CachePublishedVersionRef,
+        CachePublishedVersionSnapshot, CacheRateCardTimeline,
     };
+    use cyder_domain::cost::rate_card::{
+        PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1, ValidatedPricingPayloadV1,
+    };
+    use cyder_domain::usage::UsageMeter;
 
     #[test]
-    fn promotion_timeline_roundtrips_and_resolves_half_open_boundaries() {
-        let timeline = CachePromotionTimeline {
-            scope: "MODEL".to_string(),
-            target_id: 42,
+    fn pricing_adjustment_timeline_roundtrips_and_resolves_half_open_boundaries() {
+        let timeline = CachePricingAdjustmentTimeline {
+            model_id: 42,
             entries: vec![
-                CachePromotionTimelineEntry {
-                    promotion_id: 101,
-                    revision: 2,
-                    multiplier_ppm: 900_000,
+                CachePricingAdjustmentEntry {
+                    id: 101,
+                    model_id: 42,
+                    name: "first".to_string(),
+                    description: None,
+                    factor_ppm: 900_000,
                     starts_at: 100,
-                    ends_at: Some(200),
+                    ends_at: 200,
+                    stopped_at: None,
+                    created_at: 1,
                 },
-                CachePromotionTimelineEntry {
-                    promotion_id: 102,
-                    revision: 0,
-                    multiplier_ppm: 800_000,
+                CachePricingAdjustmentEntry {
+                    id: 102,
+                    model_id: 42,
+                    name: "second".to_string(),
+                    description: Some("scheduled".to_string()),
+                    factor_ppm: 800_000,
                     starts_at: 200,
-                    ends_at: None,
+                    ends_at: 300,
+                    stopped_at: None,
+                    created_at: 2,
                 },
             ],
         };
         let encoded = bincode::encode_to_vec(&timeline, bincode::config::standard()).unwrap();
-        let (decoded, consumed) = bincode::decode_from_slice::<CachePromotionTimeline, _>(
+        let (decoded, consumed) = bincode::decode_from_slice::<CachePricingAdjustmentTimeline, _>(
             &encoded,
             bincode::config::standard(),
         )
         .unwrap();
         assert_eq!(decoded, timeline);
         assert_eq!(consumed, encoded.len());
-        assert!(decoded.resolve(99).unwrap().is_none());
-        assert_eq!(decoded.resolve(100).unwrap().unwrap().promotion_id, 101);
-        assert_eq!(decoded.resolve(199).unwrap().unwrap().promotion_id, 101);
-        assert_eq!(decoded.resolve(200).unwrap().unwrap().promotion_id, 102);
-        assert_eq!(
-            decoded.resolve(i64::MAX).unwrap().unwrap().promotion_id,
-            102
-        );
+        assert!(decoded.resolve(99).is_none());
+        assert_eq!(decoded.resolve(100).unwrap().id, 101);
+        assert_eq!(decoded.resolve(199).unwrap().id, 101);
+        assert_eq!(decoded.resolve(200).unwrap().id, 102);
+        assert!(decoded.resolve(300).is_none());
+        assert_eq!(decoded.next_change_after(150), Some(200));
     }
 
     #[test]
     fn cache_model_roundtrip_preserves_source_selection_snapshot() {
         let model = CacheModel {
             id: 1,
+            version_id: 11,
             provider_id: 2,
             model_name: "model".to_string(),
             real_model_name: Some("real-model".to_string()),
@@ -718,38 +674,35 @@ mod tests {
         assert_eq!(decoded.resolve(200).unwrap().version_id, 102);
         assert!(decoded.resolve(99).is_err());
 
+        let pricing = ValidatedPricingPayloadV1::try_new(
+            cyder_domain::enums::ModelKind::Chat,
+            PricingPayloadV1 {
+                standard: Some(PriceProfileV1 {
+                    base: PriceBandV1 {
+                        min_total_input_tokens: 0,
+                        items: vec![PriceItemV1 {
+                            meter: UsageMeter::TokenUncachedInput,
+                            amount_picos: 25,
+                            pricing_quantity: 1_000,
+                            charge_trigger: None,
+                        }],
+                    },
+                    tiers: Vec::new(),
+                }),
+                scheduled: None,
+            },
+        )
+        .unwrap();
         let snapshot = CachePublishedVersionSnapshot {
             rate_card_id: 10,
             version_id: 102,
             version_number: 2,
-            revision: 2,
             model_kind: cyder_domain::enums::ModelKind::Chat,
             currency_code: "USD".to_string(),
             effective_from: 200,
-            base: CacheRateCardPriceBand {
-                min_total_input_tokens: 0,
-                items: vec![CacheRateCardPriceItem {
-                    meter: "token.uncached_input".to_string(),
-                    amount_picos: 25,
-                    pricing_quantity: 1_000,
-                    charge_trigger: None,
-                }],
-            },
-            tiers: vec![CacheRateCardPriceBand {
-                min_total_input_tokens: 10_000,
-                items: vec![CacheRateCardPriceItem {
-                    meter: "token.uncached_input".to_string(),
-                    amount_picos: 20,
-                    pricing_quantity: 1_000,
-                    charge_trigger: None,
-                }],
-            }],
-            tou_windows: vec![CacheRateCardTouWindow {
-                weekday: 1,
-                start_minute: 60,
-                end_minute: 120,
-                multiplier_ppm: 1_500_000,
-            }],
+            pricing_schema_version: cyder_domain::cost::rate_card::PRICING_SCHEMA_VERSION,
+            pricing_payload: pricing.canonical().to_string(),
+            payload_hash: pricing.digest().as_bytes().to_vec(),
         };
         let encoded = bincode::encode_to_vec(&snapshot, bincode::config::standard()).unwrap();
         let (decoded, consumed) = bincode::decode_from_slice::<CachePublishedVersionSnapshot, _>(
@@ -760,10 +713,10 @@ mod tests {
         assert_eq!(decoded, snapshot);
         assert_eq!(consumed, encoded.len());
 
-        let domain = decoded.clone().try_into_domain().unwrap();
+        let domain = decoded.clone().try_into_rating_snapshot().unwrap();
         assert_eq!(domain.rate_card_id(), 10);
         assert_eq!(domain.version_id(), 102);
-        assert_eq!(CachePublishedVersionSnapshot::from_domain(&domain), decoded);
+        assert_eq!(domain.pricing(), pricing.payload());
     }
 }
 
@@ -784,35 +737,24 @@ impl From<cyder_database::provider::ProviderApiKeySelection> for CacheProviderKe
     }
 }
 
-impl From<cyder_domain::provider::ProviderAggregate> for CacheProvider {
-    fn from(db: cyder_domain::provider::ProviderAggregate) -> Self {
+impl From<&cyder_domain::provider::ProviderCatalogAggregate> for CacheProvider {
+    fn from(db: &cyder_domain::provider::ProviderCatalogAggregate) -> Self {
         Self {
-            id: db.id,
-            provider_key: db.provider_key.clone(),
-            name: db.name.clone(),
-            provider_api_key_mode: db.provider_api_key_mode.clone(),
-            is_enabled: db.is_enabled,
+            id: db.root.id,
+            version_id: db.current.id,
+            provider_key: db.root.provider_key.clone(),
+            name: db.current.name.clone(),
+            provider_api_key_mode: db.current.credential_selection_mode.clone(),
+            is_enabled: db.current.is_enabled,
             upstream_sources: db
-                .upstream_sources
-                .into_iter()
+                .sources
+                .iter()
                 .map(CacheUpstreamSource::from)
+                .map(|mut source| {
+                    source.is_default = db.current.default_source_id == Some(source.id);
+                    source
+                })
                 .collect(),
-        }
-    }
-}
-
-impl From<ApiKeyAclRule> for CacheApiKeyAclRule {
-    fn from(db: ApiKeyAclRule) -> Self {
-        Self {
-            id: db.id,
-            effect: db.effect,
-            priority: db.priority,
-            scope: db.scope,
-            provider_id: db.provider_id,
-            model_id: db.model_id,
-            logical_model_id: db.logical_model_id,
-            is_enabled: db.is_enabled,
-            description: db.description,
         }
     }
 }

@@ -50,8 +50,8 @@ test("model summary helpers derive options and provider grouping from summary it
       provider_id: 1,
       provider_key: "openai",
       provider_name: "OpenAI",
-      model_name: "gpt-4o",
-      real_model_name: "gpt-4o-2024-08-06",
+      public_name: "gpt-4o",
+      upstream_model_name: "gpt-4o-2024-08-06",
       is_enabled: true,
     },
     {
@@ -59,8 +59,8 @@ test("model summary helpers derive options and provider grouping from summary it
       provider_id: 1,
       provider_key: "openai",
       provider_name: "OpenAI",
-      model_name: "gpt-4o-mini",
-      real_model_name: null,
+      public_name: "gpt-4o-mini",
+      upstream_model_name: "gpt-4o-mini",
       is_enabled: false,
     },
   ];
@@ -82,6 +82,6 @@ test("model summary helpers derive options and provider grouping from summary it
     },
   ]);
   assert.equal(buildModelNameById(models).get(10), "openai / gpt-4o");
-  assert.equal(getModelById(models, "11")?.model_name, "gpt-4o-mini");
+  assert.equal(getModelById(models, "11")?.public_name, "gpt-4o-mini");
   assert.equal(buildModelsByProviderId(models).get(1)?.length, 2);
 });

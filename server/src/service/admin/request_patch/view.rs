@@ -17,8 +17,10 @@ pub struct RequestPatchAdminVariant {
     pub id: i64,
     pub source_id: i64,
     pub model_id: Option<i64>,
-    pub suffix: Option<String>,
-    pub enabled: bool,
+    pub current_version_id: i64,
+    pub current_suffix: Option<String>,
+    pub revision: i64,
+    pub is_enabled: bool,
     pub expose_in_models: bool,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
@@ -50,8 +52,10 @@ impl From<PersistedRequestPatchVariant> for RequestPatchAdminVariant {
             id: variant.id,
             source_id: variant.source_id,
             model_id: variant.model_id,
-            suffix: variant.suffix,
-            enabled: variant.enabled,
+            current_version_id: variant.current_version_id,
+            current_suffix: variant.current_suffix,
+            revision: variant.revision,
+            is_enabled: variant.is_enabled,
             expose_in_models: variant.expose_in_models,
             deleted_at: variant.deleted_at,
             created_at: variant.created_at,
@@ -62,8 +66,8 @@ impl From<PersistedRequestPatchVariant> for RequestPatchAdminVariant {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestPatchAdminRule {
-    pub id: i64,
-    pub variant_id: i64,
+    pub version_id: i64,
+    pub ordinal: u16,
     pub placement: RequestPatchPlacement,
     pub target: String,
     pub operation: RequestPatchOperation,
@@ -77,8 +81,8 @@ pub struct RequestPatchAdminRule {
 impl From<PersistedRequestPatchRule> for RequestPatchAdminRule {
     fn from(rule: PersistedRequestPatchRule) -> Self {
         Self {
-            id: rule.id,
-            variant_id: rule.variant_id,
+            version_id: rule.version_id,
+            ordinal: rule.ordinal,
             placement: rule.placement,
             target: rule.target,
             operation: rule.operation,

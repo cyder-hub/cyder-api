@@ -1,14 +1,19 @@
 use serde::Serialize;
 
 use {
-    cyder_database::request_record::{RequestRecordListRow, RequestRecordRow},
+    cyder_database::request_record::{
+        RequestApiKeyHistory, RequestLogicalModelHistory, RequestModelHistory,
+        RequestProviderCredentialHistory, RequestProviderHistory, RequestRecordListRow,
+        RequestRecordRow, RequestTargetHistory,
+    },
     cyder_domain::enums::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, RequestOperation,
-        RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
+        RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase, UpstreamOutcome,
         UpstreamProfileType, UpstreamProtocol,
     },
-    cyder_domain::logical_model::RequestedModelIdentity,
-    cyder_domain::request_evidence::LogicalModelSnapshot,
+    cyder_domain::logical_model::{
+        RequestedModelIdentity, RequestedModelNamespace, RequestedModelVariant,
+    },
     cyder_domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFact,
         UsageFinality, UsageMeter, UsageValue,
@@ -18,104 +23,94 @@ use {
 use super::RequestRecordReadError;
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct ApiKeySnapshotResponse {
+struct HistoricalCredentialResponse {
     id: i64,
-    name: String,
     key_prefix: String,
     key_last4: String,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct ProviderSnapshotResponse {
+struct HistoricalApiKeyResponse {
     id: i64,
+    version_id: i64,
+    version_no: i64,
+    name: String,
+    credential: HistoricalCredentialResponse,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct HistoricalLogicalModelResponse {
+    id: i64,
+    version_id: i64,
+    version_no: i64,
+    public_name: String,
+    exists: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct HistoricalProviderResponse {
+    id: i64,
+    version_id: i64,
+    version_no: i64,
     provider_key: String,
     name: String,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct ModelSnapshotResponse {
+struct HistoricalModelResponse {
     id: i64,
-    name: String,
-    real_model_name: String,
+    version_id: i64,
+    version_no: i64,
+    public_name: String,
+    upstream_model_name: String,
     model_kind: ModelKind,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct LogicalModelSnapshotResponse {
+struct HistoricalSourceSummaryResponse {
     id: i64,
-    name_snapshot: String,
-    revision: i64,
-    exists: bool,
+    version_id: i64,
+    version_no: i64,
+    profile_type: UpstreamProfileType,
+    upstream_protocol: UpstreamProtocol,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct ProviderKeySnapshotResponse {
+struct HistoricalSourceResponse {
     id: i64,
-    key_prefix: String,
-    key_last4: String,
+    version_id: i64,
+    version_no: i64,
+    profile_type: UpstreamProfileType,
+    upstream_protocol: UpstreamProtocol,
+    selection_reason: Option<String>,
+    provider_credential: Option<HistoricalCredentialResponse>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct UrlMetadataResponse {
+struct HistoricalTargetSummaryResponse {
+    provider: HistoricalProviderResponse,
+    model: HistoricalModelResponse,
+    source: Option<HistoricalSourceSummaryResponse>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct HistoricalTargetResponse {
+    provider: HistoricalProviderResponse,
+    model: HistoricalModelResponse,
+    source: Option<HistoricalSourceResponse>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct RequestTargetMetadataResponse {
     value: String,
     truncated: bool,
     original_bytes: i64,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct SourceSnapshotResponse {
-    id: i64,
-    profile_type: UpstreamProfileType,
-    base_url: Option<UrlMetadataResponse>,
-    upstream_protocol: UpstreamProtocol,
-    selection_reason: String,
-    provider_key: Option<ProviderKeySnapshotResponse>,
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
-struct TargetSnapshotResponse {
-    provider: ProviderSnapshotResponse,
-    model: ModelSnapshotResponse,
-    source: Option<SourceSnapshotResponse>,
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
-struct SourceSnapshotSummaryResponse {
-    id: i64,
-    profile_type: UpstreamProfileType,
-    upstream_protocol: UpstreamProtocol,
-    selection_reason: String,
-    provider_key: Option<ProviderKeySnapshotResponse>,
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
-struct TargetSnapshotSummaryResponse {
-    provider: ProviderSnapshotResponse,
-    model: ModelSnapshotResponse,
-    source: Option<SourceSnapshotSummaryResponse>,
-}
-
-impl From<TargetSnapshotResponse> for TargetSnapshotSummaryResponse {
-    fn from(value: TargetSnapshotResponse) -> Self {
-        Self {
-            provider: value.provider,
-            model: value.model,
-            source: value.source.map(|source| SourceSnapshotSummaryResponse {
-                id: source.id,
-                profile_type: source.profile_type,
-                upstream_protocol: source.upstream_protocol,
-                selection_reason: source.selection_reason,
-                provider_key: source.provider_key,
-            }),
-        }
-    }
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestRecordListIdentityResponse {
     request_id: String,
     client_request_id: Option<String>,
-    api_key: ApiKeySnapshotResponse,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -133,6 +128,7 @@ struct RequestRecordListOutcomeResponse {
     error_code: Option<String>,
     error_http_status: Option<i32>,
     upstream_http_status: Option<i32>,
+    upstream_outcome: UpstreamOutcome,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<i32>,
 }
@@ -158,10 +154,11 @@ struct RequestRecordListUsageResponse {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(super) struct RequestRecordListItemResponse {
     identity: RequestRecordListIdentityResponse,
+    api_key: HistoricalApiKeyResponse,
     request: RequestRecordListRequestResponse,
     requested_model: RequestedModelIdentity,
-    logical_model: Option<LogicalModelSnapshotResponse>,
-    target: Option<TargetSnapshotSummaryResponse>,
+    logical_model: Option<HistoricalLogicalModelResponse>,
+    target: Option<HistoricalTargetSummaryResponse>,
     outcome: RequestRecordListOutcomeResponse,
     timing: RequestRecordListTimingResponse,
     usage: RequestRecordListUsageResponse,
@@ -177,7 +174,6 @@ pub(crate) struct RequestRecordListView {
 struct RequestRecordIdentityResponse {
     request_id: String,
     client_request_id: Option<String>,
-    api_key: ApiKeySnapshotResponse,
     client_ip: Option<String>,
 }
 
@@ -186,26 +182,16 @@ struct RequestRecordRequestResponse {
     operation: RequestOperation,
     downstream_protocol: DownstreamProtocol,
     stream_mode: RequestStreamMode,
-    downstream_method: String,
-    downstream_request_url: Option<UrlMetadataResponse>,
+    method: &'static str,
+    route_id: String,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestRecordUpstreamResponse {
-    upstream_method: Option<String>,
-    upstream_request_url: Option<UrlMetadataResponse>,
-    upstream_http_status: Option<i32>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct RequestRecordErrorFields {
-    code: String,
-    http_status: i32,
-    timeout_phase: Option<TimeoutPhase>,
-    retry_after_seconds: Option<i64>,
-    summary: String,
-    summary_truncated: bool,
-    summary_original_bytes: i64,
+    protocol: Option<UpstreamProtocol>,
+    outcome: UpstreamOutcome,
+    request_target: Option<RequestTargetMetadataResponse>,
+    http_status: Option<i32>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -230,12 +216,18 @@ struct RequestRecordTimingResponse {
     completed_at: i64,
     persisted_at: i64,
     total_duration_ms: i64,
+    upstream_request_sent_at: Option<i64>,
     upstream_request_sent_after_ms: Option<i64>,
     upstream_response_headers_after_ms: Option<i64>,
     upstream_first_body_chunk_after_ms: Option<i64>,
     first_response_body_after_ms: Option<i64>,
     first_token_after_ms: Option<i64>,
     max_upstream_response_idle_ms: Option<i64>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct RequestRecordEvidenceResponse {
+    schema_version: i32,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -284,14 +276,167 @@ struct UsageFactResponse {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestRecordDetailView {
     identity: RequestRecordIdentityResponse,
+    api_key: HistoricalApiKeyResponse,
     request: RequestRecordRequestResponse,
     requested_model: RequestedModelIdentity,
-    logical_model: Option<LogicalModelSnapshotResponse>,
-    target: Option<TargetSnapshotResponse>,
-    upstream: Option<RequestRecordUpstreamResponse>,
+    logical_model: Option<HistoricalLogicalModelResponse>,
+    target: Option<HistoricalTargetResponse>,
+    upstream: RequestRecordUpstreamResponse,
     outcome: RequestRecordOutcomeResponse,
     timing: RequestRecordTimingResponse,
+    evidence: RequestRecordEvidenceResponse,
     usage_fact: Option<UsageFactResponse>,
+}
+
+fn historical_credential(value: RequestProviderCredentialHistory) -> HistoricalCredentialResponse {
+    HistoricalCredentialResponse {
+        id: value.id,
+        key_prefix: value.key_prefix,
+        key_last4: value.key_last4,
+    }
+}
+
+fn historical_api_key(value: RequestApiKeyHistory) -> HistoricalApiKeyResponse {
+    HistoricalApiKeyResponse {
+        id: value.id,
+        version_id: value.version_id,
+        version_no: value.version_no,
+        name: value.name,
+        credential: HistoricalCredentialResponse {
+            id: value.credential_id,
+            key_prefix: value.key_prefix,
+            key_last4: value.key_last4,
+        },
+    }
+}
+
+fn historical_logical_model(value: RequestLogicalModelHistory) -> HistoricalLogicalModelResponse {
+    HistoricalLogicalModelResponse {
+        id: value.id,
+        version_id: value.version_id,
+        version_no: value.version_no,
+        public_name: value.public_name,
+        exists: value.exists,
+    }
+}
+
+fn historical_provider(value: RequestProviderHistory) -> HistoricalProviderResponse {
+    HistoricalProviderResponse {
+        id: value.id,
+        version_id: value.version_id,
+        version_no: value.version_no,
+        provider_key: value.provider_key,
+        name: value.name,
+    }
+}
+
+fn historical_model(value: RequestModelHistory) -> HistoricalModelResponse {
+    HistoricalModelResponse {
+        id: value.id,
+        version_id: value.version_id,
+        version_no: value.version_no,
+        public_name: value.public_name,
+        upstream_model_name: value.upstream_model_name,
+        model_kind: value.model_kind,
+    }
+}
+
+fn historical_target_summary(value: RequestTargetHistory) -> HistoricalTargetSummaryResponse {
+    HistoricalTargetSummaryResponse {
+        provider: historical_provider(value.provider),
+        model: historical_model(value.model),
+        source: value.source.map(|source| HistoricalSourceSummaryResponse {
+            id: source.id,
+            version_id: source.version_id,
+            version_no: source.version_no,
+            profile_type: source.profile_type,
+            upstream_protocol: source.upstream_protocol,
+        }),
+    }
+}
+
+fn historical_target(
+    value: RequestTargetHistory,
+    selection_reason: Option<String>,
+) -> HistoricalTargetResponse {
+    HistoricalTargetResponse {
+        provider: historical_provider(value.provider),
+        model: historical_model(value.model),
+        source: value.source.map(|source| HistoricalSourceResponse {
+            id: source.id,
+            version_id: source.version_id,
+            version_no: source.version_no,
+            profile_type: source.profile_type,
+            upstream_protocol: source.upstream_protocol,
+            selection_reason,
+            provider_credential: source.provider_credential.map(historical_credential),
+        }),
+    }
+}
+
+fn requested_model_identity(
+    namespace: &str,
+    variant: &str,
+    full_name: Option<String>,
+    base_name: Option<String>,
+    suffix: Option<String>,
+) -> Result<RequestedModelIdentity, RequestRecordReadError> {
+    let namespace = match namespace {
+        "PHYSICAL" => RequestedModelNamespace::Direct,
+        "LOGICAL" => RequestedModelNamespace::Logical,
+        "UNKNOWN" => RequestedModelNamespace::Unknown,
+        _ => return Err(inconsistent_record("requested model namespace")),
+    };
+    let variant = match variant {
+        "BASE" => RequestedModelVariant::Base,
+        "SUFFIX" => RequestedModelVariant::Suffix,
+        "UNKNOWN" => RequestedModelVariant::Unknown,
+        _ => return Err(inconsistent_record("requested model variant")),
+    };
+    if full_name.is_none() && base_name.is_none() && suffix.is_none() {
+        if namespace != RequestedModelNamespace::Direct || variant != RequestedModelVariant::Base {
+            return Err(inconsistent_record("requested model identity"));
+        }
+        return Ok(RequestedModelIdentity {
+            namespace: RequestedModelNamespace::Unknown,
+            variant: RequestedModelVariant::Unknown,
+            full_name,
+            base_name,
+            suffix,
+        });
+    }
+    if namespace == RequestedModelNamespace::Unknown || variant == RequestedModelVariant::Unknown {
+        if namespace != RequestedModelNamespace::Unknown
+            || variant != RequestedModelVariant::Unknown
+            || full_name.is_some()
+            || base_name.is_some()
+            || suffix.is_some()
+        {
+            return Err(inconsistent_record("requested model identity"));
+        }
+        return Ok(RequestedModelIdentity {
+            namespace,
+            variant,
+            full_name,
+            base_name,
+            suffix,
+        });
+    }
+    if full_name.as_deref().is_none_or(str::is_empty)
+        || variant == RequestedModelVariant::Suffix
+            && (base_name.as_deref().is_none_or(str::is_empty)
+                || suffix.as_deref().is_none_or(str::is_empty))
+        || variant == RequestedModelVariant::Base && suffix.is_some()
+    {
+        return Err(inconsistent_record("requested model identity"));
+    }
+    Ok(RequestedModelIdentity {
+        namespace,
+        variant,
+        full_name,
+        base_name,
+        suffix,
+    })
 }
 
 fn usage_evidence_response(value: UsageValue) -> Option<UsageEvidenceResponse> {
@@ -315,11 +460,7 @@ fn usage_fact_response(fact: &UsageFact) -> Result<UsageFactResponse, RequestRec
         )))
     })?;
     let request_count = usage_evidence_response(fact.meters().get(UsageMeter::RequestCount))
-        .ok_or_else(|| {
-            RequestRecordReadError::InvalidPersistedData(Some(
-                "persisted UsageFact request.count is not applicable".to_string(),
-            ))
-        })?;
+        .ok_or_else(|| inconsistent_record("UsageFact request count"))?;
     Ok(UsageFactResponse {
         schema_version: fact.schema_version(),
         billability: fact.billability(),
@@ -394,61 +535,36 @@ fn list_usage_response(
     })
 }
 
-impl TryFrom<(RequestRecordListRow, Option<UsageFact>, bool)> for RequestRecordListItemResponse {
+impl TryFrom<(RequestRecordListRow, Option<UsageFact>)> for RequestRecordListItemResponse {
     type Error = RequestRecordReadError;
 
     fn try_from(
-        (row, usage_fact, logical_model_exists): (RequestRecordListRow, Option<UsageFact>, bool),
+        (row, usage_fact): (RequestRecordListRow, Option<UsageFact>),
     ) -> Result<Self, Self::Error> {
-        let requested_model = RequestedModelIdentity::from_persisted(
+        let completed_at = row
+            .completed_at()
+            .ok_or_else(|| inconsistent_record("completion time"))?;
+        let requested_model = requested_model_identity(
+            &row.requested_model_namespace,
+            &row.requested_model_variant,
             row.requested_model_name,
             row.base_requested_model_name,
             row.resolved_patch_suffix,
-        );
-        let logical_model = logical_model_response(
-            row.logical_model_id,
-            row.logical_model_name_snapshot,
-            row.logical_model_revision,
-            logical_model_exists,
         )?;
         Ok(Self {
             identity: RequestRecordListIdentityResponse {
                 request_id: row.request_id,
                 client_request_id: row.client_request_id,
-                api_key: ApiKeySnapshotResponse {
-                    id: row.api_key_id,
-                    name: row.api_key_name,
-                    key_prefix: row.api_key_prefix,
-                    key_last4: row.api_key_last4,
-                },
             },
+            api_key: historical_api_key(row.api_key),
             request: RequestRecordListRequestResponse {
                 operation: row.operation,
                 downstream_protocol: row.downstream_protocol,
                 stream_mode: row.stream_mode,
             },
             requested_model,
-            logical_model,
-            target: target_response(
-                row.provider_id,
-                row.provider_key,
-                row.provider_name,
-                row.model_id,
-                row.model_name,
-                row.real_model_name,
-                row.model_kind,
-                row.source_id,
-                row.source_profile_type,
-                None,
-                None,
-                None,
-                row.upstream_protocol,
-                row.source_selection_reason,
-                row.provider_key_id,
-                row.provider_key_prefix,
-                row.provider_key_last4,
-            )?
-            .map(Into::into),
+            logical_model: row.logical_model.map(historical_logical_model),
+            target: row.target.map(historical_target_summary),
             outcome: RequestRecordListOutcomeResponse {
                 status: row.status,
                 terminal_stage: row.terminal_stage,
@@ -456,12 +572,13 @@ impl TryFrom<(RequestRecordListRow, Option<UsageFact>, bool)> for RequestRecordL
                 error_code: row.error_code,
                 error_http_status: row.error_http_status,
                 upstream_http_status: row.upstream_http_status,
+                upstream_outcome: row.upstream_outcome,
                 actual_response_mode: row.actual_response_mode,
                 downstream_http_status: row.downstream_http_status,
             },
             timing: RequestRecordListTimingResponse {
                 received_at: row.received_at,
-                completed_at: row.completed_at,
+                completed_at,
                 total_duration_ms: row.total_duration_ms,
             },
             usage: list_usage_response(usage_fact.as_ref())?,
@@ -469,137 +586,108 @@ impl TryFrom<(RequestRecordListRow, Option<UsageFact>, bool)> for RequestRecordL
     }
 }
 
-impl TryFrom<(RequestRecordRow, Option<UsageFact>, bool)> for RequestRecordDetailView {
+impl TryFrom<(RequestRecordRow, Option<UsageFact>)> for RequestRecordDetailView {
     type Error = RequestRecordReadError;
 
     fn try_from(
-        (row, usage_fact, logical_model_exists): (RequestRecordRow, Option<UsageFact>, bool),
+        (row, usage_fact): (RequestRecordRow, Option<UsageFact>),
     ) -> Result<Self, Self::Error> {
-        let requested_model = RequestedModelIdentity::from_persisted(
+        let completed_at = row
+            .completed_at()
+            .ok_or_else(|| inconsistent_record("completion time"))?;
+        let requested_model = requested_model_identity(
+            &row.requested_model_namespace,
+            &row.requested_model_variant,
             row.requested_model_name,
             row.base_requested_model_name,
             row.resolved_patch_suffix,
-        );
-        let logical_model = logical_model_response(
-            row.logical_model_id,
-            row.logical_model_name_snapshot,
-            row.logical_model_revision,
-            logical_model_exists,
         )?;
-        let target = target_response(
-            row.provider_id,
-            row.provider_key,
-            row.provider_name,
-            row.model_id,
-            row.model_name,
-            row.real_model_name,
-            row.model_kind,
-            row.source_id,
-            row.source_profile_type,
-            row.source_base_url,
-            row.source_base_url_truncated,
-            row.source_base_url_original_bytes,
-            row.upstream_protocol,
-            row.source_selection_reason,
-            row.provider_key_id,
-            row.provider_key_prefix,
-            row.provider_key_last4,
-        )?;
-        let request_url = optional_url(
-            row.downstream_request_url,
-            row.downstream_request_url_truncated,
-            row.downstream_request_url_original_bytes,
-            "downstream_request_url",
-        )?;
-        let upstream_url = optional_url(
-            row.upstream_request_url,
-            row.upstream_request_url_truncated,
-            row.upstream_request_url_original_bytes,
-            "upstream_request_url",
-        )?;
-        let upstream = if row.upstream_method.is_none()
-            && upstream_url.is_none()
-            && row.upstream_http_status.is_none()
-        {
-            None
-        } else {
-            Some(RequestRecordUpstreamResponse {
-                upstream_method: row.upstream_method,
-                upstream_request_url: upstream_url,
-                upstream_http_status: row.upstream_http_status,
-            })
+        let request_target = match (
+            row.upstream_request_target,
+            row.upstream_request_target_truncated,
+            row.upstream_request_target_original_bytes,
+        ) {
+            (None, None, None) => None,
+            (Some(value), Some(truncated), Some(original_bytes)) => {
+                Some(RequestTargetMetadataResponse {
+                    value,
+                    truncated,
+                    original_bytes,
+                })
+            }
+            _ => return Err(inconsistent_record("upstream request-target")),
         };
-        let error = optional_error(
-            row.error_code,
+        match (
+            row.error_code.as_ref(),
             row.error_http_status,
-            row.timeout_phase,
-            row.retry_after_seconds,
-            row.error_summary,
+            row.error_summary.as_ref(),
             row.error_summary_truncated,
             row.error_summary_original_bytes,
-        )?;
-        let (
-            error_code,
-            error_http_status,
-            timeout_phase,
-            retry_after_seconds,
-            error_summary,
-            error_summary_truncated,
-            error_summary_original_bytes,
-        ) = match error {
-            None => (None, None, None, None, None, None, None),
-            Some(error) => (
-                Some(error.code),
-                Some(error.http_status),
-                error.timeout_phase,
-                error.retry_after_seconds,
-                Some(error.summary),
-                Some(error.summary_truncated),
-                Some(error.summary_original_bytes),
-            ),
+        ) {
+            (None, None, None, None, None)
+                if row.timeout_phase.is_none() && row.retry_after_seconds.is_none() => {}
+            (Some(_), Some(_), Some(_), Some(_), Some(_)) => {}
+            _ => return Err(inconsistent_record("error classification")),
+        }
+        if row
+            .target
+            .as_ref()
+            .and_then(|target| target.source.as_ref())
+            .is_some()
+            != row.source_selection_reason.is_some()
+        {
+            return Err(inconsistent_record("Source selection history"));
+        }
+        let method = if row.operation == RequestOperation::ModelsList {
+            "GET"
+        } else {
+            "POST"
         };
         Ok(Self {
             identity: RequestRecordIdentityResponse {
                 request_id: row.request_id,
                 client_request_id: row.client_request_id,
-                api_key: ApiKeySnapshotResponse {
-                    id: row.api_key_id,
-                    name: row.api_key_name,
-                    key_prefix: row.api_key_prefix,
-                    key_last4: row.api_key_last4,
-                },
                 client_ip: row.client_ip,
             },
+            api_key: historical_api_key(row.api_key),
             request: RequestRecordRequestResponse {
                 operation: row.operation,
                 downstream_protocol: row.downstream_protocol,
                 stream_mode: row.stream_mode,
-                downstream_method: row.downstream_method,
-                downstream_request_url: request_url,
+                method,
+                route_id: row.downstream_route_id,
             },
             requested_model,
-            logical_model,
-            target,
-            upstream,
+            logical_model: row.logical_model.map(historical_logical_model),
+            target: row
+                .target
+                .map(|target| historical_target(target, row.source_selection_reason)),
+            upstream: RequestRecordUpstreamResponse {
+                protocol: row.upstream_protocol,
+                outcome: row.upstream_outcome,
+                request_target,
+                http_status: row.upstream_http_status,
+            },
             outcome: RequestRecordOutcomeResponse {
                 status: row.status,
                 terminal_stage: row.terminal_stage,
                 visibility: row.visibility,
-                error_code,
-                error_http_status,
-                timeout_phase,
-                retry_after_seconds,
-                error_summary,
-                error_summary_truncated,
-                error_summary_original_bytes,
+                error_code: row.error_code,
+                error_http_status: row.error_http_status,
+                timeout_phase: row.timeout_phase,
+                retry_after_seconds: row.retry_after_seconds,
+                error_summary: row.error_summary,
+                error_summary_truncated: row.error_summary_truncated,
+                error_summary_original_bytes: row.error_summary_original_bytes,
                 actual_response_mode: row.actual_response_mode,
                 downstream_http_status: row.downstream_http_status,
             },
             timing: RequestRecordTimingResponse {
                 received_at: row.received_at,
-                completed_at: row.completed_at,
+                completed_at,
                 persisted_at: row.persisted_at,
                 total_duration_ms: row.total_duration_ms,
+                upstream_request_sent_at: row.upstream_request_sent_at,
                 upstream_request_sent_after_ms: row.upstream_request_sent_after_ms,
                 upstream_response_headers_after_ms: row.upstream_response_headers_after_ms,
                 upstream_first_body_chunk_after_ms: row.upstream_first_body_chunk_after_ms,
@@ -607,229 +695,16 @@ impl TryFrom<(RequestRecordRow, Option<UsageFact>, bool)> for RequestRecordDetai
                 first_token_after_ms: row.first_token_after_ms,
                 max_upstream_response_idle_ms: row.max_upstream_response_idle_ms,
             },
+            evidence: RequestRecordEvidenceResponse {
+                schema_version: row.evidence_schema_version,
+            },
             usage_fact: usage_fact.as_ref().map(usage_fact_response).transpose()?,
         })
     }
 }
 
-fn logical_model_response(
-    id: Option<i64>,
-    name_snapshot: Option<String>,
-    revision: Option<i64>,
-    exists: bool,
-) -> Result<Option<LogicalModelSnapshotResponse>, RequestRecordReadError> {
-    match (id, name_snapshot, revision) {
-        (None, None, None) => Ok(None),
-        (Some(id), Some(name_snapshot), Some(revision)) => {
-            let snapshot =
-                LogicalModelSnapshot::try_new(id, name_snapshot, revision).map_err(|error| {
-                    RequestRecordReadError::InvalidPersistedData(Some(format!(
-                        "persisted logical model snapshot is invalid: {error}"
-                    )))
-                })?;
-            Ok(Some(LogicalModelSnapshotResponse {
-                id: snapshot.id,
-                name_snapshot: snapshot.name,
-                revision: snapshot.revision,
-                exists,
-            }))
-        }
-        _ => Err(inconsistent_record("logical model snapshot")),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn target_response(
-    provider_id: Option<i64>,
-    provider_key: Option<String>,
-    provider_name: Option<String>,
-    model_id: Option<i64>,
-    model_name: Option<String>,
-    real_model_name: Option<String>,
-    model_kind: Option<ModelKind>,
-    source_id: Option<i64>,
-    source_profile_type: Option<UpstreamProfileType>,
-    source_base_url: Option<String>,
-    source_base_url_truncated: Option<bool>,
-    source_base_url_original_bytes: Option<i64>,
-    upstream_protocol: Option<UpstreamProtocol>,
-    source_selection_reason: Option<String>,
-    provider_key_id: Option<i64>,
-    provider_key_prefix: Option<String>,
-    provider_key_last4: Option<String>,
-) -> Result<Option<TargetSnapshotResponse>, RequestRecordReadError> {
-    let provider = required_group(
-        (provider_id, provider_key, provider_name),
-        "provider snapshot",
-        |(id, provider_key, name)| ProviderSnapshotResponse {
-            id,
-            provider_key,
-            name,
-        },
-    )?;
-    let model = required_group(
-        (model_id, model_name, real_model_name, model_kind),
-        "model snapshot",
-        |(id, name, real_model_name, model_kind)| ModelSnapshotResponse {
-            id,
-            name,
-            real_model_name,
-            model_kind,
-        },
-    )?;
-    let provider_key = required_group(
-        (provider_key_id, provider_key_prefix, provider_key_last4),
-        "provider key snapshot",
-        |(id, key_prefix, key_last4)| ProviderKeySnapshotResponse {
-            id,
-            key_prefix,
-            key_last4,
-        },
-    )?;
-    let source_url = optional_url(
-        source_base_url,
-        source_base_url_truncated,
-        source_base_url_original_bytes,
-        "source_base_url",
-    )?;
-    let source = match (
-        source_id,
-        source_profile_type,
-        upstream_protocol,
-        source_selection_reason,
-    ) {
-        (None, None, None, None) if source_url.is_none() && provider_key.is_none() => None,
-        (Some(id), Some(profile_type), Some(upstream_protocol), Some(selection_reason)) => {
-            Some(SourceSnapshotResponse {
-                id,
-                profile_type,
-                base_url: source_url,
-                upstream_protocol,
-                selection_reason,
-                provider_key,
-            })
-        }
-        _ => return Err(inconsistent_record("source snapshot")),
-    };
-
-    match (provider, model) {
-        (None, None) if source.is_none() => Ok(None),
-        (Some(provider), Some(model)) => Ok(Some(TargetSnapshotResponse {
-            provider,
-            model,
-            source,
-        })),
-        _ => Err(inconsistent_record("target snapshot")),
-    }
-}
-
-trait OptionalGroup<T> {
-    fn into_group(self) -> Result<Option<T>, ()>;
-}
-
-impl<A, B> OptionalGroup<(A, B)> for (Option<A>, Option<B>) {
-    fn into_group(self) -> Result<Option<(A, B)>, ()> {
-        match self {
-            (None, None) => Ok(None),
-            (Some(a), Some(b)) => Ok(Some((a, b))),
-            _ => Err(()),
-        }
-    }
-}
-
-impl<A, B, C> OptionalGroup<(A, B, C)> for (Option<A>, Option<B>, Option<C>) {
-    fn into_group(self) -> Result<Option<(A, B, C)>, ()> {
-        match self {
-            (None, None, None) => Ok(None),
-            (Some(a), Some(b), Some(c)) => Ok(Some((a, b, c))),
-            _ => Err(()),
-        }
-    }
-}
-
-impl<A, B, C, D> OptionalGroup<(A, B, C, D)> for (Option<A>, Option<B>, Option<C>, Option<D>) {
-    fn into_group(self) -> Result<Option<(A, B, C, D)>, ()> {
-        match self {
-            (None, None, None, None) => Ok(None),
-            (Some(a), Some(b), Some(c), Some(d)) => Ok(Some((a, b, c, d))),
-            _ => Err(()),
-        }
-    }
-}
-
-fn required_group<G, T, R>(
-    group: G,
-    name: &'static str,
-    map: impl FnOnce(T) -> R,
-) -> Result<Option<R>, RequestRecordReadError>
-where
-    G: OptionalGroup<T>,
-{
-    group
-        .into_group()
-        .map(|value| value.map(map))
-        .map_err(|()| inconsistent_record(name))
-}
-
-fn optional_url(
-    value: Option<String>,
-    truncated: Option<bool>,
-    original_bytes: Option<i64>,
-    name: &'static str,
-) -> Result<Option<UrlMetadataResponse>, RequestRecordReadError> {
-    required_group(
-        (value, truncated, original_bytes),
-        name,
-        |(value, truncated, original_bytes)| UrlMetadataResponse {
-            value,
-            truncated,
-            original_bytes,
-        },
-    )
-}
-
-fn optional_error(
-    code: Option<String>,
-    http_status: Option<i32>,
-    timeout_phase: Option<TimeoutPhase>,
-    retry_after_seconds: Option<i64>,
-    summary: Option<String>,
-    summary_truncated: Option<bool>,
-    summary_original_bytes: Option<i64>,
-) -> Result<Option<RequestRecordErrorFields>, RequestRecordReadError> {
-    match (
-        code,
-        http_status,
-        summary,
-        summary_truncated,
-        summary_original_bytes,
-    ) {
-        (None, None, None, None, None)
-            if timeout_phase.is_none() && retry_after_seconds.is_none() =>
-        {
-            Ok(None)
-        }
-        (
-            Some(code),
-            Some(http_status),
-            Some(summary),
-            Some(summary_truncated),
-            Some(summary_original_bytes),
-        ) => Ok(Some(RequestRecordErrorFields {
-            code,
-            http_status,
-            timeout_phase,
-            retry_after_seconds,
-            summary,
-            summary_truncated,
-            summary_original_bytes,
-        })),
-        _ => Err(inconsistent_record("error summary")),
-    }
-}
-
 fn inconsistent_record(group: &'static str) -> RequestRecordReadError {
     RequestRecordReadError::InvalidPersistedData(Some(format!(
-        "RequestRecord contains an incomplete {group}"
+        "RequestRecord contains invalid {group}"
     )))
 }

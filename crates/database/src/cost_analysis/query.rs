@@ -1,5 +1,74 @@
 use super::*;
 
+macro_rules! begin_consistent_analysis_read {
+    ($conn:expr, $backend:expr) => {
+        if $backend == DatabaseBackendKind::Postgres {
+            diesel_async::RunQueryDsl::execute(
+                diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|source| db_error("set Cost Analysis repeatable read", source))?;
+            diesel_async::RunQueryDsl::execute(
+                diesel::sql_query(format!(
+                    "SELECT pg_advisory_xact_lock_shared({COST_ANALYSIS_REBUILD_GATE})"
+                )),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|source| db_error("lock Cost Analysis read generation", source))?;
+        }
+    };
+}
+
+macro_rules! load_ready_analysis_state {
+    ($conn:expr) => {{
+        let state = diesel_async::RunQueryDsl::first::<CostAnalysisProjectionStateRowDb>(
+            cost_analysis_projection_state::table
+                .filter(cost_analysis_projection_state::dsl::id.eq(1_i16))
+                .select(CostAnalysisProjectionStateRowDb::as_select()),
+            &mut *$conn,
+        )
+        .await
+        .map(CostAnalysisProjectionStateRowDb::from_db)
+        .map_err(|source| db_error("load Cost Analysis snapshot state", source))?;
+        CostAnalysisRepository::ensure_readable_state(&state)?;
+        state
+    }};
+}
+
+macro_rules! load_analysis_measures {
+    ($conn:expr, $request_record_ids:expr) => {{
+        diesel_async::RunQueryDsl::load::<CostAnalysisMeasureProjectionRowDb>(
+            cost_analysis_measure_projection::table
+                .filter(
+                    cost_analysis_measure_projection::dsl::request_record_id
+                        .eq_any($request_record_ids),
+                )
+                .order(cost_analysis_measure_projection::dsl::request_record_id.asc())
+                .select(CostAnalysisMeasureProjectionRowDb::as_select()),
+            &mut *$conn,
+        )
+        .await
+        .map_err(|source| db_error("load Cost Analysis measure batch", source))?
+        .into_iter()
+        .map(CostAnalysisMeasureProjectionRowDb::from_db)
+        .collect::<Vec<_>>()
+    }};
+}
+
+macro_rules! filtered_parent_query {
+    ($active_epoch:expr, $range:expr, $filters:ident) => {{
+        let mut query = cost_analysis_request_projection::table
+            .into_boxed()
+            .filter(cost_analysis_request_projection::dsl::projection_epoch.eq($active_epoch))
+            .filter(cost_analysis_request_projection::dsl::cost_event_at.ge($range.start_time))
+            .filter(cost_analysis_request_projection::dsl::cost_event_at.lt($range.end_time));
+        apply_cost_analysis_filters!(query, $filters);
+        query
+    }};
+}
+
 impl CostAnalysisRepository {
     pub async fn load_projection_batch(
         database: &DatabaseRuntime,
@@ -9,7 +78,7 @@ impl CostAnalysisRepository {
         if request_record_ids.len() > COST_ANALYSIS_SOURCE_BATCH_MAX {
             return Err(CostAnalysisRepositoryError::SourceBatchTooLarge);
         }
-        if request_record_ids.iter().any(|request_id| *request_id <= 0) {
+        if request_record_ids.iter().any(|id| *id <= 0) {
             return Err(CostAnalysisRepositoryError::InvalidRequestRecordId);
         }
         let ids = request_record_ids
@@ -21,25 +90,17 @@ impl CostAnalysisRepository {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        database
+        let rows = database
             .run_domain_error(workload, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
                         connection as conn,
                         models(source_postgres_models, source_sqlite_models),
                         {
-                            let projections = diesel_async::RunQueryDsl::load::<(
+                            let parents = diesel_async::RunQueryDsl::load::<
                                 CostAnalysisRequestProjectionRowDb,
-                                CostAnalysisUsageProjectionRowDb,
-                            )>(
+                            >(
                                 cost_analysis_request_projection::table
-                                    .inner_join(cost_analysis_usage_projection::table.on(
-                                        cost_analysis_usage_projection::dsl::request_record_id
-                                            .eq(cost_analysis_request_projection::dsl::request_record_id)
-                                            .and(cost_analysis_usage_projection::dsl::projection_epoch.eq(
-                                                cost_analysis_request_projection::dsl::projection_epoch,
-                                            )),
-                                    ))
                                     .filter(
                                         cost_analysis_request_projection::dsl::request_record_id
                                             .eq_any(&ids),
@@ -48,75 +109,25 @@ impl CostAnalysisRepository {
                                         cost_analysis_request_projection::dsl::request_record_id
                                             .asc(),
                                     )
-                                    .select((
-                                        CostAnalysisRequestProjectionRowDb::as_select(),
-                                        CostAnalysisUsageProjectionRowDb::as_select(),
-                                    )),
+                                    .select(CostAnalysisRequestProjectionRowDb::as_select()),
                                 &mut **conn,
                             )
                             .await
-                            .map_err(|source| {
-                                db_error("load cost analysis projection batch", source)
-                            })?
+                            .map_err(|source| db_error("load Cost Analysis parent batch", source))?
                             .into_iter()
-                            .map(|(parent, usage)| {
-                                (
-                                    CostAnalysisRequestProjectionRowDb::from_db(parent),
-                                    CostAnalysisUsageProjectionRowDb::from_db(usage),
-                                )
-                            })
+                            .map(CostAnalysisRequestProjectionRowDb::from_db)
                             .collect::<Vec<_>>();
-                            let gaps = diesel_async::RunQueryDsl::load::<
-                                CostAnalysisGapProjectionRowDb,
-                            >(
-                                cost_analysis_gap_projection::table
-                                    .filter(
-                                        cost_analysis_gap_projection::dsl::request_record_id
-                                            .eq_any(&ids),
-                                    )
-                                    .order((
-                                        cost_analysis_gap_projection::dsl::request_record_id.asc(),
-                                        cost_analysis_gap_projection::dsl::ordinal.asc(),
-                                    ))
-                                    .select(CostAnalysisGapProjectionRowDb::as_select()),
-                                &mut **conn,
-                            )
-                            .await
-                            .map_err(|source| {
-                                db_error("load cost analysis gap projection batch", source)
-                            })?
-                            .into_iter()
-                            .map(CostAnalysisGapProjectionRowDb::from_db)
-                            .collect::<Vec<_>>();
-                            let mut gaps_by_request = BTreeMap::<i64, Vec<_>>::new();
-                            for gap in gaps {
-                                gaps_by_request
-                                    .entry(gap.request_record_id)
-                                    .or_default()
-                                    .push(gap);
-                            }
-                            Ok(projections
-                                .into_iter()
-                                .map(|(parent, usage)| {
-                                    let request_record_id = parent.request_record_id;
-                                    let gaps = gaps_by_request
-                                        .remove(&request_record_id)
-                                        .unwrap_or_default();
-                                    (
-                                        request_record_id,
-                                        StoredCostAnalysisProjection {
-                                            parent,
-                                            usage,
-                                            gaps,
-                                        },
-                                    )
-                                })
-                                .collect())
+                            let measures = load_analysis_measures!(conn, &ids);
+                            assemble_projection_rows(parents, measures)
                         }
                     )
                 })
             })
-            .await
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.parent.request_record_id, row))
+            .collect())
     }
 
     pub async fn count_filtered_projections(
@@ -128,49 +139,34 @@ impl CostAnalysisRepository {
     ) -> Result<u64, CostAnalysisRepositoryError> {
         validate_analysis_query(active_epoch, range, filters)?;
         let filters = filters.clone();
-        let count = database
+        let backend = database.backend();
+        database
             .run_domain_error(workload, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(
-                        connection as conn,
-                        models(source_postgres_models, source_sqlite_models),
-                        {
-                            let mut query = cost_analysis_request_projection::table
-                                .inner_join(cost_analysis_usage_projection::table.on(
-                                    cost_analysis_usage_projection::dsl::request_record_id
-                                        .eq(cost_analysis_request_projection::dsl::request_record_id)
-                                        .and(cost_analysis_usage_projection::dsl::projection_epoch.eq(
-                                            cost_analysis_request_projection::dsl::projection_epoch,
-                                        )),
-                                ))
-                                .filter(
-                                    cost_analysis_request_projection::dsl::projection_epoch
-                                        .eq(active_epoch),
-                                )
-                                .filter(
-                                    cost_analysis_request_projection::dsl::cost_event_at
-                                        .ge(range.start_time),
-                                )
-                                .filter(
-                                    cost_analysis_request_projection::dsl::cost_event_at
-                                        .lt(range.end_time),
-                                )
-                                .into_boxed();
-                            apply_cost_analysis_filters!(query, filters);
-                            diesel_async::RunQueryDsl::first::<i64>(
-                                query.select(diesel::dsl::count_star()),
-                                &mut **conn,
+                    async_db_execute!(connection as conn, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            begin_consistent_analysis_read!(conn, backend);
+                            let state = load_ready_analysis_state!(conn);
+                            if state.active_epoch != active_epoch {
+                                return Err(CostAnalysisRepositoryError::ProjectionUnavailable);
+                            }
+                            let count = diesel_async::RunQueryDsl::get_result::<i64>(
+                                filtered_parent_query!(active_epoch, range, filters).count(),
+                                &mut *conn,
                             )
                             .await
                             .map_err(|source| {
-                                db_error("count filtered cost analysis projections", source)
-                            })
-                        }
-                    )
+                                db_error("count Cost Analysis projections", source)
+                            })?;
+                            u64::try_from(count)
+                                .map_err(|_| integrity("negative Cost Analysis projection count"))
+                        })
+                        .await
+                    })
                 })
             })
-            .await?;
-        u64::try_from(count).map_err(|_| integrity("negative cost analysis projection count"))
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -188,11 +184,10 @@ impl CostAnalysisRepository {
             || cursor
                 .is_some_and(|cursor| cursor.cost_event_at < 0 || cursor.request_record_id <= 0)
         {
-            return Err(integrity("invalid cost analysis query page"));
+            return Err(integrity("invalid Cost Analysis projection page"));
         }
         let filters = filters.clone();
-        let query_limit = i64::try_from(limit + 1)
-            .map_err(|_| integrity("invalid cost analysis query page limit"))?;
+        let backend = database.backend();
         database
             .run_domain_error(workload, move |connection| {
                 Box::pin(async move {
@@ -200,331 +195,76 @@ impl CostAnalysisRepository {
                         connection as conn,
                         models(source_postgres_models, source_sqlite_models),
                         {
-                            let mut query = cost_analysis_request_projection::table
-                                .inner_join(cost_analysis_usage_projection::table.on(
-                                    cost_analysis_usage_projection::dsl::request_record_id
-                                        .eq(cost_analysis_request_projection::dsl::request_record_id)
-                                        .and(cost_analysis_usage_projection::dsl::projection_epoch.eq(
-                                            cost_analysis_request_projection::dsl::projection_epoch,
-                                        )),
-                                ))
-                                .filter(
-                                    cost_analysis_request_projection::dsl::projection_epoch
-                                        .eq(active_epoch),
-                                )
-                                .filter(
-                                    cost_analysis_request_projection::dsl::cost_event_at
-                                        .ge(range.start_time),
-                                )
-                                .filter(
-                                    cost_analysis_request_projection::dsl::cost_event_at
-                                        .lt(range.end_time),
-                                )
-                                .into_boxed();
-                            apply_cost_analysis_filters!(query, filters);
-                            if let Some(cursor) = cursor {
-                                query = query.filter(
-                                    cost_analysis_request_projection::dsl::cost_event_at
-                                        .lt(cursor.cost_event_at)
-                                        .or(cost_analysis_request_projection::dsl::cost_event_at
-                                            .eq(cursor.cost_event_at)
-                                            .and(cost_analysis_request_projection::dsl::request_record_id
-                                                .lt(cursor.request_record_id))),
-                                );
-                            }
-                            query = query.order((
-                                cost_analysis_request_projection::dsl::cost_event_at.desc(),
-                                cost_analysis_request_projection::dsl::request_record_id.desc(),
-                            ));
-                            let mut projections = diesel_async::RunQueryDsl::load::<(
-                                CostAnalysisRequestProjectionRowDb,
-                                CostAnalysisUsageProjectionRowDb,
-                            )>(
-                                query
-                                    .limit(query_limit)
-                                    .select((
-                                        CostAnalysisRequestProjectionRowDb::as_select(),
-                                        CostAnalysisUsageProjectionRowDb::as_select(),
-                                    )),
-                                &mut **conn,
-                            )
-                            .await
-                            .map_err(|source| {
-                                db_error("scan filtered cost analysis projections", source)
-                            })?
-                            .into_iter()
-                            .map(|(parent, usage)| {
-                                (
-                                    CostAnalysisRequestProjectionRowDb::from_db(parent),
-                                    CostAnalysisUsageProjectionRowDb::from_db(usage),
-                                )
-                            })
-                            .collect::<Vec<_>>();
-                            let has_more = projections.len() > limit;
-                            if has_more {
-                                projections.pop();
-                            }
-                            let next_cursor = has_more.then(|| {
-                                let parent = &projections
-                                    .last()
-                                    .expect("a cost analysis page with more rows is non-empty")
-                                    .0;
-                                CostAnalysisProjectionCursor {
-                                    cost_event_at: parent.cost_event_at,
-                                    request_record_id: parent.request_record_id,
+                            use diesel_async::AsyncConnection;
+                            conn.transaction(async move |conn| {
+                                begin_consistent_analysis_read!(conn, backend);
+                                let state = load_ready_analysis_state!(conn);
+                                if state.active_epoch != active_epoch {
+                                    return Err(CostAnalysisRepositoryError::ProjectionUnavailable);
                                 }
-                            });
-                            let ids = projections
-                                .iter()
-                                .map(|(parent, _)| parent.request_record_id)
-                                .collect::<Vec<_>>();
-                            let gaps = if ids.is_empty() {
-                                Vec::new()
-                            } else {
-                                diesel_async::RunQueryDsl::load::<
-                                    CostAnalysisGapProjectionRowDb,
+                                let mut query =
+                                    filtered_parent_query!(active_epoch, range, filters);
+                                if let Some(cursor) = cursor {
+                                    query = query.filter(
+                                        cost_analysis_request_projection::dsl::cost_event_at
+                                            .lt(cursor.cost_event_at)
+                                            .or(
+                                                cost_analysis_request_projection::dsl::cost_event_at
+                                                    .eq(cursor.cost_event_at)
+                                                    .and(
+                                                        cost_analysis_request_projection::dsl::request_record_id
+                                                            .lt(cursor.request_record_id),
+                                                    ),
+                                            ),
+                                    );
+                                }
+                                let fetch_limit = i64::try_from(limit.saturating_add(1))
+                                    .map_err(|_| integrity("invalid Cost Analysis page limit"))?;
+                                let mut parents = diesel_async::RunQueryDsl::load::<
+                                    CostAnalysisRequestProjectionRowDb,
                                 >(
-                                    cost_analysis_gap_projection::table
-                                        .filter(
-                                            cost_analysis_gap_projection::dsl::projection_epoch
-                                                .eq(active_epoch),
-                                        )
-                                        .filter(
-                                            cost_analysis_gap_projection::dsl::request_record_id
-                                                .eq_any(&ids),
-                                        )
+                                    query
                                         .order((
-                                            cost_analysis_gap_projection::dsl::request_record_id
-                                                .asc(),
-                                            cost_analysis_gap_projection::dsl::ordinal.asc(),
+                                            cost_analysis_request_projection::dsl::cost_event_at
+                                                .desc(),
+                                            cost_analysis_request_projection::dsl::request_record_id
+                                                .desc(),
                                         ))
-                                        .select(CostAnalysisGapProjectionRowDb::as_select()),
-                                    &mut **conn,
+                                        .limit(fetch_limit)
+                                        .select(
+                                            CostAnalysisRequestProjectionRowDb::as_select(),
+                                        ),
+                                    &mut *conn,
                                 )
                                 .await
                                 .map_err(|source| {
-                                    db_error("load filtered cost analysis gaps", source)
+                                    db_error("scan Cost Analysis parent page", source)
                                 })?
                                 .into_iter()
-                                .map(CostAnalysisGapProjectionRowDb::from_db)
-                                .collect::<Vec<_>>()
-                            };
-                            let mut gaps_by_request = BTreeMap::<i64, Vec<_>>::new();
-                            for gap in gaps {
-                                gaps_by_request
-                                    .entry(gap.request_record_id)
-                                    .or_default()
-                                    .push(gap);
-                            }
-                            let rows = projections
-                                .into_iter()
-                                .map(|(parent, usage)| {
-                                    let request_record_id = parent.request_record_id;
-                                    StoredCostAnalysisProjection {
-                                        parent,
-                                        usage,
-                                        gaps: gaps_by_request
-                                            .remove(&request_record_id)
-                                            .unwrap_or_default(),
-                                    }
+                                .map(CostAnalysisRequestProjectionRowDb::from_db)
+                                .collect::<Vec<_>>();
+                                let has_more = parents.len() > limit;
+                                parents.truncate(limit);
+                                let ids = parents
+                                    .iter()
+                                    .map(|parent| parent.request_record_id)
+                                    .collect::<Vec<_>>();
+                                let measures = load_analysis_measures!(conn, &ids);
+                                let rows = assemble_projection_rows(parents, measures)?;
+                                let next_cursor = has_more
+                                    .then(|| rows.last())
+                                    .flatten()
+                                    .map(|row| CostAnalysisProjectionCursor {
+                                        cost_event_at: row.parent.cost_event_at,
+                                        request_record_id: row.parent.request_record_id,
+                                    });
+                                Ok(CostAnalysisProjectionPage {
+                                    state,
+                                    rows,
+                                    next_cursor,
                                 })
-                                .collect();
-                            if !gaps_by_request.is_empty() {
-                                return Err(integrity(
-                                    "filtered cost analysis gaps reference a missing projection",
-                                ));
-                            }
-                            Ok(CostAnalysisProjectionPage { rows, next_cursor })
-                        }
-                    )
-                })
-            })
-            .await
-    }
-
-    pub async fn load_live_entities(
-        database: &DatabaseRuntime,
-        rows: &[StoredCostAnalysisProjection],
-        workload: DatabaseWorkload,
-    ) -> Result<CostAnalysisLiveEntities, CostAnalysisRepositoryError> {
-        let provider_ids = rows
-            .iter()
-            .filter_map(|row| row.parent.provider_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let model_ids = rows
-            .iter()
-            .filter_map(|row| row.parent.model_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let logical_model_ids = rows
-            .iter()
-            .filter_map(|row| row.parent.logical_model_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let source_ids = rows
-            .iter()
-            .filter_map(|row| row.parent.source_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let rate_card_ids = rows
-            .iter()
-            .filter_map(|row| row.parent.rate_card_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        database
-            .run_domain_error(workload, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let mut live_provider_ids = BTreeSet::new();
-                        for chunk in provider_ids.chunks(500) {
-                            live_provider_ids.extend(
-                                diesel_async::RunQueryDsl::load::<i64>(
-                                    provider::table
-                                        .filter(provider::dsl::id.eq_any(chunk))
-                                        .filter(provider::dsl::deleted_at.is_null())
-                                        .select(provider::dsl::id),
-                                    &mut **conn,
-                                )
-                                .await
-                                .map_err(|source| {
-                                    db_error("load live cost analysis providers", source)
-                                })?,
-                            );
-                        }
-                        let mut live_model_ids = BTreeSet::new();
-                        for chunk in model_ids.chunks(500) {
-                            live_model_ids.extend(
-                                diesel_async::RunQueryDsl::load::<i64>(
-                                    model::table
-                                        .inner_join(
-                                            provider::table
-                                                .on(provider::dsl::id.eq(model::dsl::provider_id)),
-                                        )
-                                        .filter(model::dsl::id.eq_any(chunk))
-                                        .filter(model::dsl::deleted_at.is_null())
-                                        .filter(provider::dsl::deleted_at.is_null())
-                                        .select(model::dsl::id),
-                                    &mut **conn,
-                                )
-                                .await
-                                .map_err(|source| {
-                                    db_error("load live cost analysis models", source)
-                                })?,
-                            );
-                        }
-                        let mut live_logical_model_ids = BTreeSet::new();
-                        for chunk in logical_model_ids.chunks(500) {
-                            live_logical_model_ids.extend(
-                                diesel_async::RunQueryDsl::load::<i64>(
-                                    logical_model::table
-                                        .filter(logical_model::dsl::id.eq_any(chunk))
-                                        .filter(logical_model::dsl::deleted_at.is_null())
-                                        .select(logical_model::dsl::id),
-                                    &mut **conn,
-                                )
-                                .await
-                                .map_err(|source| {
-                                    db_error("load live cost analysis logical models", source)
-                                })?,
-                            );
-                        }
-                        let mut live_source_provider_ids = BTreeMap::new();
-                        for chunk in source_ids.chunks(500) {
-                            live_source_provider_ids.extend(
-                                diesel_async::RunQueryDsl::load::<(i64, i64)>(
-                                    upstream_source::table
-                                        .inner_join(provider::table.on(
-                                            provider::dsl::id.eq(upstream_source::dsl::provider_id),
-                                        ))
-                                        .filter(upstream_source::dsl::id.eq_any(chunk))
-                                        .filter(upstream_source::dsl::deleted_at.is_null())
-                                        .filter(provider::dsl::deleted_at.is_null())
-                                        .select((
-                                            upstream_source::dsl::id,
-                                            upstream_source::dsl::provider_id,
-                                        )),
-                                    &mut **conn,
-                                )
-                                .await
-                                .map_err(|source| {
-                                    db_error("load live cost analysis sources", source)
-                                })?,
-                            );
-                        }
-                        let mut live_rate_card_ids = BTreeSet::new();
-                        for chunk in rate_card_ids.chunks(500) {
-                            live_rate_card_ids.extend(
-                                diesel_async::RunQueryDsl::load::<i64>(
-                                    rate_card::table
-                                        .filter(rate_card::dsl::id.eq_any(chunk))
-                                        .select(rate_card::dsl::id),
-                                    &mut **conn,
-                                )
-                                .await
-                                .map_err(|source| {
-                                    db_error("load live cost analysis rate cards", source)
-                                })?,
-                            );
-                        }
-                        Ok(CostAnalysisLiveEntities {
-                            provider_ids: live_provider_ids,
-                            model_ids: live_model_ids,
-                            logical_model_ids: live_logical_model_ids,
-                            source_provider_ids: live_source_provider_ids,
-                            rate_card_ids: live_rate_card_ids,
-                        })
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn load_live_logical_model_ids(
-        database: &DatabaseRuntime,
-        logical_model_ids: &[i64],
-        workload: DatabaseWorkload,
-    ) -> Result<BTreeSet<i64>, CostAnalysisRepositoryError> {
-        if logical_model_ids.iter().any(|id| *id <= 0) {
-            return Err(integrity("invalid cost analysis logical model id"));
-        }
-        let logical_model_ids = logical_model_ids
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        if logical_model_ids.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        database
-            .run_domain_error(workload, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(
-                        connection as conn,
-                        models(source_postgres_models, source_sqlite_models),
-                        {
-                            let mut live_ids = BTreeSet::new();
-                            for chunk in logical_model_ids.chunks(500) {
-                                let rows = diesel_async::RunQueryDsl::load::<i64>(
-                                    logical_model::table
-                                        .filter(logical_model::dsl::id.eq_any(chunk))
-                                        .filter(logical_model::dsl::deleted_at.is_null())
-                                        .select(logical_model::dsl::id),
-                                    &mut **conn,
-                                )
-                                .await
-                                .map_err(|source| {
-                                    db_error("load live cost analysis logical model ids", source)
-                                })?;
-                                live_ids.extend(rows);
-                            }
-                            Ok(live_ids)
+                            })
+                            .await
                         }
                     )
                 })
@@ -542,7 +282,7 @@ impl CostAnalysisRepository {
     ) -> Result<(), CostAnalysisRepositoryError> {
         validate_analysis_query(1, range, filters)?;
         if maximum == 0 || maximum > i64::MAX as u64 {
-            return Err(integrity("invalid cost analysis snapshot limit"));
+            return Err(integrity("invalid Cost Analysis snapshot limit"));
         }
         let filters = filters.clone();
         let backend = database.backend();
@@ -555,81 +295,28 @@ impl CostAnalysisRepository {
                         {
                             use diesel_async::AsyncConnection;
                             conn.transaction(async move |conn| {
-                                if backend == DatabaseBackendKind::Postgres {
-                                    diesel_async::RunQueryDsl::execute(
-                                        diesel::sql_query(
-                                            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
-                                        ),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(|source| {
-                                        db_error("set cost analysis query snapshot", source)
-                                    })?;
-                                }
-                                let state = diesel_async::RunQueryDsl::first::<
-                                    CostAnalysisProjectionStateRowDb,
-                                >(
-                                    cost_analysis_projection_state::table
-                                        .filter(
-                                            cost_analysis_projection_state::dsl::id.eq(1_i16),
-                                        )
-                                        .select(CostAnalysisProjectionStateRowDb::as_select()),
-                                    &mut *conn,
-                                )
-                                .await
-                                .map(CostAnalysisProjectionStateRowDb::from_db)
-                                .map_err(|source| {
-                                    db_error("load cost analysis query state", source)
-                                })?;
-                                validate_state(&state)?;
-                                if state.mode != "READY" {
-                                    return Err(
-                                        CostAnalysisRepositoryError::ProjectionUnavailable,
-                                    );
-                                }
-                                let active_epoch = state.active_epoch;
-                                let mut count_query = cost_analysis_request_projection::table
-                                    .inner_join(cost_analysis_usage_projection::table.on(
-                                        cost_analysis_usage_projection::dsl::request_record_id
-                                            .eq(cost_analysis_request_projection::dsl::request_record_id)
-                                            .and(cost_analysis_usage_projection::dsl::projection_epoch.eq(
-                                                cost_analysis_request_projection::dsl::projection_epoch,
-                                            )),
-                                    ))
-                                    .filter(
-                                        cost_analysis_request_projection::dsl::projection_epoch
-                                            .eq(active_epoch),
-                                    )
-                                    .filter(
-                                        cost_analysis_request_projection::dsl::cost_event_at
-                                            .ge(range.start_time),
-                                    )
-                                    .filter(
-                                        cost_analysis_request_projection::dsl::cost_event_at
-                                            .lt(range.end_time),
-                                    )
-                                    .into_boxed();
-                                apply_cost_analysis_filters!(count_query, filters);
-                                let count = diesel_async::RunQueryDsl::first::<i64>(
-                                    count_query.select(diesel::dsl::count_star()),
+                                begin_consistent_analysis_read!(conn, backend);
+                                let state = load_ready_analysis_state!(conn);
+                                let count = diesel_async::RunQueryDsl::get_result::<i64>(
+                                    filtered_parent_query!(state.active_epoch, range, filters)
+                                        .count(),
                                     &mut *conn,
                                 )
                                 .await
                                 .map_err(|source| {
-                                    db_error("count cost analysis query snapshot", source)
+                                    db_error("count Cost Analysis snapshot", source)
                                 })?;
                                 let count = u64::try_from(count).map_err(|_| {
-                                    integrity("negative cost analysis query snapshot count")
+                                    integrity("negative Cost Analysis snapshot count")
                                 })?;
                                 if count > maximum {
-                                    return Err(CostAnalysisRepositoryError::QueryScopeTooLarge {
-                                        count,
-                                    });
+                                    return Err(
+                                        CostAnalysisRepositoryError::QueryScopeTooLarge { count },
+                                    );
                                 }
                                 sender
                                     .send(CostAnalysisProjectionSnapshotEvent::Start {
-                                        state,
+                                        state: state.clone(),
                                         count,
                                     })
                                     .await
@@ -637,45 +324,30 @@ impl CostAnalysisRepository {
                                         CostAnalysisRepositoryError::SnapshotConsumerClosed
                                     })?;
 
-                                let mut scanned = 0_u64;
-                                let mut cursor = None::<CostAnalysisProjectionCursor>;
+                                let mut cursor = None;
                                 loop {
-                                    let mut query = cost_analysis_request_projection::table
-                                        .inner_join(cost_analysis_usage_projection::table.on(
-                                            cost_analysis_usage_projection::dsl::request_record_id
-                                                .eq(cost_analysis_request_projection::dsl::request_record_id)
-                                                .and(cost_analysis_usage_projection::dsl::projection_epoch.eq(
-                                                    cost_analysis_request_projection::dsl::projection_epoch,
-                                                )),
-                                        ))
-                                        .filter(
-                                            cost_analysis_request_projection::dsl::projection_epoch
-                                                .eq(active_epoch),
-                                        )
-                                        .filter(
-                                            cost_analysis_request_projection::dsl::cost_event_at
-                                                .ge(range.start_time),
-                                        )
-                                        .filter(
-                                            cost_analysis_request_projection::dsl::cost_event_at
-                                                .lt(range.end_time),
-                                        )
-                                        .into_boxed();
-                                    apply_cost_analysis_filters!(query, filters);
-                                    if let Some(cursor) = cursor {
+                                    let mut query = filtered_parent_query!(
+                                        state.active_epoch,
+                                        range,
+                                        filters
+                                    );
+                                    if let Some((cost_event_at, request_record_id)) = cursor {
                                         query = query.filter(
-                                            cost_analysis_request_projection::dsl::cost_event_at
-                                                .gt(cursor.cost_event_at)
-                                                .or(cost_analysis_request_projection::dsl::cost_event_at
-                                                    .eq(cursor.cost_event_at)
-                                                    .and(cost_analysis_request_projection::dsl::request_record_id
-                                                        .gt(cursor.request_record_id))),
+                                            diesel::BoolExpressionMethods::or(
+                                                cost_analysis_request_projection::dsl::cost_event_at
+                                                    .gt(cost_event_at),
+                                                diesel::BoolExpressionMethods::and(
+                                                    cost_analysis_request_projection::dsl::cost_event_at
+                                                        .eq(cost_event_at),
+                                                    cost_analysis_request_projection::dsl::request_record_id
+                                                        .gt(request_record_id),
+                                                ),
+                                            ),
                                         );
                                     }
-                                    let projections = diesel_async::RunQueryDsl::load::<(
+                                    let parents = diesel_async::RunQueryDsl::load::<
                                         CostAnalysisRequestProjectionRowDb,
-                                        CostAnalysisUsageProjectionRowDb,
-                                    )>(
+                                    >(
                                         query
                                             .order((
                                                 cost_analysis_request_projection::dsl::cost_event_at
@@ -684,117 +356,38 @@ impl CostAnalysisRepository {
                                                     .asc(),
                                             ))
                                             .limit(COST_ANALYSIS_QUERY_BATCH_MAX as i64)
-                                            .select((
+                                            .select(
                                                 CostAnalysisRequestProjectionRowDb::as_select(),
-                                                CostAnalysisUsageProjectionRowDb::as_select(),
-                                            )),
+                                            ),
                                         &mut *conn,
                                     )
                                     .await
                                     .map_err(|source| {
-                                        db_error(
-                                            "load cost analysis query snapshot parents",
-                                            source,
-                                        )
+                                        db_error("scan Cost Analysis snapshot parents", source)
                                     })?
                                     .into_iter()
-                                    .map(|(parent, usage)| {
-                                        (
-                                            CostAnalysisRequestProjectionRowDb::from_db(parent),
-                                            CostAnalysisUsageProjectionRowDb::from_db(usage),
-                                        )
-                                    })
+                                    .map(CostAnalysisRequestProjectionRowDb::from_db)
                                     .collect::<Vec<_>>();
-                                    if projections.is_empty() {
+                                    if parents.is_empty() {
                                         break;
                                     }
-                                    let batch_len = projections.len();
-                                    let last = &projections
+                                    let last = parents
                                         .last()
-                                        .expect("non-empty query batch has a last projection")
-                                        .0;
-                                    cursor = Some(CostAnalysisProjectionCursor {
-                                        cost_event_at: last.cost_event_at,
-                                        request_record_id: last.request_record_id,
-                                    });
-                                    let ids = projections
+                                        .ok_or_else(|| integrity("missing snapshot cursor"))?;
+                                    cursor =
+                                        Some((last.cost_event_at, last.request_record_id));
+                                    let ids = parents
                                         .iter()
-                                        .map(|(parent, _)| parent.request_record_id)
+                                        .map(|parent| parent.request_record_id)
                                         .collect::<Vec<_>>();
-                                    let gaps = diesel_async::RunQueryDsl::load::<
-                                        CostAnalysisGapProjectionRowDb,
-                                    >(
-                                        cost_analysis_gap_projection::table
-                                            .filter(
-                                                cost_analysis_gap_projection::dsl::projection_epoch
-                                                    .eq(active_epoch),
-                                            )
-                                            .filter(
-                                                cost_analysis_gap_projection::dsl::request_record_id
-                                                    .eq_any(&ids),
-                                            )
-                                            .order((
-                                                cost_analysis_gap_projection::dsl::request_record_id
-                                                    .asc(),
-                                                cost_analysis_gap_projection::dsl::ordinal.asc(),
-                                            ))
-                                            .select(CostAnalysisGapProjectionRowDb::as_select()),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(|source| {
-                                        db_error(
-                                            "load cost analysis query snapshot gaps",
-                                            source,
-                                        )
-                                    })?
-                                    .into_iter()
-                                    .map(CostAnalysisGapProjectionRowDb::from_db)
-                                    .collect::<Vec<_>>();
-                                    let mut gaps_by_request = BTreeMap::<i64, Vec<_>>::new();
-                                    for gap in gaps {
-                                        gaps_by_request
-                                            .entry(gap.request_record_id)
-                                            .or_default()
-                                            .push(gap);
-                                    }
-                                    let rows = projections
-                                        .into_iter()
-                                        .map(|(parent, usage)| {
-                                            let request_record_id = parent.request_record_id;
-                                            StoredCostAnalysisProjection {
-                                                parent,
-                                                usage,
-                                                gaps: gaps_by_request
-                                                    .remove(&request_record_id)
-                                                    .unwrap_or_default(),
-                                            }
-                                        })
-                                        .collect::<Vec<_>>();
-                                    if !gaps_by_request.is_empty() {
-                                        return Err(integrity(
-                                            "query snapshot gap references a missing projection",
-                                        ));
-                                    }
-                                    scanned = scanned
-                                        .checked_add(u64::try_from(batch_len).unwrap_or(u64::MAX))
-                                        .ok_or_else(|| {
-                                            integrity("cost analysis query scan count overflow")
-                                        })?;
+                                    let measures = load_analysis_measures!(conn, &ids);
+                                    let rows = assemble_projection_rows(parents, measures)?;
                                     sender
                                         .send(CostAnalysisProjectionSnapshotEvent::Batch(rows))
                                         .await
                                         .map_err(|_| {
                                             CostAnalysisRepositoryError::SnapshotConsumerClosed
                                         })?;
-                                    if batch_len < COST_ANALYSIS_QUERY_BATCH_MAX {
-                                        break;
-                                    }
-                                }
-                                if scanned != count {
-                                    return Err(integrity(
-                                        "cost analysis query snapshot count changed",
-                                    ));
                                 }
                                 Ok(())
                             })
@@ -816,7 +409,7 @@ impl CostAnalysisRepository {
     ) -> Result<CostAnalysisExportSnapshot, CostAnalysisRepositoryError> {
         validate_analysis_query(active_epoch, range, filters)?;
         if maximum == 0 || maximum > i64::MAX as u64 {
-            return Err(integrity("invalid cost analysis export limit"));
+            return Err(integrity("invalid Cost Analysis export limit"));
         }
         let filters = filters.clone();
         let backend = database.backend();
@@ -829,222 +422,60 @@ impl CostAnalysisRepository {
                         {
                             use diesel_async::AsyncConnection;
                             conn.transaction(async move |conn| {
-                                if backend == DatabaseBackendKind::Postgres {
-                                    diesel_async::RunQueryDsl::execute(
-                                        diesel::sql_query(
-                                            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
-                                        ),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(|source| {
-                                        db_error("set cost analysis export snapshot", source)
-                                    })?;
+                                begin_consistent_analysis_read!(conn, backend);
+                                let state = load_ready_analysis_state!(conn);
+                                if state.active_epoch != active_epoch {
+                                    return Err(CostAnalysisRepositoryError::ProjectionUnavailable);
                                 }
-                                let (snapshot_epoch, snapshot_mode) =
-                                    diesel_async::RunQueryDsl::first::<(i64, String)>(
-                                        cost_analysis_projection_state::table
-                                            .filter(
-                                                cost_analysis_projection_state::dsl::id.eq(1_i16),
-                                            )
-                                            .select((
-                                                cost_analysis_projection_state::dsl::active_epoch,
-                                                cost_analysis_projection_state::dsl::mode,
-                                            )),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(|source| {
-                                        db_error("load cost analysis export state", source)
-                                    })?;
-                                if snapshot_epoch != active_epoch || snapshot_mode != "READY" {
-                                    return Err(
-                                        CostAnalysisRepositoryError::ProjectionUnavailable,
-                                    );
-                                }
-
-                                let mut count_query = cost_analysis_request_projection::table
-                                    .inner_join(cost_analysis_usage_projection::table.on(
-                                        cost_analysis_usage_projection::dsl::request_record_id
-                                            .eq(cost_analysis_request_projection::dsl::request_record_id)
-                                            .and(cost_analysis_usage_projection::dsl::projection_epoch.eq(
-                                                cost_analysis_request_projection::dsl::projection_epoch,
-                                            )),
-                                    ))
-                                    .filter(
-                                        cost_analysis_request_projection::dsl::projection_epoch
-                                            .eq(active_epoch),
-                                    )
-                                    .filter(
-                                        cost_analysis_request_projection::dsl::cost_event_at
-                                            .ge(range.start_time),
-                                    )
-                                    .filter(
-                                        cost_analysis_request_projection::dsl::cost_event_at
-                                            .lt(range.end_time),
-                                    )
-                                    .into_boxed();
-                                apply_cost_analysis_filters!(count_query, filters);
-                                let count = diesel_async::RunQueryDsl::first::<i64>(
-                                    count_query.select(diesel::dsl::count_star()),
+                                let count = diesel_async::RunQueryDsl::get_result::<i64>(
+                                    filtered_parent_query!(active_epoch, range, filters).count(),
                                     &mut *conn,
                                 )
                                 .await
-                                .map_err(|source| {
-                                    db_error("count cost analysis export snapshot", source)
-                                })?;
+                                .map_err(|source| db_error("count Cost Analysis export", source))?;
                                 let count = u64::try_from(count).map_err(|_| {
-                                    integrity("negative cost analysis export count")
+                                    integrity("negative Cost Analysis export count")
                                 })?;
                                 if count > maximum {
                                     return Err(CostAnalysisRepositoryError::ExportScopeTooLarge {
                                         count,
                                     });
                                 }
-
-                                let capacity = usize::try_from(count).map_err(|_| {
-                                    integrity("cost analysis export count is not addressable")
-                                })?;
-                                let mut rows = Vec::with_capacity(capacity);
-                                let mut cursor = None::<CostAnalysisProjectionCursor>;
-                                loop {
-                                    let mut query = cost_analysis_request_projection::table
-                                        .inner_join(cost_analysis_usage_projection::table.on(
-                                            cost_analysis_usage_projection::dsl::request_record_id
-                                                .eq(cost_analysis_request_projection::dsl::request_record_id)
-                                                .and(cost_analysis_usage_projection::dsl::projection_epoch.eq(
-                                                    cost_analysis_request_projection::dsl::projection_epoch,
-                                                )),
+                                let parents = diesel_async::RunQueryDsl::load::<
+                                    CostAnalysisRequestProjectionRowDb,
+                                >(
+                                    filtered_parent_query!(active_epoch, range, filters)
+                                        .order((
+                                            cost_analysis_request_projection::dsl::cost_event_at
+                                                .asc(),
+                                            cost_analysis_request_projection::dsl::request_record_id
+                                                .asc(),
                                         ))
-                                        .filter(
-                                            cost_analysis_request_projection::dsl::projection_epoch
-                                                .eq(active_epoch),
-                                        )
-                                        .filter(
-                                            cost_analysis_request_projection::dsl::cost_event_at
-                                                .ge(range.start_time),
-                                        )
-                                        .filter(
-                                            cost_analysis_request_projection::dsl::cost_event_at
-                                                .lt(range.end_time),
-                                        )
-                                        .into_boxed();
-                                    apply_cost_analysis_filters!(query, filters);
-                                    if let Some(cursor) = cursor {
-                                        query = query.filter(
-                                            cost_analysis_request_projection::dsl::cost_event_at
-                                                .lt(cursor.cost_event_at)
-                                                .or(cost_analysis_request_projection::dsl::cost_event_at
-                                                    .eq(cursor.cost_event_at)
-                                                    .and(cost_analysis_request_projection::dsl::request_record_id
-                                                        .lt(cursor.request_record_id))),
-                                        );
-                                    }
-                                    let projections = diesel_async::RunQueryDsl::load::<(
-                                        CostAnalysisRequestProjectionRowDb,
-                                        CostAnalysisUsageProjectionRowDb,
-                                    )>(
-                                        query
-                                            .order((
-                                                cost_analysis_request_projection::dsl::cost_event_at
-                                                    .desc(),
-                                                cost_analysis_request_projection::dsl::request_record_id
-                                                    .desc(),
-                                            ))
-                                            .limit(COST_ANALYSIS_QUERY_BATCH_MAX as i64)
-                                            .select((
-                                                CostAnalysisRequestProjectionRowDb::as_select(),
-                                                CostAnalysisUsageProjectionRowDb::as_select(),
-                                            )),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(|source| {
-                                        db_error("load cost analysis export parents", source)
-                                    })?
-                                    .into_iter()
-                                    .map(|(parent, usage)| {
-                                        (
-                                            CostAnalysisRequestProjectionRowDb::from_db(parent),
-                                            CostAnalysisUsageProjectionRowDb::from_db(usage),
-                                        )
-                                    })
-                                    .collect::<Vec<_>>();
-                                    if projections.is_empty() {
-                                        break;
-                                    }
-                                    let last = &projections
-                                        .last()
-                                        .expect("non-empty export batch has a last parent")
-                                        .0;
-                                    cursor = Some(CostAnalysisProjectionCursor {
-                                        cost_event_at: last.cost_event_at,
-                                        request_record_id: last.request_record_id,
-                                    });
-                                    let batch_len = projections.len();
-                                    let ids = projections
+                                        .select(
+                                            CostAnalysisRequestProjectionRowDb::as_select(),
+                                        ),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|source| {
+                                    db_error("load Cost Analysis export parents", source)
+                                })?
+                                .into_iter()
+                                .map(CostAnalysisRequestProjectionRowDb::from_db)
+                                .collect::<Vec<_>>();
+                                let mut rows = Vec::with_capacity(parents.len());
+                                for parents in parents.chunks(COST_ANALYSIS_QUERY_BATCH_MAX) {
+                                    let ids = parents
                                         .iter()
-                                        .map(|(parent, _)| parent.request_record_id)
+                                        .map(|parent| parent.request_record_id)
                                         .collect::<Vec<_>>();
-                                    let gaps = diesel_async::RunQueryDsl::load::<
-                                        CostAnalysisGapProjectionRowDb,
-                                    >(
-                                        cost_analysis_gap_projection::table
-                                            .filter(
-                                                cost_analysis_gap_projection::dsl::projection_epoch
-                                                    .eq(active_epoch),
-                                            )
-                                            .filter(
-                                                cost_analysis_gap_projection::dsl::request_record_id
-                                                    .eq_any(&ids),
-                                            )
-                                            .order((
-                                                cost_analysis_gap_projection::dsl::request_record_id
-                                                    .asc(),
-                                                cost_analysis_gap_projection::dsl::ordinal.asc(),
-                                            ))
-                                            .select(CostAnalysisGapProjectionRowDb::as_select()),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(|source| {
-                                        db_error("load cost analysis export gaps", source)
-                                    })?
-                                    .into_iter()
-                                    .map(CostAnalysisGapProjectionRowDb::from_db)
-                                    .collect::<Vec<_>>();
-                                    let mut gaps_by_request = BTreeMap::<i64, Vec<_>>::new();
-                                    for gap in gaps {
-                                        gaps_by_request
-                                            .entry(gap.request_record_id)
-                                            .or_default()
-                                            .push(gap);
-                                    }
-                                    rows.extend(projections.into_iter().map(|(parent, usage)| {
-                                        let request_record_id = parent.request_record_id;
-                                        StoredCostAnalysisProjection {
-                                            parent,
-                                            usage,
-                                            gaps: gaps_by_request
-                                                .remove(&request_record_id)
-                                                .unwrap_or_default(),
-                                        }
-                                    }));
-                                    if !gaps_by_request.is_empty() {
-                                        return Err(integrity(
-                                            "cost analysis export gap references a missing parent",
-                                        ));
-                                    }
-                                    if batch_len < COST_ANALYSIS_QUERY_BATCH_MAX {
-                                        break;
-                                    }
+                                    let measures = load_analysis_measures!(conn, &ids);
+                                    rows.extend(assemble_projection_rows(
+                                        parents.to_vec(),
+                                        measures,
+                                    )?);
                                 }
-                                if rows.len() != capacity {
-                                    return Err(integrity(
-                                        "cost analysis export snapshot count changed",
-                                    ));
-                                }
-                                Ok(CostAnalysisExportSnapshot { rows })
+                                Ok(CostAnalysisExportSnapshot { state, rows })
                             })
                             .await
                         }
@@ -1053,4 +484,172 @@ impl CostAnalysisRepository {
             })
             .await
     }
+
+    pub async fn load_live_entities(
+        database: &DatabaseRuntime,
+        rows: &[StoredCostAnalysisProjection],
+        workload: DatabaseWorkload,
+    ) -> Result<CostAnalysisLiveEntities, CostAnalysisRepositoryError> {
+        let provider_ids = positive_ids(rows.iter().filter_map(|row| row.parent.provider_id))?;
+        let model_ids = positive_ids(rows.iter().filter_map(|row| row.parent.model_id))?;
+        let logical_model_ids =
+            positive_ids(rows.iter().filter_map(|row| row.parent.logical_model_id))?;
+        let source_ids = positive_ids(rows.iter().filter_map(|row| row.parent.source_id))?;
+        let mut rate_card_ids = BTreeSet::new();
+        for row in rows {
+            let schema_version = u32::try_from(row.measure.detail_schema_version)
+                .map_err(|_| integrity("negative Cost Analysis detail schema"))?;
+            let digest = ContentDigest::try_from_slice(&row.measure.detail_sha256)
+                .map_err(|_| integrity("invalid Cost Analysis detail digest"))?;
+            let detail = decode_cost_analysis_measure_detail(
+                schema_version,
+                &row.measure.detail_payload,
+                digest,
+            )
+            .map_err(|error| integrity(error.to_string()))?;
+            if let Some(id) = detail
+                .local_context
+                .and_then(|context| context.rate_card_id)
+            {
+                rate_card_ids.insert(id);
+            }
+        }
+        database
+            .run_domain_error(workload, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let provider_ids = diesel_async::RunQueryDsl::load::<i64>(
+                            provider::table
+                                .filter(provider::dsl::id.eq_any(&provider_ids))
+                                .filter(provider::dsl::deleted_at.is_null())
+                                .select(provider::dsl::id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("load live Providers", source))?
+                        .into_iter()
+                        .collect();
+                        let model_ids = diesel_async::RunQueryDsl::load::<i64>(
+                            model::table
+                                .filter(model::dsl::id.eq_any(&model_ids))
+                                .filter(model::dsl::deleted_at.is_null())
+                                .select(model::dsl::id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("load live Models", source))?
+                        .into_iter()
+                        .collect();
+                        let logical_model_ids = diesel_async::RunQueryDsl::load::<i64>(
+                            logical_model::table
+                                .filter(logical_model::dsl::id.eq_any(&logical_model_ids))
+                                .filter(logical_model::dsl::deleted_at.is_null())
+                                .select(logical_model::dsl::id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("load live Logical Models", source))?
+                        .into_iter()
+                        .collect();
+                        let source_provider_ids = diesel_async::RunQueryDsl::load::<(i64, i64)>(
+                            upstream_source::table
+                                .filter(upstream_source::dsl::id.eq_any(&source_ids))
+                                .filter(upstream_source::dsl::deleted_at.is_null())
+                                .select((
+                                    upstream_source::dsl::id,
+                                    upstream_source::dsl::provider_id,
+                                )),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("load live Sources", source))?
+                        .into_iter()
+                        .collect();
+                        let rate_card_ids = diesel_async::RunQueryDsl::load::<i64>(
+                            rate_card::table
+                                .filter(rate_card::dsl::id.eq_any(&rate_card_ids))
+                                .select(rate_card::dsl::id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("load live Rate Cards", source))?
+                        .into_iter()
+                        .collect();
+                        Ok(CostAnalysisLiveEntities {
+                            provider_ids,
+                            model_ids,
+                            logical_model_ids,
+                            source_provider_ids,
+                            rate_card_ids,
+                        })
+                    })
+                })
+            })
+            .await
+    }
+
+    pub async fn load_live_logical_model_ids(
+        database: &DatabaseRuntime,
+        logical_model_ids: &[i64],
+        workload: DatabaseWorkload,
+    ) -> Result<BTreeSet<i64>, CostAnalysisRepositoryError> {
+        let ids = positive_ids(logical_model_ids.iter().copied())?;
+        if ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        database
+            .run_domain_error(workload, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::load::<i64>(
+                            logical_model::table
+                                .filter(logical_model::dsl::id.eq_any(&ids))
+                                .filter(logical_model::dsl::deleted_at.is_null())
+                                .select(logical_model::dsl::id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|ids| ids.into_iter().collect())
+                        .map_err(|source| db_error("load live Logical Model ids", source))
+                    })
+                })
+            })
+            .await
+    }
+}
+
+fn assemble_projection_rows(
+    parents: Vec<CostAnalysisRequestProjectionRow>,
+    measures: Vec<CostAnalysisMeasureProjectionRow>,
+) -> Result<Vec<StoredCostAnalysisProjection>, CostAnalysisRepositoryError> {
+    let mut measures = measures
+        .into_iter()
+        .map(|measure| (measure.request_record_id, measure))
+        .collect::<BTreeMap<_, _>>();
+    let mut rows = Vec::with_capacity(parents.len());
+    for parent in parents {
+        let measure = measures.remove(&parent.request_record_id).ok_or_else(|| {
+            integrity(format!(
+                "Cost Analysis parent {} is missing its Measure",
+                parent.request_record_id
+            ))
+        })?;
+        rows.push(StoredCostAnalysisProjection { parent, measure });
+    }
+    if !measures.is_empty() {
+        return Err(integrity(
+            "orphan Cost Analysis Measure in projection batch",
+        ));
+    }
+    Ok(rows)
+}
+
+fn positive_ids(
+    values: impl Iterator<Item = i64>,
+) -> Result<BTreeSet<i64>, CostAnalysisRepositoryError> {
+    let values = values.collect::<BTreeSet<_>>();
+    if values.iter().any(|value| *value <= 0) {
+        return Err(integrity("invalid Cost Analysis entity identity"));
+    }
+    Ok(values)
 }

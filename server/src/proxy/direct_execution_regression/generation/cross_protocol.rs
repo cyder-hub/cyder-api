@@ -324,6 +324,9 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
                     router.provider_id,
                     alternate_source.id,
                     UpstreamSourceUpdateInput {
+                        expected_revision: router
+                            .current_source_revision(alternate_source.id)
+                            .await,
                         reported_cost_profile: None,
                         base_url: None,
                         use_proxy: None,
@@ -334,11 +337,13 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
                         rerank_enabled: None,
                         rerank_path_override: None,
                         is_enabled: Some(true),
-                        is_default: Some(true),
                     },
                 )
                 .await
                 .expect("the alternate Source should become default through Admin");
+            router
+                .set_provider_default_source(alternate_source.id)
+                .await;
 
             let default_transform = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -409,7 +414,7 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
                 "{name}: one upstream call"
             );
             assert!(router.provider_name.starts_with("Zen Provider"));
-            assert_eq!(router.model_name, "zen-chat");
+            assert!(router.model_name.starts_with("zen-chat-"));
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             let expected_reason = match fixture.protocol {
                 DownstreamProtocol::Openai | DownstreamProtocol::Gemini => "protocol_match",
@@ -603,11 +608,12 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
                     rerank_enabled: None,
                     rerank_path_override: None,
                     is_enabled: true,
-                    is_default: true,
+                    is_default: false,
                 },
             )
             .await
             .expect("default fallback Source should publish through Admin");
+        router.set_provider_default_source(default_source.id).await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -694,30 +700,29 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let mutation_time = chrono::Utc::now().timestamp_millis();
-        let alternate_source_id = crate::service::id_generator::generate_id();
-        let database = router.app_state.database();
         let alternate_source = router
-            .run_models_catalog_fixture_mutation(
-                "upstream_source",
-                alternate_source_id,
-                cyder_database::provider::UpstreamSourceRepository::create(
-                    &database,
-                    &NewUpstreamSource {
-                        id: alternate_source_id,
-                        provider_id: router.provider_id,
-                        profile_type: UpstreamProfileType::Responses,
-                        base_url: "not-a-url".to_string(),
-                        use_proxy: false,
-                        is_enabled: true,
-                        is_default: false,
-                        created_at: mutation_time,
-                        updated_at: mutation_time,
-                        ..NewUpstreamSource::test_defaults(UpstreamProfileType::Responses)
-                    },
-                ),
+            .app_state
+            .admin()
+            .provider
+            .create_source(
+                router.provider_id,
+                UpstreamSourceCreateInput {
+                    profile_type: UpstreamProfileType::Responses,
+                    reported_cost_profile: ReportedCostProfile::None,
+                    base_url: Some(format!("{}/v1", upstream.base_url)),
+                    use_proxy: false,
+                    chat_completions_enabled: None,
+                    chat_completions_path_override: None,
+                    embeddings_enabled: None,
+                    embeddings_path_override: None,
+                    rerank_enabled: None,
+                    rerank_path_override: None,
+                    is_enabled: true,
+                    is_default: false,
+                },
             )
-            .await;
+            .await
+            .expect("alternate Source should publish through Admin");
 
         let assert_configuration_failure = |response: Response<Body>| async {
             assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -828,46 +833,53 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .await
             .expect("empty explicit Source failure should persist by canonical request ID");
 
-        let database = router.app_state.database();
+        let source_config = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
+            source_id: alternate_source.id,
+            is_default: true,
+        }]);
+        let source_config_preview = router
+            .app_state
+            .admin()
+            .model
+            .preview_model_source_config_replacement(router.model_id, source_config.clone())
+            .await
+            .expect("explicit default Source should preview through Admin");
         router
-            .run_models_catalog_fixture_mutation("model", router.model_id, async {
-                let source_config = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-                    source_id: alternate_source.id,
-                    is_default: true,
-                }]);
-                let preview = ModelSourceBindingRepository::preview_replace_for_model(
-                    &database,
-                    router.model_id,
-                    &source_config,
-                )
-                .await
-                .expect("explicit Source Config should preview");
-                ModelSourceBindingRepository::apply_replace_for_model(
-                    &database,
-                    router.model_id,
-                    &source_config,
-                    preview.public_name_impact.contract_version(),
-                    preview.state_fingerprint,
-                )
-                .await
-                .expect("explicit Source Config should apply");
-                cyder_database::provider::UpstreamSourceRepository::update(
-                    &database,
-                    alternate_source.id,
-                    router.provider_id,
-                    &UpdateUpstreamSourceData {
-                        base_url: None,
-                        use_proxy: None,
-                        is_enabled: Some(false),
-                        is_default: None,
-                        updated_at: chrono::Utc::now().timestamp_millis(),
-                        ..UpdateUpstreamSourceData::test_defaults()
-                    },
-                )
-                .await?;
-                Ok::<(), cyder_database::error::PersistenceError>(())
-            })
-            .await;
+            .app_state
+            .admin()
+            .model
+            .apply_model_source_config_replacement(
+                router.model_id,
+                source_config,
+                source_config_preview.public_name_impact.contract_version(),
+                source_config_preview.state_fingerprint,
+            )
+            .await
+            .expect("explicit default Source should apply through Admin");
+        let source_revision = router.current_source_revision(alternate_source.id).await;
+        router
+            .app_state
+            .admin()
+            .provider
+            .update_source(
+                router.provider_id,
+                alternate_source.id,
+                UpstreamSourceUpdateInput {
+                    expected_revision: source_revision,
+                    reported_cost_profile: None,
+                    base_url: None,
+                    use_proxy: None,
+                    chat_completions_enabled: None,
+                    chat_completions_path_override: None,
+                    embeddings_enabled: None,
+                    embeddings_path_override: None,
+                    rerank_enabled: None,
+                    rerank_path_override: None,
+                    is_enabled: Some(false),
+                },
+            )
+            .await
+            .expect("explicit default Source should disable through Admin");
         let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -879,27 +891,35 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .await
             .expect("disabled explicit Source failure should persist by canonical request ID");
 
-        let database = router.app_state.database();
-        let source_delete = cyder_database::provider::UpstreamSourceRepository::preview_delete(
-            &database,
-            alternate_source.id,
-            router.provider_id,
-        )
-        .await
-        .expect("alternate Source deletion should preview");
-        router
-            .run_models_catalog_fixture_mutation(
-                "upstream_source",
+        let source_delete = router
+            .app_state
+            .admin()
+            .provider
+            .preview_source_impact(
+                router.provider_id,
                 alternate_source.id,
-                cyder_database::provider::UpstreamSourceRepository::apply_delete(
-                    &database,
-                    alternate_source.id,
-                    router.provider_id,
-                    source_delete.public_name_impact.contract_version(),
-                    source_delete.state_fingerprint,
-                ),
+                SourceImpactAction::Delete,
             )
-            .await;
+            .await
+            .expect("alternate Source deletion should preview");
+        router
+            .app_state
+            .admin()
+            .provider
+            .apply_source_deletion(
+                router.provider_id,
+                alternate_source.id,
+                source_delete
+                    .public_name_impact
+                    .as_ref()
+                    .expect("Source deletion preview must include public-name impact")
+                    .contract_version(),
+                source_delete
+                    .state_fingerprint
+                    .expect("Source deletion preview must include a fingerprint"),
+            )
+            .await
+            .expect("alternate Source should delete through Admin");
         let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -1380,7 +1400,7 @@ fn explicit_upstream_statuses_preserve_json_text_binary_empty_and_truncated_bodi
 }
 
 #[test]
-fn direct_execution_legacy_valid_endpoint_is_normalized_per_request_without_database_write() {
+fn direct_execution_source_endpoint_is_normalized_at_terminal_write_before_request() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -1397,7 +1417,7 @@ fn direct_execution_legacy_valid_endpoint_is_normalized_per_request_without_data
             upstream.base_url.replacen("http://", "HTTP://", 1)
         );
         router
-            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
+            .update_source_operation(UpdateUpstreamSourceData {
                 base_url: Some(legacy_endpoint.clone()),
                 use_proxy: None,
                 is_enabled: None,
@@ -1407,11 +1427,7 @@ fn direct_execution_legacy_valid_endpoint_is_normalized_per_request_without_data
             })
             .await;
 
-        let response = router
-            .send(&fixture, false, &fixture.request.downstream)
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(upstream.requests().await.len(), 1);
+        let normalized_endpoint = format!("{}/v1", upstream.base_url);
         assert_eq!(
             cyder_database::provider::ProviderRepository::get_by_id(
                 &router.app_state.database(),
@@ -1421,8 +1437,14 @@ fn direct_execution_legacy_valid_endpoint_is_normalized_per_request_without_data
             .expect("provider should remain persisted")
             .upstream_sources[0]
                 .base_url,
-            legacy_endpoint
+            normalized_endpoint
         );
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(upstream.requests().await.len(), 1);
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("successful response body should be consumed before log assertion");

@@ -3,18 +3,18 @@
     <SectionHeader :title="t('common.basicInfo')" />
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div class="grid gap-1.5">
-          <Label for="model_name" class="text-gray-700">
+          <Label for="public_name" class="text-gray-700">
             {{ t("modelEditPage.labelModelName") }}
             <span class="text-red-500 ml-0.5">*</span>
           </Label>
-          <Input id="model_name" v-model="editingData.model_name" />
+          <Input id="public_name" v-model="editingData.public_name" />
         </div>
 
         <div class="grid gap-1.5">
-          <Label for="real_model_name" class="text-gray-700">
+          <Label for="upstream_model_name" class="text-gray-700">
             {{ t("modelEditPage.labelRealModelName") }}
           </Label>
-          <Input id="real_model_name" v-model="editingData.real_model_name" />
+          <Input id="upstream_model_name" v-model="editingData.upstream_model_name" />
         </div>
 
         <div class="grid gap-1.5 sm:col-span-2">
@@ -75,7 +75,7 @@
         </div>
         <Checkbox
           id="is_direct_access_enabled"
-          v-model="editingData.is_direct_access_enabled"
+          v-model="editingData.direct_access_enabled"
           class="mt-0.5 shrink-0"
         />
       </div>

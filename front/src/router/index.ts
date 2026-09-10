@@ -52,12 +52,12 @@ const router = createRouter({
           },
         },
         {
-          path: "promotion",
-          name: "Promotion",
-          component: () => import("@/pages/promotion/PromotionPage.vue"),
+          path: "pricing-adjustment",
+          name: "PricingAdjustment",
+          component: () => import("@/pages/pricing-adjustment/PricingAdjustmentPage.vue"),
           meta: {
-            titleKey: "promotionPage.title",
-            navKey: "promotion",
+            titleKey: "pricingAdjustmentPage.title",
+            navKey: "pricingAdjustment",
             navGroup: "governance",
             operatorPriority: "secondary",
           },

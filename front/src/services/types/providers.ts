@@ -20,18 +20,20 @@ export type ReportedCostProfile = "NONE" | "OPENROUTER_USAGE_COST_USD";
 // ========== Provider Types ==========
 export interface ProviderBase {
   id: number;
+  revision: number;
   provider_key: string;
   name: string;
   is_enabled: boolean;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
-  provider_api_key_mode: string;
+  credential_selection_mode: "QUEUE" | "RANDOM";
   upstream_sources: UpstreamSource[];
 }
 
 interface UpstreamSourceCommon {
   id: number;
+  revision: number;
   provider_id: number;
   base_url: string;
   base_url_is_default: boolean;
@@ -109,6 +111,7 @@ export type UpstreamSourcePayload =
     });
 
 export interface UpstreamSourceUpdatePayload {
+  expected_revision: number;
   reported_cost_profile?: ReportedCostProfile;
   base_url?: string | null;
   use_proxy?: boolean;
@@ -119,7 +122,6 @@ export interface UpstreamSourceUpdatePayload {
   rerank_enabled?: boolean;
   rerank_path_override?: string | null;
   is_enabled?: boolean;
-  is_default?: boolean;
 }
 
 export interface ProviderSummaryItem {
@@ -133,7 +135,7 @@ export interface ProviderSummaryItem {
   default_source_profile_type: string | null;
 }
 
-export interface ProviderApiKeySummary {
+export interface ProviderCredentialSummary {
   id: number;
   provider_id: number;
   description: string | null;
@@ -144,14 +146,14 @@ export interface ProviderApiKeySummary {
   updated_at: number;
 }
 
-export interface ProviderApiKeyReveal extends ProviderApiKeySummary {
+export interface ProviderCredentialReveal extends ProviderCredentialSummary {
   api_key: string;
 }
 
 export interface ProviderListItem {
   provider: ProviderBase;
   models: ModelDetail[];
-  provider_keys: ProviderApiKeySummary[];
+  provider_credentials: ProviderCredentialSummary[];
   request_patch_variants: RequestPatchVariantAggregate[];
 }
 
@@ -202,32 +204,32 @@ export type ProviderCheckPayload = (
       };
     }
 ) & {
-  provider_api_key_id?: number;
-  provider_api_key?: string;
+  provider_credential_id?: number;
+  provider_credential?: string;
 };
 
 export interface ProviderCheckResponse {
   source_id: number;
   profile_type: string;
-  provider_api_key_id: number | null;
+  provider_credential_id: number | null;
 }
 
 export interface ProviderBootstrapPayload {
   initial_source: UpstreamSourcePayload;
-  api_key: string;
-  model_name: string;
+  credential_secret: string;
+  public_name: string;
   model_kind: ModelKind;
   billing_mode: BillingMode;
   key: string;
   name?: string;
-  real_model_name?: string | null;
+  upstream_model_name?: string | null;
   save_and_test?: boolean;
-  api_key_description?: string | null;
+  credential_description?: string | null;
 }
 
 export interface ProviderBootstrapResponse {
   provider?: ProviderBase;
-  created_key?: ProviderApiKeySummary | null;
+  created_credential?: ProviderCredentialSummary | null;
   // The bootstrap API returns the raw Model core row. Source Config is
   // hydrated from the returned Provider Sources by the provider editor.
   created_model?: ModelDetailModel | null;
@@ -245,26 +247,24 @@ export interface ProviderCreatePayload {
   key: string;
   name: string;
   is_enabled?: boolean;
-  provider_api_key_mode?: string;
+  credential_selection_mode?: "QUEUE" | "RANDOM";
   initial_source?: UpstreamSourcePayload;
 }
 
 export interface ProviderUpdatePayload {
+  expected_revision: number;
   name: string;
   is_enabled?: boolean;
-  provider_api_key_mode?: string;
+  credential_selection_mode?: "QUEUE" | "RANDOM";
+  default_source_id?: number | null;
 }
 
-export interface ProviderKeyPayload {
+export interface ProviderCredentialCreatePayload {
   api_key: string;
   description?: string | null;
 }
 
-export interface ProviderKeyUpdatePayload {
+export interface ProviderCredentialUpdatePayload {
   description: string | null;
   is_enabled: boolean;
-}
-
-export interface ProviderKeyReplacePayload {
-  api_key: string;
 }

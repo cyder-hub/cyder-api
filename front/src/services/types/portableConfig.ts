@@ -62,7 +62,8 @@ export type PortableConfigInspectModule =
       module: "PHYSICAL_MODEL";
       schema_version: number;
       physical_models: number;
-      source_selections: number;
+      source_selections?: number;
+      source_bindings?: number;
     }
   | {
       module: "LOGICAL_MODEL";
@@ -83,8 +84,10 @@ export type PortableConfigInspectModule =
       price_bands: number;
       price_items: number;
       time_windows: number;
-      model_bindings: number;
-      promotions: number;
+      model_bindings?: number;
+      model_rate_card_bindings?: number;
+      promotions?: number;
+      pricing_adjustments?: number;
     }
   | {
       module: "DOWNSTREAM_API_KEY";
@@ -97,7 +100,7 @@ export interface PortableConfigSafeModuleSummary {
   sources: number;
   provider_credentials: number;
   physical_models: number;
-  source_selections: number;
+  source_bindings: number;
   logical_models: number;
   patch_variants: number;
   patch_rules: number;
@@ -106,8 +109,8 @@ export interface PortableConfigSafeModuleSummary {
   price_bands: number;
   price_items: number;
   time_windows: number;
-  model_bindings: number;
-  promotions: number;
+  model_rate_card_bindings: number;
+  pricing_adjustments: number;
   api_keys: number;
 }
 
@@ -125,8 +128,8 @@ export interface PortableConfigSafePreviewDetails {
   logical_models: PortableConfigSafeLogicalModelPreview[];
   patch_variants: PortableConfigSafePatchVariantPreview[];
   rate_cards: PortableConfigSafeRateCardPreview[];
-  model_bindings: PortableConfigSafeModelRateCardBindingPreview[];
-  promotions: PortableConfigSafePromotionPreview[];
+  model_rate_card_bindings: PortableConfigSafeModelRateCardBindingPreview[];
+  pricing_adjustments: PortableConfigSafePricingAdjustmentPreview[];
   downstream_api_keys: PortableConfigSafeDownstreamApiKeyPreview[];
 }
 
@@ -134,7 +137,7 @@ export interface PortableConfigSafeProviderPreview {
   provider_key: string;
   name: string;
   is_enabled: boolean;
-  provider_api_key_mode: "QUEUE" | "RANDOM";
+  credential_selection_mode: "QUEUE" | "RANDOM";
   sources: PortableConfigSafeSourcePreview[];
   credentials: PortableConfigSafeProviderCredentialPreview[];
 }
@@ -149,9 +152,6 @@ export interface PortableConfigSafeSourcePreview {
   rerank_enabled: boolean | null;
   physical_model_dependencies: number;
   patch_variant_dependencies: number;
-  credential_binding:
-    | "PROVIDER_POOL"
-    | "PROVIDER_POOL_MAPPED_SOURCE_REFERENCE";
 }
 
 export interface PortableConfigSafeProviderCredentialPreview {
@@ -162,29 +162,29 @@ export interface PortableConfigSafeProviderCredentialPreview {
 }
 
 export interface PortableConfigSafePhysicalModelPreview {
-  model_name: string;
-  real_model_name: string | null;
+  public_name: string;
+  upstream_model_name: string;
   provider_key: string;
   model_kind: "CHAT" | "EMBEDDING" | "RERANK";
   source_selection_mode: "INHERIT_ALL" | "EXPLICIT";
   billing_mode: "FREE" | "METERED";
   is_enabled: boolean;
-  is_direct_access_enabled: boolean;
-  source_selection_count: number;
-  default_source_selection_count: number;
+  direct_access_enabled: boolean;
+  source_binding_count: number;
+  default_source_binding_count: number;
 }
 
 export interface PortableConfigSafeLogicalModelPreview {
-  name: string;
+  public_name: string;
   description: string | null;
   model_kind: "CHAT" | "EMBEDDING" | "RERANK";
-  target_model_name: string;
+  target_model_public_name: string;
   is_enabled: boolean;
 }
 
 export interface PortableConfigSafePatchVariantPreview {
   source_profile_type: string;
-  model_name: string | null;
+  model_public_name: string | null;
   suffix: string | null;
   is_enabled: boolean;
   expose_in_models: boolean;
@@ -197,31 +197,30 @@ export interface PortableConfigSafeRateCardPreview {
   description: string | null;
   model_kind: "CHAT" | "EMBEDDING" | "RERANK";
   currency_code: string;
-  state: "ACTIVE" | "ARCHIVED";
+  archived: boolean;
   versions: PortableConfigSafeRateVersionPreview[];
 }
 
 export interface PortableConfigSafeRateVersionPreview {
-  version_number: number;
-  state: "DRAFT" | "PUBLISHED" | "CANCELLED";
-  effective_from: number | null;
+  version_no: number;
+  effective_from: number;
   price_band_count: number;
   price_item_count: number;
   time_window_count: number;
 }
 
 export interface PortableConfigSafeModelRateCardBindingPreview {
-  model_name: string;
+  model_public_name: string;
   rate_card_name: string;
 }
 
-export interface PortableConfigSafePromotionPreview {
+export interface PortableConfigSafePricingAdjustmentPreview {
   name: string;
-  scope: "PROVIDER" | "MODEL";
-  status: "FUTURE" | "ACTIVE" | "ENDED" | "CANCELLED" | "TERMINATED";
+  status: "FUTURE" | "ACTIVE" | "ENDED" | "STOPPED";
   target: string;
   starts_at: number;
-  ends_at: number | null;
+  ends_at: number;
+  factor_ppm: number;
 }
 
 export interface PortableConfigSafeDownstreamApiKeyPreview {
@@ -274,7 +273,7 @@ export interface PortableConfigSafeInsertSummary {
   sources: number;
   provider_credentials: number;
   physical_models: number;
-  source_selections: number;
+  source_bindings: number;
   logical_models: number;
   patch_variants: number;
   patch_rules: number;
@@ -283,8 +282,8 @@ export interface PortableConfigSafeInsertSummary {
   price_bands: number;
   price_items: number;
   time_windows: number;
-  model_bindings: number;
-  promotions: number;
+  model_rate_card_bindings: number;
+  pricing_adjustments: number;
   api_keys: number;
   skipped_existing: number;
   skipped_expired: number;

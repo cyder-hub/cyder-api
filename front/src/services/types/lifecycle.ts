@@ -83,10 +83,10 @@ export interface LifecycleAclRuleState {
 
 export type LifecycleDependentKind =
   | "PROVIDER_SOURCE"
-  | "PROVIDER_API_KEY"
+  | "PROVIDER_CREDENTIAL"
   | "REQUEST_PATCH_VARIANT"
   | "REQUEST_PATCH_RULE"
-  | "MODEL_RATE_CARD_BINDING";
+  | "MODEL_RATE_CARD_REFERENCE";
 
 export interface LifecycleDependentState {
   kind: LifecycleDependentKind;

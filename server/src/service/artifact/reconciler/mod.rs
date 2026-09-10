@@ -52,6 +52,7 @@ pub(crate) struct ArtifactReconcilerDrainReport {
 }
 
 impl ArtifactReconciler {
+    #[cfg(test)]
     pub(crate) fn new(
         database: Arc<DatabaseRuntime>,
         writer: Arc<ArtifactWriter>,

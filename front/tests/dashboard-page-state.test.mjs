@@ -66,8 +66,8 @@ function buildOperationsSection(overrides = {}) {
         provider_id: 9,
         provider_key: "primary",
         model_id: 7,
-        model_name: "gpt-test",
-        real_model_name: null,
+        public_name: "gpt-test",
+        upstream_model_name: null,
         request_count: 10,
         usage: {
           ...buildEmptyUsageAggregate(),

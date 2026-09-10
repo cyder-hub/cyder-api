@@ -40,7 +40,7 @@ export interface ProviderRuntimeItem {
   source_is_enabled: boolean;
   source_is_default: boolean;
   enabled_model_count: number;
-  enabled_provider_key_count: number;
+  enabled_provider_credential_count: number;
   runtime_level: ProviderRuntimeLevel;
   runtime_state_backend_degraded: boolean;
   runtime_state_backend_error: string | null;

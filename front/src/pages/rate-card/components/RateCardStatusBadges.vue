@@ -18,16 +18,12 @@ function label(key: string): string {
       return t("rateCardPage.status.current");
     case "future":
       return t("rateCardPage.status.future");
-    case "draft":
-      return t("rateCardPage.status.draft");
     case "warning.ARCHIVED":
       return t("rateCardPage.warning.ARCHIVED");
     case "warning.NO_CURRENT_VERSION":
       return t("rateCardPage.warning.NO_CURRENT_VERSION");
     case "warning.FUTURE_ONLY":
       return t("rateCardPage.warning.FUTURE_ONLY");
-    case "warning.DRAFT_PRESENT":
-      return t("rateCardPage.warning.DRAFT_PRESENT");
     case "warning.RELOAD_ON_REVISION_CONFLICT":
       return t("rateCardPage.warning.RELOAD_ON_REVISION_CONFLICT");
     default:

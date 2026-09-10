@@ -14,7 +14,7 @@ use cyder_database::TestDatabase;
 use cyder_database::provider::NewUpstreamSource;
 use cyder_database::provider::{NewProvider, NewProviderApiKey, ProviderApiKeyRepository};
 use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
-use cyder_domain::provider::{Provider, ProviderApiKeySummary};
+use cyder_domain::provider::{Provider, ProviderCredentialSummary};
 use std::env;
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,7 +58,7 @@ async fn seed_provider_api_key(
     provider_id: i64,
     api_key: &str,
     created_at: i64,
-) -> ProviderApiKeySummary {
+) -> ProviderCredentialSummary {
     let config: SecretEncryptionConfig = serde_yaml::from_str(
         "downstream_mode: one_time\nencryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
     )
@@ -563,7 +563,7 @@ async fn database_reload_failure_leaves_provider_selection_fail_closed() {
         assert_eq!(selected_api_key(&selector, provider.id).await, Some(98_101));
 
         test_db_context
-            .execute_sqlite_batch("DROP TABLE provider_api_key;")
+            .execute_sqlite_batch("DROP TABLE provider_credential;")
             .await
             .expect("provider key table should drop for failure injection");
 

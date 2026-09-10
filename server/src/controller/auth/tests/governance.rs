@@ -105,6 +105,9 @@ async fn secret_governance_grant_protects_api_key_commands_before_business_side_
         let api_key_id = created["data"]["detail"]["id"]
             .as_i64()
             .expect("created API key id should exist");
+        let api_key_revision = created["data"]["detail"]["revision"]
+            .as_i64()
+            .expect("created API key revision should exist");
         let original_secret = created["data"]["reveal"]["api_key"]
             .as_str()
             .expect("one-time API key should exist")
@@ -117,7 +120,10 @@ async fn secret_governance_grant_protects_api_key_commands_before_business_side_
                 Method::PUT,
                 &metadata_update_path,
                 &enrolled.access_token,
-                Some(json!({ "name": "sensitive-api-key-updated" })),
+                Some(json!({
+                    "expected_revision": api_key_revision,
+                    "name": "sensitive-api-key-updated"
+                })),
                 None,
             ),
         )
@@ -225,10 +231,11 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                         "base_url": "https://api.example.com/v1",
                         "use_proxy": false,
                         "profile_type": "OPENAI",
+                        "reported_cost_profile": "NONE",
                         "is_enabled": true,
                         "is_default": true
                     },
-                    "provider_api_key_mode": "QUEUE"
+                    "credential_selection_mode": "QUEUE"
                 })),
                 None,
             ),
@@ -239,7 +246,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             .as_i64()
             .expect("provider id should exist");
 
-        let collection = format!("/manager/api/provider/{provider_id}/provider_keys");
+        let collection = format!("/manager/api/provider/{provider_id}/credentials");
         let created_key = send_manager(
             &app_state,
             manager_command_request(
@@ -259,31 +266,49 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             StatusCode::OK,
             "provider key creation must not require TOTP"
         );
-        let key_id = response_json(created_key).await["data"]["id"]
+        let original_key_id = response_json(created_key).await["data"]["id"]
             .as_i64()
             .expect("provider key id should exist");
 
-        let replace_path =
-            format!("/manager/api/provider/{provider_id}/provider_keys/{key_id}/replace");
-        let replaced = send_manager(
+        let retired_replace = send_manager(
             &app_state,
             manager_command_request(
                 Method::POST,
-                &replace_path,
+                &format!(
+                    "/manager/api/provider/{provider_id}/credentials/{original_key_id}/replace"
+                ),
                 &enrolled.access_token,
                 Some(json!({ "api_key": "sk-provider-replaced" })),
                 None,
             ),
         )
         .await;
+        assert_eq!(retired_replace.status(), StatusCode::NOT_FOUND);
+        let rotated = send_manager(
+            &app_state,
+            manager_command_request(
+                Method::POST,
+                &collection,
+                &enrolled.access_token,
+                Some(json!({
+                    "api_key": "sk-provider-replaced",
+                    "description": "rotated"
+                })),
+                None,
+            ),
+        )
+        .await;
         assert_eq!(
-            replaced.status(),
+            rotated.status(),
             StatusCode::OK,
-            "provider key replacement must not require TOTP"
+            "provider credential rotation by creation must not require TOTP"
         );
+        let key_id = response_json(rotated).await["data"]["id"]
+            .as_i64()
+            .expect("rotated provider credential id should exist");
 
         let reveal_path =
-            format!("/manager/api/provider/{provider_id}/provider_keys/{key_id}/reveal");
+            format!("/manager/api/provider/{provider_id}/credentials/{key_id}/reveal");
         let missing = send_manager(
             &app_state,
             manager_command_request(
@@ -327,7 +352,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             &app_state,
             manager_command_request(
                 Method::POST,
-                &format!("/manager/api/provider/{provider_id}/provider_keys/999999/reveal"),
+                &format!("/manager/api/provider/{provider_id}/credentials/999999/reveal"),
                 &enrolled.access_token,
                 None,
                 None,
@@ -352,7 +377,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             "sk-provider-replaced"
         );
 
-        let key_path = format!("/manager/api/provider/{provider_id}/provider_keys/{key_id}");
+        let key_path = format!("/manager/api/provider/{provider_id}/credentials/{key_id}");
         let updated = send_manager(
             &app_state,
             manager_command_request(
@@ -392,7 +417,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             &app_state,
             manager_command_request(
                 Method::DELETE,
-                &format!("/manager/api/provider/{provider_id}/provider_keys/{second_key_id}"),
+                &format!("/manager/api/provider/{provider_id}/credentials/{second_key_id}"),
                 &enrolled.access_token,
                 None,
                 None,
@@ -418,10 +443,11 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                         "base_url": "https://delete.example.com/v1",
                         "use_proxy": false,
                         "profile_type": "OPENAI",
+                        "reported_cost_profile": "NONE",
                         "is_enabled": true,
                         "is_default": true
                     },
-                    "provider_api_key_mode": "QUEUE"
+                    "credential_selection_mode": "QUEUE"
                 })),
                 None,
             ),
@@ -637,10 +663,11 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
                         "base_url": "https://api.example.com/v1",
                         "use_proxy": false,
                         "profile_type": "OPENAI",
+                        "reported_cost_profile": "NONE",
                         "is_enabled": true,
                         "is_default": true
                     },
-                    "provider_api_key_mode": "QUEUE"
+                    "credential_selection_mode": "QUEUE"
                 })),
                 None,
             ),
@@ -654,7 +681,7 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
             &app_state,
             manager_command_request(
                 Method::POST,
-                &format!("/manager/api/provider/{provider_id}/provider_keys"),
+                &format!("/manager/api/provider/{provider_id}/credentials"),
                 &enrolled.access_token,
                 Some(json!({
                     "api_key": "sk-unavailable-provider",
@@ -757,7 +784,7 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
             manager_command_request(
                 Method::POST,
                 &format!(
-                    "/manager/api/provider/{provider_id}/provider_keys/{provider_key_id}/reveal"
+                    "/manager/api/provider/{provider_id}/credentials/{provider_key_id}/reveal"
                 ),
                 &restarted_access,
                 None,
@@ -770,7 +797,7 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
             app_state
                 .admin()
                 .provider
-                .reveal_provider_api_key(provider_id, provider_key_id)
+                .reveal_provider_credential(provider_id, provider_key_id)
                 .await
                 .unwrap()
                 .api_key,

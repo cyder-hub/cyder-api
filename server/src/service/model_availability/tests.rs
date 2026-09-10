@@ -37,6 +37,7 @@ fn source(profile_type: UpstreamProfileType) -> CacheUpstreamSource {
     };
     CacheUpstreamSource {
         id: 2,
+        version_id: 20,
         profile_type,
         reported_cost_profile: ReportedCostProfile::None,
         base_url: "https://upstream.example/v1".to_string(),
@@ -58,6 +59,7 @@ fn catalog(profile_type: UpstreamProfileType) -> CacheModelsCatalog {
     CacheModelsCatalog {
         providers: vec![CacheProvider {
             id: 1,
+            version_id: 10,
             provider_key: "provider".to_string(),
             name: "Provider".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
@@ -66,6 +68,7 @@ fn catalog(profile_type: UpstreamProfileType) -> CacheModelsCatalog {
         }],
         models: vec![CacheModel {
             id: 3,
+            version_id: 30,
             provider_id: 1,
             model_name: "physical-chat".to_string(),
             real_model_name: None,
@@ -79,6 +82,7 @@ fn catalog(profile_type: UpstreamProfileType) -> CacheModelsCatalog {
         }],
         logical_models: vec![CacheLogicalModel {
             id: 41,
+            version_id: 410,
             name: "public-chat".to_string(),
             model_kind: ModelKind::Chat,
             target_model_id: 3,
@@ -93,6 +97,9 @@ fn catalog(profile_type: UpstreamProfileType) -> CacheModelsCatalog {
 fn api_key(default_action: Action, is_enabled: bool, expires_at: Option<i64>) -> CacheApiKey {
     CacheApiKey {
         id: 90,
+        version_id: 900,
+        credential_id: 901,
+        revision: 0,
         api_key_hash: "not-read".to_string(),
         key_prefix: "prefix".to_string(),
         key_last4: "last4".to_string(),
@@ -356,14 +363,16 @@ fn r54_model_availability_separates_static_patch_plan_from_request_validation() 
         .request_patch_variants
         .push(CatalogRequestPatchVariant {
             id: 100,
+            version_id: 1_000,
             source_id: 2,
             model_id: Some(3),
             suffix: None,
             enabled: true,
             expose_in_models: false,
             rules: vec![CatalogRequestPatchRule {
-                id: 101,
                 variant_id: 100,
+                version_id: 1_000,
+                ordinal: 1,
                 placement: RequestPatchPlacement::Header,
                 target: "x-static".to_string(),
                 operation: RequestPatchOperation::Set,

@@ -40,6 +40,11 @@ pub(super) fn validate_final_config(
     );
     check(
         &mut diagnostics,
+        Some("metrics.rollup_bucket_seconds"),
+        final_config.metrics.validate(),
+    );
+    check(
+        &mut diagnostics,
         Some("prometheus"),
         final_config.prometheus.validate(),
     );

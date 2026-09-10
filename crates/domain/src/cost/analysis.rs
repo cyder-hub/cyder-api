@@ -10,8 +10,15 @@ use crate::{
     },
 };
 
+pub use crate::payload::{
+    AnalysisMeasureBoundError, MAX_ANALYSIS_GAPS, MAX_ANALYSIS_MEASURE_DETAIL_BYTES,
+    MAX_ANALYSIS_SAFE_MESSAGE_CHARS, validate_analysis_measure_bounds,
+};
+
+mod detail;
 mod logical;
 
+pub use detail::*;
 pub use logical::*;
 
 pub const MAX_ANALYSIS_RANGE_DAYS: i64 = 1_827;

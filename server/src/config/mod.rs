@@ -222,7 +222,23 @@ pub(crate) fn finalize_loaded_config(
 
 #[cfg(test)]
 mod metrics_config_tests {
-    use super::MetricsConfig;
+    use super::{METRICS_ROLLUP_BUCKET_SECONDS, MetricsConfig};
+
+    #[test]
+    fn metrics_rollup_bucket_is_fixed_to_one_minute() {
+        let config = MetricsConfig::default();
+        assert_eq!(config.rollup_bucket_seconds, METRICS_ROLLUP_BUCKET_SECONDS);
+        assert!(config.validate().is_ok());
+
+        let invalid = MetricsConfig {
+            rollup_bucket_seconds: 300,
+            ..MetricsConfig::default()
+        };
+        assert_eq!(
+            invalid.validate(),
+            Err("metrics.rollup_bucket_seconds must be 60".to_string())
+        );
+    }
 
     #[test]
     fn request_record_query_fallback_field_has_no_legacy_alias() {

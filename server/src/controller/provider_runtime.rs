@@ -129,7 +129,11 @@ mod tests {
     };
     use cyder_domain::{
         enums::{DownstreamProtocol, ProviderApiKeyMode, UpstreamProfileType},
-        request_evidence::{DiagnosticCollectorV3, EvidenceEnvelopeV11},
+        request_evidence::{
+            DiagnosticCollectorV3, DiagnosticDetailV3, EvidenceEnvelopeV11, TransformAction,
+            TransformIssueDetailV3, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+            TransformSegmentSummaryDetailV3, TransformSegmentV3, TransformSemanticUnit,
+        },
     };
 
     fn with_metrics_config(
@@ -215,6 +219,17 @@ mod tests {
         )
         .await
         .expect("provider should insert");
+        cyder_database::model::ModelRepository::create(
+            database,
+            id,
+            &format!("model-{id}"),
+            Some(&format!("upstream-model-{id}")),
+            cyder_domain::enums::ModelKind::Chat,
+            cyder_domain::enums::BillingMode::Free,
+            true,
+        )
+        .await
+        .expect("provider runtime model should insert");
     }
 
     async fn insert_provider_without_source(
@@ -239,6 +254,30 @@ mod tests {
         .expect("provider without source should insert");
     }
 
+    async fn seed_evidence_api_key(database: &TestDatabase) {
+        database
+            .execute_sqlite_batch(
+                "BEGIN;
+                 INSERT INTO api_key (
+                    id, current_version_id, current_name, description, revision,
+                    deleted_at, created_at, updated_at
+                 ) VALUES (101, 102, 'provider-runtime-key', NULL, 0, NULL, 1, 1);
+                 INSERT INTO api_key_version (
+                    id, api_key_id, version_no, name, is_enabled, expires_at,
+                    default_action, rate_limit_rpm, max_concurrent_requests,
+                    quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at
+                 ) VALUES (102, 101, 1, 'provider-runtime-key', TRUE, NULL, 'ALLOW', NULL, NULL, NULL, NULL, NULL, 1);
+                 INSERT INTO api_key_credential (
+                    id, api_key_id, api_key_hash, key_prefix, key_last4,
+                    secret_ciphertext, secret_nonce, secret_format_version,
+                    secret_key_fingerprint, created_at, revoked_at
+                 ) VALUES (103, 101, 'provider-runtime-hash', 'cyde', 'last', NULL, NULL, NULL, NULL, 1, NULL);
+                 COMMIT;",
+            )
+            .await
+            .expect("provider runtime API key identity should insert");
+    }
+
     async fn persist_transform_record(
         database: &cyder_database::runtime::DatabaseRuntime,
         request_id: &str,
@@ -246,25 +285,117 @@ mod tests {
         provider_id: i64,
         source_id: i64,
         downstream_protocol: DownstreamProtocol,
+        with_diagnostics: bool,
         with_attention: bool,
     ) {
         let mut record = success_record_fixture(request_id, received_at);
         record.downstream_protocol = downstream_protocol;
+        if downstream_protocol == DownstreamProtocol::Anthropic {
+            record.downstream_request_url =
+                cyder_domain::request_evidence::normalize_url("/ai/anthropic/v1/messages");
+        }
+        let model = cyder_database::model::ModelRepository::get_by_name_and_provider_id(
+            database,
+            &format!("model-{provider_id}"),
+            provider_id,
+        )
+        .await
+        .expect("provider runtime model should load")
+        .expect("provider runtime model should exist");
+        let model = cyder_database::model::ModelVersionedRepository::get(database, model.id)
+            .await
+            .expect("provider runtime model aggregate should load");
         let target = record.target.as_mut().expect("success fixture has target");
         target.provider.id = provider_id;
+        target.provider.version_id = provider_id;
         target.provider.provider_key = format!("provider-{provider_id}");
         target.provider.name = format!("Provider {provider_id}");
-        target
-            .source
-            .as_mut()
-            .expect("success fixture has source")
-            .id = source_id;
+        target.model.id = model.root.id;
+        target.model.version_id = model.current.id;
+        target.model.name = model.current.public_name;
+        target.model.real_model_name = model.current.upstream_model_name;
+        target.model.model_kind = model.root.model_kind;
+        let source = target.source.as_mut().expect("success fixture has source");
+        source.id = source_id;
+        source.version_id = source_id;
+        source.provider_credential = None;
         let diagnostics = if with_attention {
-            DiagnosticCollectorV3::full_contract_for_test(
-                record.request_id.clone(),
-                "provider-runtime-test",
-            )
-            .into_events()
+            let mut diagnostics = DiagnosticCollectorV3::new(record.request_id.clone());
+            diagnostics
+                .record_transform_segment(
+                    cyder_domain::enums::ExecutionStage::UpstreamResponse,
+                    5,
+                    TransformSegmentV3::NonStreamResponse,
+                    vec![
+                        DiagnosticDetailV3::TransformIssueGrouped(TransformIssueDetailV3 {
+                            segment: TransformSegmentV3::NonStreamResponse,
+                            phase: TransformPhase::ResponseDecode,
+                            semantic_unit: TransformSemanticUnit::ResponseEnvelope,
+                            outcome: TransformOutcomeKind::ControlledLossMajor,
+                            action: TransformAction::Drop,
+                            reason_code: TransformReasonCode::DeterministicTextDowngrade,
+                            occurrence_count: 1,
+                            first_internal_sequence: 1,
+                            failure_origin: None,
+                        }),
+                        DiagnosticDetailV3::TransformSegmentSummarized(
+                            TransformSegmentSummaryDetailV3 {
+                                segment: TransformSegmentV3::NonStreamResponse,
+                                total_fact_count: 1,
+                                internal_retained_count: 1,
+                                internal_dropped_count: 0,
+                                issue_group_retained_count: 1,
+                                omitted_fatal_issue_fact_count: 0,
+                                omitted_reject_issue_fact_count: 0,
+                                omitted_major_loss_issue_fact_count: 0,
+                                omitted_observation_degraded_issue_fact_count: 0,
+                                omitted_minor_loss_issue_fact_count: 0,
+                                passthrough_count: 0,
+                                lossless_count: 0,
+                                controlled_loss_minor_count: 0,
+                                controlled_loss_major_count: 1,
+                                explicit_reject_count: 0,
+                                fatal_error_count: 0,
+                                observation_degraded_count: 0,
+                                highest_outcome: TransformOutcomeKind::ControlledLossMajor,
+                            },
+                        ),
+                    ],
+                )
+                .expect("provider runtime transform attention fixture should be valid");
+            diagnostics.into_events()
+        } else if with_diagnostics {
+            let mut diagnostics = DiagnosticCollectorV3::new(record.request_id.clone());
+            diagnostics
+                .record_transform_segment(
+                    cyder_domain::enums::ExecutionStage::UpstreamResponse,
+                    5,
+                    TransformSegmentV3::NonStreamResponse,
+                    vec![DiagnosticDetailV3::TransformSegmentSummarized(
+                        TransformSegmentSummaryDetailV3 {
+                            segment: TransformSegmentV3::NonStreamResponse,
+                            total_fact_count: 1,
+                            internal_retained_count: 1,
+                            internal_dropped_count: 0,
+                            issue_group_retained_count: 0,
+                            omitted_fatal_issue_fact_count: 0,
+                            omitted_reject_issue_fact_count: 0,
+                            omitted_major_loss_issue_fact_count: 0,
+                            omitted_observation_degraded_issue_fact_count: 0,
+                            omitted_minor_loss_issue_fact_count: 0,
+                            passthrough_count: 0,
+                            lossless_count: 1,
+                            controlled_loss_minor_count: 0,
+                            controlled_loss_major_count: 0,
+                            explicit_reject_count: 0,
+                            fatal_error_count: 0,
+                            observation_degraded_count: 0,
+                            highest_outcome: TransformOutcomeKind::Lossless,
+                        },
+                    )],
+                )
+                .expect("provider runtime healthy transform fixture should be valid");
+            diagnostics.into_events()
         } else {
             Vec::new()
         };
@@ -277,7 +408,9 @@ mod tests {
         .expect("Transform runtime fixture should be valid");
         RequestRecordRepository::persist_envelope(database, &envelope)
             .await
-            .expect("Transform runtime fixture should persist");
+            .unwrap_or_else(|error| {
+                panic!("Transform runtime fixture {request_id} should persist: {error:?}")
+            });
     }
 
     #[tokio::test]
@@ -504,12 +637,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_merges_empty_healthy_attention_and_incomplete_source_signals() {
+    async fn snapshot_merges_empty_healthy_attention_and_unclassified_source_signals() {
         let context = TestDatabase::new_sqlite_default(
             "provider-runtime-transform-diagnostics-contract.sqlite",
         )
         .await;
         (async {
+            seed_evidence_api_key(&context).await;
             for provider_id in 1..=4 {
                 insert_provider(&context, provider_id, true).await;
             }
@@ -521,6 +655,7 @@ mod tests {
                 2,
                 21,
                 DownstreamProtocol::Openai,
+                true,
                 false,
             )
             .await;
@@ -532,6 +667,7 @@ mod tests {
                 31,
                 DownstreamProtocol::Openai,
                 true,
+                true,
             )
             .await;
             persist_transform_record(
@@ -541,6 +677,7 @@ mod tests {
                 4,
                 41,
                 DownstreamProtocol::Anthropic,
+                false,
                 false,
             )
             .await;
@@ -576,13 +713,11 @@ mod tests {
             assert!(attention["highest_attention_outcome"].is_string());
             assert_eq!(attention["highest_attention_request_count"], 1);
 
-            let incomplete = &by_source[&41]["transform_diagnostics"];
-            assert_eq!(incomplete["scope_request_count"], 1);
-            assert_eq!(incomplete["evidence_incomplete_request_count"], 1);
-            assert_eq!(
-                incomplete["highest_attention_outcome"],
-                "EVIDENCE_INCOMPLETE"
-            );
+            let unclassified = &by_source[&41]["transform_diagnostics"];
+            assert_eq!(unclassified["scope_request_count"], 1);
+            assert_eq!(unclassified["classified_request_count"], 0);
+            assert_eq!(unclassified["attention_request_count"], 0);
+            assert_eq!(unclassified["highest_attention_outcome"], Value::Null);
         })
         .await;
     }
@@ -592,19 +727,25 @@ mod tests {
         let context =
             TestDatabase::new_sqlite_default("provider-runtime-transform-batch.sqlite").await;
         (async {
+            seed_evidence_api_key(&context).await;
             for provider_id in 1..=100 {
                 insert_provider(&context, provider_id, true).await;
             }
+            insert_provider(&context, 999, true).await;
             persist_transform_record(
                 &context,
                 "84000000-0000-4000-8000-000000000099",
                 Utc::now().timestamp_millis() - 1_000,
                 999,
-                9_999,
+                9_991,
                 DownstreamProtocol::Openai,
+                false,
                 false,
             )
             .await;
+            cyder_database::provider::ProviderRepository::delete(&context, 999)
+                .await
+                .expect("historical provider should soft delete");
             let app_state = create_test_app_state(context.clone()).await;
             let response = send(&app_state, "/provider/runtime/snapshot?window=1h").await;
             assert_eq!(response.status(), StatusCode::OK);
@@ -616,7 +757,7 @@ mod tests {
                 item["transform_diagnostics"]["scope_request_count"] == 0
                     && item["transform_diagnostics"]["source_id"] == item["source_id"]
             }));
-            assert!(items.iter().all(|item| item["source_id"] != 9_999));
+            assert!(items.iter().all(|item| item["source_id"] != 9_991));
         })
         .await;
     }

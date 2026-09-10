@@ -11,12 +11,20 @@ use {
         TestDatabase, error::PersistenceError, runtime::DatabaseWorkload,
         test_support::TestPostgresAdvisoryLock,
     },
-    cyder_domain::enums::{
-        ActualResponseMode, DownstreamProtocol, ModelKind, RequestOperation, RequestStreamMode,
-        ResponseVisibility, UpstreamProfileType, UpstreamProtocol,
-    },
     cyder_domain::request_evidence::*,
 };
+
+async fn evidence_database(file_name: &str) -> TestDatabase {
+    let database = TestDatabase::new_sqlite_default(file_name).await;
+    database.seed_terminal_evidence_identity_fixture().await;
+    database
+}
+
+async fn wait_for_notification(notification: &Notify, message: &str) {
+    tokio::time::timeout(Duration::from_secs(2), notification.notified())
+        .await
+        .expect(message);
+}
 
 fn evidence_supervision(
     persistence_enabled: bool,
@@ -62,68 +70,7 @@ fn writer_shared_with_reporters(reporters: &EvidenceTaskReporters) -> Arc<Writer
 }
 
 fn record(request_id: &str) -> RequestRecord {
-    RequestRecord::try_new(RequestRecordInput {
-        request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
-        client_request_id: None,
-        api_key: ApiKeySnapshot {
-            id: 1,
-            name: "test key".to_string(),
-            key_prefix: "cyde".to_string(),
-            key_last4: "last".to_string(),
-        },
-        client_ip: None,
-        operation: RequestOperation::Generation,
-        downstream_protocol: DownstreamProtocol::Openai,
-        stream_mode: RequestStreamMode::NonStreaming,
-        downstream_method: "POST".to_string(),
-        downstream_request_url: normalize_url("/ai/openai/v1/chat/completions"),
-        requested_model_name: Some("model".to_string()),
-        base_requested_model_name: Some("model".to_string()),
-        resolved_patch_suffix: None,
-        logical_model: None,
-        target: Some(TargetSnapshot {
-            provider: ProviderSnapshot {
-                id: 2,
-                provider_key: "provider".to_string(),
-                name: "Provider".to_string(),
-            },
-            model: ModelSnapshot {
-                id: 3,
-                name: "model".to_string(),
-                real_model_name: "upstream-model".to_string(),
-                model_kind: ModelKind::Chat,
-            },
-            source: Some(SourceSnapshot {
-                id: 4,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: normalize_url("https://example.com/v1"),
-                upstream_protocol: UpstreamProtocol::Openai,
-                selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_key: None,
-            }),
-        }),
-        upstream: Some(UpstreamSnapshot {
-            method: Some("POST".to_string()),
-            request_url: normalize_url("https://example.com/v1/chat/completions"),
-            http_status: Some(200),
-        }),
-        upstream_outcome: cyder_domain::enums::UpstreamOutcome::Succeeded,
-        actual_response_mode: ActualResponseMode::NonStreaming,
-        downstream_http_status: Some(200),
-        outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
-        timing: RequestTiming::try_new(RequestTimingInput {
-            received_at: 1_700_000_000_000,
-            total_duration_ms: 10,
-            upstream_request_sent_after_ms: Some(1),
-            upstream_response_headers_after_ms: Some(2),
-            upstream_first_body_chunk_after_ms: Some(3),
-            first_response_body_after_ms: Some(4),
-            first_token_after_ms: None,
-            max_upstream_response_idle_ms: Some(1),
-        })
-        .expect("timing should be valid"),
-    })
-    .expect("record should be valid")
+    cyder_database::request_record::success_record_fixture(request_id, 1_700_000_000_000)
 }
 
 fn envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
@@ -132,9 +79,9 @@ fn envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
 }
 
 fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
-    let events = DiagnosticCollectorV3::full_contract_for_test(
+    let events = DiagnosticCollectorV3::full_non_patch_contract_for_test(
         record.request_id.clone(),
-        &"writer-target.".repeat(128),
+        &"diagnostic-target.".repeat(128),
     )
     .into_events();
     EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, events, Vec::new())
@@ -731,7 +678,7 @@ fn persistence_and_post_commit_outcomes_drive_independent_degradation_and_recove
 
 #[tokio::test]
 async fn persistence_join_failure_is_classified_after_authoritative_lifecycle_fails() {
-    let database = TestDatabase::new_sqlite_default("evidence-supervision-join.sqlite").await;
+    let database = evidence_database("evidence-supervision-join.sqlite").await;
     let (supervisor, reporters) = evidence_supervision(true, true);
     let sink: Arc<dyn RequestRecordPersistedSink> = Arc::new(CapturingSink::default());
     let writer = EvidenceWriter::with_config_sink_and_task_reporters(
@@ -763,7 +710,7 @@ async fn persistence_join_failure_is_classified_after_authoritative_lifecycle_fa
 
 #[tokio::test]
 async fn normal_evidence_drain_preserves_component_join_ownership_and_records_stopped() {
-    let database = TestDatabase::new_sqlite_default("evidence-supervision-drain.sqlite").await;
+    let database = evidence_database("evidence-supervision-drain.sqlite").await;
     let (supervisor, reporters) = evidence_supervision(true, true);
     let sink: Arc<dyn RequestRecordPersistedSink> = Arc::new(CapturingSink::default());
     let writer = EvidenceWriter::with_config_sink_and_task_reporters(
@@ -801,7 +748,7 @@ async fn normal_evidence_drain_preserves_component_join_ownership_and_records_st
 
 #[tokio::test]
 async fn transient_failures_retry_the_same_frozen_v4_artifacts_with_jitter_and_recovery() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-retry-recovery.sqlite").await;
+    let database = evidence_database("evidence-writer-retry-recovery.sqlite").await;
     let runtime = database.runtime();
     let persister = Arc::new(ScriptedPersister::new([
         PersistStep::Error(EvidencePersistenceError::Transient {
@@ -877,7 +824,7 @@ async fn transient_failures_retry_the_same_frozen_v4_artifacts_with_jitter_and_r
 
 #[tokio::test]
 async fn retry_exhaustion_and_permanent_failure_complete_one_typed_gap_each() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-retry-terminal.sqlite").await;
+    let database = evidence_database("evidence-writer-retry-terminal.sqlite").await;
     let runtime = database.runtime();
     let transient = EvidencePersistenceError::Transient {
         category: EvidenceErrorCategory::Execution,
@@ -933,7 +880,7 @@ async fn retry_exhaustion_and_permanent_failure_complete_one_typed_gap_each() {
 
 #[tokio::test]
 async fn retry_backoff_retains_in_flight_identity_and_exact_byte_budget() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-retry-budget.sqlite").await;
+    let database = evidence_database("evidence-writer-retry-budget.sqlite").await;
     let runtime = database.runtime();
     let persister = Arc::new(ScriptedPersister::new([
         PersistStep::Error(EvidencePersistenceError::Transient {
@@ -986,7 +933,7 @@ async fn retry_backoff_retains_in_flight_identity_and_exact_byte_budget() {
 
 #[tokio::test]
 async fn persist_attempt_panic_is_contained_and_next_fifo_item_continues() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-attempt-panic.sqlite").await;
+    let database = evidence_database("evidence-writer-attempt-panic.sqlite").await;
     let runtime = database.runtime();
     let persister = Arc::new(ScriptedPersister::new([
         PersistStep::Panic,
@@ -1026,7 +973,7 @@ async fn persist_attempt_panic_is_contained_and_next_fifo_item_continues() {
 
 #[tokio::test]
 async fn conflict_kinds_are_first_writer_wins_and_each_complete_one_gap() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-conflict-gap.sqlite").await;
+    let database = evidence_database("evidence-writer-conflict-gap.sqlite").await;
     let runtime = database.runtime();
     let persister = Arc::new(ScriptedPersister::new([
         PersistStep::Outcome(PersistOutcome::Conflict {
@@ -1035,7 +982,7 @@ async fn conflict_kinds_are_first_writer_wins_and_each_complete_one_gap() {
         }),
         PersistStep::Outcome(PersistOutcome::Conflict {
             existing_request_record_id: 45,
-            conflict_kind: EvidenceConflictKind::RecordWithoutReceipt,
+            conflict_kind: EvidenceConflictKind::RecordWithoutDetail,
         }),
     ]));
     let sleeper = Arc::new(CapturingSleeper::default());
@@ -1060,15 +1007,14 @@ async fn conflict_kinds_are_first_writer_wins_and_each_complete_one_gap() {
         1
     );
     assert_eq!(
-        snapshot.gaps_by_reason[&EvidenceGapReason::RecordWithoutReceipt],
+        snapshot.gaps_by_reason[&EvidenceGapReason::RecordWithoutDetail],
         1
     );
 }
 
 #[tokio::test]
 async fn exact_duplicate_notifies_post_commit_sink_exactly_once() {
-    let database =
-        TestDatabase::new_sqlite_default("evidence-writer-duplicate-notification.sqlite").await;
+    let database = evidence_database("evidence-writer-duplicate-notification.sqlite").await;
     let persister = Arc::new(ScriptedPersister::new([
         PersistStep::Outcome(PersistOutcome::Inserted {
             request_record_id: 46,
@@ -1108,7 +1054,7 @@ async fn exact_duplicate_notifies_post_commit_sink_exactly_once() {
 
 #[tokio::test]
 async fn recent_gap_ring_is_bounded_without_changing_cumulative_counts() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-gap-ring.sqlite").await;
+    let database = evidence_database("evidence-writer-gap-ring.sqlite").await;
     let writer = EvidenceWriter::new(database.runtime());
     writer.close_and_drain().await;
 
@@ -1136,7 +1082,7 @@ async fn recent_gap_ring_is_bounded_without_changing_cumulative_counts() {
 
 #[tokio::test]
 async fn concurrent_flush_barriers_exclude_post_target_completions() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-flush-targets.sqlite").await;
+    let database = evidence_database("evidence-writer-flush-targets.sqlite").await;
     let persister = Arc::new(FirstCallBlockingPersister::new());
     let sleeper = Arc::new(CapturingSleeper::default());
     let sink = Arc::new(CapturingSink::default());
@@ -1154,7 +1100,7 @@ async fn concurrent_flush_barriers_exclude_post_target_completions() {
     ));
 
     assert!(writer.admit_envelope(first).await.accepted());
-    persister.started.notified().await;
+    wait_for_notification(&persister.started, "first persistence attempt should start").await;
     let first_flush = {
         let writer = Arc::clone(&writer);
         tokio::spawn(async move {
@@ -1229,8 +1175,7 @@ async fn concurrent_flush_barriers_exclude_post_target_completions() {
 async fn slow_metrics_never_blocks_evidence_and_queue_full_defers_to_reconciliation() {
     use crate::service::metrics::types::MetricsReconciliationParams;
 
-    let database =
-        TestDatabase::new_sqlite_default("evidence-writer-notification-queue.sqlite").await;
+    let database = evidence_database("evidence-writer-notification-queue.sqlite").await;
     let metrics = Arc::new(crate::service::metrics::MetricsService::new(
         database.runtime(),
         crate::config::MetricsConfig::default(),
@@ -1244,7 +1189,7 @@ async fn slow_metrics_never_blocks_evidence_and_queue_full_defers_to_reconciliat
     );
 
     assert!(writer.submit(record("18000000-0000-4000-8000-000000000001")));
-    sink.started.notified().await;
+    wait_for_notification(&sink.started, "first persisted notification should start").await;
     assert!(writer.submit(record("18000000-0000-4000-8000-000000000002")));
     assert!(writer.submit(record("18000000-0000-4000-8000-000000000003")));
     wait_for_writer_snapshot(&writer, |snapshot| {
@@ -1337,7 +1282,7 @@ async fn failing_and_panicking_notification_sinks_do_not_change_evidence_outcome
         .into_iter()
         .enumerate()
     {
-        let database = TestDatabase::new_sqlite_default(&format!(
+        let database = evidence_database(&format!(
             "evidence-writer-notification-terminal-{index}.sqlite"
         ))
         .await;
@@ -1379,8 +1324,7 @@ async fn failing_and_panicking_notification_sinks_do_not_change_evidence_outcome
 
 #[tokio::test]
 async fn concurrent_close_calls_share_one_notification_aware_drain_report() {
-    let database =
-        TestDatabase::new_sqlite_default("evidence-writer-concurrent-drain.sqlite").await;
+    let database = evidence_database("evidence-writer-concurrent-drain.sqlite").await;
     let persister = Arc::new(ScriptedPersister::new([PersistStep::Outcome(
         PersistOutcome::Inserted {
             request_record_id: 301,
@@ -1400,7 +1344,7 @@ async fn concurrent_close_calls_share_one_notification_aware_drain_report() {
         sink_dependency,
     ));
     assert!(writer.submit(record("1a000000-0000-4000-8000-000000000001")));
-    sink.started.notified().await;
+    wait_for_notification(&sink.started, "first persisted notification should start").await;
 
     let first_close = {
         let writer = Arc::clone(&writer);
@@ -1434,7 +1378,7 @@ async fn concurrent_close_calls_share_one_notification_aware_drain_report() {
 
 #[tokio::test(start_paused = true)]
 async fn expired_drain_deadline_aborts_owned_worker_and_repeated_close_reuses_report() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-expired-drain.sqlite").await;
+    let database = evidence_database("evidence-writer-expired-drain.sqlite").await;
     let persister = Arc::new(FirstCallBlockingPersister::new());
     let sleeper = Arc::new(CapturingSleeper::default());
     let persister_dependency: Arc<dyn EvidencePersister> = persister.clone();
@@ -1446,7 +1390,7 @@ async fn expired_drain_deadline_aborts_owned_worker_and_repeated_close_reuses_re
         sleeper_dependency,
     );
     assert!(writer.submit(record("1a000000-0000-4000-8000-000000000002")));
-    persister.started.notified().await;
+    wait_for_notification(&persister.started, "first persistence attempt should start").await;
 
     let first = writer
         .close_and_drain_until(tokio::time::Instant::now())
@@ -1467,7 +1411,7 @@ async fn expired_drain_deadline_aborts_owned_worker_and_repeated_close_reuses_re
 
 #[tokio::test]
 async fn writer_inserts_once_flushes_and_notifies_only_after_commit() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer.sqlite").await;
+    let database = evidence_database("evidence-writer.sqlite").await;
     let sink = Arc::new(CapturingSink::default());
     let persisted_sink: Arc<dyn RequestRecordPersistedSink> = sink.clone();
     let writer = EvidenceWriter::with_config_and_sink(
@@ -1482,7 +1426,12 @@ async fn writer_inserts_once_flushes_and_notifies_only_after_commit() {
         .flush()
         .await
         .expect("first RequestRecord flush should report");
-    assert_eq!(first_report.inserted, 1);
+    assert_eq!(
+        first_report.inserted,
+        1,
+        "report={first_report:?} snapshot={:?}",
+        writer.snapshot()
+    );
     assert_eq!(first_report.notification_completed, 1);
     let events = sink.0.lock().await.clone();
     assert_eq!(events.len(), 1);
@@ -1511,7 +1460,7 @@ async fn writer_inserts_once_flushes_and_notifies_only_after_commit() {
 
 #[tokio::test]
 async fn writer_drains_database_failure_without_retry_or_response_channel() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-db-failure.sqlite").await;
+    let database = evidence_database("evidence-writer-db-failure.sqlite").await;
     let runtime = database.runtime();
     let writer = EvidenceWriter::new(Arc::clone(&runtime));
     runtime.close_and_drain().await;
@@ -1541,6 +1490,7 @@ async fn bounded_fifo_admission_waits_once_and_rejects_excess_waiters() {
         },
     )
     .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let runtime = database.runtime();
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -1684,6 +1634,7 @@ async fn admission_wait_timeout_is_deterministic_and_releases_all_budget() {
         },
     )
     .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let runtime = database.runtime();
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -1735,8 +1686,7 @@ async fn admission_wait_timeout_is_deterministic_and_releases_all_budget() {
 
 #[tokio::test]
 async fn cancelled_admission_waiter_completes_one_gap_and_releases_reservation() {
-    let database =
-        TestDatabase::new_sqlite_default("evidence-writer-cancelled-waiter.sqlite").await;
+    let database = evidence_database("evidence-writer-cancelled-waiter.sqlite").await;
     let persister = Arc::new(FirstCallBlockingPersister::new());
     let sleeper = Arc::new(CapturingSleeper::default());
     let persister_dependency: Arc<dyn EvidencePersister> = persister.clone();
@@ -1748,7 +1698,7 @@ async fn cancelled_admission_waiter_completes_one_gap_and_releases_reservation()
         sleeper_dependency,
     ));
     assert!(writer.submit(record("71500000-0000-4000-8000-000000000000")));
-    persister.started.notified().await;
+    wait_for_notification(&persister.started, "first persistence attempt should start").await;
     assert!(writer.submit(record("71500000-0000-4000-8000-000000000001")));
     let waiter = {
         let writer = Arc::clone(&writer);
@@ -1800,6 +1750,7 @@ async fn canonical_byte_budget_rejects_oversize_and_exhaustion_but_allows_large_
         },
     )
     .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let runtime = database.runtime();
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -1867,7 +1818,7 @@ async fn canonical_byte_budget_rejects_oversize_and_exhaustion_but_allows_large_
 
 #[tokio::test]
 async fn writer_triggers_request_record_metrics_marker_after_insert() {
-    let database = TestDatabase::new_sqlite_default("evidence-writer-marker.sqlite").await;
+    let database = evidence_database("evidence-writer-marker.sqlite").await;
     let metrics = Arc::new(crate::service::metrics::MetricsService::new(
         database.runtime(),
         crate::config::MetricsConfig::default(),
@@ -1892,15 +1843,15 @@ async fn writer_triggers_request_record_metrics_marker_after_insert() {
 }
 
 #[tokio::test]
-#[ignore = "requires a destructive dedicated PostgreSQL 17 database"]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
-    const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
-    const DATABASE_NAME: &str = "cyder_r42_migration_test";
-    const DATABASE_USER: &str = "cyder_r42_test";
+    const DATABASE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const DATABASE_NAME: &str = "cyder_schema_test";
+    const DATABASE_USER: &str = "postgres";
     const ADVISORY_LOCK_ID: i64 = 4_200_042;
 
     let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{DATABASE_URL_ENV} must point to the dedicated R4.2 PostgreSQL 17 database")
+        panic!("{DATABASE_URL_ENV} must point to the dedicated PostgreSQL 17 test database")
     });
     let version = TestDatabase::reset_dedicated_postgres17_schema(
         &database_url,
@@ -1909,6 +1860,7 @@ async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
     );
     assert!(version.starts_with("170"));
     let database = TestDatabase::new_postgres(&database_url).await;
+    database.seed_terminal_evidence_identity_fixture().await;
     assert_eq!(database.runtime().background_capacity(), 4);
     let metrics = Arc::new(crate::service::metrics::MetricsService::new(
         database.runtime(),

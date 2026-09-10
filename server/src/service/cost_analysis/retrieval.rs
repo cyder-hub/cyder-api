@@ -7,19 +7,23 @@ use sha2::{Digest, Sha256};
 use {
     cyder_database::{
         cost_analysis::{
-            CostAnalysisGapProjectionRow, CostAnalysisLiveEntities, CostAnalysisProjectionCursor,
-            CostAnalysisProjectionSnapshotEvent, CostAnalysisRepository,
-            CostAnalysisRepositoryError, CostAnalysisUsageProjectionRow,
-            StoredCostAnalysisProjection,
+            CostAnalysisLiveEntities, CostAnalysisMeasureProjectionRow,
+            CostAnalysisProjectionCursor, CostAnalysisProjectionSnapshotEvent,
+            CostAnalysisRepository, CostAnalysisRepositoryError, StoredCostAnalysisProjection,
         },
+        request_record::{RequestRecordRepository, RequestRecordRow},
         runtime::DatabaseWorkload,
     },
+    cyder_domain::canonical::ContentDigest,
     cyder_domain::cost::{
+        analysis::{
+            CostAnalysisGapCodeV1, CostAnalysisGapV1, CostAnalysisMeasureDetailV1,
+            CostAnalysisPricingRuleRefV1, decode_cost_analysis_measure_detail,
+        },
         rate_card::CurrencyCode,
         rating::{RatingStatus, ReportedCostProfile, ReportedCostState},
     },
     cyder_domain::logical_model::{RequestedModelIdentity, RequestedModelNamespace},
-    cyder_domain::request_evidence::LogicalModelSnapshot,
     cyder_domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFinality,
         UsageMeter,
@@ -67,9 +71,11 @@ impl CostAnalysisService {
     ) -> Result<CostAnalysisFacetsResponse, CostAnalysisError> {
         let (scope, _) = normalize_scope(request.scope, server_timezone)?;
         let (scan_count, freshness, facets) = self
-            .fold_projection_snapshot(&scope, FacetAccumulator::default(), |accumulator, row| {
-                accumulator.fold(&row)
-            })
+            .fold_projection_snapshot(
+                &scope,
+                FacetAccumulator::default(),
+                |accumulator, row, record| accumulator.fold(&row, record),
+            )
             .await?;
         let live_logical_model_ids = CostAnalysisRepository::load_live_logical_model_ids(
             self.database.as_ref(),
@@ -96,8 +102,8 @@ impl CostAnalysisService {
         let accumulator =
             CostAnalysisAccumulator::new(scope.clone(), timezone, request.interval, request.top_n)?;
         let (_, freshness, accumulator) = self
-            .fold_projection_snapshot(&scope, accumulator, |accumulator, stored| {
-                accumulator.fold(&decode_kernel_row(&stored)?)
+            .fold_projection_snapshot(&scope, accumulator, |accumulator, stored, record| {
+                accumulator.fold(&decode_kernel_row(&stored, record)?)
             })
             .await?;
         let live_logical_model_ids = CostAnalysisRepository::load_live_logical_model_ids(
@@ -123,7 +129,7 @@ impl CostAnalysisService {
             .as_deref()
             .map(|value| decode_detail_cursor(value, &fingerprint))
             .transpose()?;
-        let (active_epoch, freshness) = self.ready_query_context().await?;
+        let (active_epoch, _) = self.ready_query_context().await?;
         let page = CostAnalysisRepository::scan_filtered_projections(
             self.database.as_ref(),
             active_epoch,
@@ -134,7 +140,21 @@ impl CostAnalysisService {
             DatabaseWorkload::Foreground,
         )
         .await
-        .map_err(|_| CostAnalysisError::Storage)?;
+        .map_err(map_query_repository_error)?;
+        let status = super::reconciliation::status_from_state(
+            &page.state,
+            chrono::Utc::now().timestamp_millis().max(0),
+        )?;
+        let freshness = status.freshness;
+        let record_ids = page
+            .rows
+            .iter()
+            .map(|row| row.parent.request_record_id)
+            .collect::<Vec<_>>();
+        let records =
+            RequestRecordRepository::load_by_record_ids(self.database.as_ref(), &record_ids)
+                .await
+                .map_err(|_| CostAnalysisError::Storage)?;
         let live_entities = CostAnalysisRepository::load_live_entities(
             self.database.as_ref(),
             &page.rows,
@@ -145,7 +165,12 @@ impl CostAnalysisService {
         let items = page
             .rows
             .iter()
-            .map(|row| decode_request_detail(row, Some(&live_entities)))
+            .map(|row| {
+                let record = records
+                    .get(&row.parent.request_record_id)
+                    .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+                decode_request_detail(row, record, Some(&live_entities))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let next_cursor = page
             .next_cursor
@@ -198,7 +223,11 @@ impl CostAnalysisService {
     ) -> Result<(u64, ProjectionFreshness, T), CostAnalysisError>
     where
         T: Send + 'static,
-        F: FnMut(&mut T, StoredCostAnalysisProjection) -> Result<(), CostAnalysisError>,
+        F: FnMut(
+            &mut T,
+            StoredCostAnalysisProjection,
+            &RequestRecordRow,
+        ) -> Result<(), CostAnalysisError>,
     {
         let database = self.database.clone();
         let range = scope.range;
@@ -241,8 +270,32 @@ impl CostAnalysisService {
                     if fold_error.is_some() {
                         continue;
                     }
+                    let record_ids = rows
+                        .iter()
+                        .map(|row| row.parent.request_record_id)
+                        .collect::<Vec<_>>();
+                    let records = match RequestRecordRepository::load_by_record_ids(
+                        self.database.as_ref(),
+                        &record_ids,
+                    )
+                    .await
+                    {
+                        Ok(records) => records,
+                        Err(_) => {
+                            fold_error = Some(CostAnalysisError::Storage);
+                            continue;
+                        }
+                    };
+                    if records.len() != rows.len() {
+                        fold_error = Some(CostAnalysisError::ProjectionIntegrity);
+                        continue;
+                    }
                     for row in rows {
-                        if let Err(error) = fold(&mut accumulator, row) {
+                        let Some(record) = records.get(&row.parent.request_record_id) else {
+                            fold_error = Some(CostAnalysisError::ProjectionIntegrity);
+                            break;
+                        };
+                        if let Err(error) = fold(&mut accumulator, row, record) {
                             fold_error = Some(error);
                             break;
                         }
@@ -395,16 +448,23 @@ fn enforce_scan_limit(count: u64, maximum: u64) -> Result<(), CostAnalysisError>
 
 #[derive(Default)]
 struct FacetAccumulator {
-    api_keys: BTreeMap<(String, i64), u64>,
-    providers: BTreeMap<(String, i64), u64>,
-    models: BTreeMap<(String, i64), u64>,
-    sources: BTreeMap<(String, i64), u64>,
+    api_keys: BTreeMap<i64, IdentityFacetAccumulator>,
+    providers: BTreeMap<i64, IdentityFacetAccumulator>,
+    models: BTreeMap<i64, IdentityFacetAccumulator>,
+    sources: BTreeMap<i64, IdentityFacetAccumulator>,
     logical_models: BTreeMap<i64, LogicalFacetAccumulator>,
     direct: u64,
     unresolved_logical: u64,
     unknown_namespace: u64,
     currencies: BTreeMap<CurrencyCode, u64>,
     unassigned: u64,
+}
+
+#[derive(Clone, Debug)]
+struct IdentityFacetAccumulator {
+    request_count: u64,
+    latest_event_key: (i64, i64),
+    snapshot_label: String,
 }
 
 #[derive(Clone, Debug)]
@@ -415,51 +475,69 @@ struct LogicalFacetAccumulator {
 }
 
 impl FacetAccumulator {
-    fn fold(&mut self, row: &StoredCostAnalysisProjection) -> Result<(), CostAnalysisError> {
+    fn fold(
+        &mut self,
+        row: &StoredCostAnalysisProjection,
+        record: &RequestRecordRow,
+    ) -> Result<(), CostAnalysisError> {
         let parent = &row.parent;
-        increment_map(
+        validate_record_projection_identity(parent, record)?;
+        let event_key = (parent.cost_event_at, parent.request_record_id);
+        fold_identity_facet(
             &mut self.api_keys,
-            (parent.api_key_name.clone(), parent.api_key_id),
+            record.api_key.id,
+            &record.api_key.name,
+            event_key,
         )?;
-        if let (Some(id), Some(label)) = (parent.provider_id, parent.provider_name.as_ref()) {
-            increment_map(&mut self.providers, (label.clone(), id))?;
+        if let Some(target) = record.target.as_ref() {
+            fold_identity_facet(
+                &mut self.providers,
+                target.provider.id,
+                &target.provider.name,
+                event_key,
+            )?;
+            fold_identity_facet(
+                &mut self.models,
+                target.model.id,
+                &target.model.public_name,
+                event_key,
+            )?;
+            if let Some(source) = target.source.as_ref() {
+                fold_identity_facet(
+                    &mut self.sources,
+                    source.id,
+                    &historical_source_label(source),
+                    event_key,
+                )?;
+            }
         }
-        if let (Some(id), Some(label)) = (parent.model_id, parent.model_name.as_ref()) {
-            increment_map(&mut self.models, (label.clone(), id))?;
-        }
-        if let (Some(id), Some(label)) = (parent.source_id, parent.source_label.as_ref()) {
-            increment_map(&mut self.sources, (label.clone(), id))?;
-        }
-        match decode_enum::<RequestedModelNamespace>(&parent.requested_model_namespace)? {
+        match decode_requested_namespace(&parent.requested_model_namespace)? {
             RequestedModelNamespace::Direct => {
-                require_no_logical_identity(parent)?;
+                require_no_logical_identity(parent, record)?;
                 increment_count(&mut self.direct)?;
             }
             RequestedModelNamespace::Unknown => {
-                require_no_logical_identity(parent)?;
+                require_no_logical_identity(parent, record)?;
                 increment_count(&mut self.unknown_namespace)?;
             }
-            RequestedModelNamespace::Logical => match (
-                parent.logical_model_id,
-                parent.logical_model_name_snapshot.as_deref(),
-            ) {
-                (Some(id), Some(label)) if id > 0 && !label.is_empty() => {
-                    let event_key = (parent.cost_event_at, parent.request_record_id);
-                    let accumulator =
-                        self.logical_models
-                            .entry(id)
-                            .or_insert_with(|| LogicalFacetAccumulator {
-                                request_count: 0,
-                                latest_event_key: event_key,
-                                snapshot_label: label.to_string(),
-                            });
+            RequestedModelNamespace::Logical => match record.logical_model.as_ref() {
+                Some(logical) if logical.id > 0 && !logical.public_name.is_empty() => {
+                    let accumulator = self.logical_models.entry(logical.id).or_insert_with(|| {
+                        LogicalFacetAccumulator {
+                            request_count: 0,
+                            latest_event_key: event_key,
+                            snapshot_label: logical.public_name.clone(),
+                        }
+                    });
                     increment_count(&mut accumulator.request_count)?;
                     if event_key > accumulator.latest_event_key {
                         accumulator.latest_event_key = event_key;
-                        accumulator.snapshot_label = label.to_string();
+                        accumulator.snapshot_label = logical.public_name.clone();
                     }
                 }
-                (None, None) => increment_count(&mut self.unresolved_logical)?,
+                None if parent.logical_model_id.is_none() => {
+                    increment_count(&mut self.unresolved_logical)?
+                }
                 _ => return Err(CostAnalysisError::ProjectionIntegrity),
             },
         }
@@ -518,11 +596,9 @@ impl FacetAccumulator {
 
 fn require_no_logical_identity(
     parent: &cyder_database::cost_analysis::CostAnalysisRequestProjectionRow,
+    record: &RequestRecordRow,
 ) -> Result<(), CostAnalysisError> {
-    if parent.logical_model_id.is_some()
-        || parent.logical_model_name_snapshot.is_some()
-        || parent.logical_model_revision.is_some()
-    {
+    if parent.logical_model_id.is_some() || record.logical_model.is_some() {
         Err(CostAnalysisError::ProjectionIntegrity)
     } else {
         Ok(())
@@ -544,59 +620,111 @@ fn increment_map<K: Ord>(map: &mut BTreeMap<K, u64>, key: K) -> Result<(), CostA
     Ok(())
 }
 
-fn finish_identity_facets(values: BTreeMap<(String, i64), u64>) -> Vec<FacetOption> {
-    values
+fn fold_identity_facet(
+    values: &mut BTreeMap<i64, IdentityFacetAccumulator>,
+    id: i64,
+    label: &str,
+    event_key: (i64, i64),
+) -> Result<(), CostAnalysisError> {
+    if id <= 0 || label.is_empty() {
+        return Err(CostAnalysisError::ProjectionIntegrity);
+    }
+    let value = values
+        .entry(id)
+        .or_insert_with(|| IdentityFacetAccumulator {
+            request_count: 0,
+            latest_event_key: event_key,
+            snapshot_label: label.to_string(),
+        });
+    increment_count(&mut value.request_count)?;
+    if event_key > value.latest_event_key {
+        value.latest_event_key = event_key;
+        value.snapshot_label = label.to_string();
+    }
+    Ok(())
+}
+
+fn finish_identity_facets(values: BTreeMap<i64, IdentityFacetAccumulator>) -> Vec<FacetOption> {
+    let mut facets = values
         .into_iter()
-        .map(|((snapshot_label, id), request_count)| FacetOption {
+        .map(|(id, value)| FacetOption {
             id,
-            snapshot_label,
-            request_count,
+            snapshot_label: value.snapshot_label,
+            request_count: value.request_count,
         })
-        .collect()
+        .collect::<Vec<_>>();
+    facets.sort_by(|left, right| {
+        left.snapshot_label
+            .cmp(&right.snapshot_label)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    facets
 }
 
 fn decode_kernel_row(
     stored: &StoredCostAnalysisProjection,
+    record: &RequestRecordRow,
 ) -> Result<CostAnalysisKernelRow, CostAnalysisError> {
     let parent = &stored.parent;
-    let usage = &stored.usage;
+    let measure = &stored.measure;
+    validate_record_projection_identity(parent, record)?;
+    let detail = decode_measure_detail(measure)?;
+    let event_key = (parent.cost_event_at, parent.request_record_id);
+    let target = record.target.as_ref();
+    let reported_profile = decode_enum(&measure.reported_profile)?;
+    let reported_state = decode_reported_state(reported_profile, &measure.reported_state)?;
     Ok(CostAnalysisKernelRow {
         request_record_id: parent.request_record_id,
         cost_event_at: parent.cost_event_at,
         upstream_dispatched: parent.upstream_dispatched,
         api_key: CostAnalysisDimensionValue {
-            id: parent.api_key_id,
-            snapshot_label: parent.api_key_name.clone(),
+            id: record.api_key.id,
+            snapshot_label: record.api_key.name.clone(),
+            event_key,
         },
-        provider: dimension(parent.provider_id, parent.provider_name.as_deref())?,
-        model: dimension(parent.model_id, parent.model_name.as_deref())?,
-        source: dimension(parent.source_id, parent.source_label.as_deref())?,
-        requested_model_namespace: decode_enum(&parent.requested_model_namespace)?,
+        provider: target.map(|target| CostAnalysisDimensionValue {
+            id: target.provider.id,
+            snapshot_label: target.provider.name.clone(),
+            event_key,
+        }),
+        model: target.map(|target| CostAnalysisDimensionValue {
+            id: target.model.id,
+            snapshot_label: target.model.public_name.clone(),
+            event_key,
+        }),
+        source: target
+            .and_then(|target| target.source.as_ref())
+            .map(|source| CostAnalysisDimensionValue {
+                id: source.id,
+                snapshot_label: historical_source_label(source),
+                event_key,
+            }),
+        requested_model_namespace: decode_requested_namespace(&parent.requested_model_namespace)?,
         logical_model_id: parent.logical_model_id,
-        logical_model_name_snapshot: parent.logical_model_name_snapshot.clone(),
-        usage_billability: decode_optional_billability(usage.usage_billability)?,
+        logical_model_public_name: record
+            .logical_model
+            .as_ref()
+            .map(|logical| logical.public_name.clone()),
+        usage_billability: decode_optional_billability(parent.usage_billability)?,
         rating_status: decode_optional_enum(parent.rating_status.as_deref())?,
         local_currency_code: decode_optional_currency(parent.local_currency_code.as_deref())?,
-        calculated_amount_picos: parent.calculated_amount_picos,
-        known_subtotal_amount_picos: parent.known_subtotal_amount_picos,
-        usage_meters: kernel_usage_meters(usage)?,
-        usage_details: kernel_usage_details(usage)?,
-        reported_profile: decode_enum(&parent.reported_profile)?,
-        reported_state: decode_enum(&parent.reported_state)?,
-        reported_currency_code: decode_optional_currency(parent.reported_currency_code.as_deref())?,
-        reported_amount_picos: parent.reported_amount_picos,
-        gaps: stored
+        calculated_amount_picos: measure.calculated_amount_picos,
+        known_subtotal_amount_picos: measure.known_subtotal_amount_picos,
+        usage_meters: kernel_usage_meters(measure, parent.usage_billability.is_some())?,
+        usage_details: kernel_usage_details(measure)?,
+        reported_profile,
+        reported_state,
+        reported_currency_code: decode_optional_currency(
+            measure.reported_currency_code.as_deref(),
+        )?,
+        reported_amount_picos: measure.reported_amount_picos,
+        gaps: detail
             .gaps
             .iter()
             .map(|gap| {
                 Ok(CostAnalysisKernelGap {
-                    code: decode_gap_code(&gap.code)?,
-                    meter: gap
-                        .meter
-                        .as_deref()
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|_| CostAnalysisError::ProjectionIntegrity)?,
+                    code: decode_gap_code(gap.code),
+                    meter: gap.meter,
                 })
             })
             .collect::<Result<Vec<_>, CostAnalysisError>>()?,
@@ -605,137 +733,135 @@ fn decode_kernel_row(
 
 pub(super) fn decode_request_detail(
     stored: &StoredCostAnalysisProjection,
+    record: &RequestRecordRow,
     live_entities: Option<&CostAnalysisLiveEntities>,
 ) -> Result<CostRequestDetail, CostAnalysisError> {
     let parent = &stored.parent;
-    let usage = &stored.usage;
+    let measure = &stored.measure;
+    validate_record_projection_identity(parent, record)?;
+    let detail = decode_measure_detail(measure)?;
     let rating_status = decode_optional_enum(parent.rating_status.as_deref())?;
     let local_currency = decode_optional_currency(parent.local_currency_code.as_deref())?;
-    let reported_profile = decode_enum(&parent.reported_profile)?;
-    let reported_state = decode_enum(&parent.reported_state)?;
-    let reported_currency = decode_optional_currency(parent.reported_currency_code.as_deref())?;
+    let reported_profile = decode_enum(&measure.reported_profile)?;
+    let reported_state = decode_reported_state(reported_profile, &measure.reported_state)?;
+    let reported_currency = decode_optional_currency(measure.reported_currency_code.as_deref())?;
     let comparison = request_comparison(
         rating_status,
         local_currency.as_ref(),
-        parent.calculated_amount_picos,
+        measure.calculated_amount_picos,
         reported_profile,
         reported_state,
         reported_currency.as_ref(),
-        parent.reported_amount_picos,
+        measure.reported_amount_picos,
     )?;
-    let requested_model = RequestedModelIdentity::from_persisted(
-        parent.requested_model_name.clone(),
-        parent.base_requested_model_name.clone(),
-        parent.resolved_patch_suffix.clone(),
-    );
-    if requested_model.namespace != decode_enum(&parent.requested_model_namespace)?
-        || requested_model.variant != decode_enum(&parent.requested_model_variant)?
-    {
-        return Err(CostAnalysisError::ProjectionIntegrity);
-    }
+    let requested_model = RequestedModelIdentity {
+        namespace: decode_requested_namespace(&parent.requested_model_namespace)?,
+        variant: decode_enum(&parent.requested_model_variant)?,
+        full_name: record.requested_model_name.clone(),
+        base_name: record.base_requested_model_name.clone(),
+        suffix: record.resolved_patch_suffix.clone(),
+    };
     let logical_model = decode_logical_model_snapshot(
         parent.logical_model_id,
-        parent.logical_model_name_snapshot.clone(),
-        parent.logical_model_revision,
+        record.logical_model.as_ref(),
         requested_model.namespace,
         live_entities,
     )?;
+    let local_context = detail.local_context;
+    let completed_at = record
+        .completed_at()
+        .ok_or(CostAnalysisError::ProjectionIntegrity)?;
     Ok(CostRequestDetail {
         request_record_id: parent.request_record_id,
-        request_id: parent.request_id.clone(),
+        request_id: record.request_id.clone(),
         cost_event_at: parent.cost_event_at,
-        received_at: parent.received_at,
-        completed_at: parent.completed_at,
+        received_at: record.received_at,
+        completed_at,
         api_key_id: parent.api_key_id,
-        api_key_name: parent.api_key_name.clone(),
-        api_key_prefix: parent.api_key_prefix.clone(),
-        api_key_last4: parent.api_key_last4.clone(),
+        api_key_name: record.api_key.name.clone(),
+        api_key_prefix: record.api_key.key_prefix.clone(),
+        api_key_last4: record.api_key.key_last4.clone(),
         requested_model,
         logical_model,
         provider_id: parent.provider_id,
-        provider_name: parent.provider_name.clone(),
+        provider_name: record
+            .target
+            .as_ref()
+            .map(|target| target.provider.name.clone()),
         provider_exists: live_entities
             .is_some_and(|entities| entities.provider_exists(parent.provider_id)),
         model_id: parent.model_id,
-        model_name: parent.model_name.clone(),
+        model_public_name: record
+            .target
+            .as_ref()
+            .map(|target| target.model.public_name.clone()),
         model_exists: live_entities.is_some_and(|entities| entities.model_exists(parent.model_id)),
         source_id: parent.source_id,
-        source_name: parent.source_label.clone(),
+        source_name: record
+            .target
+            .as_ref()
+            .and_then(|target| target.source.as_ref())
+            .map(historical_source_label),
         source_exists: live_entities
             .is_some_and(|entities| entities.source_exists(parent.source_id, parent.provider_id)),
-        downstream_protocol: decode_enum(&parent.downstream_protocol)?,
-        upstream_protocol: decode_optional_enum(parent.upstream_protocol.as_deref())?,
-        model_kind: decode_optional_enum(parent.model_kind.as_deref())?,
-        request_status: decode_enum(&parent.request_status)?,
-        usage_billability: decode_optional_billability(usage.usage_billability)?,
-        usage_completeness: decode_optional_completeness(usage.usage_completeness)?,
-        usage_finality: decode_optional_finality(usage.usage_finality)?,
-        usage_meters: detail_usage_meters(usage)?,
-        usage_details: detail_usage_details(usage)?,
+        downstream_protocol: record.downstream_protocol,
+        upstream_protocol: record.upstream_protocol,
+        model_kind: record.target.as_ref().map(|target| target.model.model_kind),
+        request_status: record.status,
+        usage_billability: decode_optional_billability(parent.usage_billability)?,
+        usage_completeness: decode_optional_completeness(parent.usage_completeness)?,
+        usage_finality: decode_optional_finality(parent.usage_finality)?,
+        usage_meters: detail_usage_meters(measure, parent.usage_billability.is_some())?,
+        usage_details: detail_usage_details(measure)?,
         local_cost: RequestLocalCostDetail {
             rating_status,
-            context_state: decode_optional_enum(parent.context_state.as_deref())?,
+            context_state: local_context.map(|context| context.context_state),
             currency_code: local_currency,
-            calculated_amount_picos: parent.calculated_amount_picos,
-            known_subtotal_amount_picos: parent.known_subtotal_amount_picos,
-            rate_card_id: parent.rate_card_id,
-            rate_card_exists: live_entities
-                .is_some_and(|entities| entities.rate_card_exists(parent.rate_card_id)),
-            rate_card_version_id: parent.rate_card_version_id,
-            rate_card_version_number: parent.rate_card_version_number,
-            promotion_id: parent.promotion_id,
+            calculated_amount_picos: measure.calculated_amount_picos,
+            known_subtotal_amount_picos: measure.known_subtotal_amount_picos,
+            rate_card_id: local_context.and_then(|context| context.rate_card_id),
+            rate_card_exists: live_entities.is_some_and(|entities| {
+                entities.rate_card_exists(local_context.and_then(|context| context.rate_card_id))
+            }),
+            rate_card_version_id: local_context.and_then(|context| context.rate_card_version_id),
+            selected_price_profile: local_context
+                .and_then(|context| context.selected_price_profile),
+            pricing_adjustment_id: local_context.and_then(|context| context.pricing_adjustment_id),
         },
         reported_cost: RequestReportedCostDetail {
             profile: reported_profile,
             state: reported_state,
             currency_code: reported_currency,
-            reported_amount_picos: parent.reported_amount_picos,
+            reported_amount_picos: measure.reported_amount_picos,
         },
         reported_comparison: comparison,
-        gaps: stored
+        gaps: detail
             .gaps
             .iter()
-            .map(decode_gap_detail)
+            .enumerate()
+            .map(|(ordinal, gap)| decode_gap_detail(ordinal, gap))
             .collect::<Result<_, _>>()?,
     })
 }
 
 fn decode_logical_model_snapshot(
     id: Option<i64>,
-    name_snapshot: Option<String>,
-    revision: Option<i64>,
+    history: Option<&cyder_database::request_record::RequestLogicalModelHistory>,
     namespace: RequestedModelNamespace,
     live_entities: Option<&CostAnalysisLiveEntities>,
 ) -> Result<Option<RequestLogicalModelSnapshot>, CostAnalysisError> {
-    match (id, name_snapshot, revision) {
-        (None, None, None) => Ok(None),
-        (Some(id), Some(name_snapshot), Some(revision))
-            if namespace == RequestedModelNamespace::Logical =>
-        {
-            let snapshot = LogicalModelSnapshot::try_new(id, name_snapshot, revision)
-                .map_err(|_| CostAnalysisError::ProjectionIntegrity)?;
-            Ok(Some(RequestLogicalModelSnapshot {
-                id: snapshot.id,
-                name_snapshot: snapshot.name,
-                revision: snapshot.revision,
-                exists: live_entities
-                    .is_some_and(|entities| entities.logical_model_exists(Some(snapshot.id))),
-            }))
-        }
-        _ => Err(CostAnalysisError::ProjectionIntegrity),
-    }
-}
-
-fn dimension(
-    id: Option<i64>,
-    label: Option<&str>,
-) -> Result<Option<CostAnalysisDimensionValue>, CostAnalysisError> {
-    match (id, label) {
+    match (id, history) {
         (None, None) => Ok(None),
-        (Some(id), Some(label)) if id > 0 && !label.is_empty() => {
-            Ok(Some(CostAnalysisDimensionValue {
+        (Some(id), Some(history))
+            if namespace == RequestedModelNamespace::Logical && history.id == id =>
+        {
+            Ok(Some(RequestLogicalModelSnapshot {
                 id,
-                snapshot_label: label.to_string(),
+                public_name: history.public_name.clone(),
+                version_id: history.version_id,
+                version_no: history.version_no,
+                exists: live_entities
+                    .is_some_and(|entities| entities.logical_model_exists(Some(id))),
             }))
         }
         _ => Err(CostAnalysisError::ProjectionIntegrity),
@@ -743,9 +869,10 @@ fn dimension(
 }
 
 fn kernel_usage_meters(
-    usage: &CostAnalysisUsageProjectionRow,
+    measure: &CostAnalysisMeasureProjectionRow,
+    usage_present: bool,
 ) -> Result<Vec<CostAnalysisKernelUsageMeter>, CostAnalysisError> {
-    usage_meter_pairs(usage)
+    usage_meter_pairs(measure, usage_present)
         .into_iter()
         .filter_map(|(meter, quantity, source)| {
             source.map(|source| {
@@ -757,9 +884,9 @@ fn kernel_usage_meters(
 }
 
 fn kernel_usage_details(
-    usage: &CostAnalysisUsageProjectionRow,
+    measure: &CostAnalysisMeasureProjectionRow,
 ) -> Result<Vec<CostAnalysisKernelUsageDetail>, CostAnalysisError> {
-    usage_detail_pairs(usage)
+    usage_detail_pairs(measure)
         .into_iter()
         .filter_map(|(detail, quantity, source)| {
             source.map(|source| {
@@ -771,9 +898,10 @@ fn kernel_usage_details(
 }
 
 fn detail_usage_meters(
-    usage: &CostAnalysisUsageProjectionRow,
+    measure: &CostAnalysisMeasureProjectionRow,
+    usage_present: bool,
 ) -> Result<Vec<RequestUsageMeterValue>, CostAnalysisError> {
-    usage_meter_pairs(usage)
+    usage_meter_pairs(measure, usage_present)
         .into_iter()
         .filter_map(|(meter, quantity, source)| {
             source.map(|source| {
@@ -790,9 +918,9 @@ fn detail_usage_meters(
 }
 
 fn detail_usage_details(
-    usage: &CostAnalysisUsageProjectionRow,
+    measure: &CostAnalysisMeasureProjectionRow,
 ) -> Result<Vec<RequestUsageDetailValue>, CostAnalysisError> {
-    usage_detail_pairs(usage)
+    usage_detail_pairs(measure)
         .into_iter()
         .filter_map(|(detail, quantity, source)| {
             source.map(|source| {
@@ -809,65 +937,66 @@ fn detail_usage_details(
 }
 
 fn usage_meter_pairs(
-    usage: &CostAnalysisUsageProjectionRow,
+    measure: &CostAnalysisMeasureProjectionRow,
+    usage_present: bool,
 ) -> [(UsageMeter, Option<i64>, Option<i16>); 7] {
     [
         (
             UsageMeter::TokenUncachedInput,
-            usage.token_uncached_input_quantity,
-            usage.token_uncached_input_source,
+            measure.token_uncached_input_quantity,
+            measure.token_uncached_input_source,
         ),
         (
             UsageMeter::TokenCacheWrite,
-            usage.token_cache_write_quantity,
-            usage.token_cache_write_source,
+            measure.token_cache_write_quantity,
+            measure.token_cache_write_source,
         ),
         (
             UsageMeter::TokenCacheRead,
-            usage.token_cache_read_quantity,
-            usage.token_cache_read_source,
+            measure.token_cache_read_quantity,
+            measure.token_cache_read_source,
         ),
         (
             UsageMeter::TokenOutput,
-            usage.token_output_quantity,
-            usage.token_output_source,
+            measure.token_output_quantity,
+            measure.token_output_source,
         ),
         (
             UsageMeter::RequestCount,
-            usage.request_count_quantity,
-            usage.request_count_source,
+            usage_present.then_some(1),
+            usage_present.then_some(2),
         ),
         (
             UsageMeter::ImageInputCount,
-            usage.image_input_count_quantity,
-            usage.image_input_count_source,
+            measure.image_input_count_quantity,
+            measure.image_input_count_source,
         ),
         (
             UsageMeter::ImageOutputCount,
-            usage.image_output_count_quantity,
-            usage.image_output_count_source,
+            measure.image_output_count_quantity,
+            measure.image_output_count_source,
         ),
     ]
 }
 
 fn usage_detail_pairs(
-    usage: &CostAnalysisUsageProjectionRow,
+    measure: &CostAnalysisMeasureProjectionRow,
 ) -> [(UsageDetail, Option<i64>, Option<i16>); 3] {
     [
         (
             UsageDetail::ReasoningOutputTokens,
-            usage.reasoning_output_tokens_quantity,
-            usage.reasoning_output_tokens_source,
+            measure.reasoning_output_tokens_quantity,
+            measure.reasoning_output_tokens_source,
         ),
         (
             UsageDetail::ImageInputTokens,
-            usage.image_input_tokens_quantity,
-            usage.image_input_tokens_source,
+            measure.image_input_tokens_quantity,
+            measure.image_input_tokens_source,
         ),
         (
             UsageDetail::ImageOutputTokens,
-            usage.image_output_tokens_quantity,
-            usage.image_output_tokens_source,
+            measure.image_output_tokens_quantity,
+            measure.image_output_tokens_source,
         ),
     ]
 }
@@ -889,24 +1018,129 @@ fn decode_usage_value(
 }
 
 fn decode_gap_detail(
-    gap: &CostAnalysisGapProjectionRow,
+    ordinal: usize,
+    gap: &CostAnalysisGapV1,
 ) -> Result<CostGapDetail, CostAnalysisError> {
     Ok(CostGapDetail {
-        ordinal: u16::try_from(gap.ordinal).map_err(|_| CostAnalysisError::ProjectionIntegrity)?,
-        code: decode_gap_code(&gap.code)?,
-        meter: gap
-            .meter
-            .as_deref()
-            .map(str::parse)
-            .transpose()
-            .map_err(|_| CostAnalysisError::ProjectionIntegrity)?,
-        rule_id: gap.rule_id,
+        ordinal: u16::try_from(ordinal).map_err(|_| CostAnalysisError::ProjectionIntegrity)?,
+        code: decode_gap_code(gap.code),
+        meter: gap.meter,
+        pricing_rule_ref: gap.pricing_rule_ref.map(pricing_rule_ref),
         safe_message: gap.safe_message.clone(),
     })
 }
 
-fn decode_gap_code(value: &str) -> Result<CostAnalysisGapCode, CostAnalysisError> {
-    decode_enum(value)
+const fn decode_gap_code(value: CostAnalysisGapCodeV1) -> CostAnalysisGapCode {
+    match value {
+        CostAnalysisGapCodeV1::RatingEvidenceMissing => CostAnalysisGapCode::RatingEvidenceMissing,
+        CostAnalysisGapCodeV1::UsageEvidenceMissing => CostAnalysisGapCode::UsageEvidenceMissing,
+        CostAnalysisGapCodeV1::MissingBinding => CostAnalysisGapCode::MissingBinding,
+        CostAnalysisGapCodeV1::MissingEffectiveVersion => {
+            CostAnalysisGapCode::MissingEffectiveVersion
+        }
+        CostAnalysisGapCodeV1::MissingUsage => CostAnalysisGapCode::MissingUsage,
+        CostAnalysisGapCodeV1::MissingPrice => CostAnalysisGapCode::MissingPrice,
+        CostAnalysisGapCodeV1::TierBasisUnavailable => CostAnalysisGapCode::TierBasisUnavailable,
+        CostAnalysisGapCodeV1::Overflow => CostAnalysisGapCode::Overflow,
+        CostAnalysisGapCodeV1::ContextResolutionFailed => {
+            CostAnalysisGapCode::ContextResolutionFailed
+        }
+        CostAnalysisGapCodeV1::InternalRatingFailure => CostAnalysisGapCode::InternalRatingFailure,
+        CostAnalysisGapCodeV1::ReportedCostMissing => CostAnalysisGapCode::ReportedCostMissing,
+        CostAnalysisGapCodeV1::ReportedCostInvalid => CostAnalysisGapCode::ReportedCostInvalid,
+        CostAnalysisGapCodeV1::ReportedCurrencyMismatch => {
+            CostAnalysisGapCode::ReportedCurrencyMismatch
+        }
+    }
+}
+
+fn pricing_rule_ref(value: CostAnalysisPricingRuleRefV1) -> super::CostAnalysisPricingRuleRef {
+    super::CostAnalysisPricingRuleRef {
+        profile: value.profile,
+        band_ordinal: value.band_ordinal,
+        item_ordinal: value.item_ordinal,
+        meter: value.meter,
+    }
+}
+
+fn decode_measure_detail(
+    measure: &CostAnalysisMeasureProjectionRow,
+) -> Result<CostAnalysisMeasureDetailV1, CostAnalysisError> {
+    let schema_version = u32::try_from(measure.detail_schema_version)
+        .map_err(|_| CostAnalysisError::ProjectionIntegrity)?;
+    let digest = ContentDigest::try_from_slice(&measure.detail_sha256)
+        .map_err(|_| CostAnalysisError::ProjectionIntegrity)?;
+    decode_cost_analysis_measure_detail(schema_version, &measure.detail_payload, digest)
+        .map_err(|_| CostAnalysisError::ProjectionIntegrity)
+}
+
+fn decode_requested_namespace(value: &str) -> Result<RequestedModelNamespace, CostAnalysisError> {
+    match value {
+        "PHYSICAL" => Ok(RequestedModelNamespace::Direct),
+        "LOGICAL" => Ok(RequestedModelNamespace::Logical),
+        _ => Err(CostAnalysisError::ProjectionIntegrity),
+    }
+}
+
+fn decode_reported_state(
+    profile: ReportedCostProfile,
+    value: &str,
+) -> Result<ReportedCostState, CostAnalysisError> {
+    match (profile, value) {
+        (ReportedCostProfile::None, "NOT_CONFIGURED") => Ok(ReportedCostState::Absent),
+        (ReportedCostProfile::OpenrouterUsageCostUsd, "ABSENT") => Ok(ReportedCostState::Absent),
+        (ReportedCostProfile::OpenrouterUsageCostUsd, "REPORTED") => {
+            Ok(ReportedCostState::Reported)
+        }
+        (ReportedCostProfile::OpenrouterUsageCostUsd, "INVALID") => Ok(ReportedCostState::Invalid),
+        _ => Err(CostAnalysisError::ProjectionIntegrity),
+    }
+}
+
+fn historical_source_label(
+    source: &cyder_database::request_record::RequestSourceHistory,
+) -> String {
+    format!("{:?} / {:?}", source.profile_type, source.upstream_protocol)
+}
+
+fn validate_record_projection_identity(
+    parent: &cyder_database::cost_analysis::CostAnalysisRequestProjectionRow,
+    record: &RequestRecordRow,
+) -> Result<(), CostAnalysisError> {
+    let target_ids = record.target.as_ref().map(|target| {
+        (
+            target.provider.id,
+            target.model.id,
+            target.source.as_ref().map(|source| source.id),
+            target.model.model_kind,
+        )
+    });
+    let expected_target = parent
+        .provider_id
+        .zip(parent.model_id)
+        .map(|(provider_id, model_id)| {
+            let model_kind = decode_optional_enum(parent.model_kind.as_deref())?
+                .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+            Ok((provider_id, model_id, parent.source_id, model_kind))
+        })
+        .transpose()?;
+    if parent.request_record_id != record.record_id()
+        || parent.api_key_id != record.api_key.id
+        || target_ids != expected_target
+        || parent.logical_model_id != record.logical_model.as_ref().map(|value| value.id)
+        || decode_enum::<cyder_domain::enums::DownstreamProtocol>(&parent.downstream_protocol)?
+            != record.downstream_protocol
+        || decode_optional_enum::<cyder_domain::enums::UpstreamProtocol>(
+            parent.upstream_protocol.as_deref(),
+        )? != record.upstream_protocol
+        || decode_enum::<cyder_domain::enums::RequestRecordStatus>(&parent.request_status)?
+            != record.status
+        || parent.requested_model_namespace != record.requested_model_namespace
+        || parent.requested_model_variant != record.requested_model_variant
+    {
+        return Err(CostAnalysisError::ProjectionIntegrity);
+    }
+    Ok(())
 }
 
 fn decode_enum<T: DeserializeOwned>(value: &str) -> Result<T, CostAnalysisError> {
@@ -1015,19 +1249,17 @@ fn request_comparison(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use cyder_domain::cost::analysis::CostAnalysisFilter;
-    use cyder_domain::logical_model::RequestedModelVariant;
     use std::sync::Arc;
-    use {
-        crate::config::CostAnalysisConfig,
-        cyder_database::{
-            TestDatabase,
-            cost_analysis::CostAnalysisRepository,
-            request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
-            runtime::DatabaseWorkload,
-        },
-        cyder_domain::request_evidence::EvidenceEnvelopeV11,
+
+    use super::*;
+    use crate::config::CostAnalysisConfig;
+    use cyder_database::{
+        TestDatabase,
+        request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
+    };
+    use cyder_domain::{
+        cost::analysis::CostAnalysisFilter, logical_model::RequestedModelVariant,
+        request_evidence::EvidenceEnvelopeV11,
     };
 
     fn scope(timezone: &str, provider_id: Option<i64>) -> NormalizedCostAnalysisScope {
@@ -1181,6 +1413,7 @@ mod tests {
     }
 
     async fn retrieval_contract(database: TestDatabase) {
+        database.seed_terminal_evidence_identity_fixture().await;
         let service = Arc::new(CostAnalysisService::new(
             database.runtime(),
             CostAnalysisConfig::default(),
@@ -1216,47 +1449,6 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        let mut facet_accumulator = FacetAccumulator::default();
-        let mut logical_old = first_projection.clone();
-        logical_old.parent.request_record_id = 1;
-        logical_old.parent.cost_event_at = 10;
-        logical_old.parent.requested_model_namespace = "LOGICAL".into();
-        logical_old.parent.logical_model_id = Some(777);
-        logical_old.parent.logical_model_name_snapshot = Some("Old snapshot".into());
-        let mut logical_tie_winner = first_projection.clone();
-        logical_tie_winner.parent.request_record_id = 2;
-        logical_tie_winner.parent.cost_event_at = 10;
-        logical_tie_winner.parent.requested_model_namespace = "LOGICAL".into();
-        logical_tie_winner.parent.logical_model_id = Some(777);
-        logical_tie_winner.parent.logical_model_name_snapshot = Some("Tie winner".into());
-        let mut direct = first_projection.clone();
-        direct.parent.requested_model_namespace = "DIRECT".into();
-        direct.parent.logical_model_id = None;
-        direct.parent.logical_model_name_snapshot = None;
-        let mut unknown = first_projection.clone();
-        unknown.parent.requested_model_namespace = "UNKNOWN".into();
-        unknown.parent.logical_model_id = None;
-        unknown.parent.logical_model_name_snapshot = None;
-        let mut unresolved = first_projection.clone();
-        unresolved.parent.requested_model_namespace = "LOGICAL".into();
-        unresolved.parent.logical_model_id = None;
-        unresolved.parent.logical_model_name_snapshot = None;
-        for row in [logical_tie_winner, direct, unknown, unresolved, logical_old] {
-            facet_accumulator.fold(&row).unwrap();
-        }
-        let logical_facets = facet_accumulator.finish(&BTreeSet::from([777]));
-        assert_eq!(
-            logical_facets.logical_models,
-            vec![LogicalFacetOption {
-                id: 777,
-                snapshot_label: "Tie winner".into(),
-                exists: true,
-                request_count: 2,
-            }]
-        );
-        assert_eq!(logical_facets.direct_request_count, 1);
-        assert_eq!(logical_facets.unresolved_logical_request_count, 1);
-        assert_eq!(logical_facets.unknown_namespace_request_count, 1);
         let range = super::super::CostAnalysisTimeRange::try_new(
             first_projection
                 .parent
@@ -1289,8 +1481,12 @@ mod tests {
         assert_eq!(facets.facets.api_keys.len(), 1);
         assert_eq!(
             facets.facets.api_keys[0].snapshot_label,
-            first_projection.parent.api_key_name
+            "deleted-later-api-key"
         );
+        assert_eq!(facets.facets.direct_request_count, 2);
+        assert_eq!(facets.facets.unresolved_logical_request_count, 0);
+        assert_eq!(facets.facets.unknown_namespace_request_count, 0);
+        assert!(facets.facets.logical_models.is_empty());
 
         let query = service
             .query(
@@ -1319,9 +1515,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first_page.items.len(), 1);
-        assert!(!first_page.items[0].provider_exists);
-        assert!(!first_page.items[0].model_exists);
-        assert!(!first_page.items[0].source_exists);
+        assert!(first_page.items[0].provider_exists);
+        assert!(first_page.items[0].model_exists);
+        assert!(first_page.items[0].source_exists);
         assert!(!first_page.items[0].local_cost.rate_card_exists);
         let cursor = first_page.next_cursor.clone().unwrap();
         let second_page = service

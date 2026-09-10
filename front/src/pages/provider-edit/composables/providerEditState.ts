@@ -1,5 +1,5 @@
 import type {
-  ProviderApiKeySummary,
+  ProviderCredentialSummary,
   ProviderBootstrapPayload,
   ProviderBootstrapResponse,
   ModelSourceConfigSummary,
@@ -12,7 +12,7 @@ import type {
 import type {
   EditingProviderData,
   LocalEditableModelItem,
-  LocalProviderApiKeyItem,
+  LocalProviderCredentialItem,
 } from "../types";
 import {
   buildSourceCreatePayload,
@@ -26,19 +26,19 @@ export interface ProviderBootstrapPreviewState {
   provider_key?: string;
   name?: string;
   key?: string;
-  model_name?: string;
+  public_name?: string;
 }
 
 export interface ProviderBootstrapFormState
   extends ProviderBootstrapPreviewState,
     ProviderSourceDraft {
   api_key: string;
-  model_name: string;
+  public_name: string;
   api_key_description: string;
   use_proxy: boolean;
   provider_name: string;
   provider_key: string;
-  real_model_name?: string | null;
+  upstream_model_name?: string | null;
   model_kind: ModelKind;
   billing_mode: BillingMode;
 }
@@ -58,7 +58,7 @@ export function createProviderBootstrapFormState(
   return {
     ...createProviderSourceDraft(source),
     api_key: "",
-    model_name: "",
+    public_name: "",
     api_key_description: "",
     use_proxy: source?.use_proxy ?? false,
     provider_name: trimText(editingData?.name),
@@ -103,14 +103,15 @@ function mapCreatedModel(
   model:
     | {
         id?: number;
-        model_name?: string;
-        real_model_name?: string | null;
+        revision?: number;
+        public_name?: string;
+        upstream_model_name?: string | null;
         model_kind?: ModelKind;
         billing_mode?: BillingMode;
         source_selection_mode?: string;
         source_config?: ModelSourceConfigSummary;
         is_enabled?: boolean;
-        is_direct_access_enabled?: boolean;
+        direct_access_enabled?: boolean;
       }
     | null
     | undefined,
@@ -118,14 +119,15 @@ function mapCreatedModel(
 ): LocalEditableModelItem {
   return {
     id: model?.id ?? null,
-    model_name: model?.model_name ?? "",
-    real_model_name: model?.real_model_name ?? null,
+    revision: model?.revision ?? 0,
+    public_name: model?.public_name ?? "",
+    upstream_model_name: model?.upstream_model_name ?? null,
     model_kind: model?.model_kind ?? "CHAT",
     billing_mode: model?.billing_mode ?? "FREE",
     source_config:
       model?.source_config ?? buildBootstrapSourceConfigSummary(model, sources),
     is_enabled: model?.is_enabled ?? true,
-    is_direct_access_enabled: model?.is_direct_access_enabled ?? true,
+    is_direct_access_enabled: model?.direct_access_enabled ?? true,
     isEditing: false,
     checkStatus: "unchecked",
   };
@@ -166,9 +168,9 @@ export function buildBootstrapSourceConfigSummary(
   };
 }
 
-export function mapProviderApiKeySummary(
-  key: ProviderApiKeySummary | null | undefined,
-): LocalProviderApiKeyItem | null {
+export function mapProviderCredentialSummary(
+  key: ProviderCredentialSummary | null | undefined,
+): LocalProviderCredentialItem | null {
   if (!key) return null;
   return {
     id: key.id,
@@ -186,13 +188,14 @@ export function mapProviderApiKeySummary(
 export function createEmptyEditingProviderData(): EditingProviderData {
   return {
     id: null,
+    revision: 0,
     name: "",
     provider_key: "",
     is_enabled: true,
-    provider_api_key_mode: "QUEUE",
+    credential_selection_mode: "QUEUE",
     upstream_sources: [],
     models: [],
-    provider_keys: [],
+    provider_credentials: [],
   };
 }
 
@@ -206,8 +209,8 @@ export function buildProviderBootstrapPayload(
       is_enabled: true,
       is_default: true,
     },
-    api_key: trimText(form.api_key),
-    model_name: trimText(form.model_name),
+    credential_secret: trimText(form.api_key),
+    public_name: trimText(form.public_name),
     model_kind: form.model_kind,
     billing_mode: form.billing_mode,
     key: trimText(form.key ?? form.provider_key),
@@ -219,14 +222,14 @@ export function buildProviderBootstrapPayload(
     payload.name = providerName;
   }
 
-  const realModelName = trimText(form.real_model_name);
-  if (realModelName) {
-    payload.real_model_name = realModelName;
+  const upstreamModelName = trimText(form.upstream_model_name);
+  if (upstreamModelName) {
+    payload.upstream_model_name = upstreamModelName;
   }
 
   const apiKeyDescription = trimText(form.api_key_description);
   if (apiKeyDescription) {
-    payload.api_key_description = apiKeyDescription;
+    payload.credential_description = apiKeyDescription;
   }
 
   return payload;
@@ -237,9 +240,10 @@ export function buildProviderUpdatePayload(
   form: ProviderBootstrapFormState,
 ): ProviderUpdatePayload {
   return {
+    expected_revision: editingData.revision,
     name: trimText(form.provider_name) || trimText(editingData.name),
     is_enabled: editingData.is_enabled,
-    provider_api_key_mode: editingData.provider_api_key_mode,
+    credential_selection_mode: editingData.credential_selection_mode,
   };
 }
 
@@ -290,6 +294,7 @@ export function hydrateEditingProviderDataFromBootstrap(
   if (provider?.id !== undefined && provider.id !== null) {
     editingData.id = provider.id;
   }
+  if (provider) editingData.revision = provider.revision;
 
   editingData.name =
     trimText(provider?.name) || preview.provider_name || editingData.name;
@@ -299,24 +304,24 @@ export function hydrateEditingProviderDataFromBootstrap(
     editingData.provider_key;
   if (provider) {
     editingData.is_enabled = provider.is_enabled;
-    editingData.provider_api_key_mode = provider.provider_api_key_mode;
+    editingData.credential_selection_mode = provider.credential_selection_mode;
     editingData.upstream_sources = provider.upstream_sources.map((source) => ({
       ...source,
       base_url: trimText(source.base_url),
     }));
   }
 
-  if (response.created_key) {
-    const normalizedKey = mapProviderApiKeySummary(response.created_key);
+  if (response.created_credential) {
+    const normalizedKey = mapProviderCredentialSummary(response.created_credential);
     if (!normalizedKey) return editingData;
-    const existingIndex = editingData.provider_keys.findIndex(
+    const existingIndex = editingData.provider_credentials.findIndex(
       (item) => item.id === normalizedKey.id,
     );
 
     if (existingIndex >= 0) {
-      editingData.provider_keys.splice(existingIndex, 1, normalizedKey);
+      editingData.provider_credentials.splice(existingIndex, 1, normalizedKey);
     } else {
-      editingData.provider_keys.push(normalizedKey);
+      editingData.provider_credentials.push(normalizedKey);
     }
   }
 

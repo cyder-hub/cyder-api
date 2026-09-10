@@ -25,7 +25,7 @@ function versionLabel(version: RateCardVersionSummary | null): string {
   const effective = version.effective_from
     ? formatTimestamp(version.effective_from)
     : "—";
-  return `v${version.version_number} · ${effective}`;
+  return `v${version.version_no} · ${effective}`;
 }
 </script>
 

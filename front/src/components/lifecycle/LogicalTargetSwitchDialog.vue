@@ -70,7 +70,7 @@ function submit(): void {
       <DialogHeader>
         <DialogTitle>{{ $t("lifecycle.switch.selectTitle") }}</DialogTitle>
         <DialogDescription>
-          {{ $t("lifecycle.switch.selectDescription", { name: detail?.logical_model.name ?? '' }) }}
+          {{ $t("lifecycle.switch.selectDescription", { name: detail?.logical_model.public_name ?? '' }) }}
         </DialogDescription>
       </DialogHeader>
 
@@ -78,7 +78,7 @@ function submit(): void {
         <div class="rounded-lg border border-gray-200 px-3 py-3 text-sm">
           <p class="text-xs text-gray-500">{{ $t("lifecycle.currentTarget") }}</p>
           <p class="mt-1 font-mono text-gray-900">
-            {{ detail?.target.provider.provider_key }}/{{ detail?.target.model_name }}
+            {{ detail?.target.provider.provider_key }}/{{ detail?.target.public_name }}
           </p>
           <p class="mt-1 text-xs text-gray-500">#{{ detail?.target.id }}</p>
         </div>
@@ -89,7 +89,7 @@ function submit(): void {
           </SelectTrigger>
           <SelectContent>
             <SelectItem v-for="model in candidates" :key="model.id" :value="String(model.id)">
-              {{ model.provider_key }}/{{ model.model_name }} · #{{ model.id }}
+              {{ model.provider_key }}/{{ model.public_name }} · #{{ model.id }}
             </SelectItem>
           </SelectContent>
         </Select>

@@ -137,7 +137,17 @@
             <Field :label="t('recordPage.cost.fields.pricingAt')" :value="timestamp(view.local.fact.context.pricing_at)" mono />
             <Field :label="t('recordPage.cost.fields.rateCardId')" :value="integer(view.local.fact.context.binding?.rate_card_id)" mono />
             <Field :label="t('recordPage.cost.fields.versionId')" :value="integer(view.local.fact.context.version?.version_id)" mono />
-            <Field :label="t('recordPage.cost.fields.promotionId')" :value="integer(view.local.fact.context.promotion?.id)" mono />
+            <Field :label="t('recordPage.cost.fields.pricingAdjustmentId')" :value="integer(view.local.fact.context.adjustment?.id)" mono />
+            <Field :label="t('recordPage.cost.fields.selectedProfile')" :value="view.local.fact.context.selected_profile || unavailable" mono />
+          </dl>
+          <dl
+            v-if="view.local.fact.selected_band && view.local.fact.adjustment_math"
+            class="grid grid-cols-1 gap-3 border-t border-gray-200 pt-4 text-xs sm:grid-cols-2 xl:grid-cols-4"
+          >
+            <Field :label="t('recordPage.cost.fields.bandOrdinal')" :value="integer(view.local.fact.selected_band.band_ordinal)" mono />
+            <Field :label="t('recordPage.cost.fields.bandMinimum')" :value="integer(view.local.fact.selected_band.band.min_total_input_tokens)" mono />
+            <Field :label="t('recordPage.cost.fields.adjustmentFactor')" :value="integer(view.local.fact.adjustment_math.factor_ppm)" mono />
+            <Field :label="t('recordPage.cost.fields.unadjustedSubtotal')" :value="formatPicoAmount(view.local.fact.adjustment_math.unadjusted_subtotal_picos, view.local.fact.context?.version?.currency) || unavailable" mono />
           </dl>
         </section>
 
@@ -151,6 +161,8 @@
             <div v-for="line in view.local.fact.lines" :key="line.ordinal" class="grid grid-cols-2 gap-3 px-3 py-3 text-xs sm:grid-cols-4 sm:px-4">
               <Field :label="t('recordPage.cost.fields.meter')" :value="line.meter" mono />
               <Field :label="t('recordPage.cost.fields.usageQuantity')" :value="integer(line.usage_quantity)" mono />
+              <Field :label="t('recordPage.cost.fields.priceReference')" :value="`${line.price_profile}/${line.band_ordinal}/${line.price_item_ordinal}`" mono />
+              <Field :label="t('recordPage.cost.fields.unadjustedAmount')" :value="formatPicoAmount(line.unadjusted_amount_picos, line.currency) || unavailable" mono />
               <Field :label="t('recordPage.cost.fields.lineAmount')" :value="formatPicoAmount(line.amount_picos, line.currency) || unavailable" mono />
               <Field :label="t('recordPage.cost.fields.chargeTrigger')" :value="line.charge_trigger || unavailable" />
             </div>
@@ -176,18 +188,8 @@
           </p>
           <dl v-else class="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 xl:grid-cols-4">
             <Field
-              :label="t('recordPage.cost.fields.settlementSourceAmount')"
-              :value="settlementSourceAmount"
-              mono
-            />
-            <Field
               :label="t('recordPage.cost.fields.settlementAccountAmount')"
               :value="settlementAccountAmount"
-              mono
-            />
-            <Field
-              :label="t('recordPage.cost.fields.unknownExposure')"
-              :value="integer(view.settlement.unknown_exposure_delta)"
               mono
             />
             <Field
@@ -218,11 +220,6 @@
               </dd>
             </div>
             <Field
-              :label="t('recordPage.cost.fields.creditTransaction')"
-              :value="view.settlement.credit_transaction_id == null ? unavailable : `#${view.settlement.credit_transaction_id}`"
-              mono
-            />
-            <Field
               :label="t('recordPage.cost.fields.settlementFailure')"
               :value="view.settlement.failure_reason || unavailable"
               mono
@@ -239,6 +236,9 @@
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-semibold text-gray-900">{{ issue.code }}</span>
                 <span v-if="issue.meter" class="font-mono text-gray-500">{{ issue.meter }}</span>
+                <span v-if="issue.price_profile" class="font-mono text-gray-500">
+                  {{ issue.price_profile }}/{{ issue.band_ordinal }}/{{ issue.price_item_ordinal }}
+                </span>
               </div>
               <p v-if="issue.safe_message" class="mt-1 leading-5 text-gray-600">{{ issue.safe_message }}</p>
             </div>
@@ -360,13 +360,6 @@ const comparisonDifference = computed(() => {
     props.view?.local?.fact.calculated?.currency ??
     props.view?.local?.fact.known_subtotal?.currency;
   return formatPicoAmount(comparison.difference_picos, currency) ?? unavailable.value;
-});
-const settlementSourceAmount = computed(() => {
-  const value = props.view?.settlement;
-  if (!value || value.source_amount_picos == null || !value.source_currency) {
-    return unavailable.value;
-  }
-  return formatPicoAmount(value.source_amount_picos, value.source_currency) ?? unavailable.value;
 });
 const settlementAccountAmount = computed(() => {
   const value = props.view?.settlement;

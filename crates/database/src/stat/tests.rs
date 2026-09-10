@@ -6,9 +6,20 @@ use super::{
 use crate::{
     TestDatabase,
     provider_runtime::get_provider_runtime_aggregates_in_range,
-    request_record::{RequestRecordRepository, success_record_fixture},
+    request_record::{
+        PersistOutcome, RequestRecordRepository, models_list_record_fixture, success_record_fixture,
+    },
+    runtime::DatabaseRuntime,
 };
 use chrono::TimeZone;
+use cyder_domain::{
+    enums::{ExecutionStage, ProxyErrorCode, ResponseVisibility, UpstreamOutcome},
+    request_evidence::{ErrorFacts, EvidenceEnvelopeV11, RequestRecord, TerminalOutcome},
+    usage::{
+        UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
+        UsageProducerProfile,
+    },
+};
 
 #[test]
 fn calculate_success_rate_handles_empty_and_non_empty_windows() {
@@ -51,7 +62,7 @@ fn dashboard_stat_queries_keep_database_side_aggregation_guards() {
         "dashboard and usage stats should not depend on legacy {legacy_api_key_name} queries",
     );
     assert!(
-        source.contains("ak.key_prefix || '***' || ak.key_last4"),
+        source.contains("akc.key_prefix || '***' || akc.key_last4"),
         "api key grouping should expose masked key detail instead of the raw secret",
     );
     assert!(
@@ -68,166 +79,98 @@ fn dashboard_stat_queries_keep_database_side_aggregation_guards() {
     );
 }
 
-const STAT_SEED_SQL: &str = "INSERT INTO api_key (
-                id, api_key_hash, key_prefix, key_last4, name, description,
-                default_action, is_enabled, expires_at, rate_limit_rpm, max_concurrent_requests,
-                quota_daily_requests, quota_daily_tokens, quota_monthly_tokens,
-                deleted_at, created_at, updated_at
-            ) VALUES (
-                1, 'hash', 'ck-test', 'test', 'Ops key', NULL,
-                'ALLOW', 1, NULL, NULL, NULL,
-                NULL, NULL, NULL,
-                NULL, 1, 1
-            );
+fn stat_usage_fact_with_tokens(input_tokens: i64, output_tokens: i64) -> UsageFact {
+    let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
+    for (meter, quantity) in [
+        (UsageMeter::TokenUncachedInput, input_tokens),
+        (UsageMeter::TokenCacheRead, 0),
+        (UsageMeter::TokenOutput, output_tokens),
+        (UsageMeter::ImageInputCount, 0),
+        (UsageMeter::ImageOutputCount, 0),
+    ] {
+        observation
+            .observe_meter(meter, quantity, UsageEvidenceSource::ProviderReported)
+            .unwrap();
+    }
+    UsageFact::freeze(observation, UsageFinality::Final)
+        .unwrap()
+        .fact
+}
 
-            INSERT INTO provider (
-                id, provider_key, name, is_enabled, deleted_at,
-                created_at, updated_at, provider_api_key_mode
-            ) VALUES (
-                10, 'openai-main', 'OpenAI Main', 1, NULL,
-                1, 1, 'QUEUE'
-            );
+fn stat_usage_fact() -> UsageFact {
+    stat_usage_fact_with_tokens(10, 20)
+}
 
-            INSERT INTO upstream_source (
-                id, provider_id, profile_type, base_url, use_proxy,
-                chat_completions_enabled, embeddings_enabled, rerank_enabled,
-                is_enabled, is_default, deleted_at, created_at, updated_at
-            ) VALUES (
-                15, 10, 'OPENAI', 'https://api.example.com/v1', 0,
-                1, 1, 0,
-                1, 1, NULL, 1, 1
-            );
+fn upstream_error_record(request_id: &str, received_at: i64) -> RequestRecord {
+    let mut record = success_record_fixture(request_id, received_at);
+    record.upstream.as_mut().unwrap().http_status = Some(503);
+    record.upstream_outcome = UpstreamOutcome::Failed;
+    record.downstream_http_status = Some(503);
+    record.outcome = TerminalOutcome::error(
+        ExecutionStage::UpstreamResponse,
+        ResponseVisibility::NotVisible,
+        ErrorFacts::try_new(
+            ProxyErrorCode::UpstreamServiceError,
+            503,
+            None,
+            None,
+            "Upstream service failed.",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    record
+}
 
-            INSERT INTO provider_api_key (
-                id, provider_id, description, key_prefix, key_last4,
-                secret_ciphertext, secret_nonce, secret_format_version,
-                secret_key_fingerprint, secret_hmac,
-                deleted_at, is_enabled, created_at, updated_at
-            ) VALUES (
-                20, 10, NULL, 'sk-prov', 'ider',
-                X'00', X'000000000000000000000000000000000000000000000000', 1,
-                '0000000000000000000000000000000000000000000000000000000000000000',
-                '1111111111111111111111111111111111111111111111111111111111111111',
-                NULL, 1, 1, 1
-            );
+async fn persist_stat_record(
+    database: &DatabaseRuntime,
+    record: RequestRecord,
+    usage_fact: Option<UsageFact>,
+) {
+    let envelope = EvidenceEnvelopeV11::try_new_with_usage_fact(
+        record.request_id.clone(),
+        record,
+        usage_fact,
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(matches!(
+        RequestRecordRepository::persist_envelope(database, &envelope)
+            .await
+            .unwrap(),
+        PersistOutcome::Inserted { .. }
+    ));
+}
 
-            INSERT INTO model (
-                id, provider_id, model_name, real_model_name,
-                model_kind, source_selection_mode,
-                is_enabled, deleted_at, created_at, updated_at
-            ) VALUES (
-                30, 10, 'gpt-test', 'gpt-test-real',
-                'CHAT', 'INHERIT_ALL', 1, NULL, 1, 1
-            );
-
-            INSERT INTO request_record (
-                record_id, request_id, client_request_id,
-                api_key_id, api_key_name, api_key_prefix, api_key_last4,
-                operation, downstream_protocol, stream_mode, downstream_method,
-                requested_model_name, base_requested_model_name,
-                provider_id, provider_key, provider_name,
-                model_id, model_name, real_model_name, model_kind,
-                source_id, source_profile_type, upstream_protocol, source_selection_reason,
-                provider_key_id, provider_key_prefix, provider_key_last4,
-                upstream_method, upstream_http_status, upstream_outcome,
-                actual_response_mode, downstream_http_status,
-                status, terminal_stage, visibility,
-                error_code, error_http_status, error_summary,
-                error_summary_truncated, error_summary_original_bytes,
-                received_at, completed_at, total_duration_ms,
-                upstream_request_sent_after_ms, upstream_response_headers_after_ms,
-                upstream_first_body_chunk_after_ms, first_response_body_after_ms,
-                first_token_after_ms, max_upstream_response_idle_ms
-            ) VALUES
-            (
-                100, '018fa7d8-6a00-4c9a-8f7e-100000000000', 'stat-client',
-                1, 'Ops key', 'ck-test', 'test',
-                'GENERATION', 'OPENAI', 'STREAMING', 'POST',
-                'gpt-test', 'gpt-test',
-                10, 'openai-main', 'OpenAI Main',
-                30, 'gpt-test', 'gpt-test-real', 'CHAT',
-                15, 'OPENAI', 'OPENAI', 'protocol_match',
-                20, 'sk-prov', 'ider',
-                'POST', 200, 'SUCCEEDED',
-                'STREAMING', 200,
-                'SUCCESS', 'downstream_send', 'headers_committed',
-                NULL, NULL, NULL, NULL, NULL,
-                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 3000,
-                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 2500,
-                500,
-                100, 150, 200, 200, 250, 50
-            ),
-            (
-                101, '018fa7d8-6a00-4c9a-8f7e-101000000000', 'stat-client',
-                1, 'Ops key', 'ck-test', 'test',
-                'GENERATION', 'OPENAI', 'NON_STREAMING', 'POST',
-                'gpt-test', 'gpt-test',
-                10, 'openai-main', 'OpenAI Main',
-                30, 'gpt-test', 'gpt-test-real', 'CHAT',
-                15, 'OPENAI', 'OPENAI', 'protocol_match',
-                20, 'sk-prov', 'ider',
-                'POST', 503, 'FAILED',
-                'NON_STREAMING', 503,
-                'ERROR', 'upstream_response', 'not_visible',
-                'upstream_service_error', 503, 'Upstream service failed.', 0, 24,
-                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 2000,
-                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1450,
-                550,
-                250, 275, 300, NULL, NULL, 25
-            ),
-            (
-                102, '018fa7d8-6a00-4c9a-8f7e-102000000000', NULL,
-                1, 'Ops key', 'ck-test', 'test',
-                'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET',
-                NULL, NULL,
-                NULL, NULL, NULL,
-                NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL,
-                NULL, NULL, 'NOT_DISPATCHED',
-                'NON_STREAMING', 200,
-                'SUCCESS', 'downstream_send', 'headers_committed',
-                NULL, NULL, NULL, NULL, NULL,
-                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1000,
-                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 900,
-                100,
-                NULL, NULL, NULL, NULL, NULL, NULL
-            );
-
-            INSERT INTO usage_fact (
-                request_record_id, schema_version, billability, completeness, finality,
-                token_uncached_input_quantity, token_uncached_input_source,
-                token_cache_write_quantity, token_cache_write_source,
-                token_cache_read_quantity, token_cache_read_source,
-                token_output_quantity, token_output_source,
-                request_count_quantity, request_count_source,
-                image_input_count_quantity, image_input_count_source,
-                image_output_count_quantity, image_output_count_source,
-                reasoning_output_tokens_quantity, reasoning_output_tokens_source,
-                image_input_tokens_quantity, image_input_tokens_source,
-                image_output_tokens_quantity, image_output_tokens_source
-            ) VALUES (
-                100, 1, 1, 1, 1,
-                10, 2,
-                NULL, NULL,
-                0, 2,
-                20, 1,
-                1, 2,
-                0, 2,
-                0, 2,
-                5, 1,
-                NULL, NULL,
-                NULL, NULL
-            );";
+async fn seed_stat_records(context: &TestDatabase, now_ms: i64) {
+    context.seed_terminal_evidence_identity_fixture().await;
+    let database = context.runtime();
+    persist_stat_record(
+        &database,
+        success_record_fixture("018fa7d8-6a00-4c9a-8f7e-100000000000", now_ms - 3_000),
+        Some(stat_usage_fact()),
+    )
+    .await;
+    persist_stat_record(
+        &database,
+        upstream_error_record("018fa7d8-6a00-4c9a-8f7e-101000000000", now_ms - 2_000),
+        Some(stat_usage_fact_with_tokens(0, 0)),
+    )
+    .await;
+    persist_stat_record(
+        &database,
+        models_list_record_fixture("018fa7d8-6a00-4c9a-8f7e-102000000000", now_ms - 1_000),
+        None,
+    )
+    .await;
+}
 
 #[tokio::test]
 async fn sqlite_runtime_dashboard_and_usage_queries_preserve_aggregate_results() {
     let context = TestDatabase::new_sqlite_default("stat-runtime-parity.sqlite").await;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    context
-        .execute_sqlite_batch(STAT_SEED_SQL)
-        .await
-        .expect("stat seed rows should insert");
+    seed_stat_records(&context, now_ms).await;
     let database = context.runtime();
 
     let system = get_system_overview_stats(&database)
@@ -235,7 +178,7 @@ async fn sqlite_runtime_dashboard_and_usage_queries_preserve_aggregate_results()
         .expect("system overview should load");
     assert_eq!(system.providers_count, 1);
     assert_eq!(system.models_count, 1);
-    assert_eq!(system.provider_keys_count, 1);
+    assert_eq!(system.provider_credentials_count, 1);
 
     let overview = get_dashboard_overview_stats(&database)
         .await
@@ -244,8 +187,8 @@ async fn sqlite_runtime_dashboard_and_usage_queries_preserve_aggregate_results()
     assert_eq!(overview.enabled_provider_count, 1);
     assert_eq!(overview.model_count, 1);
     assert_eq!(overview.enabled_model_count, 1);
-    assert_eq!(overview.provider_key_count, 1);
-    assert_eq!(overview.enabled_provider_key_count, 1);
+    assert_eq!(overview.provider_credential_count, 1);
+    assert_eq!(overview.enabled_provider_credential_count, 1);
     assert_eq!(overview.api_key_count, 1);
     assert_eq!(overview.enabled_api_key_count, 1);
 
@@ -256,7 +199,7 @@ async fn sqlite_runtime_dashboard_and_usage_queries_preserve_aggregate_results()
     assert_eq!(today.success_count, 2);
     assert_eq!(today.error_count, 1);
     assert_eq!(today.usage.known_token_lower_bound, 30);
-    assert_eq!(today.usage.usage_fact_count, 1);
+    assert_eq!(today.usage.usage_fact_count, 2);
     assert_eq!(today.usage.token_usage_gap_count, 0);
     assert_eq!(today.total_latency_sample_count, 3);
 
@@ -264,8 +207,8 @@ async fn sqlite_runtime_dashboard_and_usage_queries_preserve_aggregate_results()
         .await
         .expect("dashboard top models should load");
     assert_eq!(top_models.len(), 1);
-    assert_eq!(top_models[0].provider_id, 10);
-    assert_eq!(top_models[0].model_id, 30);
+    assert_eq!(top_models[0].provider_id, 201);
+    assert_eq!(top_models[0].model_id, 301);
     assert_eq!(top_models[0].request_count, 2);
     assert_eq!(top_models[0].usage.known_token_lower_bound, 30);
     assert_eq!(top_models[0].usage.token_usage_gap_count, 0);
@@ -284,99 +227,76 @@ async fn sqlite_runtime_dashboard_and_usage_queries_preserve_aggregate_results()
     .await
     .expect("usage stats should load");
     assert_eq!(usage.len(), 1);
-    assert_eq!(usage[0].provider_id, Some(10));
+    assert_eq!(usage[0].provider_id, Some(201));
     assert_eq!(usage[0].request_count, 2);
     assert_eq!(usage[0].success_count, 1);
     assert_eq!(usage[0].error_count, 1);
     assert_eq!(usage[0].usage.known_token_lower_bound, 30);
-    assert_eq!(usage[0].usage.usage_fact_count, 1);
+    assert_eq!(usage[0].usage.usage_fact_count, 2);
 }
 
 #[tokio::test]
 async fn renamed_entities_are_reaggregated_by_stable_identity() {
     let context = TestDatabase::new_sqlite_default("stat-rename-reaggregation.sqlite").await;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    context
-        .execute_sqlite_batch(STAT_SEED_SQL)
-        .await
-        .expect("stat seed rows should insert");
+    seed_stat_records(&context, now_ms).await;
+    let database = context.runtime();
     context
         .execute_sqlite_batch(
-            "UPDATE provider
-                    SET provider_key = 'openai-current', name = 'OpenAI Current'
-                  WHERE id = 10;
-                 UPDATE model
-                    SET model_name = 'gpt-current', real_model_name = 'gpt-current-real'
-                  WHERE id = 30;
-                 UPDATE api_key
-                    SET name = 'Ops current', key_prefix = 'ck-current', key_last4 = 'rent'
-                  WHERE id = 1;
-                 INSERT INTO request_record (
-                    record_id, request_id, client_request_id,
-                    api_key_id, api_key_name, api_key_prefix, api_key_last4,
-                    operation, downstream_protocol, stream_mode, downstream_method,
-                    requested_model_name, base_requested_model_name,
-                    provider_id, provider_key, provider_name,
-                    model_id, model_name, real_model_name, model_kind,
-                    source_id, source_profile_type, upstream_protocol, source_selection_reason,
-                    provider_key_id, provider_key_prefix, provider_key_last4,
-                    upstream_method, upstream_http_status, upstream_outcome,
-                    actual_response_mode, downstream_http_status,
-                    status, terminal_stage, visibility,
-                    error_code, error_http_status, error_summary,
-                    error_summary_truncated, error_summary_original_bytes,
-                    received_at, completed_at, total_duration_ms,
-                    upstream_request_sent_after_ms, upstream_response_headers_after_ms,
-                    upstream_first_body_chunk_after_ms, first_response_body_after_ms,
-                    first_token_after_ms, max_upstream_response_idle_ms
-                 )
-                 SELECT
-                    103, '018fa7d8-6a00-4c9a-8f7e-103000000000', client_request_id,
-                    api_key_id, 'Ops current', 'ck-current', 'rent',
-                    operation, downstream_protocol, stream_mode, downstream_method,
-                    'gpt-current', 'gpt-current',
-                    provider_id, 'openai-current', 'OpenAI Current',
-                    model_id, 'gpt-current', 'gpt-current-real', model_kind,
-                    source_id, source_profile_type, upstream_protocol, source_selection_reason,
-                    provider_key_id, provider_key_prefix, provider_key_last4,
-                    upstream_method, upstream_http_status, upstream_outcome,
-                    actual_response_mode, downstream_http_status,
-                    status, terminal_stage, visibility,
-                    error_code, error_http_status, error_summary,
-                    error_summary_truncated, error_summary_original_bytes,
-                    received_at + 1, received_at + 601, 600,
-                    upstream_request_sent_after_ms, upstream_response_headers_after_ms,
-                    upstream_first_body_chunk_after_ms, first_response_body_after_ms,
-                    first_token_after_ms, max_upstream_response_idle_ms
-                   FROM request_record
-                  WHERE record_id = 100;
-                 INSERT INTO usage_fact
-                 SELECT 103, schema_version, billability, completeness, finality,
-                        token_uncached_input_quantity, token_uncached_input_source,
-                        token_cache_write_quantity, token_cache_write_source,
-                        token_cache_read_quantity, token_cache_read_source,
-                        token_output_quantity, token_output_source,
-                        request_count_quantity, request_count_source,
-                        image_input_count_quantity, image_input_count_source,
-                        image_output_count_quantity, image_output_count_source,
-                        reasoning_output_tokens_quantity, reasoning_output_tokens_source,
-                        image_input_tokens_quantity, image_input_tokens_source,
-                        image_output_tokens_quantity, image_output_tokens_source
-                   FROM usage_fact
-                  WHERE request_record_id = 100;",
+            "BEGIN;
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES (1202, 201, 2, 'Provider Current', TRUE, 'QUEUE', 401, 2);
+             UPDATE provider
+                SET current_version_id = 1202, current_name = 'Provider Current',
+                    revision = 1, updated_at = 2
+              WHERE id = 201;
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES (
+                1302, 301, 201, 2, 'gateway-current', 'upstream-model',
+                'EXPLICIT', TRUE, TRUE, 2
+             );
+             INSERT INTO model_version_source_binding (
+                model_version_id, provider_id, source_id, is_default
+             ) VALUES (1302, 201, 401, TRUE);
+             UPDATE model
+                SET current_version_id = 1302, current_public_name = 'gateway-current',
+                    revision = 1, updated_at = 2
+              WHERE id = 301;
+             INSERT INTO api_key_version (
+                id, api_key_id, version_no, name, is_enabled, expires_at,
+                default_action, rate_limit_rpm, max_concurrent_requests,
+                quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at
+             ) VALUES (
+                1102, 101, 2, 'Ops current', TRUE, NULL,
+                'ALLOW', NULL, NULL, NULL, NULL, NULL, 2
+             );
+             UPDATE api_key
+                SET current_version_id = 1102, current_name = 'Ops current',
+                    revision = 1, updated_at = 2
+              WHERE id = 101;
+             COMMIT;",
         )
         .await
-        .expect("current entities and one historical snapshot should be renamed");
-    let database = context.runtime();
+        .expect("terminal entity versions should be renamed");
+    persist_stat_record(
+        &database,
+        success_record_fixture("018fa7d8-6a00-4c9a-8f7e-103000000000", now_ms - 500),
+        Some(stat_usage_fact()),
+    )
+    .await;
 
     let top_models = get_dashboard_top_models(&database, 1, None)
         .await
         .expect("renamed top models should load");
     assert_eq!(top_models.len(), 1);
-    assert_eq!(top_models[0].provider_id, 10);
-    assert_eq!(top_models[0].provider_key, "openai-current");
-    assert_eq!(top_models[0].model_id, 30);
-    assert_eq!(top_models[0].model_name, "gpt-current");
+    assert_eq!(top_models[0].provider_id, 201);
+    assert_eq!(top_models[0].provider_key, "provider-key");
+    assert_eq!(top_models[0].model_id, 301);
+    assert_eq!(top_models[0].public_name, "gateway-current");
     assert_eq!(top_models[0].request_count, 3);
     assert_eq!(top_models[0].usage.known_token_lower_bound, 60);
 
@@ -394,8 +314,8 @@ async fn renamed_entities_are_reaggregated_by_stable_identity() {
     .await
     .expect("renamed provider usage should load");
     assert_eq!(provider_usage.len(), 1);
-    assert_eq!(provider_usage[0].group_id, 10);
-    assert_eq!(provider_usage[0].group_label, "openai-current");
+    assert_eq!(provider_usage[0].group_id, 201);
+    assert_eq!(provider_usage[0].group_label, "provider-key");
     assert_eq!(provider_usage[0].request_count, 3);
     assert_eq!(provider_usage[0].usage.known_token_lower_bound, 60);
 
@@ -413,19 +333,19 @@ async fn renamed_entities_are_reaggregated_by_stable_identity() {
     .await
     .expect("renamed model usage should load");
     assert_eq!(model_usage.len(), 1);
-    assert_eq!(model_usage[0].group_id, 30);
-    assert_eq!(model_usage[0].group_label, "openai-current/gpt-current");
+    assert_eq!(model_usage[0].group_id, 301);
+    assert_eq!(model_usage[0].group_label, "provider-key/gateway-current");
     assert_eq!(model_usage[0].request_count, 3);
     assert_eq!(model_usage[0].success_count, 2);
     assert_eq!(model_usage[0].error_count, 1);
     assert_eq!(
         model_usage[0].avg_time_to_first_response_body_ms,
-        Some(100.0)
+        Some(20.0)
     );
-    assert_eq!(model_usage[0].time_to_first_response_body_sample_count, 2);
-    assert_eq!(model_usage[0].avg_ttft_ms, Some(150.0));
-    assert_eq!(model_usage[0].ttft_sample_count, 2);
-    assert_eq!(model_usage[0].avg_total_latency_ms, Some(400.0));
+    assert_eq!(model_usage[0].time_to_first_response_body_sample_count, 3);
+    assert_eq!(model_usage[0].avg_ttft_ms, None);
+    assert_eq!(model_usage[0].ttft_sample_count, 0);
+    assert_eq!(model_usage[0].avg_total_latency_ms, Some(40.0));
     assert_eq!(model_usage[0].total_latency_sample_count, 3);
 
     let api_key_usage = get_usage_stats_aggregates(
@@ -442,16 +362,16 @@ async fn renamed_entities_are_reaggregated_by_stable_identity() {
     .await
     .expect("renamed API key usage should load");
     assert_eq!(api_key_usage.len(), 1);
-    assert_eq!(api_key_usage[0].group_id, 1);
+    assert_eq!(api_key_usage[0].group_id, 101);
     assert_eq!(api_key_usage[0].group_label, "Ops current");
     assert_eq!(
         api_key_usage[0].group_detail.as_deref(),
-        Some("ck-current***rent")
+        Some("cyde***last")
     );
     assert_eq!(api_key_usage[0].request_count, 4);
     assert_eq!(api_key_usage[0].success_count, 3);
     assert_eq!(api_key_usage[0].error_count, 1);
-    assert_eq!(api_key_usage[0].avg_total_latency_ms, Some(400.0));
+    assert_eq!(api_key_usage[0].avg_total_latency_ms, Some(40.0));
     assert_eq!(api_key_usage[0].total_latency_sample_count, 3);
 }
 
@@ -469,6 +389,7 @@ async fn postgres_request_record_fallback_queries_preserve_snapshot_and_timing_s
         "postgres",
     );
     let context = TestDatabase::new_postgres(&database_url).await;
+    context.seed_terminal_evidence_identity_fixture().await;
     let database = context.runtime();
     let now_ms = chrono::Utc::now().timestamp_millis();
     for (request_id, received_at) in [

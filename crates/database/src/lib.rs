@@ -11,7 +11,7 @@ pub use secret::{
 };
 
 #[cfg(test)]
-use diesel::{Connection, backend::Backend, connection::SimpleConnection, migration::Migration};
+use diesel::{Connection, connection::SimpleConnection};
 use diesel::{PgConnection, QueryableByName, RunQueryDsl, SqliteConnection, sql_types::Text};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use serde::Serialize;
@@ -43,7 +43,6 @@ pub mod metrics;
 pub mod model;
 pub mod model_source_binding;
 pub mod portable_config;
-pub mod promotion;
 pub mod provider;
 pub mod provider_runtime;
 pub mod rate_card;
@@ -64,34 +63,6 @@ pub mod usage_fact;
 
 #[cfg(test)]
 mod migration_smoke_tests;
-#[cfg(test)]
-mod r4_2_migration_tests;
-#[cfg(test)]
-mod r4_3_migration_tests;
-#[cfg(test)]
-mod r4_4_migration_tests;
-#[cfg(test)]
-mod r4_5_migration_tests;
-#[cfg(test)]
-mod r4_6_migration_tests;
-#[cfg(test)]
-mod r4_7_migration_tests;
-#[cfg(test)]
-mod r4_8_migration_tests;
-#[cfg(test)]
-mod r5_1_migration_tests;
-#[cfg(test)]
-mod r5_2_migration_tests;
-#[cfg(test)]
-mod r5_4_migration_tests;
-#[cfg(test)]
-mod r7_1_migration_tests;
-#[cfg(test)]
-mod r8_4_migration_tests;
-#[cfg(test)]
-mod r9_3_migration_tests;
-#[cfg(test)]
-mod r9_4_r9_5_migration_tests;
 
 pub(crate) enum DbType {
     Postgres,
@@ -112,15 +83,6 @@ pub(crate) fn open_test_sqlite_connection(file_name: &str) -> (TempDir, SqliteCo
     let mut connection =
         SqliteConnection::establish(&db_url).expect("sqlite connection should be established");
     apply_test_sqlite_pragmas(&mut connection).expect("sqlite test pragmas should apply");
-    (temp_dir, connection)
-}
-
-#[cfg(test)]
-pub(crate) fn open_test_sqlite_connection_with_migrations(
-    file_name: &str,
-) -> (TempDir, SqliteConnection) {
-    let (temp_dir, mut connection) = open_test_sqlite_connection(file_name);
-    run_sqlite_migrations(&mut connection).expect("sqlite migrations should run");
     (temp_dir, connection)
 }
 
@@ -275,7 +237,7 @@ macro_rules! db_object_no_default {
         )+
     ) => {
         $(
-            #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+            #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
             pub struct $name { $( $vis $field : $typ, )+ }
         )+
 
@@ -290,64 +252,69 @@ macro_rules! db_object_no_default {
 
 pub(crate) use db_object_no_default;
 
-// SQLite table-rebuild migrations may opt out of the harness transaction via metadata.toml.
-const SQLITE_UPGRADE_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations/sqlite");
-const POSTGRES_UPGRADE_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations/postgres");
-// Clean baselines and ordered upgrades remain separate embedded migration sources.
+// R9.9 is a deliberate clean-database boundary.  Historical upgrade chains
+// are not embedded and are never executed by the product binary.
 const SQLITE_CLEAN_BASELINE_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_clean");
 const POSTGRES_CLEAN_BASELINE_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/postgres_clean");
 
-#[cfg(test)]
-const SQLITE_CLEAN_BASELINE_VERSION: &str = "20260423180000";
-
-const SQLITE_ARCHIVED_UPGRADE_VERSIONS: &[&str] = &[
-    "20250320062357",
-    "20250702140210",
-    "20260128233111",
-    "20260203230221",
-    "20260408090000",
-    "20260410120000",
-    "20260414090000",
-    "20260417100000",
-    "20260417120000",
-    "20260417130000",
-    "20260420120000",
-    "20260421090000",
-    "20260422120000",
-    "20260423120000",
+const TERMINAL_BASELINE_VERSION: &str = "20260907090000";
+const TERMINAL_TABLE_NAMES: &[&str] = &[
+    "api_key",
+    "api_key_credential",
+    "api_key_quota_rollup",
+    "api_key_version",
+    "api_key_version_acl_rule",
+    "cost_analysis_measure_projection",
+    "cost_analysis_projection_state",
+    "cost_analysis_request_projection",
+    "cost_fact",
+    "credit_account",
+    "credit_adjustment_receipt",
+    "credit_balance_projection",
+    "credit_replenishment_cycle",
+    "credit_replenishment_plan",
+    "credit_replenishment_plan_version",
+    "credit_settlement",
+    "credit_transaction",
+    "fx_rate_fact",
+    "fx_rate_observation",
+    "fx_rate_source_state",
+    "logical_model",
+    "logical_model_version",
+    "manager_auth_instance",
+    "manager_credential",
+    "manager_totp_recovery_code",
+    "metric_http_status_rollup_minute",
+    "metric_ingested_request_record",
+    "metric_request_rollup_minute",
+    "metric_usage_rollup_minute",
+    "model",
+    "model_version",
+    "model_version_source_binding",
+    "portable_config_import_receipt",
+    "pricing_adjustment",
+    "provider",
+    "provider_credential",
+    "provider_version",
+    "rate_card",
+    "rate_card_version",
+    "reported_cost_evidence",
+    "request_artifact",
+    "request_diagnostic",
+    "request_patch_variant",
+    "request_patch_variant_version",
+    "request_record",
+    "request_record_detail",
+    "request_transform_issue_projection",
+    "request_transform_segment_projection",
+    "upstream_source",
+    "upstream_source_version",
+    "usage_fact",
 ];
 
-const POSTGRES_ARCHIVED_UPGRADE_VERSIONS: &[&str] = &[
-    "20250320062357",
-    "20250702140210",
-    "20250710221420",
-    "20250923220412",
-    "20260128233111",
-    "20260203230221",
-    "20260408083622",
-    "20260410120000",
-    "20260414090000",
-    "20260417100000",
-    "20260417120000",
-    "20260417130000",
-    "20260420120000",
-    "20260421090000",
-    "20260422120000",
-    "20260423120000",
-];
-
-type MigrationBootstrapResult = Result<(), Box<dyn StdError + Send + Sync>>;
-
-#[cfg(test)]
-fn retain_pending_migrations_through<DB: Backend>(
-    migrations: &mut Vec<Box<dyn Migration<DB>>>,
-    inclusive_version: &str,
-) {
-    migrations
-        .retain(|migration| migration.name().version().to_string().as_str() <= inclusive_version);
-}
+type MigrationBootstrapResult<T = ()> = Result<T, Box<dyn StdError + Send + Sync>>;
 
 #[derive(QueryableByName)]
 struct DbCountRow {
@@ -355,79 +322,138 @@ struct DbCountRow {
     count: i64,
 }
 
-fn sqlite_user_table_count(
-    connection: &mut SqliteConnection,
-) -> Result<i64, diesel::result::Error> {
-    diesel::sql_query(
-        "SELECT COUNT(*) AS count
-         FROM sqlite_master
-         WHERE type = 'table'
-           AND name NOT LIKE 'sqlite_%'
-           AND name <> '__diesel_schema_migrations'",
-    )
-    .get_result::<DbCountRow>(connection)
-    .map(|row| row.count)
+#[derive(QueryableByName)]
+struct DbTextRow {
+    #[diesel(sql_type = Text)]
+    value: String,
 }
 
-fn postgres_user_table_count(connection: &mut PgConnection) -> Result<i64, diesel::result::Error> {
-    diesel::sql_query(
-        "SELECT COUNT(*) AS count
-         FROM information_schema.tables
-         WHERE table_schema = current_schema()
-           AND table_type = 'BASE TABLE'
-           AND table_name <> '__diesel_schema_migrations'",
-    )
-    .get_result::<DbCountRow>(connection)
-    .map(|row| row.count)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SchemaState {
+    Empty,
+    Current,
 }
 
-fn record_sqlite_migration_versions(
-    connection: &mut SqliteConnection,
-    versions: &[&str],
-) -> MigrationBootstrapResult {
-    for version in versions {
-        diesel::sql_query("INSERT OR IGNORE INTO __diesel_schema_migrations (version) VALUES (?)")
-            .bind::<Text, _>(*version)
-            .execute(connection)?;
-    }
-
-    Ok(())
+#[derive(Debug)]
+struct UnsupportedSchemaError {
+    backend: &'static str,
 }
 
-fn record_postgres_migration_versions(
-    connection: &mut PgConnection,
-    versions: &[&str],
-) -> MigrationBootstrapResult {
-    for version in versions {
-        diesel::sql_query(
-            "INSERT INTO __diesel_schema_migrations (version)
-             VALUES ($1)
-             ON CONFLICT (version) DO NOTHING",
+impl fmt::Display for UnsupportedSchemaError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} database contains an old, unknown, or partial schema; R9.9 requires a new empty target or the exact current baseline",
+            self.backend
         )
-        .bind::<Text, _>(*version)
-        .execute(connection)?;
     }
+}
 
-    Ok(())
+impl StdError for UnsupportedSchemaError {}
+
+fn expected_terminal_tables() -> Vec<&'static str> {
+    let mut tables = TERMINAL_TABLE_NAMES.to_vec();
+    tables.sort_unstable();
+    tables
+}
+
+fn sqlite_schema_state(connection: &mut SqliteConnection) -> MigrationBootstrapResult<SchemaState> {
+    let tables = diesel::sql_query(
+        "SELECT name AS value FROM sqlite_master
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+           AND name <> '__diesel_schema_migrations'
+         ORDER BY name",
+    )
+    .load::<DbTextRow>(connection)?
+    .into_iter()
+    .map(|row| row.value)
+    .collect::<Vec<_>>();
+    let migration_table_exists = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM sqlite_master
+         WHERE type = 'table' AND name = '__diesel_schema_migrations'",
+    )
+    .get_result::<DbCountRow>(connection)?
+    .count
+        == 1;
+    let versions = if migration_table_exists {
+        diesel::sql_query(
+            "SELECT version AS value FROM __diesel_schema_migrations ORDER BY version",
+        )
+        .load::<DbTextRow>(connection)?
+        .into_iter()
+        .map(|row| row.value)
+        .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    classify_schema("sqlite", &tables, &versions)
+}
+
+fn postgres_schema_state(connection: &mut PgConnection) -> MigrationBootstrapResult<SchemaState> {
+    let tables = diesel::sql_query(
+        "SELECT table_name AS value FROM information_schema.tables
+         WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
+           AND table_name <> '__diesel_schema_migrations'
+         ORDER BY table_name",
+    )
+    .load::<DbTextRow>(connection)?
+    .into_iter()
+    .map(|row| row.value)
+    .collect::<Vec<_>>();
+    let migration_table_exists = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM information_schema.tables
+         WHERE table_schema = current_schema()
+           AND table_name = '__diesel_schema_migrations'",
+    )
+    .get_result::<DbCountRow>(connection)?
+    .count
+        == 1;
+    let versions = if migration_table_exists {
+        diesel::sql_query(
+            "SELECT version AS value FROM __diesel_schema_migrations ORDER BY version",
+        )
+        .load::<DbTextRow>(connection)?
+        .into_iter()
+        .map(|row| row.value)
+        .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    classify_schema("postgres", &tables, &versions)
+}
+
+fn classify_schema(
+    backend: &'static str,
+    tables: &[String],
+    versions: &[String],
+) -> MigrationBootstrapResult<SchemaState> {
+    if tables.is_empty() && versions.is_empty() {
+        return Ok(SchemaState::Empty);
+    }
+    let expected = expected_terminal_tables();
+    if tables
+        .iter()
+        .map(String::as_str)
+        .eq(expected.iter().copied())
+        && versions.len() == 1
+        && versions[0] == TERMINAL_BASELINE_VERSION
+    {
+        return Ok(SchemaState::Current);
+    }
+    Err(Box::new(UnsupportedSchemaError { backend }))
 }
 
 pub(crate) fn run_sqlite_migrations(connection: &mut SqliteConnection) -> MigrationBootstrapResult {
-    if sqlite_user_table_count(connection)? == 0 {
+    if sqlite_schema_state(connection)? == SchemaState::Empty {
         connection.run_pending_migrations(SQLITE_CLEAN_BASELINE_MIGRATIONS)?;
-        record_sqlite_migration_versions(connection, SQLITE_ARCHIVED_UPGRADE_VERSIONS)?;
     }
-
-    connection.run_pending_migrations(SQLITE_UPGRADE_MIGRATIONS)?;
     Ok(())
 }
 
 pub(crate) fn run_postgres_migrations(connection: &mut PgConnection) -> MigrationBootstrapResult {
-    if postgres_user_table_count(connection)? == 0 {
+    if postgres_schema_state(connection)? == SchemaState::Empty {
         connection.run_pending_migrations(POSTGRES_CLEAN_BASELINE_MIGRATIONS)?;
-        record_postgres_migration_versions(connection, POSTGRES_ARCHIVED_UPGRADE_VERSIONS)?;
     }
-
-    connection.run_pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)?;
     Ok(())
 }
 

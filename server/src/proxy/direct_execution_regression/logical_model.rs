@@ -156,6 +156,12 @@ fn acl_rule(
 }
 
 async fn replace_acl(router: &RouterFixture, rules: Vec<ApiKeyAclRuleInput>) {
+    let api_key = cyder_database::api_key::ApiKeyRepository::get_by_id(
+        &router.app_state.database(),
+        router.downstream_api_key_id,
+    )
+    .await
+    .expect("API Key ACL fixture should load the current revision");
     router
         .app_state
         .admin()
@@ -163,6 +169,7 @@ async fn replace_acl(router: &RouterFixture, rules: Vec<ApiKeyAclRuleInput>) {
         .update_api_key(
             router.downstream_api_key_id,
             UpdateApiKeyMetadataPayload {
+                expected_revision: api_key.revision,
                 acl_rules: Some(rules),
                 ..Default::default()
             },
@@ -422,19 +429,19 @@ fn logical_generation_matrix_covers_four_downstreams_and_four_upstream_wires() {
                         "{case_name}"
                     );
                     assert_eq!(
-                        record.logical_model_revision,
-                        Some(logical.logical_model.revision),
+                        record.logical_model_version_no,
+                        Some(logical.logical_model.revision + 1),
                         "{case_name}"
                     );
                     assert_eq!(record.model_id, Some(router.model_id), "{case_name}");
                     assert_eq!(
-                        RequestRecordRepository::receipt_schema_version_for_test(
+                        RequestRecordRepository::evidence_schema_version_for_test(
                             &router.app_state.database(),
                             &request_id,
                         )
                         .await
                         .expect("Logical matrix Evidence receipt should exist"),
-                        12,
+                        13,
                         "{case_name}"
                     );
 
@@ -623,7 +630,10 @@ fn r53_logical_suffix_same_and_cross_wire_responses_use_the_full_public_identity
                 );
                 assert_eq!(record.resolved_patch_suffix.as_deref(), Some("fast"));
                 assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
-                assert_eq!(record.logical_model_revision, Some(0));
+                assert_eq!(
+                    record.logical_model_version_no,
+                    Some(logical.logical_model.revision + 1)
+                );
 
                 if wire_name == "responses" && is_stream {
                     wait_for_artifact_success(&router.app_state, 4).await;
@@ -805,6 +815,7 @@ fn r53_logical_suffix_exposure_changes_directory_not_exact_execution_and_disable
                 Some("visible")
             );
             router.wait_for_api_key_lease_release().await;
+            router.app_state.flush_request_records().await;
 
             set_model_execution_flags(&router, Some(false), None).await;
             let disabled = router
@@ -925,7 +936,10 @@ fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mut
                 .await
                 .expect("family-unchanged Patch update should publish while request is in flight");
             assert_eq!(updated_variant.variant.id, initial_variant.variant.id);
-            assert_ne!(updated_variant.rules[0].id, initial_variant.rules[0].id);
+            assert_ne!(
+                updated_variant.rules[0].version_id,
+                initial_variant.rules[0].version_id
+            );
 
             reply_gate.release();
             let (first_status, first_request_id, first_body) = in_flight.await.unwrap();
@@ -975,17 +989,20 @@ fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mut
                 );
                 assert_eq!(record.resolved_patch_suffix.as_deref(), Some("fast"));
                 assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
-                assert_eq!(record.logical_model_revision, Some(0));
+                assert_eq!(
+                    record.logical_model_version_no,
+                    Some(logical.logical_model.revision + 1)
+                );
                 assert_eq!(record.model_id, Some(router.model_id));
                 assert_eq!(record.source_id, Some(router.source_id));
                 assert_eq!(
-                    RequestRecordRepository::receipt_schema_version_for_test(
+                    RequestRecordRepository::evidence_schema_version_for_test(
                         &router.app_state.database(),
                         request_id,
                     )
                     .await
                     .unwrap(),
-                    12
+                    13
                 );
             }
             let first_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -1007,13 +1024,15 @@ fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mut
             assert_eq!(first_diagnostics.patch_rules.len(), 1);
             assert_eq!(second_diagnostics.patch_rules.len(), 1);
             assert_eq!(
-                first_diagnostics.patch_rules[0].rule_id,
-                initial_variant.rules[0].id
+                first_diagnostics.patch_rules[0].version_id,
+                initial_variant.rules[0].version_id
             );
             assert_eq!(
-                second_diagnostics.patch_rules[0].rule_id,
-                updated_variant.rules[0].id
+                second_diagnostics.patch_rules[0].version_id,
+                updated_variant.rules[0].version_id
             );
+            assert_eq!(first_diagnostics.patch_rules[0].rule_ordinal, 1);
+            assert_eq!(second_diagnostics.patch_rules[0].rule_ordinal, 1);
 
             upstream.shutdown().await;
         },
@@ -1161,22 +1180,22 @@ fn logical_finite_execution_keeps_physical_upstream_and_public_downstream_identi
         assert_eq!(record.resolved_patch_suffix, None);
         assert_eq!(record.logical_model_id, Some(created.logical_model.id));
         assert_eq!(
-            record.logical_model_name_snapshot.as_deref(),
+            record.logical_model_public_name.as_deref(),
             Some(LOGICAL_ALIAS)
         );
         assert_eq!(
-            record.logical_model_revision,
-            Some(created.logical_model.revision)
+            record.logical_model_version_no,
+            Some(created.logical_model.revision + 1)
         );
         assert_eq!(record.model_id, Some(router.model_id));
         assert_eq!(
-            RequestRecordRepository::receipt_schema_version_for_test(
+            RequestRecordRepository::evidence_schema_version_for_test(
                 &router.app_state.database(),
                 &record.request_id,
             )
             .await
             .expect("Evidence receipt should exist"),
-            12
+            13
         );
         let usage = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
@@ -1276,24 +1295,24 @@ fn r53_logical_suffix_execution_freezes_public_and_physical_evidence() {
         assert_eq!(record.resolved_patch_suffix.as_deref(), Some("fast"));
         assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
         assert_eq!(
-            record.logical_model_name_snapshot.as_deref(),
+            record.logical_model_public_name.as_deref(),
             Some(LOGICAL_ALIAS)
         );
         assert_eq!(
-            record.logical_model_revision,
-            Some(logical.logical_model.revision)
+            record.logical_model_version_no,
+            Some(logical.logical_model.revision + 1)
         );
         assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.model_id, Some(router.model_id));
         assert_eq!(record.source_id, Some(router.source_id));
         assert_eq!(
-            RequestRecordRepository::receipt_schema_version_for_test(
+            RequestRecordRepository::evidence_schema_version_for_test(
                 &router.app_state.database(),
                 &request_id,
             )
             .await
             .unwrap(),
-            12
+            13
         );
 
         router.wait_for_api_key_lease_release().await;
@@ -1356,13 +1375,13 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
             assert_eq!(record.source_id, Some(router.source_id));
             assert_eq!(record.terminal_stage, ExecutionStage::Patch);
             assert_eq!(
-                RequestRecordRepository::receipt_schema_version_for_test(
+                RequestRecordRepository::evidence_schema_version_for_test(
                     &router.app_state.database(),
                     &request_id,
                 )
                 .await
                 .unwrap(),
-                12
+                13
             );
             upstream.shutdown().await;
         },
@@ -1458,13 +1477,13 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                     && layer.tombstone
             }));
             assert_eq!(
-                RequestRecordRepository::receipt_schema_version_for_test(
+                RequestRecordRepository::evidence_schema_version_for_test(
                     &router.app_state.database(),
                     &request_id,
                 )
                 .await
                 .unwrap(),
-                12
+                13
             );
             upstream.shutdown().await;
         },
@@ -1510,7 +1529,8 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
             let logical = create_logical_model(&router, "public-conflict", true).await;
             RequestPatchVariantRepository::replace_rule_target_for_test(
                 &router.app_state.database(),
-                model_variant.rules[0].id,
+                model_variant.variant.id,
+                i64::from(model_variant.rules[0].ordinal),
                 "/options/temperature".to_string(),
             )
             .await
@@ -1570,13 +1590,13 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 model_variant.variant.id
             );
             assert_eq!(
-                RequestRecordRepository::receipt_schema_version_for_test(
+                RequestRecordRepository::evidence_schema_version_for_test(
                     &router.app_state.database(),
                     &request_id,
                 )
                 .await
                 .unwrap(),
-                12
+                13
             );
             upstream.shutdown().await;
         },
@@ -1700,13 +1720,13 @@ fn logical_utilities_resolve_one_physical_target_without_inventing_public_identi
         assert_eq!(record.model_id, Some(router.model_id));
         assert_eq!(record.model_kind, Some(ModelKind::Embedding));
         assert_eq!(
-            RequestRecordRepository::receipt_schema_version_for_test(
+            RequestRecordRepository::evidence_schema_version_for_test(
                 &router.app_state.database(),
                 &request_id,
             )
             .await
             .unwrap(),
-            12
+            13
         );
         assert!(
             cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -1765,13 +1785,13 @@ fn logical_utilities_resolve_one_physical_target_without_inventing_public_identi
         assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
         assert_eq!(record.model_id, Some(router.model_id));
         assert_eq!(
-            RequestRecordRepository::receipt_schema_version_for_test(
+            RequestRecordRepository::evidence_schema_version_for_test(
                 &router.app_state.database(),
                 &request_id,
             )
             .await
             .unwrap(),
-            12
+            13
         );
         assert_initial_cost_evidence(
             &router.app_state,
@@ -1887,8 +1907,8 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
             .model
             .create_model(CreateModelInput {
                 provider_id: router.provider_id,
-                model_name: "r52-second-target".to_string(),
-                real_model_name: Some("r52-second-upstream".to_string()),
+                public_name: "r52-second-target".to_string(),
+                upstream_model_name: Some("r52-second-upstream".to_string()),
                 model_kind: ModelKind::Chat,
                 billing_mode: cyder_domain::enums::BillingMode::Free,
                 is_enabled: true,
@@ -1963,7 +1983,7 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
         assert_eq!(old_record.request_id, old_request_id);
         assert_eq!(old_record.model_id, Some(router.model_id));
         assert_eq!(old_record.logical_model_id, Some(logical.logical_model.id));
-        assert_eq!(old_record.logical_model_revision, Some(0));
+        assert_eq!(old_record.logical_model_version_no, Some(1));
         wait_for_artifact_success(&router.app_state, 4).await;
         router.wait_for_api_key_lease_release().await;
 
@@ -1983,7 +2003,7 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
         let new_record = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(new_record.request_id, new_request_id);
         assert_eq!(new_record.model_id, Some(second_target.id));
-        assert_eq!(new_record.logical_model_revision, Some(1));
+        assert_eq!(new_record.logical_model_version_no, Some(2));
         let captured_after_switch = upstream.requests().await;
         assert_eq!(captured_after_switch.len(), 2);
         let new_upstream_body: Value =
@@ -2040,7 +2060,7 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
             historical_record.logical_model_id,
             Some(logical.logical_model.id)
         );
-        assert_eq!(historical_record.logical_model_revision, Some(0));
+        assert_eq!(historical_record.logical_model_version_no, Some(1));
         assert!(
             cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
@@ -2088,14 +2108,14 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
             "historical Credit debit must survive"
         );
         assert_eq!(
-            RequestRecordRepository::receipt_schema_version_for_test(
+            RequestRecordRepository::evidence_schema_version_for_test(
                 &router.app_state.database(),
                 &old_request_id,
             )
             .await
             .unwrap(),
-            12,
-            "immutable Evidence V12 receipt must survive"
+            13,
+            "immutable Evidence V13 receipt must survive"
         );
         assert!(
             !read_artifact_identity(
@@ -2206,7 +2226,7 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
         )
         .await;
         let router = RouterFixture::new(context, &source_fixture, &upstream.base_url).await;
-        let logical = create_logical_model(&router, "public-invalid-source", true).await;
+        create_logical_model(&router, "public-invalid-source", true).await;
         router
             .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
                 chat_completions_path_override: Some(Some("../chat".to_string())),
@@ -2234,9 +2254,10 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
             RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
                 .await
                 .unwrap();
-        assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
-        assert_eq!(record.model_id, Some(router.model_id));
-        assert_eq!(record.terminal_stage, ExecutionStage::Materialize);
+        assert_eq!(record.logical_model_id, None);
+        assert_eq!(record.model_id, None);
+        assert_eq!(record.terminal_stage, ExecutionStage::Capability);
+        assert_eq!(record.error_code.as_deref(), Some("server_error"));
         upstream.shutdown().await;
     });
 
@@ -2249,7 +2270,8 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
         )
         .await;
         let router = RouterFixture::new(context, &invariant_fixture, &upstream.base_url).await;
-        let logical = create_logical_model(&router, "public-invariant", true).await;
+        let logical_model_id = router.app_state.database().id_generator().generate_id();
+        let logical_version_id = router.app_state.database().id_generator().generate_id();
         let fence = router
             .app_state
             .catalog()
@@ -2257,8 +2279,22 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
             .await;
         database
             .execute_unbounded_fixture_batch(format!(
-                "UPDATE logical_model SET model_kind = 'EMBEDDING' WHERE id = {};",
-                logical.logical_model.id
+                "BEGIN;
+                 INSERT INTO logical_model (
+                     id, current_version_id, current_public_name, model_kind, description,
+                     revision, deleted_at, created_at, updated_at
+                 ) VALUES (
+                     {logical_model_id}, {logical_version_id}, 'public-invariant', 'EMBEDDING',
+                     'invalid test fixture', 0, NULL, 1, 1
+                 );
+                 INSERT INTO logical_model_version (
+                     id, logical_model_id, version_no, public_name, target_model_id,
+                     is_enabled, created_at
+                 ) VALUES (
+                     {logical_version_id}, {logical_model_id}, 1, 'public-invariant', {}, TRUE, 1
+                 );
+                 COMMIT;",
+                router.model_id
             ))
             .await;
         assert!(
@@ -2269,8 +2305,8 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
                     fence,
                     crate::service::catalog::ModelsCatalogCommittedResource::new(
                         "logical_model",
-                        logical.logical_model.id,
-                        Some(logical.logical_model.revision),
+                        logical_model_id,
+                        Some(0),
                     ),
                 )
                 .await
@@ -2301,8 +2337,9 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
         assert_eq!(record.terminal_stage, ExecutionStage::Capability);
         database
             .execute_unbounded_fixture_batch(format!(
-                "UPDATE logical_model SET model_kind = 'CHAT' WHERE id = {};",
-                logical.logical_model.id
+                "UPDATE logical_model
+                 SET deleted_at = 2, revision = 1, updated_at = 2
+                 WHERE id = {logical_model_id};"
             ))
             .await;
         assert!(
@@ -2312,7 +2349,7 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
                 .get_logical_model_by_name("public-invariant")
                 .await
                 .unwrap()
-                .is_some()
+                .is_none()
         );
         upstream.shutdown().await;
     });
@@ -2409,12 +2446,12 @@ fn logical_upstream_failure_dispatches_once_and_keeps_frozen_identity() {
         let record = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(record.logical_model_id, Some(created.logical_model.id));
         assert_eq!(
-            record.logical_model_name_snapshot.as_deref(),
+            record.logical_model_public_name.as_deref(),
             Some(LOGICAL_ALIAS)
         );
         assert_eq!(
-            record.logical_model_revision,
-            Some(created.logical_model.revision)
+            record.logical_model_version_no,
+            Some(created.logical_model.revision + 1)
         );
         assert_eq!(record.model_id, Some(router.model_id));
 
@@ -2477,7 +2514,7 @@ fn logical_cancellation_closes_the_only_upstream_call() {
         let record = router.wait_for_record(RequestRecordStatus::Cancelled).await;
         assert_eq!(record.logical_model_id, Some(created.logical_model.id));
         assert_eq!(
-            record.logical_model_name_snapshot.as_deref(),
+            record.logical_model_public_name.as_deref(),
             Some(LOGICAL_ALIAS)
         );
         assert_eq!(record.model_id, Some(router.model_id));
@@ -2524,7 +2561,7 @@ fn r53_logical_suffix_acl_is_independent_from_physical_acl_for_base_and_derived(
                 vec![acl_rule(
                     Action::Allow,
                     RuleScope::Model,
-                    Some(router.provider_id),
+                    None,
                     Some(router.model_id),
                     None,
                     1,
@@ -2603,7 +2640,7 @@ fn r53_logical_suffix_acl_is_independent_from_physical_acl_for_base_and_derived(
                     acl_rule(
                         Action::Deny,
                         RuleScope::Model,
-                        Some(router.provider_id),
+                        None,
                         Some(router.model_id),
                         None,
                         1,
@@ -2737,7 +2774,7 @@ fn unknown_and_disabled_logical_names_fail_before_dispatch_with_distinct_snapsho
             Some(disabled.logical_model.id)
         );
         assert_eq!(
-            disabled_record.logical_model_name_snapshot.as_deref(),
+            disabled_record.logical_model_public_name.as_deref(),
             Some("disabled-chat")
         );
         assert_eq!(disabled_record.model_id, None);

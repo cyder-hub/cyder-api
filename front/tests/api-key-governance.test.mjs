@@ -15,6 +15,9 @@ const t = (key) => key;
 function apiKey(overrides = {}) {
   return {
     id: 1,
+    current_version_id: 10,
+    credential_id: 100,
+    revision: 0,
     can_reveal: false,
     key_prefix: "ck_live",
     key_last4: "1234",

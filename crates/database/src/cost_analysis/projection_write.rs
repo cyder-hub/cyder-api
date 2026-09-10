@@ -4,15 +4,32 @@ use super::*;
 use std::sync::Mutex;
 
 #[cfg(any(test, feature = "test-support"))]
-static FAIL_WRITE_AFTER_PARENT_REQUEST_ID: Mutex<Option<String>> = Mutex::new(None);
+static FAIL_WRITE_AFTER_PARENT_REQUEST_ID: Mutex<Option<i64>> = Mutex::new(None);
+
+#[derive(Clone, Copy)]
+enum ProjectionWriteAuthorization {
+    Ready,
+    ReadyRepair,
+    Rebuild(CostAnalysisRebuildOwner),
+}
+
+impl ProjectionWriteAuthorization {
+    const fn permits_repair(self) -> bool {
+        matches!(self, Self::ReadyRepair | Self::Rebuild(_))
+    }
+
+    const fn requires_exclusive_gate(self) -> bool {
+        matches!(self, Self::Rebuild(_))
+    }
+}
 
 impl CostAnalysisRepository {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn fail_projection_write_after_parent_once_for_test(request_id: &str) {
+    pub fn fail_projection_write_after_parent_once_for_test(request_record_id: i64) {
         *FAIL_WRITE_AFTER_PARENT_REQUEST_ID
             .lock()
             .expect("cost analysis write failpoint mutex should not be poisoned") =
-            Some(request_id.to_string());
+            Some(request_record_id);
     }
 
     pub async fn write_projection(
@@ -20,7 +37,13 @@ impl CostAnalysisRepository {
         projection: &ProjectedCostAnalysisRequest,
         workload: DatabaseWorkload,
     ) -> Result<ProjectionWriteOutcome, CostAnalysisRepositoryError> {
-        Self::write_projection_inner(database, projection, workload, false).await
+        Self::write_projection_inner(
+            database,
+            projection,
+            workload,
+            ProjectionWriteAuthorization::Ready,
+        )
+        .await
     }
 
     pub async fn repair_projection_content(
@@ -28,19 +51,42 @@ impl CostAnalysisRepository {
         projection: &ProjectedCostAnalysisRequest,
         workload: DatabaseWorkload,
     ) -> Result<ProjectionWriteOutcome, CostAnalysisRepositoryError> {
-        Self::write_projection_inner(database, projection, workload, true).await
+        Self::write_projection_inner(
+            database,
+            projection,
+            workload,
+            ProjectionWriteAuthorization::ReadyRepair,
+        )
+        .await
+    }
+
+    pub async fn write_rebuild_projection(
+        database: &DatabaseRuntime,
+        owner: CostAnalysisRebuildOwner,
+        projection: &ProjectedCostAnalysisRequest,
+        workload: DatabaseWorkload,
+    ) -> Result<ProjectionWriteOutcome, CostAnalysisRepositoryError> {
+        if owner.active_epoch <= 0 || owner.started_at < 0 {
+            return Err(integrity("invalid cost analysis rebuild owner"));
+        }
+        Self::write_projection_inner(
+            database,
+            projection,
+            workload,
+            ProjectionWriteAuthorization::Rebuild(owner),
+        )
+        .await
     }
 
     async fn write_projection_inner(
         database: &DatabaseRuntime,
         projection: &ProjectedCostAnalysisRequest,
         workload: DatabaseWorkload,
-        replace_matching_projection: bool,
+        authorization: ProjectionWriteAuthorization,
     ) -> Result<ProjectionWriteOutcome, CostAnalysisRepositoryError> {
         validate_projection(projection)?;
         let parent = projection.parent.clone();
-        let usage = projection.usage.clone();
-        let gaps = projection.gaps.clone();
+        let measure = projection.measure.clone();
         let backend = database.backend();
         database
             .run_domain_error(workload, move |connection| {
@@ -48,22 +94,38 @@ impl CostAnalysisRepository {
                     async_db_execute!(
                         connection as conn,
                         models(source_postgres_models, source_sqlite_models),
-                        insert_rows(insert_rows),
                         {
                             use diesel_async::AsyncConnection;
                             conn.transaction(async move |conn| {
                                 if backend == DatabaseBackendKind::Postgres {
+                                    let lock = if authorization.requires_exclusive_gate() {
+                                        "pg_advisory_xact_lock"
+                                    } else {
+                                        "pg_advisory_xact_lock_shared"
+                                    };
                                     diesel_async::RunQueryDsl::execute(
                                         diesel::sql_query(format!(
-                                            "SELECT pg_advisory_xact_lock({})",
-                                            parent.request_record_id
+                                            "SELECT {lock}({COST_ANALYSIS_REBUILD_GATE})"
                                         )),
                                         &mut *conn,
                                     )
                                     .await
                                     .map_err(|source| {
-                                        db_error("lock cost analysis projection", source)
+                                        db_error("lock cost analysis generation gate", source)
                                     })?;
+                                    if !authorization.requires_exclusive_gate() {
+                                        diesel_async::RunQueryDsl::execute(
+                                            diesel::sql_query(format!(
+                                                "SELECT pg_advisory_xact_lock({})",
+                                                parent.request_record_id
+                                            )),
+                                            &mut *conn,
+                                        )
+                                        .await
+                                        .map_err(|source| {
+                                            db_error("lock cost analysis request projection", source)
+                                        })?;
+                                    }
                                 } else {
                                     diesel_async::RunQueryDsl::execute(
                                         diesel::update(
@@ -80,34 +142,35 @@ impl CostAnalysisRepository {
                                     )
                                     .await
                                     .map_err(|source| {
-                                        db_error("lock SQLite cost analysis projection", source)
+                                        db_error("acquire SQLite cost analysis write transaction", source)
                                     })?;
                                 }
-                                let active_epoch =
-                                    diesel_async::RunQueryDsl::first::<i64>(
+
+                                let state =
+                                    diesel_async::RunQueryDsl::first::<
+                                        CostAnalysisProjectionStateRowDb,
+                                    >(
                                         cost_analysis_projection_state::table
                                             .filter(
                                                 cost_analysis_projection_state::dsl::id.eq(1_i16),
                                             )
-                                            .select(
-                                                cost_analysis_projection_state::dsl::active_epoch,
-                                            ),
+                                            .select(CostAnalysisProjectionStateRowDb::as_select()),
                                         &mut *conn,
                                     )
                                     .await
+                                    .map(CostAnalysisProjectionStateRowDb::from_db)
                                     .map_err(|source| {
-                                        db_error("load active projection epoch", source)
+                                        db_error("load guarded cost analysis state", source)
                                     })?;
-                                if parent.projection_epoch < active_epoch {
+                                if !authorize_projection_write(
+                                    &state,
+                                    parent.projection_epoch,
+                                    authorization,
+                                )? {
                                     return Ok(ProjectionWriteOutcome::SkippedStaleEpoch);
                                 }
-                                if parent.projection_epoch > active_epoch {
-                                    return Err(integrity(format!(
-                                        "projection epoch {} is not active epoch {active_epoch}",
-                                        parent.projection_epoch
-                                    )));
-                                }
-                                let existing =
+
+                                let existing_parent =
                                     diesel_async::RunQueryDsl::first::<
                                         CostAnalysisRequestProjectionRowDb,
                                     >(
@@ -124,85 +187,94 @@ impl CostAnalysisRepository {
                                     .await
                                     .optional()
                                     .map_err(|source| {
-                                        db_error("load existing cost analysis projection", source)
+                                        db_error("load existing cost analysis parent", source)
                                     })?
                                     .map(CostAnalysisRequestProjectionRowDb::from_db);
-                                let existing_usage_epoch =
-                                    diesel_async::RunQueryDsl::first::<i64>(
-                                        cost_analysis_usage_projection::table
+                                let existing_measure =
+                                    diesel_async::RunQueryDsl::first::<
+                                        CostAnalysisMeasureProjectionRowDb,
+                                    >(
+                                        cost_analysis_measure_projection::table
                                             .filter(
-                                                cost_analysis_usage_projection::dsl::request_record_id
+                                                cost_analysis_measure_projection::dsl::request_record_id
                                                     .eq(parent.request_record_id),
                                             )
                                             .select(
-                                                cost_analysis_usage_projection::dsl::projection_epoch,
+                                                CostAnalysisMeasureProjectionRowDb::as_select(),
                                             ),
                                         &mut *conn,
                                     )
                                     .await
                                     .optional()
                                     .map_err(|source| {
-                                        db_error(
-                                            "load existing cost analysis usage projection",
-                                            source,
-                                        )
-                                    })?;
-                                if let Some(existing) = existing.as_ref()
-                                    && existing_usage_epoch != Some(existing.projection_epoch)
-                                    && !replace_matching_projection
-                                {
-                                    return Err(integrity(format!(
-                                        "RequestRecord {} has a missing or epoch-mismatched usage projection",
-                                        parent.request_record_id
-                                    )));
-                                }
-                                let outcome = match existing.as_ref() {
-                                    None => ProjectionWriteOutcome::Inserted,
-                                    Some(existing)
-                                        if existing.projection_epoch > parent.projection_epoch =>
+                                        db_error("load existing cost analysis measure", source)
+                                    })?
+                                    .map(CostAnalysisMeasureProjectionRowDb::from_db);
+
+                                let outcome = match (&existing_parent, &existing_measure) {
+                                    (None, None) => ProjectionWriteOutcome::Inserted,
+                                    (Some(existing), Some(existing_measure))
+                                        if existing.projection_epoch
+                                            > parent.projection_epoch =>
                                     {
                                         return Ok(ProjectionWriteOutcome::SkippedStaleEpoch);
                                     }
-                                    Some(existing)
-                                        if existing.projection_epoch == parent.projection_epoch =>
+                                    (Some(existing), Some(existing_measure))
+                                        if existing.projection_epoch
+                                                == parent.projection_epoch
+                                            && existing.source_presence_mask
+                                                == parent.source_presence_mask
+                                            && existing.source_fingerprint
+                                                == parent.source_fingerprint =>
                                     {
-                                        if existing.source_fingerprint == parent.source_fingerprint {
-                                            if replace_matching_projection {
-                                                ProjectionWriteOutcome::Replaced
-                                            } else {
-                                                return Ok(ProjectionWriteOutcome::NoOp);
-                                            }
-                                        } else if parent.source_changed_at
-                                            > existing.source_changed_at
+                                        let mut comparable = parent.clone();
+                                        comparable.projected_at = existing.projected_at;
+                                        if comparable == *existing
+                                            && *existing_measure == measure
                                         {
-                                            ProjectionWriteOutcome::Replaced
-                                        } else {
+                                            return Ok(ProjectionWriteOutcome::NoOp);
+                                        }
+                                        if !authorization.permits_repair() {
                                             return Err(integrity(format!(
-                                                "RequestRecord {} has non-monotonic projection fingerprint at epoch {}",
-                                                parent.request_record_id,
-                                                parent.projection_epoch
+                                                "cost analysis projection {} has corrupt parent or measure content",
+                                                parent.request_record_id
                                             )));
                                         }
+                                        ProjectionWriteOutcome::Replaced
                                     }
-                                    Some(_) => ProjectionWriteOutcome::Replaced,
+                                    (Some(existing), Some(_))
+                                        if existing.projection_epoch
+                                                == parent.projection_epoch
+                                            && !authorization.permits_repair() =>
+                                    {
+                                        return Err(integrity(format!(
+                                            "cost analysis projection {} source mask or fingerprint conflicts",
+                                            parent.request_record_id
+                                        )));
+                                    }
+                                    (Some(_), Some(_)) if authorization.permits_repair() => {
+                                        ProjectionWriteOutcome::Replaced
+                                    }
+                                    (None, Some(_)) | (Some(_), None)
+                                        if authorization.permits_repair() =>
+                                    {
+                                        ProjectionWriteOutcome::Replaced
+                                    }
+                                    (None, Some(_)) | (Some(_), None) => {
+                                        return Err(integrity(format!(
+                                            "cost analysis projection {} has an incomplete parent/measure pair",
+                                            parent.request_record_id
+                                        )));
+                                    }
+                                    (Some(_), Some(_)) => {
+                                        return Err(integrity(format!(
+                                            "cost analysis projection {} belongs to another generation",
+                                            parent.request_record_id
+                                        )));
+                                    }
                                 };
-                                if existing.is_some() {
-                                    diesel_async::RunQueryDsl::execute(
-                                        diesel::delete(
-                                            cost_analysis_usage_projection::table.filter(
-                                                cost_analysis_usage_projection::dsl::request_record_id
-                                                    .eq(parent.request_record_id),
-                                            ),
-                                        ),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(|source| {
-                                        db_error(
-                                            "delete replaced cost analysis usage projection",
-                                            source,
-                                        )
-                                    })?;
+
+                                if existing_parent.is_some() {
                                     diesel_async::RunQueryDsl::execute(
                                         diesel::delete(
                                             cost_analysis_request_projection::table.filter(
@@ -214,9 +286,24 @@ impl CostAnalysisRepository {
                                     )
                                     .await
                                     .map_err(|source| {
-                                        db_error("delete replaced cost analysis projection", source)
+                                        db_error("delete repaired cost analysis parent", source)
+                                    })?;
+                                } else if existing_measure.is_some() {
+                                    diesel_async::RunQueryDsl::execute(
+                                        diesel::delete(
+                                            cost_analysis_measure_projection::table.filter(
+                                                cost_analysis_measure_projection::dsl::request_record_id
+                                                    .eq(parent.request_record_id),
+                                            ),
+                                        ),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .map_err(|source| {
+                                        db_error("delete orphan cost analysis measure", source)
                                     })?;
                                 }
+
                                 let affected = diesel_async::RunQueryDsl::execute(
                                     diesel::insert_into(cost_analysis_request_projection::table)
                                         .values(CostAnalysisRequestProjectionRowDb::to_db(&parent)),
@@ -224,60 +311,41 @@ impl CostAnalysisRepository {
                                 )
                                 .await
                                 .map_err(|source| {
-                                    db_error("insert cost analysis projection", source)
+                                    db_error("insert cost analysis parent", source)
                                 })?;
                                 if affected != 1 {
                                     return Err(integrity(
-                                        "cost analysis projection insert affected no row",
+                                        "cost analysis parent insert affected no row",
                                     ));
                                 }
                                 #[cfg(any(test, feature = "test-support"))]
-                                let inject_failure = {
-                                    let mut request_id = FAIL_WRITE_AFTER_PARENT_REQUEST_ID
-                                        .lock()
-                                        .expect("cost analysis write failpoint mutex should not be poisoned");
-                                    if request_id.as_deref() == Some(parent.request_id.as_str()) {
-                                        *request_id = None;
-                                        true
-                                    } else {
-                                        false
+                                {
+                                    let mut request_record_id =
+                                        FAIL_WRITE_AFTER_PARENT_REQUEST_ID
+                                            .lock()
+                                            .expect("cost analysis write failpoint mutex should not be poisoned");
+                                    if *request_record_id == Some(parent.request_record_id) {
+                                        *request_record_id = None;
+                                        return Err(integrity(
+                                            "injected cost analysis parent/measure write failure",
+                                        ));
                                     }
-                                };
-                                #[cfg(any(test, feature = "test-support"))]
-                                if inject_failure {
-                                    return Err(integrity(
-                                        "injected cost analysis aggregate write failure",
-                                    ));
                                 }
                                 let affected = diesel_async::RunQueryDsl::execute(
-                                    diesel::insert_into(cost_analysis_usage_projection::table)
-                                        .values(CostAnalysisUsageProjectionRowDb::to_db(&usage)),
+                                    diesel::insert_into(cost_analysis_measure_projection::table)
+                                        .values(
+                                            CostAnalysisMeasureProjectionRowDb::to_db(&measure),
+                                        ),
                                     &mut *conn,
                                 )
                                 .await
                                 .map_err(|source| {
-                                    db_error("insert cost analysis usage projection", source)
+                                    db_error("insert cost analysis measure", source)
                                 })?;
                                 if affected != 1 {
                                     return Err(integrity(
-                                        "cost analysis usage projection insert affected no row",
+                                        "cost analysis measure insert affected no row",
                                     ));
-                                }
-                                if !gaps.is_empty() {
-                                    let gap_rows = gaps
-                                        .iter()
-                                        .map(CostAnalysisGapProjectionRowDb::to_db)
-                                        .collect::<Vec<_>>();
-                                    let affected = insert_rows!(
-                                        &mut *conn,
-                                        cost_analysis_gap_projection::table,
-                                        &gap_rows
-                                    );
-                                    if affected != gaps.len() {
-                                        return Err(integrity(
-                                            "cost analysis gap insert count mismatch",
-                                        ));
-                                    }
                                 }
                                 Ok(outcome)
                             })
@@ -287,5 +355,117 @@ impl CostAnalysisRepository {
                 })
             })
             .await
+    }
+}
+
+fn authorize_projection_write(
+    state: &CostAnalysisProjectionStateRow,
+    projection_epoch: i64,
+    authorization: ProjectionWriteAuthorization,
+) -> Result<bool, CostAnalysisRepositoryError> {
+    match authorization {
+        ProjectionWriteAuthorization::Ready | ProjectionWriteAuthorization::ReadyRepair => {
+            Ok(state.mode == "READY" && state.active_epoch == projection_epoch)
+        }
+        ProjectionWriteAuthorization::Rebuild(owner) => {
+            if state.mode != "REBUILDING"
+                || state.active_epoch != owner.active_epoch
+                || state.last_rebuild_started_at != Some(owner.started_at)
+                || projection_epoch != owner.active_epoch
+            {
+                return Err(integrity("cost analysis rebuild owner or epoch is stale"));
+            }
+            Ok(true)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(epoch: i64, mode: &str, started_at: Option<i64>) -> CostAnalysisProjectionStateRow {
+        CostAnalysisProjectionStateRow {
+            id: 1,
+            active_epoch: epoch,
+            mode: mode.into(),
+            health: if mode == "READY" {
+                "HEALTHY".into()
+            } else {
+                "DEGRADED".into()
+            },
+            rolling_audit_cursor_request_record_id: None,
+            source_watermark_at: None,
+            projected_watermark_at: None,
+            last_success_at: None,
+            last_reconciliation_at: None,
+            last_rebuild_started_at: started_at,
+            last_rebuild_completed_at: None,
+            last_observed_pending: 0,
+            last_observed_scanned: 0,
+            last_observed_repaired: 0,
+            last_observed_failed: 0,
+            consecutive_failures: 0,
+            last_safe_error_code: None,
+            updated_at: started_at.unwrap_or(0),
+        }
+    }
+
+    #[test]
+    fn old_ready_writer_cannot_cross_rebuild_generation() {
+        assert!(
+            authorize_projection_write(
+                &state(1, "READY", None),
+                1,
+                ProjectionWriteAuthorization::Ready,
+            )
+            .unwrap()
+        );
+        assert!(
+            !authorize_projection_write(
+                &state(2, "REBUILDING", Some(20)),
+                1,
+                ProjectionWriteAuthorization::Ready,
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn rebuild_batch_requires_the_current_owner_and_epoch() {
+        let rebuilding = state(2, "REBUILDING", Some(20));
+        assert!(
+            authorize_projection_write(
+                &rebuilding,
+                2,
+                ProjectionWriteAuthorization::Rebuild(CostAnalysisRebuildOwner {
+                    active_epoch: 2,
+                    started_at: 20,
+                }),
+            )
+            .unwrap()
+        );
+        assert!(
+            authorize_projection_write(
+                &rebuilding,
+                2,
+                ProjectionWriteAuthorization::Rebuild(CostAnalysisRebuildOwner {
+                    active_epoch: 2,
+                    started_at: 19,
+                }),
+            )
+            .is_err()
+        );
+        assert!(
+            authorize_projection_write(
+                &state(3, "REBUILDING", Some(30)),
+                2,
+                ProjectionWriteAuthorization::Rebuild(CostAnalysisRebuildOwner {
+                    active_epoch: 2,
+                    started_at: 20,
+                }),
+            )
+            .is_err()
+        );
     }
 }

@@ -135,7 +135,7 @@ Structured logs must not contain:
 - client-supplied `traceparent`, `tracestate`, or `baggage` names, counts, or
   values;
 - caller `X-Client-Request-ID`, requested/public model text, Provider/Model/API
-  Key names, Provider key text, descriptions, or source base URLs;
+  Key names, Provider Credential text, descriptions, or source base URLs;
 - ambiguous identity fields such as `source_id`, `provider_key_id`, or
   `target_id`; use the fixed identity vocabulary above;
 - generic `error` or `message` fields; use a typed `error_code`, `reason_code`,
@@ -157,8 +157,8 @@ verify commit/invalidation/event ordering.
 
 These events use stable entity IDs, operations, revisions, booleans, bounded
 counters, enums, and state transitions. They omit mutable names, descriptions,
-URLs, secrets, raw errors, and ambiguous target IDs. Promotion events carry
-exactly one of `provider_id` or `model_id`.
+URLs, secrets, raw errors, and ambiguous target IDs. Pricing Adjustment events
+carry their stable `pricing_adjustment_id` and owning `model_id`.
 
 Manager mutation events are not durable audit records. They are not guaranteed
 delivery, persistence, ordering across processes, retention, queryability,

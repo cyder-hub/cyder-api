@@ -73,7 +73,7 @@ const targetHasWarning = computed(() => {
 const descriptionLength = computed(() => Array.from(draft.value.description).length);
 
 function targetLabel(model: ModelSummaryItem): string {
-  return `${model.model_name} · ${model.provider_name} · #${model.id}`;
+  return `${model.public_name} · ${model.provider_name} · #${model.id}`;
 }
 
 function validationMessage(code: LogicalModelFormErrorCode): string {
@@ -210,7 +210,7 @@ watch(
             </div>
             <dl class="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
               <dt class="text-gray-500">{{ $t("logicalModelPage.form.physicalModel") }}</dt>
-              <dd class="truncate font-mono text-gray-800">{{ detail.target.model_name }} · #{{ detail.target.id }}</dd>
+              <dd class="truncate font-mono text-gray-800">{{ detail.target.public_name }} · #{{ detail.target.id }}</dd>
               <dt class="text-gray-500">{{ $t("logicalModelPage.form.provider") }}</dt>
               <dd class="truncate text-gray-800">{{ detail.target.provider.name }} · {{ detail.target.provider.provider_key }}</dd>
               <dt class="text-gray-500">{{ $t("logicalModelPage.table.revision") }}</dt>

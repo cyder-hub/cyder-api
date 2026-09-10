@@ -12,6 +12,8 @@ pub mod crypto;
 mod export;
 pub mod planner;
 mod preview;
+#[cfg(test)]
+mod recovery_tests;
 
 pub use apply::{
     PortableConfigApplyExpected, PortableConfigApplyResponse, PortableConfigApplyService,
@@ -20,17 +22,17 @@ pub use apply::{
 pub use codec::{
     MAGIC, PortableConfigAeadMetadata, PortableConfigKdfMetadata, PortableConfigMetadata,
     PortableConfigModuleMetadata, PortableConfigOuter, UntrustedMetadata,
-    encode_metadata_for_manifest, inspect_outer, parse_outer,
+    encode_metadata_for_manifest, encode_metadata_for_v2_manifest, inspect_outer, parse_outer,
 };
 pub use crypto::{
-    CryptoError, PortableConfigCrypto, PortableConfigDecoded, decrypt_manifest, encrypt_manifest,
-    normalize_passphrase,
+    CryptoError, PortableConfigCrypto, PortableConfigDecoded, PortableConfigManifest,
+    decrypt_manifest, encrypt_manifest, normalize_passphrase,
 };
 pub use export::{PortableConfigExport, PortableConfigExportError, PortableConfigExportService};
 pub use planner::{
     PortableConfigDeepParseError, PortableConfigPlan, PortableConfigPlanFingerprintInput,
     PortableConfigPlanner, PortableConfigPlannerError, PortableConfigSafeProjection,
-    hash_safe_projection,
+    plan_fingerprint,
 };
 pub use preview::{
     PortableConfigPreviewError, PortableConfigPreviewService, PortableConfigTargetNonEmptySummary,

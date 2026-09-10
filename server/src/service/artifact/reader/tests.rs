@@ -37,6 +37,7 @@ struct ReaderFixture {
 
 async fn fixture(name: &str, request_id_value: &str, body: Bytes) -> ReaderFixture {
     let database = TestDatabase::new_sqlite_default(name).await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let temp = tempfile::tempdir().unwrap();
     let root_path = temp.path().join("artifacts");
     let root = test_object_store(&temp, root_path.clone());
@@ -165,6 +166,7 @@ async fn s3_fixture_with_faults(
     faults: FaultScript,
 ) -> S3ReaderFixture {
     let database = TestDatabase::new_sqlite_default(name).await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let memory = Arc::new(InMemoryObjectStore::new(faults.clone()));
     memory
         .startup(&artifact_namespace_marker().unwrap())
@@ -329,6 +331,7 @@ async fn gzip_and_identity_reads_stream_verified_exact_bytes_and_update_last_ver
 #[tokio::test]
 async fn all_four_kinds_share_safe_open_missing_and_corrupt_lifecycle_contracts() {
     let database = TestDatabase::new_sqlite_default("artifact-reader-four-kinds.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let temp = tempfile::tempdir().unwrap();
     let root_path = temp.path().join("artifacts");
     let root = test_object_store(&temp, root_path.clone());
@@ -527,6 +530,7 @@ async fn missing_object_transitions_missing_and_exact_recreation_recovers_presen
 async fn in_memory_test_support_covers_artifact_finite_stream_reader_integrity_evidence_and_reconcile()
  {
     let database = TestDatabase::new_sqlite_default("artifact-in-memory-integration.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let memory = Arc::new(
         InMemoryObjectStore::default().with_capacity(ObjectCapacity {
             total_bytes: 1 << 30,

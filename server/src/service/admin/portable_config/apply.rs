@@ -133,7 +133,7 @@ impl PortableConfigApplyService {
                 .map_err(|_| PortableConfigApplyServiceError::OperationUnavailable)?;
             if receipt
                 .as_ref()
-                .is_none_or(|receipt| receipt.package_digest != outer.package_digest)
+                .is_none_or(|receipt| receipt.package_digest_hex() != outer.package_digest)
             {
                 return Err(PortableConfigApplyServiceError::RestartRequired);
             }
@@ -280,7 +280,7 @@ fn plan_fingerprint_for_apply_inner(
     // The stable key plan intentionally excludes the apply/preview clock.  It
     // is reconstructed by the shared Preview helper so Apply can only add a
     // time-based expired skip after all expected fields have matched.
-    let (_, stable_key_plan) = super::preview::classify_keys(plan, eligibility, 0);
+    let (_, stable_key_plan) = super::preview::classify_keys(plan, eligibility);
     plan_fingerprint(plan, eligibility, stable_key_plan)
 }
 
@@ -347,7 +347,7 @@ mod tests {
     const TARGET_ENCRYPTION_KEY: &str =
         "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
     const FIXTURE_PREVIEW_NOW: i64 = 1_700_000_000_000;
-    const LIVE_EXPORT_NOW: i64 = 1_800_000_000_000;
+    const LIVE_EXPORT_NOW: i64 = 1_750_000_000_000;
 
     fn fixture_package() -> Vec<u8> {
         include_str!("fixtures/r9_4_v1_package.hex")
@@ -465,16 +465,16 @@ mod tests {
         assert_eq!(counts.sources, 1);
         assert_eq!(counts.provider_credentials, 1);
         assert_eq!(counts.physical_models, 1);
-        assert_eq!(counts.source_selections, 1);
+        assert_eq!(counts.source_bindings, 1);
         assert_eq!(counts.logical_models, 1);
         assert_eq!(counts.patch_variants, 1);
         assert_eq!(counts.patch_rules, 1);
-        assert_eq!(counts.rate_cards, 1);
-        assert_eq!(counts.rate_versions, 1);
-        assert_eq!(counts.price_items, 1);
-        assert_eq!(counts.time_windows, 1);
-        assert_eq!(counts.model_bindings, 1);
-        assert_eq!(counts.promotions, 1);
+        assert_eq!(counts.rate_cards, 0);
+        assert_eq!(counts.rate_versions, 0);
+        assert_eq!(counts.price_items, 0);
+        assert_eq!(counts.time_windows, 0);
+        assert_eq!(counts.model_rate_card_bindings, 0);
+        assert_eq!(counts.pricing_adjustments, 0);
         assert_eq!(counts.api_keys, 1);
 
         let imported = ApiKeyRepository::get_active_by_hash(
@@ -482,6 +482,7 @@ mod tests {
             &hash_api_key("cyder-plain-fixture"),
         )
         .await
+        .expect("the source key lookup should succeed")
         .expect("the source key should authenticate after live cross-backend Apply");
         assert!(imported.is_enabled);
         assert_eq!(imported.default_action, Action::Allow);
@@ -608,11 +609,11 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the dedicated PostgreSQL 17 CYDER_R94_R95_POSTGRES_URL database"]
+    #[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
     async fn postgres17_live_export_import_round_trip_is_bidirectional_across_sqlite_and_postgres()
     {
-        let database_url = std::env::var("CYDER_R94_R95_POSTGRES_URL")
-            .expect("CYDER_R94_R95_POSTGRES_URL must target the dedicated PG17 database");
+        let database_url = std::env::var("CYDER_TEST_POSTGRES_URL")
+            .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PG17 database");
 
         let sqlite_source = TestDatabase::new_sqlite_default(
             "portable-config-live-roundtrip-sqlite-to-postgres-source.sqlite",
@@ -623,7 +624,7 @@ mod tests {
 
         TestDatabase::reset_dedicated_postgres17_schema(
             &database_url,
-            "cyder_r94_r95_migration_test",
+            "cyder_schema_test",
             "postgres",
         );
         let postgres_target = TestDatabase::new_postgres(&database_url).await;
@@ -635,7 +636,7 @@ mod tests {
 
         TestDatabase::reset_dedicated_postgres17_schema(
             &database_url,
-            "cyder_r94_r95_migration_test",
+            "cyder_schema_test",
             "postgres",
         );
         let postgres_source = TestDatabase::new_postgres(&database_url).await;
@@ -653,13 +654,13 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the dedicated PostgreSQL 17 CYDER_R94_R95_POSTGRES_URL database"]
+    #[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
     async fn postgres17_v1_fixture_apply_reloads_full_graph_and_preserves_key_authentication() {
-        let database_url = std::env::var("CYDER_R94_R95_POSTGRES_URL")
-            .expect("CYDER_R94_R95_POSTGRES_URL must target the dedicated PG17 database");
+        let database_url = std::env::var("CYDER_TEST_POSTGRES_URL")
+            .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PG17 database");
         TestDatabase::reset_dedicated_postgres17_schema(
             &database_url,
-            "cyder_r94_r95_migration_test",
+            "cyder_schema_test",
             "postgres",
         );
         let database = TestDatabase::new_postgres(&database_url).await;
@@ -700,16 +701,16 @@ mod tests {
         assert_eq!(counts.sources, 1);
         assert_eq!(counts.provider_credentials, 1);
         assert_eq!(counts.physical_models, 1);
-        assert_eq!(counts.source_selections, 1);
+        assert_eq!(counts.source_bindings, 1);
         assert_eq!(counts.logical_models, 1);
         assert_eq!(counts.patch_variants, 1);
         assert_eq!(counts.patch_rules, 1);
-        assert_eq!(counts.rate_cards, 1);
-        assert_eq!(counts.rate_versions, 1);
-        assert_eq!(counts.price_items, 1);
-        assert_eq!(counts.time_windows, 1);
-        assert_eq!(counts.model_bindings, 1);
-        assert_eq!(counts.promotions, 1);
+        assert_eq!(counts.rate_cards, 0);
+        assert_eq!(counts.rate_versions, 0);
+        assert_eq!(counts.price_items, 0);
+        assert_eq!(counts.time_windows, 0);
+        assert_eq!(counts.model_rate_card_bindings, 0);
+        assert_eq!(counts.pricing_adjustments, 0);
         assert_eq!(counts.api_keys, 1);
         assert_eq!(applied.last_import.inserted.api_keys, 1);
         assert_eq!(applied.last_import.inserted.skipped_expired, 1);
@@ -719,6 +720,7 @@ mod tests {
             &hash_api_key("cyder-plain-fixture"),
         )
         .await
+        .expect("plaintext fixture key lookup should succeed")
         .expect("plaintext fixture key should authenticate by its original string hash");
         assert_eq!(plain.default_action, Action::Allow);
         assert!(plain.is_enabled);

@@ -57,7 +57,7 @@ test("Model direct access and quick publish are reachable without changing Logic
 
   assert.match(baseForm, /id="is_direct_access_enabled"/);
   assert.match(baseForm, /directAccessHelp/);
-  assert.match(modelEdit, /is_direct_access_enabled: editingData\.value\.is_direct_access_enabled/);
+  assert.match(modelEdit, /direct_access_enabled: editingData\.value\.direct_access_enabled/);
   assert.match(providerModels, /quickPublishLogicalModel/);
   assert.match(providerModels, /CREATED/);
   assert.match(providerModels, /UNCHANGED/);

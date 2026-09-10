@@ -418,6 +418,22 @@ fn assert_request_record_common(
     fixture: &DirectExecutionFixture,
     record: &RequestRecordRow,
 ) {
+    assert_request_record_common_with_runtime_ids(
+        router,
+        fixture,
+        record,
+        router.provider_key_id,
+        router.source_id,
+    );
+}
+
+fn assert_request_record_common_with_runtime_ids(
+    router: &RouterFixture,
+    fixture: &DirectExecutionFixture,
+    record: &RequestRecordRow,
+    provider_key_id: i64,
+    source_id: i64,
+) {
     let upstream_protocol = upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
     uuid::Uuid::parse_str(&record.request_id).expect("persisted request id should be a UUID");
     assert_eq!(
@@ -429,10 +445,10 @@ fn assert_request_record_common(
     assert_eq!(record.downstream_protocol, fixture.protocol);
     assert_eq!(record.upstream_protocol, Some(upstream_protocol));
     assert_eq!(record.provider_id, Some(router.provider_id));
-    assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+    assert_eq!(record.provider_key_id, Some(provider_key_id));
     assert_eq!(record.model_id, Some(router.model_id));
     assert_eq!(record.model_kind, Some(ModelKind::Chat));
-    assert_eq!(record.source_id, Some(router.source_id));
+    assert_eq!(record.source_id, Some(source_id));
     assert_eq!(
         record.source_profile_type,
         Some(fixture.profile_type.clone())

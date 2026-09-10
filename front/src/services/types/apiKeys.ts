@@ -9,19 +9,21 @@ export type ApiKeyAction = "ALLOW" | "DENY";
 export type ApiKeyAclRuleScope = "PROVIDER" | "MODEL" | "LOGICAL_MODEL";
 
 export interface ApiKeyAclRule {
-  id: number;
+  rule_order: number;
   effect: ApiKeyAction;
-  priority: number;
-  scope: ApiKeyAclRuleScope;
+  target_kind: ApiKeyAclRuleScope;
   provider_id: number | null;
   model_id: number | null;
   logical_model_id: number | null;
   is_enabled: boolean;
-  description: string | null;
+  note: string | null;
 }
 
 export interface ApiKeyItem {
   id: number;
+  current_version_id: number;
+  credential_id: number;
+  revision: number;
   can_reveal: boolean;
   key_prefix: string;
   key_last4: string;
@@ -48,6 +50,8 @@ export interface ApiKeyDetail extends ApiKeyItem {
 
 export interface ApiKeyReveal {
   id: number;
+  credential_id: number;
+  revision: number;
   name: string;
   key_prefix: string;
   key_last4: string;
@@ -76,15 +80,14 @@ export interface ApiKeyRuntimeSnapshot {
 }
 
 export interface ApiKeyAclRulePayload {
-  id?: number;
+  rule_order: number;
   effect: ApiKeyAction;
-  priority: number;
-  scope: ApiKeyAclRuleScope;
+  target_kind: ApiKeyAclRuleScope;
   provider_id: number | null;
   model_id: number | null;
   logical_model_id: number | null;
   is_enabled?: boolean;
-  description?: string | null;
+  note?: string | null;
 }
 
 export interface ApiKeyCreatePayload {
@@ -107,15 +110,20 @@ export interface ApiKeyCreatePayload {
 }
 
 export interface ApiKeyUpdatePayload {
-  name?: string;
-  description?: string | null;
-  default_action?: ApiKeyAction;
-  is_enabled?: boolean;
-  expires_at?: number | null;
-  rate_limit_rpm?: number | null;
-  max_concurrent_requests?: number | null;
-  quota_daily_requests?: number | null;
-  quota_daily_tokens?: number | null;
-  quota_monthly_tokens?: number | null;
-  acl_rules?: ApiKeyAclRulePayload[];
+  expected_revision: number;
+  name: string;
+  description: string | null;
+  default_action: ApiKeyAction;
+  is_enabled: boolean;
+  expires_at: number | null;
+  rate_limit_rpm: number | null;
+  max_concurrent_requests: number | null;
+  quota_daily_requests: number | null;
+  quota_daily_tokens: number | null;
+  quota_monthly_tokens: number | null;
+  acl_rules: ApiKeyAclRulePayload[];
+}
+
+export interface ApiKeyRevisionCommand {
+  expected_revision: number;
 }

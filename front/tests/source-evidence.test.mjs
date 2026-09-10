@@ -68,23 +68,24 @@ test("Record and Runtime views render Source-first evidence without legacy Runti
       readSource("src/pages/provider-runtime/components/ProviderRuntimeTable.vue"),
     ]);
 
-  assert.match(recordTypes, /interface SourceSnapshotSummary/);
+  assert.match(recordTypes, /interface HistoricalSourceSummary/);
   assert.match(recordTypes, /profile_type:/);
   for (const field of ["source_id", "source_profile_type"]) {
     assert.match(runtimeTypes, new RegExp(`${field}:`));
   }
   assert.doesNotMatch(recordTypes, /source_key:/);
   assert.doesNotMatch(runtimeTypes, /source_key:/);
-  assert.match(recordTypes, /base_url:\s*UrlMetadata\s*\|\s*null/);
   assert.match(recordTypes, /selection_reason:\s*string/);
+  assert.match(recordTypes, /provider_credential:\s*HistoricalCredential\s*\|\s*null/);
+  assert.doesNotMatch(recordTypes, /base_url:\s*UrlMetadata/);
   assert.match(runtimeTypes, /source_base_url:/);
   assert.doesNotMatch(runtimeTypes, /provider_type:/);
   assert.doesNotMatch(runtimeTypes, /\n\s*use_proxy:/);
 
   assert.match(recordTable, /record\.target\?\.source/);
-  assert.match(recordDetail, /source\?\.base_url/);
   assert.match(recordDetail, /source\?\.selection_reason/);
   assert.match(recordDetail, /source\?\.upstream_protocol/);
+  assert.match(recordDetail, /source\?\.provider_credential/);
   assert.match(runtimePage, /source_id: String\(item\.source_id\)/);
   assert.match(runtimeCards, /providerRuntimePage\.source\.title/);
   assert.match(runtimeTable, /providerRuntimePage\.table\.runtime/);

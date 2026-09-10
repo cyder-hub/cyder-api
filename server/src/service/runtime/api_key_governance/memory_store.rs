@@ -14,7 +14,7 @@ use cyder_domain::api_key::{
 use super::types::{ApiKeyRuntimeStore, governance_policy};
 
 pub(super) const DEFAULT_API_KEY_REQUEST_LEASE_TTL: Duration = Duration::from_secs(900);
-const API_KEY_RUNTIME_NAMESPACE_VERSION: u8 = 4;
+const API_KEY_RUNTIME_NAMESPACE_VERSION: u8 = 5;
 
 type MemoryApiKeyRuntimeKey = (u8, i64);
 
@@ -183,6 +183,9 @@ mod tests {
     fn cache_api_key() -> CacheApiKey {
         CacheApiKey {
             id: 42,
+            version_id: 420,
+            credential_id: 421,
+            revision: 0,
             api_key_hash: "hash".to_string(),
             key_prefix: "cyder-prefix".to_string(),
             key_last4: "1234".to_string(),

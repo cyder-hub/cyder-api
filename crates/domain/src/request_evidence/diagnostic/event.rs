@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{enums::ExecutionStage, request_evidence::RequestRecordId};
 
@@ -10,7 +10,7 @@ use super::{
     detail::DiagnosticDetailV3,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticEventV3 {
     request_id: RequestRecordId,
     sequence: u16,
@@ -88,6 +88,36 @@ impl DiagnosticEventV3 {
 
     pub fn detail(&self) -> &DiagnosticDetailV3 {
         &self.detail
+    }
+
+    pub(super) fn validate_persisted(
+        &self,
+        request_id: &RequestRecordId,
+        expected_sequence: usize,
+    ) -> Result<(), DiagnosticValidationError> {
+        if &self.request_id != request_id {
+            return Err(invalid("event.request_id", "does not match the Timeline"));
+        }
+        if usize::from(self.sequence) != expected_sequence {
+            return Err(invalid("event.sequence", "must be contiguous from one"));
+        }
+        if self.event_schema_version != DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3 {
+            return Err(invalid("event.schema_version", "is unsupported"));
+        }
+        if self.occurred_after_ms < 0 {
+            return Err(invalid("event.occurred_after_ms", "must be non-negative"));
+        }
+        self.detail.validate()?;
+        if self.scope != self.detail.scope()
+            || self.kind != self.detail.kind()
+            || self.summary != self.detail.summary()
+        {
+            return Err(invalid(
+                "event.projection",
+                "scope, kind, and summary must be derived from detail",
+            ));
+        }
+        Ok(())
     }
 
     #[cfg(any(test, feature = "test-support"))]

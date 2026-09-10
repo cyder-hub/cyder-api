@@ -481,6 +481,7 @@ mod tests {
         };
         CacheUpstreamSource {
             id,
+            version_id: id * 10,
             profile_type,
             reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
             base_url: format!("https://source-{id}.example.com"),
@@ -499,6 +500,7 @@ mod tests {
     fn provider(sources: Vec<CacheUpstreamSource>) -> CacheProvider {
         CacheProvider {
             id: 10,
+            version_id: 100,
             provider_key: "provider".to_string(),
             name: "Provider".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
@@ -510,6 +512,7 @@ mod tests {
     fn model(mode: &str, bindings: Vec<CacheModelSourceBinding>) -> CacheModel {
         CacheModel {
             id: 20,
+            version_id: 200,
             provider_id: 10,
             model_name: "model".to_string(),
             real_model_name: None,

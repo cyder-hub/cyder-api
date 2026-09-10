@@ -132,6 +132,7 @@ async fn downstream_api_key_secret_lifecycle_obeys_modes_and_preserves_history()
         assert_eq!(
             cyder_database::api_key::ApiKeyRepository::get_by_hash(&database, &hash_api_key(&raw))
                 .await
+                .expect("created hash lookup should succeed")
                 .expect("created hash should authenticate")
                 .id,
             id
@@ -305,6 +306,7 @@ async fn downstream_api_key_secret_lifecycle_degrades_unknown_and_corrupt_record
                 &hash_api_key(&corrupt.reveal.api_key)
             )
             .await
+            .expect("corrupt ciphertext hash lookup should succeed")
             .expect("corrupt ciphertext must not break hash authentication")
             .id,
             corrupt.detail.id
@@ -355,7 +357,7 @@ async fn downstream_api_key_rotation_invalidates_old_cache_and_delete_clears_sec
                 &hash_api_key(&old_raw)
             )
             .await,
-            Err(PersistenceError::NotFound(_))
+            Ok(None)
         ));
         assert_eq!(
             service
@@ -372,12 +374,16 @@ async fn downstream_api_key_rotation_invalidates_old_cache_and_delete_clears_sec
             .expect("key should soft delete");
         assert!(matches!(
             cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await,
-            Err(PersistenceError::NotFound(_))
+            Err(PersistenceError::DatabaseFatal(Some(message))) if message == "Record not found"
         ));
-        assert_eq!(
-            load_secret_tuple(&database, id).await,
-            (None, None, None, None)
-        );
+        assert!(matches!(
+            cyder_database::api_key::ApiKeyRepository::secret_tuple_for_test(
+                database.runtime().as_ref(),
+                id,
+            )
+            .await,
+            Err(PersistenceError::DatabaseFatal(Some(message))) if message == "Record not found"
+        ));
         assert_eq!(
             CreditAccountRepository::load(database.runtime().as_ref(), credit_account_id)
                 .await
@@ -406,7 +412,6 @@ async fn api_key_list_enriches_credit_summaries_with_live_in_flight_counts() {
             .unwrap();
     runtime_account.projection.revision = 1;
     runtime_account.projection.available_amount_picos = 1;
-    runtime_account.projection.last_transaction_id = Some(account_id + 1);
     service
         .credit_runtime
         .publish_snapshot(&runtime_account)
@@ -520,25 +525,31 @@ async fn api_key_admin_acl_update_owns_fence_recovery_and_publishes_logical_rule
     let database = TestDatabase::new_sqlite_default("r51-api-key-admin-acl-fence.sqlite").await;
     database
         .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
-             ) VALUES
-                (85001, 'r51-admin-acl-provider', 'R5.1 Admin ACL Provider',
-                 'QUEUE', TRUE, NULL, 1, 1);
+            "BEGIN;
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
+             ) VALUES (85001, 185001, 'r51-admin-acl-provider', 'R5.1 Admin ACL Provider', 0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES (185001, 85001, 1, 'R5.1 Admin ACL Provider', TRUE, 'QUEUE', NULL, 1);
              INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled, deleted_at,
-                created_at, updated_at
-             ) VALUES
-                (85002, 85001, 'r51-admin-acl-target', NULL, 'CHAT',
-                 'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
+             ) VALUES (85002, 85001, 185002, 'r51-admin-acl-target', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES (185002, 85002, 85001, 1, 'r51-admin-acl-target', 'r51-admin-acl-target', 'INHERIT_ALL', TRUE, TRUE, 1);
              INSERT INTO logical_model (
-                id, name, description, model_kind, target_model_id,
-                is_enabled, revision, deleted_at, created_at, updated_at
-             ) VALUES
-                (85003, 'r51-admin-acl-logical', NULL, 'CHAT', 85002,
-                 TRUE, 0, NULL, 1, 1);",
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (85003, 185003, 'r51-admin-acl-logical', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id, is_enabled, created_at
+             ) VALUES (185003, 85003, 1, 'r51-admin-acl-logical', 85002, TRUE, 1);
+             COMMIT;",
         )
         .await;
     let (service, catalog, _) = service("recoverable", &database).await;
@@ -704,7 +715,7 @@ async fn api_key_acl_update_and_delete_serialize_with_existing_lifecycle_fence()
     );
     assert!(matches!(
         cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await,
-        Err(PersistenceError::NotFound(_))
+        Err(PersistenceError::DatabaseFatal(Some(message))) if message == "Record not found"
     ));
 }
 
@@ -713,25 +724,31 @@ async fn late_acl_create_and_replace_cannot_commit_after_lifecycle_delete() {
     let database = TestDatabase::new_sqlite_default("r52-api-key-lifecycle-barrier.sqlite").await;
     database
         .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
-             ) VALUES
-                (86001, 'acl-barrier-provider', 'ACL Barrier Provider',
-                 'QUEUE', TRUE, NULL, 1, 1);
+            "BEGIN;
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
+             ) VALUES (86001, 186001, 'acl-barrier-provider', 'ACL Barrier Provider', 0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES (186001, 86001, 1, 'ACL Barrier Provider', TRUE, 'QUEUE', NULL, 1);
              INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled,
-                is_direct_access_enabled, deleted_at, created_at, updated_at
-             ) VALUES
-                (86002, 86001, 'acl-barrier-model', NULL, 'CHAT',
-                 'INHERIT_ALL', 'FREE', TRUE, TRUE, NULL, 1, 1);
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
+             ) VALUES (86002, 86001, 186002, 'acl-barrier-model', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES (186002, 86002, 86001, 1, 'acl-barrier-model', 'acl-barrier-model', 'INHERIT_ALL', TRUE, TRUE, 1);
              INSERT INTO logical_model (
-                id, name, description, model_kind, target_model_id,
-                is_enabled, revision, deleted_at, created_at, updated_at
-             ) VALUES
-                (86003, 'AclBarrierLogical', NULL, 'CHAT', 86002,
-                 TRUE, 0, NULL, 1, 1);",
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (86003, 186003, 'AclBarrierLogical', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id, is_enabled, created_at
+             ) VALUES (186003, 86003, 1, 'AclBarrierLogical', 86002, TRUE, 1);
+             COMMIT;",
         )
         .await;
     let (api_key_service, _, _) = service("recoverable", &database).await;
@@ -848,7 +865,7 @@ async fn downstream_api_key_secret_writes_roll_back_as_one_transaction() {
     (async {
             let (service, _, _) = service("recoverable", &database).await;
             execute_sql(&database,
-                "CREATE TRIGGER fail_api_key_secret_create BEFORE UPDATE OF secret_ciphertext ON api_key WHEN OLD.secret_ciphertext IS NULL AND NEW.secret_ciphertext IS NOT NULL BEGIN SELECT RAISE(ABORT, 'blocked secret create'); END;",
+                "CREATE TRIGGER fail_api_key_secret_create BEFORE INSERT ON api_key_credential WHEN NEW.secret_ciphertext IS NOT NULL BEGIN SELECT RAISE(ABORT, 'blocked secret create'); END;",
             ).await;
             assert!(service
                 .create_api_key(payload("create-must-rollback"))
@@ -917,7 +934,7 @@ async fn downstream_api_key_secret_writes_roll_back_as_one_transaction() {
             let old_secret = load_secret_tuple(&database, id).await;
 
             execute_sql(&database,
-                "CREATE TRIGGER fail_api_key_rotate BEFORE UPDATE OF api_key_hash ON api_key BEGIN SELECT RAISE(ABORT, 'blocked rotate'); END;",
+                "CREATE TRIGGER fail_api_key_rotate BEFORE UPDATE OF api_key_hash ON api_key_credential BEGIN SELECT RAISE(ABORT, 'blocked rotate'); END;",
             ).await;
             assert!(service.rotate_api_key(id).await.is_err());
             execute_sql(&database, "DROP TRIGGER fail_api_key_rotate;").await;
@@ -1000,10 +1017,14 @@ async fn postgres_downstream_api_key_lifecycle_matches_sqlite_contract() {
             .delete_api_key(id)
             .await
             .expect("postgres key should delete");
-        assert_eq!(
-            load_secret_tuple(&database, id).await,
-            (None, None, None, None)
-        );
+        assert!(matches!(
+            cyder_database::api_key::ApiKeyRepository::secret_tuple_for_test(
+                database.runtime().as_ref(),
+                id,
+            )
+            .await,
+            Err(PersistenceError::DatabaseFatal(Some(message))) if message == "Record not found"
+        ));
 
         let (one_time, _, _) = service("one_time", &database).await;
         let one_time_created = one_time

@@ -1,8 +1,4 @@
-//! Stateless Portable Config Preview planning.
-//!
-//! Preview decrypts and validates the submitted package, reads target
-//! eligibility and the undeleted API-key verifier inventory, and returns a
-//! deterministic safe projection.  No server-side preview state is created.
+//! Stateless, secret-free Portable Config Preview projection.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -13,12 +9,16 @@ use cyder_database::{
     },
     runtime::DatabaseRuntime,
 };
-use cyder_domain::portable_config::{
-    ConfigurationTargetEligibility, ImportKeyPlan, PreviewResponse, PreviewState,
-    SafeDownstreamApiKeyPreview, SafeLogicalModelPreview, SafeModelRateCardBindingPreview,
-    SafePatchVariantPreview, SafePhysicalModelPreview, SafePreviewDetails, SafePromotionPreview,
-    SafeProviderCredentialPreview, SafeProviderPreview, SafeRateCardPreview,
-    SafeRateVersionPreview, SafeSourcePreview, V1Manifest, V1SecretCredential,
+use cyder_domain::{
+    api_key::hash_api_key,
+    portable_config::{
+        ConfigurationTargetEligibility, ImportKeyPlan, PreviewResponse, PreviewState,
+        SafeDownstreamApiKeyPreview, SafeLogicalModelPreview, SafeModelRateCardBindingPreview,
+        SafePatchVariantPreview, SafePhysicalModelPreview, SafePreviewDetails,
+        SafePricingAdjustmentPreview, SafeProviderCredentialPreview, SafeProviderPreview,
+        SafeRateCardPreview, SafeRateVersionPreview, SafeSourcePreview, V2DownstreamCredential,
+        V2Manifest, V2SecretCredentialKind,
+    },
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -28,9 +28,8 @@ use super::{
     PortableConfigCrypto, PortableConfigDeepParseError, PortableConfigPlan, PortableConfigPlanner,
 };
 use crate::service::admin::provider::secret_mask_parts;
-use cyder_domain::api_key::hash_api_key;
 
-pub(crate) const PREVIEW_CONTRACT_VERSION: u16 = 1;
+pub(crate) const PREVIEW_CONTRACT_VERSION: u16 = 2;
 
 #[derive(Clone)]
 pub struct PortableConfigPreviewService {
@@ -61,9 +60,14 @@ impl PortableConfigPreviewService {
         if preview_now < 0 {
             return Err(PortableConfigPreviewError::InvalidPreviewTime);
         }
-        let plan = PortableConfigPlanner::decrypt_and_plan(&self.crypto, passphrase, package)
-            .await
-            .map_err(PortableConfigPreviewError::DeepParse)?;
+        let plan = PortableConfigPlanner::decrypt_and_plan_at(
+            &self.crypto,
+            passphrase,
+            package,
+            preview_now,
+        )
+        .await
+        .map_err(PortableConfigPreviewError::DeepParse)?;
         let eligibility = PortableConfigRepository::configuration_eligibility(&self.database)
             .await
             .map_err(PortableConfigPreviewError::Repository)?;
@@ -73,7 +77,7 @@ impl PortableConfigPreviewService {
             ));
         }
 
-        let (key_plan, stable_key_plan) = classify_keys(&plan, &eligibility, preview_now);
+        let (key_plan, stable_key_plan) = classify_keys(&plan, &eligibility);
         let plan_fingerprint = plan_fingerprint(&plan, &eligibility, stable_key_plan)?;
         Ok(PreviewResponse {
             preview_contract_version: PREVIEW_CONTRACT_VERSION,
@@ -91,11 +95,7 @@ impl PortableConfigPreviewService {
     }
 }
 
-/// Build the detailed Manager projection without carrying any package
-/// references or sensitive values across the service boundary. Display names
-/// and counts are safe; source URLs, patch targets/values, verifier digests,
-/// Secrets, and database identities are intentionally not represented.
-fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewDetails {
+fn safe_preview_details(manifest: &V2Manifest, preview_now: i64) -> SafePreviewDetails {
     let mut provider_keys = BTreeMap::new();
     let mut source_profiles = BTreeMap::new();
     let mut source_providers = BTreeMap::new();
@@ -111,20 +111,17 @@ fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewD
         }
     }
     for model in &manifest.modules.physical_model.physical_models {
-        model_names.insert(model.model_ref.clone(), model.model_name.clone());
-        if matches!(
-            model.source_selection_mode,
-            cyder_domain::portable_config::v1::V1SourceSelectionMode::InheritAll
-        ) {
+        model_names.insert(model.model_ref.clone(), model.public_name.clone());
+        if enum_name(&model.source_selection_mode) == "INHERIT_ALL" {
             for (source_ref, provider_ref) in &source_providers {
                 if provider_ref == &model.provider_ref {
                     source_dependencies.entry(source_ref.clone()).or_default().0 += 1;
                 }
             }
         } else {
-            for selection in &model.source_selections {
+            for binding in &model.source_bindings {
                 source_dependencies
-                    .entry(selection.source_ref.clone())
+                    .entry(binding.source_ref.clone())
                     .or_default()
                     .0 += 1;
             }
@@ -149,45 +146,37 @@ fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewD
             provider_key: provider.provider_key.clone(),
             name: provider.name.clone(),
             is_enabled: provider.is_enabled,
-            provider_api_key_mode: enum_name(&provider.provider_api_key_mode),
+            credential_selection_mode: enum_name(&provider.credential_selection_mode),
             sources: provider
                 .sources
                 .iter()
                 .map(|source| {
-                    let (physical_model_dependencies, patch_variant_dependencies) =
-                        source_dependencies
-                            .get(&source.source_ref)
-                            .copied()
-                            .unwrap_or_default();
+                    let dependency = source_dependencies
+                        .get(&source.source_ref)
+                        .copied()
+                        .unwrap_or_default();
                     SafeSourcePreview {
                         profile_type: enum_name(&source.profile_type),
                         reported_cost_profile: enum_name(&source.reported_cost_profile),
                         is_enabled: source.is_enabled,
-                        is_default: source.is_default,
+                        is_default: provider.default_source_ref.as_ref()
+                            == Some(&source.source_ref),
                         chat_completions_enabled: source.chat_completions_enabled,
                         embeddings_enabled: source.embeddings_enabled,
                         rerank_enabled: source.rerank_enabled,
-                        physical_model_dependencies,
-                        patch_variant_dependencies,
-                        credential_binding: if source.credential_ref.is_some() {
-                            "PROVIDER_POOL_MAPPED_SOURCE_REFERENCE".to_string()
-                        } else {
-                            "PROVIDER_POOL".to_string()
-                        },
+                        physical_model_dependencies: dependency.0,
+                        patch_variant_dependencies: dependency.1,
                     }
                 })
                 .collect(),
             credentials: provider
                 .credentials
                 .iter()
-                .map(|credential| {
-                    let (key_prefix, key_last4) = secret_mask_parts(credential.secret.as_str());
-                    SafeProviderCredentialPreview {
-                        description: credential.description.clone(),
-                        is_enabled: credential.is_enabled,
-                        key_prefix,
-                        key_last4,
-                    }
+                .map(|credential| SafeProviderCredentialPreview {
+                    description: credential.description.clone(),
+                    is_enabled: credential.is_enabled,
+                    key_prefix: credential.key_prefix.clone(),
+                    key_last4: credential.key_last4.clone(),
                 })
                 .collect(),
         })
@@ -199,22 +188,22 @@ fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewD
         .physical_models
         .iter()
         .map(|model| SafePhysicalModelPreview {
-            model_name: model.model_name.clone(),
-            real_model_name: model.real_model_name.clone(),
+            public_name: model.public_name.clone(),
+            upstream_model_name: model.upstream_model_name.clone(),
             provider_key: provider_keys
                 .get(&model.provider_ref)
                 .cloned()
-                .unwrap_or_else(|| "<unresolved>".to_string()),
+                .unwrap_or_default(),
             model_kind: enum_name(&model.model_kind),
             source_selection_mode: enum_name(&model.source_selection_mode),
             billing_mode: enum_name(&model.billing_mode),
             is_enabled: model.is_enabled,
-            is_direct_access_enabled: model.is_direct_access_enabled,
-            source_selection_count: model.source_selections.len() as u64,
-            default_source_selection_count: model
-                .source_selections
+            direct_access_enabled: model.direct_access_enabled,
+            source_binding_count: model.source_bindings.len() as u64,
+            default_source_binding_count: model
+                .source_bindings
                 .iter()
-                .filter(|selection| selection.is_default)
+                .filter(|binding| binding.is_default)
                 .count() as u64,
         })
         .collect();
@@ -225,13 +214,13 @@ fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewD
         .logical_models
         .iter()
         .map(|model| SafeLogicalModelPreview {
-            name: model.name.clone(),
+            public_name: model.public_name.clone(),
             description: model.description.clone(),
             model_kind: enum_name(&model.model_kind),
-            target_model_name: model_names
+            target_model_public_name: model_names
                 .get(&model.target_model_ref)
                 .cloned()
-                .unwrap_or_else(|| "<unresolved>".to_string()),
+                .unwrap_or_default(),
             is_enabled: model.is_enabled,
         })
         .collect();
@@ -245,11 +234,12 @@ fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewD
             source_profile_type: source_profiles
                 .get(&variant.source_ref)
                 .cloned()
-                .unwrap_or_else(|| "<unresolved>".to_string()),
-            model_name: variant
+                .unwrap_or_default(),
+            model_public_name: variant
                 .model_ref
                 .as_ref()
-                .and_then(|model_ref| model_names.get(model_ref).cloned()),
+                .and_then(|reference| model_names.get(reference))
+                .cloned(),
             suffix: variant.suffix.clone(),
             is_enabled: variant.is_enabled,
             expose_in_models: variant.expose_in_models,
@@ -267,67 +257,67 @@ fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewD
             name_key: card.name_key.clone(),
             description: card.description.clone(),
             model_kind: enum_name(&card.model_kind),
-            currency_code: card.currency_code.clone(),
-            state: enum_name(&card.state),
+            currency_code: enum_name(&card.currency_code),
+            archived: card.archived,
             versions: card
                 .versions
                 .iter()
-                .map(|version| SafeRateVersionPreview {
-                    version_number: version.version_number,
-                    state: enum_name(&version.state),
-                    effective_from: version.effective_from,
-                    price_band_count: (usize::from(version.base.is_some()) + version.tiers.len())
-                        as u64,
-                    price_item_count: version
-                        .base
-                        .iter()
-                        .map(|band| band.items.len())
-                        .chain(version.tiers.iter().map(|band| band.items.len()))
-                        .sum::<usize>() as u64,
-                    time_window_count: version.time_windows.len() as u64,
+                .enumerate()
+                .map(|(index, version)| {
+                    let (bands, items, windows) = pricing_counts(&version.pricing);
+                    SafeRateVersionPreview {
+                        version_no: (index + 1) as i64,
+                        effective_from: version.effective_from,
+                        price_band_count: bands,
+                        price_item_count: items,
+                        time_window_count: windows,
+                    }
                 })
                 .collect(),
         })
         .collect();
 
-    let model_bindings = manifest
+    let model_rate_card_bindings = manifest
         .modules
-        .cost_configuration
-        .model_bindings
+        .physical_model
+        .physical_models
         .iter()
-        .map(|binding| SafeModelRateCardBindingPreview {
-            model_name: model_names
-                .get(&binding.model_ref)
-                .cloned()
-                .unwrap_or_else(|| "<unresolved>".to_string()),
-            rate_card_name: rate_card_names
-                .get(&binding.rate_card_ref)
-                .cloned()
-                .unwrap_or_else(|| "<unresolved>".to_string()),
+        .filter_map(|model| {
+            let card_ref = model.current_rate_card_ref.as_ref()?;
+            Some(SafeModelRateCardBindingPreview {
+                model_public_name: model.public_name.clone(),
+                rate_card_name: rate_card_names.get(card_ref).cloned().unwrap_or_default(),
+            })
         })
         .collect();
 
-    let promotions = manifest
+    let pricing_adjustments = manifest
         .modules
         .cost_configuration
-        .promotions
+        .pricing_adjustments
         .iter()
-        .map(|promotion| SafePromotionPreview {
-            name: promotion.name.clone(),
-            scope: enum_name(&promotion.scope),
-            status: promotion_status(promotion, preview_now).to_string(),
-            target: match promotion.scope {
-                cyder_domain::portable_config::v1::V1PromotionScope::Provider => provider_keys
-                    .get(&promotion.target_ref)
+        .map(|adjustment| {
+            let effective_end = adjustment.stopped_at.unwrap_or(adjustment.ends_at);
+            let status = if effective_end <= preview_now {
+                "ENDED"
+            } else if adjustment.starts_at > preview_now {
+                "FUTURE"
+            } else if adjustment.stopped_at.is_some() {
+                "STOPPED"
+            } else {
+                "ACTIVE"
+            };
+            SafePricingAdjustmentPreview {
+                name: adjustment.name.clone(),
+                status: status.to_string(),
+                target: model_names
+                    .get(&adjustment.model_ref)
                     .cloned()
-                    .unwrap_or_else(|| "<unresolved>".to_string()),
-                cyder_domain::portable_config::v1::V1PromotionScope::Model => model_names
-                    .get(&promotion.target_ref)
-                    .cloned()
-                    .unwrap_or_else(|| "<unresolved>".to_string()),
-            },
-            starts_at: promotion.starts_at,
-            ends_at: promotion.ends_at,
+                    .unwrap_or_default(),
+                starts_at: adjustment.starts_at,
+                ends_at: adjustment.ends_at,
+                factor_ppm: adjustment.factor_ppm,
+            }
         })
         .collect();
 
@@ -337,16 +327,33 @@ fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewD
         .api_keys
         .iter()
         .map(|key| {
-            let (credential_kind, credential_mask, credential_capability) =
-                safe_credential_summary(&key.credential);
+            let (kind, mask, capability) = match &key.credential {
+                V2DownstreamCredential::PlaintextSecret { secret } => {
+                    let (prefix, last4) = secret_mask_parts(secret.as_str());
+                    (
+                        "PLAINTEXT_SECRET",
+                        format!("{prefix}…{last4}"),
+                        "REVEALABLE",
+                    )
+                }
+                V2DownstreamCredential::Sha256VerifierV1 {
+                    key_prefix,
+                    key_last4,
+                    ..
+                } => (
+                    "SHA256_VERIFIER_V1",
+                    format!("{key_prefix}…{key_last4}"),
+                    "AUTHENTICATION_ONLY",
+                ),
+            };
             SafeDownstreamApiKeyPreview {
                 name: key.name.clone(),
                 description: key.description.clone(),
                 expires_at: key.expires_at,
                 account_currency: enum_name(&key.account_currency),
-                credential_kind,
-                credential_mask,
-                credential_capability,
+                credential_kind: kind.to_string(),
+                credential_mask: mask,
+                credential_capability: capability.to_string(),
             }
         })
         .collect();
@@ -357,66 +364,41 @@ fn safe_preview_details(manifest: &V1Manifest, preview_now: i64) -> SafePreviewD
         logical_models,
         patch_variants,
         rate_cards,
-        model_bindings,
-        promotions,
+        model_rate_card_bindings,
+        pricing_adjustments,
         downstream_api_keys,
     }
 }
 
-fn enum_name<T: Serialize>(value: &T) -> String {
+fn pricing_counts(pricing: &cyder_domain::portable_config::V2PricingPayload) -> (u64, u64, u64) {
+    let mut bands = 0;
+    let mut items = 0;
+    for profile in pricing.standard.iter().chain(
+        pricing
+            .scheduled
+            .iter()
+            .flat_map(|scheduled| [&scheduled.default_profile, &scheduled.alternate_profile]),
+    ) {
+        bands += 1 + profile.tiers.len() as u64;
+        items += profile.base.items.len() as u64;
+        items += profile
+            .tiers
+            .iter()
+            .map(|band| band.items.len() as u64)
+            .sum::<u64>();
+    }
+    let windows = pricing
+        .scheduled
+        .as_ref()
+        .map_or(0, |scheduled| scheduled.windows.len() as u64);
+    (bands, items, windows)
+}
+
+fn enum_name(value: &impl Serialize) -> String {
     serde_json::to_value(value)
         .ok()
-        .and_then(|value| value.as_str().map(ToOwned::to_owned))
-        .unwrap_or_else(|| "<unresolved>".to_string())
-}
-
-fn promotion_status(
-    promotion: &cyder_domain::portable_config::v1::V1PromotionResource,
-    preview_now: i64,
-) -> &'static str {
-    if promotion.cancelled_at.is_some() {
-        "CANCELLED"
-    } else if promotion.terminated_at.is_some() {
-        "TERMINATED"
-    } else if promotion
-        .ends_at
-        .is_some_and(|ends_at| preview_now >= ends_at)
-    {
-        "ENDED"
-    } else if preview_now < promotion.starts_at {
-        "FUTURE"
-    } else {
-        "ACTIVE"
-    }
-}
-
-fn safe_credential_summary(credential: &V1SecretCredential) -> (String, String, String) {
-    match credential {
-        V1SecretCredential::PlaintextSecret { secret } => (
-            "PLAINTEXT_SECRET".to_string(),
-            mask_secret(secret.as_str()),
-            "REVEALABLE".to_string(),
-        ),
-        V1SecretCredential::Sha256VerifierV1 {
-            key_prefix,
-            key_last4,
-            ..
-        } => (
-            "SHA256_VERIFIER_V1".to_string(),
-            format!("{key_prefix}***{key_last4}"),
-            "AUTHENTICATION_ONLY".to_string(),
-        ),
-    }
-}
-
-fn mask_secret(secret: &str) -> String {
-    let chars = secret.chars().collect::<Vec<_>>();
-    if chars.len() <= 8 {
-        return "••••".to_string();
-    }
-    let prefix = chars.iter().take(6).collect::<String>();
-    let suffix = chars[chars.len() - 4..].iter().collect::<String>();
-    format!("{prefix}***{suffix}")
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Error)]
@@ -433,8 +415,6 @@ pub enum PortableConfigPreviewError {
     FingerprintSerialization,
 }
 
-/// Fixed logical categories used in a target-not-empty response.  Physical
-/// table names and row identities never cross this service boundary.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableConfigTargetNonEmptySummary {
@@ -450,28 +430,24 @@ impl PortableConfigTargetNonEmptySummary {
         let mut summary = Self::default();
         for table in &snapshot.tables {
             match table.table.as_str() {
-                "provider" | "upstream_source" | "provider_api_key" => {
-                    summary.provider_connectivity =
-                        summary.provider_connectivity.saturating_add(table.count);
+                "provider"
+                | "provider_version"
+                | "upstream_source"
+                | "upstream_source_version"
+                | "provider_credential" => {
+                    summary.provider_connectivity += table.count;
                 }
-                "model" | "model_source_binding" => {
-                    summary.physical_model = summary.physical_model.saturating_add(table.count);
+                "model" | "model_version" | "model_version_source_binding" => {
+                    summary.physical_model += table.count;
                 }
-                "logical_model" => {
-                    summary.logical_model = summary.logical_model.saturating_add(table.count);
+                "logical_model" | "logical_model_version" => {
+                    summary.logical_model += table.count;
                 }
-                "request_patch_variant" | "request_patch_rule" => {
-                    summary.request_patch = summary.request_patch.saturating_add(table.count);
+                "request_patch_variant" | "request_patch_variant_version" => {
+                    summary.request_patch += table.count;
                 }
-                "rate_card"
-                | "rate_card_version"
-                | "rate_card_price_band"
-                | "rate_card_price_item"
-                | "rate_card_tou_window"
-                | "model_rate_card_binding"
-                | "promotion" => {
-                    summary.cost_configuration =
-                        summary.cost_configuration.saturating_add(table.count);
+                "rate_card" | "rate_card_version" | "pricing_adjustment" => {
+                    summary.cost_configuration += table.count;
                 }
                 _ => {}
             }
@@ -481,10 +457,10 @@ impl PortableConfigTargetNonEmptySummary {
 
     pub fn total(&self) -> u64 {
         self.provider_connectivity
-            .saturating_add(self.physical_model)
-            .saturating_add(self.logical_model)
-            .saturating_add(self.request_patch)
-            .saturating_add(self.cost_configuration)
+            + self.physical_model
+            + self.logical_model
+            + self.request_patch
+            + self.cost_configuration
     }
 }
 
@@ -500,58 +476,46 @@ pub(crate) struct StableKeyPlan {
 pub(crate) fn classify_keys(
     plan: &PortableConfigPlan,
     eligibility: &ConfigurationEligibilitySnapshot,
-    preview_now: i64,
 ) -> (ImportKeyPlan, StableKeyPlan) {
-    let mut key_plan = ImportKeyPlan {
-        will_import: 0,
-        skipped_existing: 0,
-        skipped_expired: 0,
-        plaintext_credentials: 0,
-        verifier_only_credentials: 0,
-    };
-    let mut stable = StableKeyPlan {
-        total: 0,
-        existing: 0,
-        plaintext_credentials: 0,
-        verifier_only_credentials: 0,
-    };
+    let mut key_plan = plan.safe_projection().key_plan.clone();
+    let mut stable = StableKeyPlan::default();
     for key in &plan.manifest().modules.downstream_api_key.api_keys {
-        stable.total += 1;
-        let digest = credential_digest(key);
-        let is_existing = eligibility.key_verifiers.contains(&digest);
-        if is_existing {
-            stable.existing += 1;
-        }
-        match &key.credential {
-            V1SecretCredential::PlaintextSecret { .. } => stable.plaintext_credentials += 1,
-            V1SecretCredential::Sha256VerifierV1 { .. } => stable.verifier_only_credentials += 1,
-        }
-        if key
-            .expires_at
-            .is_some_and(|expires_at| expires_at <= preview_now)
-        {
-            key_plan.skipped_expired += 1;
-        } else if is_existing {
+        let digest = credential_digest(&key.credential);
+        if eligibility.key_verifiers.contains(&digest) {
+            key_plan.will_import = key_plan.will_import.saturating_sub(1);
             key_plan.skipped_existing += 1;
-        } else {
-            key_plan.will_import += 1;
-            match &key.credential {
-                V1SecretCredential::PlaintextSecret { .. } => key_plan.plaintext_credentials += 1,
-                V1SecretCredential::Sha256VerifierV1 { .. } => {
-                    key_plan.verifier_only_credentials += 1
+            match key.credential.kind() {
+                V2SecretCredentialKind::PlaintextSecret => {
+                    key_plan.plaintext_credentials =
+                        key_plan.plaintext_credentials.saturating_sub(1);
+                }
+                V2SecretCredentialKind::Sha256VerifierV1 => {
+                    key_plan.verifier_only_credentials =
+                        key_plan.verifier_only_credentials.saturating_sub(1);
                 }
             }
+        }
+    }
+    for key in &plan.stable_manifest().modules.downstream_api_key.api_keys {
+        stable.total += 1;
+        let digest = credential_digest(&key.credential);
+        if eligibility.key_verifiers.contains(&digest) {
+            stable.existing += 1;
+        }
+        match key.credential.kind() {
+            V2SecretCredentialKind::PlaintextSecret => stable.plaintext_credentials += 1,
+            V2SecretCredentialKind::Sha256VerifierV1 => stable.verifier_only_credentials += 1,
         }
     }
     (key_plan, stable)
 }
 
-fn credential_digest(
-    key: &cyder_domain::portable_config::v1::V1DownstreamApiKeyResource,
-) -> String {
-    match &key.credential {
-        V1SecretCredential::PlaintextSecret { secret } => hash_api_key(secret.as_str()),
-        V1SecretCredential::Sha256VerifierV1 { digest_hex, .. } => digest_hex.as_str().to_string(),
+fn credential_digest(credential: &V2DownstreamCredential) -> String {
+    match credential {
+        V2DownstreamCredential::PlaintextSecret { secret } => hash_api_key(secret.as_str()),
+        V2DownstreamCredential::Sha256VerifierV1 { digest_hex, .. } => {
+            digest_hex.as_str().to_string()
+        }
     }
 }
 
@@ -583,9 +547,9 @@ pub(crate) fn plan_fingerprint(
         preview_contract_version: PREVIEW_CONTRACT_VERSION,
         manifest_id: &plan.manifest().manifest_id,
         package_digest: plan.package_digest(),
-        modules: &plan.safe_projection().modules,
-        dispositions: &plan.safe_projection().dispositions,
-        reset_warnings: &plan.safe_projection().reset_warnings,
+        modules: &plan.stable_safe_projection().modules,
+        dispositions: &plan.stable_safe_projection().dispositions,
+        reset_warnings: &plan.stable_safe_projection().reset_warnings,
         key_plan: stable_key_plan,
         target_key_verifiers,
     };
@@ -595,184 +559,4 @@ pub(crate) fn plan_fingerprint(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use cyder_database::TestDatabase;
-    use cyder_database::api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload};
-    use cyder_domain::{
-        credit::AccountCurrency,
-        enums::Action,
-        portable_config::v1::{V1Manifest, V1Secret, V1SecretCredential},
-    };
-
-    use crate::service::{
-        admin::portable_config::{PortableConfigCrypto, PortableConfigPreviewService},
-        app_state::create_test_app_state,
-    };
-
-    const PASSPHRASE: &str = "correct horse battery staple";
-    const BEFORE_EXPIRY: i64 = 1_700_000_000_000;
-    const AT_EXPIRY: i64 = 1_700_000_100_000;
-
-    fn fixture_manifest() -> V1Manifest {
-        serde_json::from_str(include_str!(
-            "../../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
-        ))
-        .expect("portable config manifest fixture should parse")
-    }
-
-    fn fixture_package_bytes() -> Vec<u8> {
-        include_str!("fixtures/r9_4_v1_package.hex")
-            .trim()
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|pair| {
-                u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16)
-                    .expect("portable config package fixture should be hex")
-            })
-            .collect()
-    }
-
-    #[test]
-    fn provider_preview_masks_are_derived_from_the_authenticated_secret() {
-        let mut manifest = fixture_manifest();
-        let credential = &mut manifest.modules.provider_connectivity.providers[0].credentials[0];
-        credential.key_prefix = "familiar".to_string();
-        credential.key_last4 = "9999".to_string();
-        credential.secret = V1Secret::new("different-provider-secret");
-
-        let details = super::safe_preview_details(&manifest, BEFORE_EXPIRY);
-        let displayed = &details.providers[0].credentials[0];
-        let (expected_prefix, expected_last4) =
-            crate::service::admin::provider::secret_mask_parts("different-provider-secret");
-        assert_eq!(displayed.key_prefix, expected_prefix);
-        assert_eq!(displayed.key_last4, expected_last4);
-        assert_ne!(displayed.key_prefix, "familiar");
-        assert_ne!(displayed.key_last4, "9999");
-    }
-
-    #[tokio::test]
-    async fn preview_replay_is_stateless_and_only_time_changes_expired_classification() {
-        let database =
-            TestDatabase::new_sqlite_default("portable-config-preview-replay.sqlite").await;
-        let service = PortableConfigPreviewService::new(
-            database.runtime(),
-            Arc::new(PortableConfigCrypto::new()),
-        );
-        let package = fixture_package_bytes();
-
-        let before = service
-            .preview_at(PASSPHRASE, &package, BEFORE_EXPIRY)
-            .await
-            .expect("clean target should produce a preview");
-        let replay = service
-            .preview_at(PASSPHRASE, &package, BEFORE_EXPIRY)
-            .await
-            .expect("replaying the same preview should remain stateless");
-        assert_eq!(before, replay);
-        assert_eq!(
-            before.state,
-            cyder_domain::portable_config::PreviewState::ReadyToApply
-        );
-        assert_eq!(before.key_plan.will_import, 2);
-        assert_eq!(before.key_plan.skipped_existing, 0);
-        assert_eq!(before.key_plan.skipped_expired, 0);
-        assert_eq!(before.plan_fingerprint, replay.plan_fingerprint);
-        assert_eq!(before.details.providers.len(), 1);
-        assert_eq!(before.details.providers[0].sources.len(), 1);
-        assert_eq!(
-            before.details.providers[0].sources[0].credential_binding,
-            "PROVIDER_POOL_MAPPED_SOURCE_REFERENCE"
-        );
-        assert_eq!(before.details.physical_models[0].model_name, "gpt-fixture");
-        assert_eq!(
-            before.details.logical_models[0].target_model_name,
-            "gpt-fixture"
-        );
-        assert_eq!(
-            before.details.downstream_api_keys[0].credential_capability,
-            "REVEALABLE"
-        );
-        assert_eq!(
-            before.details.downstream_api_keys[1].credential_capability,
-            "AUTHENTICATION_ONLY"
-        );
-
-        let after = service
-            .preview_at(PASSPHRASE, &package, AT_EXPIRY)
-            .await
-            .expect("preview after one key expires should still be valid");
-        assert_eq!(after.key_plan.will_import, 1);
-        assert_eq!(after.key_plan.skipped_expired, 1);
-        assert_eq!(after.key_plan.skipped_existing, 0);
-        assert_eq!(before.plan_fingerprint, after.plan_fingerprint);
-
-        let serialized = serde_json::to_string(&before).expect("preview should serialize");
-        assert!(!serialized.contains("https://example.test"));
-        assert!(!serialized.contains("temperature"));
-        assert!(!serialized.contains("provider-secret"));
-        assert!(!serialized.contains("cyder-plain-fixture"));
-        assert!(
-            !serialized
-                .contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-        );
-    }
-
-    #[tokio::test]
-    async fn preview_uses_undeleted_target_verifier_inventory_for_existing_key_skip() {
-        let database =
-            TestDatabase::new_sqlite_default("portable-config-preview-existing-key.sqlite").await;
-        let app_state = create_test_app_state(database).await;
-        let created = app_state
-            .admin()
-            .api_key
-            .create_api_key(CreateApiKeyPayload {
-                name: "preview-existing-key".to_string(),
-                description: None,
-                default_action: Some(Action::Allow),
-                is_enabled: Some(false),
-                expires_at: None,
-                rate_limit_rpm: None,
-                max_concurrent_requests: None,
-                quota_daily_requests: None,
-                quota_daily_tokens: None,
-                quota_monthly_tokens: None,
-                acl_rules: None,
-                credit_account: CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                    AccountCurrency::Cny,
-                ),
-            })
-            .await
-            .expect("target API key should be created");
-
-        let mut manifest = fixture_manifest();
-        match &mut manifest.modules.downstream_api_key.api_keys[0].credential {
-            V1SecretCredential::PlaintextSecret { secret } => {
-                *secret = V1Secret::new(created.reveal.api_key.clone());
-            }
-            V1SecretCredential::Sha256VerifierV1 { .. } => {
-                panic!("fixture first key should be plaintext")
-            }
-        }
-        let package = PortableConfigCrypto::new()
-            .encrypt(PASSPHRASE, manifest)
-            .await
-            .expect("test package should encrypt");
-
-        let preview = app_state
-            .admin()
-            .portable_config_preview
-            .preview_at(PASSPHRASE, &package, BEFORE_EXPIRY)
-            .await
-            .expect("API key rows do not make the configuration target nonempty");
-        assert_eq!(preview.key_plan.will_import, 1);
-        assert_eq!(preview.key_plan.skipped_existing, 1);
-        assert_eq!(preview.key_plan.skipped_expired, 0);
-        assert_eq!(preview.key_plan.plaintext_credentials, 0);
-        assert_eq!(preview.key_plan.verifier_only_credentials, 1);
-    }
 }

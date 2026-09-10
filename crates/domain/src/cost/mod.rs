@@ -2,7 +2,6 @@
 
 pub mod analysis;
 mod money;
-pub mod promotion;
 pub mod rate_card;
 pub mod rating;
 

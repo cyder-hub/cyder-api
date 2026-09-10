@@ -16,9 +16,12 @@ use {
         request_record::RequestRecordRepository,
     },
     cyder_domain::cost::rating::{
-        CostFactDraft, ReportedCostEvidence, ReportedCostProfile, ReportedCostState,
+        AdjustmentMathV1, CostFactContextV1, CostFactIssue, CostFactLine, MoneyPicos, RatingStatus,
+        ReportedCostEvidence, ReportedCostProfile, ReportedCostState, SelectedBandV1,
+        StoredCostFactV1,
     },
     cyder_domain::credit::CreditSettlementStatus,
+    cyder_domain::enums::{BillingMode, CostNonBillableReason},
 };
 
 use super::mutation::AdminMutationRunner;
@@ -119,40 +122,71 @@ pub struct CostComparison {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LocalCostFactView {
     pub created_at: i64,
-    pub fact: CostFactDraft,
+    pub fact: CostFactDetailView,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CostFactDetailView {
+    pub schema_version: u16,
+    pub engine_version: u16,
+    pub billing_mode: BillingMode,
+    pub non_billable_reason: Option<CostNonBillableReason>,
+    pub status: RatingStatus,
+    pub context: Option<CostFactContextV1>,
+    pub calculated: Option<MoneyPicos>,
+    pub known_subtotal: Option<MoneyPicos>,
+    pub selected_band: Option<SelectedBandV1>,
+    pub adjustment_math: Option<AdjustmentMathV1>,
+    pub lines: Vec<CostFactLine>,
+    pub issues: Vec<CostFactIssue>,
+    pub input_fingerprint: String,
+}
+
+impl From<&StoredCostFactV1> for CostFactDetailView {
+    fn from(fact: &StoredCostFactV1) -> Self {
+        Self {
+            schema_version: fact.schema_version(),
+            engine_version: fact.engine_version(),
+            billing_mode: fact.billing_mode(),
+            non_billable_reason: fact.non_billable_reason(),
+            status: fact.status(),
+            context: fact.context().cloned(),
+            calculated: fact.calculated().cloned(),
+            known_subtotal: fact.known_subtotal().cloned(),
+            selected_band: fact.selected_band().cloned(),
+            adjustment_math: fact.adjustment_math(),
+            lines: fact.lines().to_vec(),
+            issues: fact.issues().to_vec(),
+            input_fingerprint: fact.input_fingerprint().as_hex(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CreditSettlementView {
-    pub id: i64,
+    pub request_record_id: i64,
+    pub schema_version: i16,
     pub api_key_id: i64,
     pub credit_account_id: i64,
     pub fx_rate_fact_id: i64,
     pub status: CreditSettlementStatus,
-    pub source_currency: Option<String>,
-    pub source_amount_picos: Option<i64>,
     pub account_currency: &'static str,
     pub converted_amount_picos: Option<i64>,
-    pub credit_transaction_id: Option<i64>,
-    pub unknown_exposure_delta: u64,
     pub failure_reason: Option<String>,
     pub created_at: i64,
 }
 
 impl CreditSettlementView {
-    fn from_persisted(value: PersistedCreditSettlement, api_key_id: i64) -> Self {
+    fn from_persisted(value: PersistedCreditSettlement) -> Self {
         Self {
-            id: value.id,
-            api_key_id,
+            request_record_id: value.request_record_id,
+            schema_version: value.schema_version,
+            api_key_id: value.api_key_id,
             credit_account_id: value.credit_account_id,
             fx_rate_fact_id: value.fx_rate_fact_id,
             status: value.status,
-            source_currency: value.source_currency,
-            source_amount_picos: value.source_amount_picos,
             account_currency: value.account_currency.as_str(),
             converted_amount_picos: value.converted_amount_picos,
-            credit_transaction_id: value.credit_transaction_id,
-            unknown_exposure_delta: value.unknown_exposure_delta,
             failure_reason: value.failure_reason,
             created_at: value.created_at,
         }
@@ -190,12 +224,11 @@ impl CostFactAdminService {
         .await
         .map_err(|error| map_request_read_error(error, request_id))?;
         let request_record_id = row.record_id();
-        let api_key_id = row.api_key_id;
         let local = CostFactRepository::load(&self.mutation_runner.database(), request_record_id)
             .await?
             .map(|persisted| LocalCostFactView {
                 created_at: persisted.created_at,
-                fact: persisted.fact,
+                fact: CostFactDetailView::from(&persisted.fact),
             });
         let reported = ReportedCostEvidenceRepository::load(
             &self.mutation_runner.database(),
@@ -209,7 +242,7 @@ impl CostFactAdminService {
             request_record_id,
         )
         .await?
-        .map(|value| CreditSettlementView::from_persisted(value, api_key_id));
+        .map(CreditSettlementView::from_persisted);
         Ok(CostFactView {
             request_id: request_id.to_string(),
             local,
@@ -233,7 +266,7 @@ fn compare_costs(
     local: Option<&LocalCostFactView>,
     reported: Option<&ReportedCostView>,
 ) -> CostComparison {
-    let Some(local) = local.and_then(|value| value.fact.calculated()) else {
+    let Some(local) = local.and_then(|value| value.fact.calculated.as_ref()) else {
         return incomparable(CostComparisonReason::LocalNotRated);
     };
     let Some(reported) = reported else {

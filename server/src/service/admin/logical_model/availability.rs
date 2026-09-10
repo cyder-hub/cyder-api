@@ -75,8 +75,8 @@ struct AvailabilityProviderSnapshot {
 struct AvailabilityPhysicalModelSnapshot {
     id: i64,
     provider_id: i64,
-    name: String,
-    real_model_name: Option<String>,
+    public_name: String,
+    upstream_model_name: Option<String>,
     model_kind: ModelKind,
     is_enabled: bool,
     direct_access_enabled: bool,
@@ -319,8 +319,8 @@ fn build_availability_view(
             model: target_model.map(|model| AvailabilityPhysicalModelSnapshot {
                 id: model.id,
                 provider_id: model.provider_id,
-                name: model.model_name.clone(),
-                real_model_name: model.real_model_name.clone(),
+                public_name: model.model_name.clone(),
+                upstream_model_name: model.real_model_name.clone(),
                 model_kind: model.model_kind,
                 is_enabled: model.is_enabled,
                 direct_access_enabled: model.is_direct_access_enabled,

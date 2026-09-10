@@ -25,6 +25,7 @@ impl CostAnalysisRepository {
                 query_count: 0,
             });
         }
+
         let query_ids = request_record_ids.clone();
         let raw = database
             .run_domain_error(workload, move |connection| {
@@ -33,20 +34,30 @@ impl CostAnalysisRepository {
                         connection as conn,
                         models(source_postgres_models, source_sqlite_models),
                         {
-                            let requests = diesel_async::RunQueryDsl::load::<
+                            let requests = diesel_async::RunQueryDsl::load::<(
                                 RequestRecordParentRowDb,
-                            >(
+                                RequestRecordDetailRowDb,
+                            )>(
                                 request_record::table
+                                    .inner_join(request_record_detail::table)
                                     .filter(request_record::dsl::record_id.eq_any(&query_ids))
                                     .order(request_record::dsl::record_id.asc())
-                                    .select(RequestRecordParentRowDb::as_select()),
+                                    .select((
+                                        RequestRecordParentRowDb::as_select(),
+                                        RequestRecordDetailRowDb::as_select(),
+                                    )),
                                 &mut **conn,
                             )
                             .await
                             .map_err(|source| db_error("load projection RequestRecords", source))?
                             .into_iter()
-                            .map(RequestRecordParentRowDb::from_db)
-                            .collect();
+                            .map(|(parent, detail)| {
+                                (
+                                    RequestRecordParentRowDb::from_db(parent),
+                                    RequestRecordDetailRowDb::from_db(detail),
+                                )
+                            })
+                            .collect::<Vec<_>>();
                             let usages = diesel_async::RunQueryDsl::load::<(
                                 UsageFactRowDb,
                                 DbRequestOperation,
@@ -82,50 +93,6 @@ impl CostAnalysisRepository {
                             .into_iter()
                             .map(CostFactRowDb::from_db)
                             .collect::<Vec<_>>();
-                            let cost_fact_ids =
-                                cost_facts.iter().map(|row| row.id).collect::<Vec<_>>();
-                            let cost_fact_lines = diesel_async::RunQueryDsl::load::<
-                                CostFactLineRowDb,
-                            >(
-                                cost_fact_line::table
-                                    .filter(
-                                        cost_fact_line::dsl::cost_fact_id.eq_any(&cost_fact_ids),
-                                    )
-                                    .order((
-                                        cost_fact_line::dsl::cost_fact_id.asc(),
-                                        cost_fact_line::dsl::ordinal.asc(),
-                                    ))
-                                    .select(CostFactLineRowDb::as_select()),
-                                &mut **conn,
-                            )
-                            .await
-                            .map_err(|source| {
-                                db_error("load latest projection CostFact lines", source)
-                            })?
-                            .into_iter()
-                            .map(CostFactLineRowDb::from_db)
-                            .collect::<Vec<_>>();
-                            let cost_fact_issues = diesel_async::RunQueryDsl::load::<
-                                CostFactIssueRowDb,
-                            >(
-                                cost_fact_issue::table
-                                    .filter(
-                                        cost_fact_issue::dsl::cost_fact_id.eq_any(&cost_fact_ids),
-                                    )
-                                    .order((
-                                        cost_fact_issue::dsl::cost_fact_id.asc(),
-                                        cost_fact_issue::dsl::ordinal.asc(),
-                                    ))
-                                    .select(CostFactIssueRowDb::as_select()),
-                                &mut **conn,
-                            )
-                            .await
-                            .map_err(|source| {
-                                db_error("load latest projection CostFact issues", source)
-                            })?
-                            .into_iter()
-                            .map(CostFactIssueRowDb::from_db)
-                            .collect::<Vec<_>>();
                             let reported =
                                 diesel_async::RunQueryDsl::load::<ReportedCostEvidenceRowDb>(
                                     reported_cost_evidence::table
@@ -143,14 +110,56 @@ impl CostAnalysisRepository {
                                 })?
                                 .into_iter()
                                 .map(ReportedCostEvidenceRowDb::from_db)
-                                .collect();
+                                .collect::<Vec<_>>();
+                            let model_ids = requests
+                                .iter()
+                                .filter_map(|(row, _)| row.model_id)
+                                .collect::<BTreeSet<_>>()
+                                .into_iter()
+                                .collect::<Vec<_>>();
+                            let logical_model_ids = requests
+                                .iter()
+                                .filter_map(|(row, _)| row.logical_model_id)
+                                .collect::<BTreeSet<_>>()
+                                .into_iter()
+                                .collect::<Vec<_>>();
+                            let model_kinds = diesel_async::RunQueryDsl::load::<(i64, String)>(
+                                model::table
+                                    .filter(model::dsl::id.eq_any(&model_ids))
+                                    .select((model::dsl::id, model::dsl::model_kind)),
+                                &mut **conn,
+                            )
+                            .await
+                            .map_err(|source| db_error("load projection Model kinds", source))?
+                            .into_iter()
+                            .map(|(id, kind)| Ok((id, decode_model_kind(&kind)?)))
+                            .collect::<Result<BTreeMap<_, _>, CostAnalysisRepositoryError>>()?;
+                            let logical_model_kinds = diesel_async::RunQueryDsl::load::<(
+                                i64,
+                                String,
+                            )>(
+                                logical_model::table
+                                    .filter(logical_model::dsl::id.eq_any(&logical_model_ids))
+                                    .select((
+                                        logical_model::dsl::id,
+                                        logical_model::dsl::model_kind,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await
+                            .map_err(|source| {
+                                db_error("load projection Logical Model kinds", source)
+                            })?
+                            .into_iter()
+                            .map(|(id, kind)| Ok((id, decode_model_kind(&kind)?)))
+                            .collect::<Result<BTreeMap<_, _>, CostAnalysisRepositoryError>>()?;
                             Ok::<RawSourceBatch, CostAnalysisRepositoryError>(RawSourceBatch {
                                 requests,
                                 usages,
                                 cost_facts,
-                                cost_fact_lines,
-                                cost_fact_issues,
                                 reported,
+                                model_kinds,
+                                logical_model_kinds,
                             })
                         }
                     )
@@ -171,6 +180,7 @@ impl CostAnalysisRepository {
                 return Err(integrity("duplicate UsageFact in projection source batch"));
             }
         }
+
         let mut reported = BTreeMap::new();
         for row in raw.reported {
             let request_record_id = row.request_record_id;
@@ -182,23 +192,11 @@ impl CostAnalysisRepository {
                 ));
             }
         }
-        let mut lines = BTreeMap::<i64, Vec<_>>::new();
-        for line in raw.cost_fact_lines {
-            lines.entry(line.cost_fact_id).or_default().push(line);
-        }
-        let mut issues = BTreeMap::<i64, Vec<_>>::new();
-        for issue in raw.cost_fact_issues {
-            issues.entry(issue.cost_fact_id).or_default().push(issue);
-        }
+
         let mut cost_facts = BTreeMap::new();
-        for parent in raw.cost_facts {
-            let request_record_id = parent.request_record_id;
-            let cost_fact_id = parent.id;
-            let latest = match decode_cost_fact(
-                parent,
-                lines.remove(&cost_fact_id).unwrap_or_default(),
-                issues.remove(&cost_fact_id).unwrap_or_default(),
-            ) {
+        for row in raw.cost_facts {
+            let request_record_id = row.request_record_id;
+            let latest = match decode_cost_fact(row) {
                 Ok(cost_fact) => LatestCostFactSource::Valid(cost_fact),
                 Err(_) => LatestCostFactSource::Corrupt,
             };
@@ -206,16 +204,22 @@ impl CostAnalysisRepository {
                 return Err(integrity("multiple CostFacts in projection source batch"));
             }
         }
-        if !lines.is_empty() || !issues.is_empty() {
-            return Err(integrity(
-                "orphan CostFact child in projection source batch",
-            ));
-        }
+
         let mut snapshots = Vec::with_capacity(raw.requests.len());
-        for request in raw.requests {
-            let request_record_id = request.record_id();
+        for (request, detail) in raw.requests {
+            let request_record_id = request.record_id;
+            let model_kind = match (request.model_id, request.logical_model_id) {
+                (Some(model_id), _) => raw.model_kinds.get(&model_id).copied(),
+                (None, Some(logical_model_id)) => {
+                    raw.logical_model_kinds.get(&logical_model_id).copied()
+                }
+                (None, None) => None,
+            };
+            if request.model_id.is_some() && model_kind.is_none() {
+                return Err(integrity("RequestRecord references a missing Model root"));
+            }
             snapshots.push(CostAnalysisSourceSnapshot {
-                request: RequestProjectionSource::from(&request),
+                request: RequestProjectionSource::try_from_rows(&request, &detail, model_kind)?,
                 usage: usages.remove(&request_record_id),
                 latest_cost_fact: cost_facts
                     .remove(&request_record_id)
@@ -233,5 +237,14 @@ impl CostAnalysisRepository {
             #[cfg(test)]
             query_count: COST_ANALYSIS_SOURCE_BATCH_QUERY_COUNT,
         })
+    }
+}
+
+fn decode_model_kind(value: &str) -> Result<ModelKind, CostAnalysisRepositoryError> {
+    match value {
+        "CHAT" => Ok(ModelKind::Chat),
+        "EMBEDDING" => Ok(ModelKind::Embedding),
+        "RERANK" => Ok(ModelKind::Rerank),
+        _ => Err(integrity("invalid Model kind in projection source")),
     }
 }

@@ -4,7 +4,7 @@ use chrono::{Datelike, TimeZone, Utc};
 
 use super::MetricsError;
 use cyder_database::metrics::{
-    MetricHttpStatusCount, MetricRequestRollupMinute, MetricRequestWindowAggregate,
+    MetricHttpStatusCount, MetricRequestMinuteAggregate, MetricRequestWindowAggregate,
     list_request_rollup_minutes, query_http_status_breakdown, query_request_window_aggregates,
 };
 use cyder_database::runtime::DatabaseRuntime;
@@ -16,7 +16,7 @@ use cyder_domain::model::ModelSummaryItem;
 use cyder_domain::provider::ProviderSummaryItem;
 
 use super::service::MetricsService;
-use super::types::MetricsTimeseriesPoint;
+use super::types::{MetricsScopeType, MetricsTimeseriesPoint};
 
 impl MetricsService {
     pub async fn query_request_window_metrics(
@@ -89,7 +89,7 @@ impl MetricsService {
             entry.request_count += row.request_count;
             entry.success_count += row.success_count;
             entry.error_count += row.error_count + row.cancelled_count;
-            entry.usage.checked_add_assign(&row.usage_aggregate()?)?;
+            entry.usage.checked_add_assign(&row.usage)?;
         }
         Ok(points.into_values().collect())
     }
@@ -111,7 +111,7 @@ impl MetricsService {
             self.database(),
             start_time_ms,
             end_time_ms,
-            Some("provider_model"),
+            Some(MetricsScopeType::ProviderModel.as_str()),
             None,
         )
         .await?;
@@ -140,13 +140,14 @@ impl MetricsService {
                     .or_else(|| provider.map(|item| item.provider_key.clone()))
                     .unwrap_or_else(|| provider_id.to_string()),
                 model_id,
-                model_name: model
-                    .map(|item| item.model_name.clone())
-                    .or_else(|| item.scope_label.clone())
+                public_name: item
+                    .scope_label
+                    .clone()
+                    .or_else(|| model.map(|item| item.model_name.clone()))
                     .unwrap_or_else(|| model_id.to_string()),
-                real_model_name: model.and_then(|item| item.real_model_name.clone()),
+                upstream_model_name: model.and_then(|item| item.real_model_name.clone()),
                 request_count: item.request_count,
-                usage: item.usage_aggregate()?,
+                usage: item.usage,
             });
         }
 
@@ -171,7 +172,7 @@ impl MetricsService {
         provider_id_filter: Option<i64>,
         model_id_filter: Option<i64>,
         api_key_id_filter: Option<i64>,
-        provider_api_key_id_filter: Option<i64>,
+        provider_credential_id_filter: Option<i64>,
     ) -> Result<Vec<UsageStatsQueryItem>, MetricsError> {
         if !self.config().enabled {
             return self
@@ -183,7 +184,7 @@ impl MetricsService {
                     provider_id_filter,
                     model_id_filter,
                     api_key_id_filter,
-                    provider_api_key_id_filter,
+                    provider_credential_id_filter,
                     "metrics_disabled",
                 )
                 .await;
@@ -194,7 +195,7 @@ impl MetricsService {
             provider_id_filter,
             model_id_filter,
             api_key_id_filter,
-            provider_api_key_id_filter,
+            provider_credential_id_filter,
         ) else {
             return self
                 .usage_stats_fallback(
@@ -205,7 +206,7 @@ impl MetricsService {
                     provider_id_filter,
                     model_id_filter,
                     api_key_id_filter,
-                    provider_api_key_id_filter,
+                    provider_credential_id_filter,
                     "unsupported_filter_combination",
                 )
                 .await;
@@ -229,7 +230,7 @@ impl MetricsService {
                     provider_id_filter,
                     model_id_filter,
                     api_key_id_filter,
-                    provider_api_key_id_filter,
+                    provider_credential_id_filter,
                     "rollup_empty",
                 )
                 .await;
@@ -253,8 +254,8 @@ impl MetricsService {
                 model_id: identity.model_id,
                 api_key_id: identity.api_key_id,
                 provider_key: identity.provider_key.clone(),
-                model_name: identity.model_name.clone(),
-                real_model_name: identity.real_model_name.clone(),
+                public_name: identity.public_name.clone(),
+                upstream_model_name: identity.upstream_model_name.clone(),
                 api_key_name: identity.api_key_name.clone(),
                 group_label: identity.group_label.clone(),
                 group_detail: identity.group_detail.clone(),
@@ -270,7 +271,10 @@ impl MetricsService {
                 avg_total_latency_ms: None,
                 total_latency_sample_count: 0,
             });
-            entry.usage.checked_add_assign(&row.usage_aggregate()?)?;
+            entry.usage.checked_add_assign(&row.usage)?;
+            if let Some(label) = row.scope_label.as_ref() {
+                entry.group_label.clone_from(label);
+            }
             entry.request_count += row.request_count;
             entry.success_count += row.success_count;
             entry.error_count += row.error_count + row.cancelled_count;
@@ -339,7 +343,7 @@ impl MetricsService {
         provider_id_filter: Option<i64>,
         model_id_filter: Option<i64>,
         api_key_id_filter: Option<i64>,
-        provider_api_key_id_filter: Option<i64>,
+        provider_credential_id_filter: Option<i64>,
         reason: &'static str,
     ) -> Result<Vec<UsageStatsQueryItem>, MetricsError> {
         if !self.config().request_record_query_fallback_enabled {
@@ -354,7 +358,7 @@ impl MetricsService {
             provider_id_filter,
             model_id_filter,
             api_key_id_filter,
-            provider_api_key_id_filter,
+            provider_credential_id_filter,
         )
         .await?;
         if !rows.is_empty() {
@@ -394,9 +398,9 @@ impl UsageRollupSource {
         provider_id_filter: Option<i64>,
         model_id_filter: Option<i64>,
         api_key_id_filter: Option<i64>,
-        provider_api_key_id_filter: Option<i64>,
+        provider_credential_id_filter: Option<i64>,
     ) -> Option<Self> {
-        if provider_api_key_id_filter.is_some() {
+        if provider_credential_id_filter.is_some() {
             return None;
         }
         match group_by {
@@ -406,7 +410,7 @@ impl UsageRollupSource {
                 }
                 if let Some(model_id) = model_id_filter {
                     Some(Self {
-                        scope_type: "provider_model",
+                        scope_type: MetricsScopeType::ProviderModel.as_str(),
                         scope_id_filter: None,
                         group_by,
                         provider_id_filter,
@@ -415,7 +419,7 @@ impl UsageRollupSource {
                     })
                 } else {
                     Some(Self {
-                        scope_type: "provider",
+                        scope_type: MetricsScopeType::Provider.as_str(),
                         scope_id_filter: provider_id_filter.map(|id| id.to_string()),
                         group_by,
                         provider_id_filter,
@@ -429,7 +433,7 @@ impl UsageRollupSource {
                     return None;
                 }
                 Some(Self {
-                    scope_type: "provider_model",
+                    scope_type: MetricsScopeType::ProviderModel.as_str(),
                     scope_id_filter: match (provider_id_filter, model_id_filter) {
                         (Some(provider_id), Some(model_id)) => {
                             Some(format!("{provider_id}:{model_id}"))
@@ -447,7 +451,7 @@ impl UsageRollupSource {
                     return None;
                 }
                 Some(Self {
-                    scope_type: "api_key",
+                    scope_type: MetricsScopeType::ApiKey.as_str(),
                     scope_id_filter: api_key_id_filter.map(|id| id.to_string()),
                     group_by,
                     provider_id_filter: None,
@@ -458,13 +462,15 @@ impl UsageRollupSource {
         }
     }
 
-    fn matches_row(&self, row: &MetricRequestRollupMinute) -> bool {
+    fn matches_row(&self, row: &MetricRequestMinuteAggregate) -> bool {
         self.matches_scope_id(&row.scope_id)
     }
 
     fn matches_scope_id(&self, scope_id: &str) -> bool {
         match self.group_by {
-            UsageStatsGroupBy::Provider if self.scope_type == "provider_model" => {
+            UsageStatsGroupBy::Provider
+                if self.scope_type == MetricsScopeType::ProviderModel.as_str() =>
+            {
                 let Some((provider_id, model_id)) = parse_provider_model_scope(scope_id) else {
                     return false;
                 };
@@ -489,7 +495,7 @@ impl UsageRollupSource {
 
     fn identity_for_row(
         &self,
-        row: &MetricRequestRollupMinute,
+        row: &MetricRequestMinuteAggregate,
         metadata: &UsageMetadata,
     ) -> Option<UsageIdentity> {
         self.identity_for_scope_id(&row.scope_id, metadata)
@@ -502,7 +508,7 @@ impl UsageRollupSource {
     ) -> Option<UsageIdentity> {
         match self.group_by {
             UsageStatsGroupBy::Provider => {
-                let provider_id = if self.scope_type == "provider_model" {
+                let provider_id = if self.scope_type == MetricsScopeType::ProviderModel.as_str() {
                     parse_provider_model_scope(scope_id)?.0
                 } else {
                     scope_id.parse::<i64>().ok()?
@@ -514,8 +520,8 @@ impl UsageRollupSource {
                     model_id: None,
                     api_key_id: None,
                     provider_key: provider.map(|item| item.provider_key.clone()),
-                    model_name: None,
-                    real_model_name: None,
+                    public_name: None,
+                    upstream_model_name: None,
                     api_key_name: None,
                     group_label: provider
                         .map(|item| item.provider_key.clone())
@@ -540,8 +546,8 @@ impl UsageRollupSource {
                     model_id: Some(model_id),
                     api_key_id: None,
                     provider_key: Some(provider_key.clone()),
-                    model_name: Some(model_name.clone()),
-                    real_model_name: model.and_then(|item| item.real_model_name.clone()),
+                    public_name: Some(model_name.clone()),
+                    upstream_model_name: model.and_then(|item| item.real_model_name.clone()),
                     api_key_name: None,
                     group_label: format!("{provider_key}/{model_name}"),
                     group_detail: model.and_then(|item| item.real_model_name.clone()),
@@ -556,8 +562,8 @@ impl UsageRollupSource {
                     model_id: None,
                     api_key_id: Some(api_key_id),
                     provider_key: None,
-                    model_name: None,
-                    real_model_name: None,
+                    public_name: None,
+                    upstream_model_name: None,
                     api_key_name: api_key.map(|item| item.name.clone()),
                     group_label: api_key
                         .map(|item| item.name.clone())
@@ -600,8 +606,8 @@ struct UsageIdentity {
     model_id: Option<i64>,
     api_key_id: Option<i64>,
     provider_key: Option<String>,
-    model_name: Option<String>,
-    real_model_name: Option<String>,
+    public_name: Option<String>,
+    upstream_model_name: Option<String>,
     api_key_name: Option<String>,
     group_label: String,
     group_detail: Option<String>,

@@ -1,17 +1,9 @@
 import type { ModelKind } from "./models";
 
 export type CardState = "ACTIVE" | "ARCHIVED";
-export type VersionState = "DRAFT" | "PUBLISHED" | "CANCELLED";
-export type VersionPhase =
-  | "DRAFT"
-  | "FUTURE"
-  | "CURRENT"
-  | "HISTORICAL"
-  | "CANCELLED";
+export type VersionPhase = "FUTURE" | "CURRENT" | "HISTORICAL" | "CANCELLED";
 export type ChargeTrigger = "UPSTREAM_SUCCESS" | "UPSTREAM_DISPATCHED";
-export type RequestOutcome =
-  | "UPSTREAM_SUCCESS"
-  | "UPSTREAM_DISPATCHED_ONLY";
+export type RequestOutcome = "UPSTREAM_SUCCESS" | "UPSTREAM_DISPATCHED_ONLY";
 export type UsageMeter =
   | "token.uncached_input"
   | "token.cache_write"
@@ -24,16 +16,15 @@ export type RateCardWarning =
   | "ARCHIVED"
   | "NO_CURRENT_VERSION"
   | "FUTURE_ONLY"
-  | "DRAFT_PRESENT"
   | "RELOAD_ON_REVISION_CONFLICT";
-export type ModelRateCardWarning = "NO_EFFECTIVE_VERSION";
+export type ModelRateCardWarning = "NO_EFFECTIVE_VERSION" | "ARCHIVED_BINDING";
 export type RateCardVersionFeature =
-  | "HAS_DRAFT"
   | "HAS_CURRENT"
   | "HAS_FUTURE"
   | "HAS_HISTORY"
-  | "NO_PUBLISHED";
+  | "NO_VERSION";
 export type RateCardBindingState = "BOUND" | "UNBOUND";
+export type PricingProfileKey = "STANDARD" | "DEFAULT" | "ALTERNATE";
 
 export interface PriceItem {
   meter: UsageMeter;
@@ -47,42 +38,60 @@ export interface PriceBand {
   items: PriceItem[];
 }
 
-export interface TouWindow {
-  weekday: number;
-  start_minute: number;
-  end_minute: number;
-  multiplier_ppm: number;
+export interface PriceProfile {
+  base: PriceBand;
+  tiers: PriceBand[];
 }
 
-export interface RateCardConfig {
-  effective_from: number | null;
-  base: PriceBand | null;
-  tiers: PriceBand[];
-  tou_windows: TouWindow[];
+export type DaySelector =
+  | { kind: "EVERY_DAY" }
+  | { kind: "WEEKDAYS" }
+  | { kind: "WEEKENDS" }
+  | { kind: "EXPLICIT_DAYS"; weekdays: number[] };
+
+export interface ScheduleWindow {
+  day_selector: DaySelector;
+  start_minute: number;
+  end_minute: number;
+}
+
+export interface ScheduledPricing {
+  default_profile: PriceProfile;
+  alternate_profile: PriceProfile;
+  timezone: string;
+  windows: ScheduleWindow[];
+}
+
+export interface PricingPayload {
+  standard: PriceProfile | null;
+  scheduled: ScheduledPricing | null;
 }
 
 export interface RateCardVersionSummary {
   id: number;
-  version_number: number;
-  state: VersionState;
+  version_no: number;
   phase: VersionPhase;
-  revision: number;
-  effective_from: number | null;
+  effective_from: number;
+  pricing_schema_version: number;
+  payload_hash: string;
+  cancelled_at: number | null;
+  cancellation_reason: string | null;
+  created_at: number;
 }
 
 export interface RateCardVersionDetail extends RateCardVersionSummary {
-  config: RateCardConfig;
+  pricing: PricingPayload;
 }
 
 export interface RateCardBindingDetail {
   model_id: number;
-  revision: number;
-  created_at: number;
-  updated_at: number;
+  model_revision: number;
+  billing_mode: "FREE" | "METERED";
 }
 
 export interface RateCardSummary {
   id: number;
+  name_key: string;
   name: string;
   description: string | null;
   model_kind: ModelKind;
@@ -94,7 +103,6 @@ export interface RateCardSummary {
   binding_count: number;
   current_version: RateCardVersionSummary | null;
   next_future_version: RateCardVersionSummary | null;
-  draft: RateCardVersionSummary | null;
   warnings: RateCardWarning[];
 }
 
@@ -130,62 +138,46 @@ export interface CreateRateCardPayload {
 }
 
 export interface UpdateRateCardPayload {
-  expected_card_revision: number;
+  expected_revision: number;
   name: string;
   description: string | null;
 }
 
 export interface CardRevisionPayload {
-  expected_card_revision: number;
+  expected_revision: number;
 }
 
-export interface DraftRevisionPayload extends CardRevisionPayload {
-  expected_draft_revision: number;
+export interface CreateRateCardVersionPayload extends CardRevisionPayload {
+  effective_from: number;
+  pricing_schema_version: 1;
+  pricing: PricingPayload;
 }
 
-export interface CreateDraftPayload extends CardRevisionPayload {
-  source_version_id: number;
-}
-
-export interface ReplaceDraftPayload extends RateCardConfig {
-  expected_draft_revision: number;
-}
-
-export interface CopyRateCardPayload {
-  source_version_id: number;
-  expected_source_draft_revision: number | null;
-  name: string;
-  description: string | null;
+export interface CancelRateCardVersionPayload extends CardRevisionPayload {
+  cancellation_reason: string;
 }
 
 export type UsageSample = Partial<Record<UsageMeter, number | null>>;
 
-interface PreviewRequestCommon {
-  version_id: number;
-  usage?: UsageSample;
-  pricing_at?: number | null;
-  request_outcome: RequestOutcome;
-}
-
-export interface PersistedVersionPreviewRequest extends PreviewRequestCommon {
-  source: "PERSISTED_VERSION";
-  expected_draft_revision?: number | null;
-}
-
-export interface InlineDraftPreviewRequest
-  extends PreviewRequestCommon,
-    RateCardConfig {
-  source: "INLINE_DRAFT";
-  rate_card_id: number;
-  version_number: number;
-  version_revision: number;
-  model_kind: ModelKind;
-  currency_code: string;
-}
-
 export type PreviewRateCardRequest =
-  | PersistedVersionPreviewRequest
-  | InlineDraftPreviewRequest;
+  | {
+      source: "PERSISTED_VERSION";
+      rate_card_id: number;
+      version_id: number;
+      usage?: UsageSample;
+      pricing_at?: number | null;
+      request_outcome: RequestOutcome;
+    }
+  | {
+      source: "INLINE_PRICING";
+      model_kind: ModelKind;
+      currency_code: string;
+      pricing_schema_version: 1;
+      pricing: PricingPayload;
+      usage?: UsageSample;
+      pricing_at?: number | null;
+      request_outcome: RequestOutcome;
+    };
 
 export type PricingCoverage = "REQUEST_ONLY" | "USAGE_AWARE";
 export type PricingIssueKind =
@@ -196,8 +188,7 @@ export type PricingIssueKind =
 export type OverflowStage =
   | "TIER_BASIS"
   | "USAGE_TIMES_AMOUNT"
-  | "TOU_MULTIPLIER"
-  | "PROMOTION_MULTIPLIER"
+  | "ADJUSTMENT_FACTOR"
   | "DENOMINATOR_QUANTITY"
   | "DENOMINATOR_SCALE"
   | "ROUNDED_AMOUNT"
@@ -214,14 +205,11 @@ export interface SelectedPriceBand {
   is_tier: boolean;
 }
 
-export interface TouMatch extends TouWindow {}
-
 export interface PricingFormulaTerms {
   usage_quantity: number;
   quoted_amount_picos: number;
   pricing_quantity: number;
-  tou_multiplier_ppm: number;
-  promotion_multiplier_ppm: number;
+  adjustment_factor_ppm: number;
 }
 
 export interface PricingLine {
@@ -234,32 +222,27 @@ export interface PricingLine {
 }
 
 export interface PricingPreviewResult {
-  source: "PERSISTED_VERSION" | "INLINE_DRAFT";
-  version_state: VersionState;
-  rate_card_id: number;
-  version_id: number;
-  version_number: number;
+  source: "PERSISTED_VERSION" | "INLINE_PRICING";
+  rate_card_id: number | null;
+  version_id: number | null;
+  version_no: number | null;
   currency: string;
   pricing_at: number;
+  selected_profile: PricingProfileKey;
   coverage: PricingCoverage;
   complete: boolean;
   tier_basis_total_input_tokens: number | null;
   selected_band: SelectedPriceBand | null;
-  matched_tou: TouMatch | null;
-  tou_multiplier_ppm: number;
-  promotion_multiplier_ppm: number;
+  pricing_adjustment_id: number | null;
+  adjustment_factor_ppm: number;
   lines: PricingLine[];
   total_amount_picos: number | null;
   issues: PricingIssue[];
 }
 
-export type BindingExpectation =
-  | { kind: "UNBOUND" }
-  | { kind: "BOUND"; revision: number };
-
 export interface ModelRateCardSummary {
   rate_card_id: number;
-  binding_revision: number;
+  model_revision: number;
   name: string;
   currency_code: string;
   state: CardState;
@@ -268,49 +251,21 @@ export interface ModelRateCardSummary {
   warnings: RateCardWarning[];
 }
 
-export interface ModelRateCardBindingSummary {
-  rate_card_id: number;
-  revision: number;
-}
-
 export interface ModelRateCardMutationResult {
   model_id: number;
-  previous_rate_card_id: number | null;
-  binding: ModelRateCardBindingSummary | null;
-  binding_changed: boolean;
+  revision: number;
+  current_rate_card_id: number | null;
   warnings: ModelRateCardWarning[];
   rate_card: RateCardSummary | null;
 }
 
-export interface SetModelRateCardPayload {
-  rate_card_id: number;
-  expected_binding: BindingExpectation;
-  allow_no_effective_version?: boolean;
-}
-
-export interface UnbindModelRateCardPayload {
-  expected_binding: BindingExpectation;
-}
-
-export interface QuickCreateModelRateCardPayload {
-  expected_binding: BindingExpectation;
-  name: string;
-  description: string | null;
-  currency_code: string;
-  uncached_input_amount_picos: number;
-  output_amount_picos: number;
-  cache_write_amount_picos: number | null;
-  cache_read_amount_picos: number | null;
-}
-
-export interface PublishModelRateCardPayload {
-  rate_card_id: number;
-  expected_card_revision: number;
-  expected_draft_revision: number;
-  expected_binding: BindingExpectation;
+export interface UpdateModelRateCardPayload {
+  expected_revision: number;
+  billing_mode: "FREE" | "METERED";
+  current_rate_card_id: number | null;
 }
 
 export interface DeleteRateCardResult {
   rate_card_id: number;
-  card_revision: number;
+  deleted: true;
 }

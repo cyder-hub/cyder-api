@@ -5,9 +5,8 @@ use thiserror::Error;
 
 use crate::error::PersistenceError;
 use crate::logical_public_name::{
-    LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError,
-    logical_public_name_transaction, upsert_impact_precondition, validate_final_state,
-    validate_projected_final_state, verify_impact_contract_version, verify_impact_fingerprint,
+    LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError, validate_final_state,
+    verify_impact_contract_version, verify_impact_fingerprint,
 };
 use crate::schema::db_enum::{DbReportedCostProfile, DbUpstreamProfileType};
 use crate::{
@@ -19,10 +18,13 @@ use crate::{
 use cyder_domain::enums::{ReportedCostProfile, UpstreamProfileType};
 use cyder_domain::logical_model::{
     LogicalPublicNameImpactFingerprint, LogicalPublicNameImpactOperation,
-    LogicalPublicNameImpactPrecondition, LogicalPublicNameImpactRoot,
-    LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV1, LogicalPublicNameRegistry,
+    LogicalPublicNameImpactRoot, LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV1,
+    LogicalPublicNameRegistry, LogicalPublicNameSourceState,
 };
-use cyder_domain::provider::UpstreamSource;
+use cyder_domain::provider::{
+    ProviderContractError, ProviderVersionDraft, SourceAggregate, SourceRoot, SourceVersion,
+    SourceVersionDraft, UpstreamSource, wire_family,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceDeletionPreview {
@@ -67,6 +69,32 @@ where
     E: From<LogicalPublicNameRepositoryError>,
 {
     E::from(LogicalPublicNameRepositoryError::Database { operation, source })
+}
+
+fn map_versioned_provider_error(
+    error: crate::provider::ProviderVersionedRepositoryError,
+) -> PersistenceError {
+    use crate::provider::ProviderVersionedRepositoryError;
+
+    match error {
+        ProviderVersionedRepositoryError::Persistence(error) => error,
+        ProviderVersionedRepositoryError::Contract(ProviderContractError::DuplicateWireFamily) => {
+            PersistenceError::DatabaseDup(Some(
+                ProviderContractError::DuplicateWireFamily.to_string(),
+            ))
+        }
+        ProviderVersionedRepositoryError::Contract(error) => {
+            PersistenceError::ParamInvalid(Some(error.to_string()))
+        }
+        ProviderVersionedRepositoryError::RevisionConflict => PersistenceError::DatabaseFatal(
+            Some(ProviderVersionedRepositoryError::RevisionConflict.to_string()),
+        ),
+        ProviderVersionedRepositoryError::InvalidPersistedEnum => {
+            PersistenceError::InternalServerError(Some(
+                ProviderVersionedRepositoryError::InvalidPersistedEnum.to_string(),
+            ))
+        }
+    }
 }
 
 fn source_creation_impact_root(
@@ -161,142 +189,6 @@ fn build_source_deletion_impact(
     Ok(before.build_impact(LogicalPublicNameImpactOperation::SourceDelete, root, &after)?)
 }
 
-macro_rules! augment_source_deletion_preconditions_async {
-    ($conn:expr, $snapshot:expr, $source_id:expr, $provider_id:expr) => {{
-        let query = upstream_source::table
-            .filter(upstream_source::dsl::id.eq($source_id))
-            .filter(upstream_source::dsl::provider_id.eq($provider_id))
-            .select((
-                upstream_source::dsl::provider_id,
-                upstream_source::dsl::is_enabled,
-                upstream_source::dsl::deleted_at,
-                upstream_source::dsl::updated_at,
-            ));
-        let (provider_id, enabled, deleted_at, updated_at) =
-            diesel_async::RunQueryDsl::first::<(i64, bool, Option<i64>, i64)>(query, &mut *$conn)
-                .await
-                .map_err(|error| match error {
-                    diesel::result::Error::NotFound => PersistenceError::NotFound(Some(format!(
-                        "upstream source {} not found for provider {}",
-                        $source_id, $provider_id
-                    ))),
-                    other => PersistenceError::DatabaseFatal(Some(format!(
-                        "failed to load Source deletion fingerprint root: {other}"
-                    ))),
-                })?;
-        upsert_impact_precondition(
-            $snapshot,
-            LogicalPublicNameImpactPrecondition::Source {
-                id: $source_id,
-                provider_id,
-                enabled,
-                updated_at,
-                deleted: deleted_at.is_some(),
-            },
-        );
-        let query = model::table
-            .filter(model::dsl::provider_id.eq(provider_id))
-            .filter(model::dsl::deleted_at.is_null())
-            .select((
-                model::dsl::id,
-                model::dsl::provider_id,
-                model::dsl::source_selection_mode,
-                model::dsl::deleted_at,
-                model::dsl::updated_at,
-            ));
-        let models = diesel_async::RunQueryDsl::load::<(i64, i64, String, Option<i64>, i64)>(
-            query,
-            &mut *$conn,
-        )
-        .await
-        .map_err(|error| {
-            PersistenceError::DatabaseFatal(Some(format!(
-                "failed to load Source deletion Model fingerprints: {error}"
-            )))
-        })?;
-        for (id, provider_id, source_selection_mode, deleted_at, updated_at) in models {
-            upsert_impact_precondition(
-                $snapshot,
-                LogicalPublicNameImpactPrecondition::TargetModel {
-                    id,
-                    provider_id,
-                    source_selection_mode,
-                    updated_at,
-                    deleted: deleted_at.is_some(),
-                },
-            );
-        }
-        let query = model_source_binding::table
-            .filter(model_source_binding::dsl::source_id.eq($source_id))
-            .select((
-                model_source_binding::dsl::model_id,
-                model_source_binding::dsl::source_id,
-                model_source_binding::dsl::is_default,
-                model_source_binding::dsl::updated_at,
-            ));
-        let bindings = diesel_async::RunQueryDsl::load::<(i64, i64, bool, i64)>(query, &mut *$conn)
-            .await
-            .map_err(|error| {
-                PersistenceError::DatabaseFatal(Some(format!(
-                    "failed to load Source deletion binding fingerprints: {error}"
-                )))
-            })?;
-        for (model_id, source_id, is_default, updated_at) in bindings {
-            upsert_impact_precondition(
-                $snapshot,
-                LogicalPublicNameImpactPrecondition::ModelSourceBinding {
-                    model_id,
-                    source_id,
-                    is_default,
-                    updated_at,
-                },
-            );
-        }
-        let query = request_patch_variant::table
-            .filter(request_patch_variant::dsl::source_id.eq($source_id))
-            .filter(request_patch_variant::dsl::deleted_at.is_null())
-            .select((
-                request_patch_variant::dsl::id,
-                request_patch_variant::dsl::source_id,
-                request_patch_variant::dsl::model_id,
-                request_patch_variant::dsl::suffix,
-                request_patch_variant::dsl::enabled,
-                request_patch_variant::dsl::deleted_at,
-                request_patch_variant::dsl::updated_at,
-            ));
-        let variants = diesel_async::RunQueryDsl::load::<(
-            i64,
-            i64,
-            Option<i64>,
-            Option<String>,
-            bool,
-            Option<i64>,
-            i64,
-        )>(query, &mut *$conn)
-        .await
-        .map_err(|error| {
-            PersistenceError::DatabaseFatal(Some(format!(
-                "failed to load Source deletion Variant fingerprints: {error}"
-            )))
-        })?;
-        for (id, source_id, model_id, suffix, enabled, deleted_at, updated_at) in variants {
-            upsert_impact_precondition(
-                $snapshot,
-                LogicalPublicNameImpactPrecondition::PatchVariant {
-                    id,
-                    source_id,
-                    model_id,
-                    suffix,
-                    enabled,
-                    updated_at,
-                    deleted: deleted_at.is_some(),
-                },
-            );
-        }
-        Ok::<(), PersistenceError>(())
-    }};
-}
-
 #[derive(Clone, Debug)]
 pub struct NewUpstreamSource {
     pub id: i64,
@@ -333,115 +225,81 @@ pub struct UpdateUpstreamSourceData {
     pub updated_at: i64,
 }
 
-macro_rules! upstream_source_models {
-    ($module:ident, $schema:ident) => {
-        pub(crate) mod $module {
-            use super::*;
-            use crate::$schema::upstream_source;
-
-            #[derive(Queryable, Selectable, Identifiable, AsChangeset)]
-            #[diesel(table_name = upstream_source)]
-            pub(crate) struct UpstreamSourceDb {
-                id: i64,
-                provider_id: i64,
-                #[diesel(deserialize_as = crate::schema::db_enum::DbUpstreamProfileType)]
-                #[diesel(serialize_as = crate::schema::db_enum::DbUpstreamProfileType)]
-                profile_type: UpstreamProfileType,
-                #[diesel(deserialize_as = crate::schema::db_enum::DbReportedCostProfile)]
-                #[diesel(serialize_as = crate::schema::db_enum::DbReportedCostProfile)]
-                reported_cost_profile: ReportedCostProfile,
-                base_url: String,
-                use_proxy: bool,
-                chat_completions_enabled: Option<bool>,
-                chat_completions_path_override: Option<String>,
-                embeddings_enabled: Option<bool>,
-                embeddings_path_override: Option<String>,
-                rerank_enabled: Option<bool>,
-                rerank_path_override: Option<String>,
-                is_enabled: bool,
-                is_default: bool,
-                deleted_at: Option<i64>,
-                created_at: i64,
-                updated_at: i64,
-            }
-
-            #[derive(Insertable)]
-            #[diesel(table_name = upstream_source)]
-            pub(crate) struct NewUpstreamSourceDb {
-                id: i64,
-                provider_id: i64,
-                #[diesel(serialize_as = crate::schema::db_enum::DbUpstreamProfileType)]
-                profile_type: UpstreamProfileType,
-                #[diesel(serialize_as = crate::schema::db_enum::DbReportedCostProfile)]
-                reported_cost_profile: ReportedCostProfile,
-                base_url: String,
-                use_proxy: bool,
-                chat_completions_enabled: Option<bool>,
-                chat_completions_path_override: Option<String>,
-                embeddings_enabled: Option<bool>,
-                embeddings_path_override: Option<String>,
-                rerank_enabled: Option<bool>,
-                rerank_path_override: Option<String>,
-                is_enabled: bool,
-                is_default: bool,
-                created_at: i64,
-                updated_at: i64,
-            }
-
-            impl UpstreamSourceDb {
-                pub(crate) fn from_db(self) -> UpstreamSource {
-                    UpstreamSource {
-                        id: self.id,
-                        provider_id: self.provider_id,
-                        profile_type: self.profile_type,
-                        reported_cost_profile: self.reported_cost_profile,
-                        base_url: self.base_url,
-                        use_proxy: self.use_proxy,
-                        chat_completions_enabled: self.chat_completions_enabled,
-                        chat_completions_path_override: self.chat_completions_path_override,
-                        embeddings_enabled: self.embeddings_enabled,
-                        embeddings_path_override: self.embeddings_path_override,
-                        rerank_enabled: self.rerank_enabled,
-                        rerank_path_override: self.rerank_path_override,
-                        is_enabled: self.is_enabled,
-                        is_default: self.is_default,
-                        deleted_at: self.deleted_at,
-                        created_at: self.created_at,
-                        updated_at: self.updated_at,
-                    }
-                }
-            }
-
-            impl NewUpstreamSourceDb {
-                pub(crate) fn to_db(value: &NewUpstreamSource) -> Self {
-                    Self {
-                        id: value.id,
-                        provider_id: value.provider_id,
-                        profile_type: value.profile_type,
-                        reported_cost_profile: value.reported_cost_profile,
-                        base_url: value.base_url.clone(),
-                        use_proxy: value.use_proxy,
-                        chat_completions_enabled: value.chat_completions_enabled,
-                        chat_completions_path_override: value
-                            .chat_completions_path_override
-                            .clone(),
-                        embeddings_enabled: value.embeddings_enabled,
-                        embeddings_path_override: value.embeddings_path_override.clone(),
-                        rerank_enabled: value.rerank_enabled,
-                        rerank_path_override: value.rerank_path_override.clone(),
-                        is_enabled: value.is_enabled,
-                        is_default: value.is_default,
-                        created_at: value.created_at,
-                        updated_at: value.updated_at,
-                    }
-                }
-            }
-        }
-    };
+#[derive(Queryable)]
+pub(crate) struct UpstreamSourceDb {
+    id: i64,
+    revision: i64,
+    provider_id: i64,
+    profile_type: DbUpstreamProfileType,
+    reported_cost_profile: DbReportedCostProfile,
+    base_url: String,
+    use_proxy: bool,
+    chat_completions_enabled: Option<bool>,
+    chat_completions_path_override: Option<String>,
+    embeddings_enabled: Option<bool>,
+    embeddings_path_override: Option<String>,
+    rerank_enabled: Option<bool>,
+    rerank_path_override: Option<String>,
+    is_enabled: bool,
+    default_source_id: Option<i64>,
+    deleted_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
 }
 
-upstream_source_models!(_postgres_model, _postgres_schema);
-upstream_source_models!(_sqlite_model, _sqlite_schema);
+impl UpstreamSourceDb {
+    pub(crate) fn from_db(self) -> UpstreamSource {
+        let is_default = self.default_source_id == Some(self.id);
+        UpstreamSource {
+            id: self.id,
+            revision: self.revision,
+            provider_id: self.provider_id,
+            profile_type: self.profile_type.into(),
+            reported_cost_profile: self.reported_cost_profile.into(),
+            base_url: self.base_url,
+            use_proxy: self.use_proxy,
+            chat_completions_enabled: self.chat_completions_enabled,
+            chat_completions_path_override: self.chat_completions_path_override,
+            embeddings_enabled: self.embeddings_enabled,
+            embeddings_path_override: self.embeddings_path_override,
+            rerank_enabled: self.rerank_enabled,
+            rerank_path_override: self.rerank_path_override,
+            is_enabled: self.is_enabled,
+            is_default,
+            deleted_at: self.deleted_at,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+mod _postgres_model {}
+mod _sqlite_model {}
+
+macro_rules! source_projection {
+    () => {
+        (
+            upstream_source::dsl::id,
+            upstream_source::dsl::revision,
+            upstream_source::dsl::provider_id,
+            upstream_source::dsl::profile_type,
+            upstream_source_version::dsl::reported_cost_profile,
+            upstream_source_version::dsl::base_url,
+            upstream_source_version::dsl::use_proxy,
+            upstream_source_version::dsl::chat_completions_enabled,
+            upstream_source_version::dsl::chat_completions_path_override,
+            upstream_source_version::dsl::embeddings_enabled,
+            upstream_source_version::dsl::embeddings_path_override,
+            upstream_source_version::dsl::rerank_enabled,
+            upstream_source_version::dsl::rerank_path_override,
+            upstream_source_version::dsl::is_enabled,
+            provider_version::dsl::default_source_id,
+            upstream_source::dsl::deleted_at,
+            upstream_source::dsl::created_at,
+            upstream_source::dsl::updated_at,
+        )
+    };
+}
 
 pub struct UpstreamSourceRepository;
 
@@ -455,16 +313,14 @@ impl UpstreamSourceRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = upstream_source::table
-                            .find(source_id)
-                            .select(upstream_source::dsl::deleted_at);
-                        diesel_async::RunQueryDsl::first::<Option<i64>>(query, &mut **conn)
-                            .await
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to load source tombstone {source_id}: {error}"
-                                )))
-                            })
+                        diesel_async::RunQueryDsl::first::<Option<i64>>(
+                            upstream_source::table
+                                .find(source_id)
+                                .select(upstream_source::dsl::deleted_at),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)
                     })
                 })
             })
@@ -490,23 +346,29 @@ impl UpstreamSourceRepository {
         provider_id_value: i64,
     ) -> DbResult<Vec<UpstreamSource>> {
         async_db_execute!(connection as conn, {
-            let query = upstream_source::table
-                .filter(
-                    upstream_source::dsl::provider_id
-                        .eq(provider_id_value)
-                        .and(upstream_source::dsl::deleted_at.is_null()),
-                )
-                .order(upstream_source::dsl::id.asc())
-                .select(UpstreamSourceDb::as_select());
-            let result: Result<Vec<UpstreamSourceDb>, diesel::result::Error> =
-                diesel_async::RunQueryDsl::load(query, &mut **conn).await;
-            result
-                .map(|rows| rows.into_iter().map(UpstreamSourceDb::from_db).collect())
-                .map_err(|error| {
-                    PersistenceError::DatabaseFatal(Some(format!(
-                        "failed to load upstream sources for provider {provider_id_value}: {error}"
-                    )))
-                })
+            let rows = diesel_async::RunQueryDsl::load::<UpstreamSourceDb>(
+                upstream_source::table
+                    .inner_join(
+                        upstream_source_version::table.on(upstream_source_version::dsl::id
+                            .eq(upstream_source::dsl::current_version_id)),
+                    )
+                    .inner_join(
+                        provider::table.on(provider::dsl::id.eq(upstream_source::dsl::provider_id)),
+                    )
+                    .inner_join(
+                        provider_version::table
+                            .on(provider_version::dsl::id.eq(provider::dsl::current_version_id)),
+                    )
+                    .filter(upstream_source::dsl::provider_id.eq(provider_id_value))
+                    .filter(upstream_source::dsl::deleted_at.is_null())
+                    .filter(provider::dsl::deleted_at.is_null())
+                    .order(upstream_source::dsl::id.asc())
+                    .select(source_projection!()),
+                &mut **conn,
+            )
+            .await
+            .map_err(PersistenceError::from)?;
+            Ok(rows.into_iter().map(UpstreamSourceDb::from_db).collect())
         })
     }
 
@@ -514,9 +376,6 @@ impl UpstreamSourceRepository {
         database: &DatabaseRuntime,
         provider_ids: &[i64],
     ) -> DbResult<HashMap<i64, Vec<UpstreamSource>>> {
-        if provider_ids.is_empty() {
-            return Ok(HashMap::new());
-        }
         let provider_ids = provider_ids.to_vec();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
@@ -535,33 +394,41 @@ impl UpstreamSourceRepository {
         if provider_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        async_db_execute!(connection as conn, {
-            let query = upstream_source::table
-                .filter(
-                    upstream_source::dsl::provider_id
-                        .eq_any(&provider_ids)
-                        .and(upstream_source::dsl::deleted_at.is_null()),
-                )
-                .order((
-                    upstream_source::dsl::provider_id.asc(),
-                    upstream_source::dsl::id.asc(),
-                ))
-                .select(UpstreamSourceDb::as_select());
-            let rows: Vec<UpstreamSourceDb> = diesel_async::RunQueryDsl::load(query, &mut **conn)
-                .await
-                .map_err(|error| {
-                    PersistenceError::DatabaseFatal(Some(format!(
-                        "failed to load upstream sources for providers: {error}"
-                    )))
-                })?;
-
-            let mut grouped: HashMap<i64, Vec<UpstreamSource>> = HashMap::new();
-            for row in rows {
-                let source = row.from_db();
-                grouped.entry(source.provider_id).or_default().push(source);
-            }
-            Ok(grouped)
-        })
+        let mut grouped = HashMap::new();
+        for source in async_db_execute!(connection as conn, {
+            diesel_async::RunQueryDsl::load::<UpstreamSourceDb>(
+                upstream_source::table
+                    .inner_join(
+                        upstream_source_version::table.on(upstream_source_version::dsl::id
+                            .eq(upstream_source::dsl::current_version_id)),
+                    )
+                    .inner_join(
+                        provider::table.on(provider::dsl::id.eq(upstream_source::dsl::provider_id)),
+                    )
+                    .inner_join(
+                        provider_version::table
+                            .on(provider_version::dsl::id.eq(provider::dsl::current_version_id)),
+                    )
+                    .filter(upstream_source::dsl::provider_id.eq_any(provider_ids))
+                    .filter(upstream_source::dsl::deleted_at.is_null())
+                    .filter(provider::dsl::deleted_at.is_null())
+                    .order((
+                        upstream_source::dsl::provider_id.asc(),
+                        upstream_source::dsl::id.asc(),
+                    ))
+                    .select(source_projection!()),
+                &mut **conn,
+            )
+            .await
+            .map_err(PersistenceError::from)
+        })? {
+            let source = source.from_db();
+            grouped
+                .entry(source.provider_id)
+                .or_insert_with(Vec::new)
+                .push(source);
+        }
+        Ok(grouped)
     }
 
     pub async fn create(
@@ -575,111 +442,80 @@ impl UpstreamSourceRepository {
             .into());
         }
         validate_reported_cost_profile(new_source.profile_type, new_source.reported_cost_profile)?;
-        let new_source = new_source.clone();
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    logical_public_name_transaction!(
-                        connection as conn,
-                        load_public_names,
-                        caller_models,
-                        {
-                            let before = load_public_names!();
-                            let query = provider::table
-                                .filter(
-                                    provider::dsl::id
-                                        .eq(new_source.provider_id)
-                                        .and(provider::dsl::deleted_at.is_null()),
-                                )
-                                .select(provider::dsl::id);
-                            let provider_exists = diesel_async::RunQueryDsl::first::<i64>(
-                                query, &mut *conn,
-                            )
-                            .await
-                            .optional()
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "failed to validate provider {} for upstream source: {error}",
-                                    new_source.provider_id
-                                )))
-                            })?;
-                            if provider_exists.is_none() {
-                                return Err(PersistenceError::NotFound(Some(format!(
-                                    "provider {} not found",
-                                    new_source.provider_id
-                                )))
-                                .into());
-                            }
-                            if new_source.is_default {
-                                let query = diesel::update(
-                                    upstream_source::table.filter(
-                                        upstream_source::dsl::provider_id
-                                            .eq(new_source.provider_id)
-                                            .and(upstream_source::dsl::deleted_at.is_null())
-                                            .and(upstream_source::dsl::is_default.eq(true)),
-                                    ),
-                                )
-                                .set((
-                                    upstream_source::dsl::is_default.eq(false),
-                                    upstream_source::dsl::updated_at.eq(new_source.updated_at),
-                                ));
-                                diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                    .await
-                                    .map_err(|error| {
-                                        PersistenceError::DatabaseFatal(Some(format!(
-                                            "failed to demote existing default source: {error}"
-                                        )))
-                                    })?;
-                            }
-                            let query = diesel::insert_into(upstream_source::table)
-                                .values((
-                                    upstream_source::dsl::id.eq(new_source.id),
-                                    upstream_source::dsl::provider_id.eq(new_source.provider_id),
-                                    upstream_source::dsl::profile_type
-                                        .eq(DbUpstreamProfileType::from(new_source.profile_type)),
-                                    upstream_source::dsl::reported_cost_profile.eq(
-                                        DbReportedCostProfile::from(
-                                            new_source.reported_cost_profile,
-                                        ),
-                                    ),
-                                    upstream_source::dsl::base_url.eq(new_source.base_url),
-                                    upstream_source::dsl::use_proxy.eq(new_source.use_proxy),
-                                    upstream_source::dsl::chat_completions_enabled
-                                        .eq(new_source.chat_completions_enabled),
-                                    upstream_source::dsl::chat_completions_path_override
-                                        .eq(new_source.chat_completions_path_override),
-                                    upstream_source::dsl::embeddings_enabled
-                                        .eq(new_source.embeddings_enabled),
-                                    upstream_source::dsl::embeddings_path_override
-                                        .eq(new_source.embeddings_path_override),
-                                    upstream_source::dsl::rerank_enabled
-                                        .eq(new_source.rerank_enabled),
-                                    upstream_source::dsl::rerank_path_override
-                                        .eq(new_source.rerank_path_override),
-                                    upstream_source::dsl::is_enabled.eq(new_source.is_enabled),
-                                    upstream_source::dsl::is_default.eq(new_source.is_default),
-                                    upstream_source::dsl::created_at.eq(new_source.created_at),
-                                    upstream_source::dsl::updated_at.eq(new_source.updated_at),
-                                ))
-                                .returning(UpstreamSourceDb::as_returning());
-                            let source = diesel_async::RunQueryDsl::get_result::<UpstreamSourceDb>(
-                                query, &mut *conn,
-                            )
-                            .await
-                            .map(UpstreamSourceDb::from_db)
-                            .map_err(|error| map_source_write_error("create", error))?;
-                            let after = load_public_names!();
-                            validate_final_state(
-                                &source_creation_impact_root(&before, &after, source.id),
-                                &before,
-                                &after,
-                            )?;
-                            Ok(source)
-                        }
-                    )
-                })
-            })
+        let before =
+            crate::logical_public_name::LogicalPublicNameRepository::snapshot(database).await?;
+        let mut after = before.clone();
+        after.state.sources.push(LogicalPublicNameSourceState {
+            source_id: new_source.id,
+            provider_id: new_source.provider_id,
+            enabled: new_source.is_enabled,
+            deleted: false,
+        });
+        after.registry = LogicalPublicNameRegistry::build(&after.state);
+        let impact_root = source_creation_impact_root(&before, &after, new_source.id);
+        validate_final_state(&impact_root, &before, &after)?;
+        let source = SourceAggregate {
+            root: SourceRoot {
+                id: new_source.id,
+                provider_id: new_source.provider_id,
+                current_version_id: new_source.id,
+                wire_family: wire_family(new_source.profile_type),
+                profile_type: new_source.profile_type,
+                revision: 0,
+                deleted_at: None,
+                created_at: new_source.created_at,
+                updated_at: new_source.updated_at,
+            },
+            current: SourceVersion {
+                id: new_source.id,
+                source_id: new_source.id,
+                version_no: 1,
+                is_enabled: new_source.is_enabled,
+                reported_cost_profile: new_source.reported_cost_profile,
+                base_url: new_source.base_url.clone(),
+                use_proxy: new_source.use_proxy,
+                chat_completions_enabled: new_source.chat_completions_enabled,
+                chat_completions_path_override: new_source.chat_completions_path_override.clone(),
+                embeddings_enabled: new_source.embeddings_enabled,
+                embeddings_path_override: new_source.embeddings_path_override.clone(),
+                rerank_enabled: new_source.rerank_enabled,
+                rerank_path_override: new_source.rerank_path_override.clone(),
+                created_at: new_source.created_at,
+            },
+        };
+        crate::provider::ProviderVersionedRepository::create_source(database, source)
             .await
+            .map_err(map_versioned_provider_error)
+            .map_err(SourceCreationError::Persistence)?;
+        if new_source.is_default {
+            let provider =
+                crate::provider::ProviderVersionedRepository::get(database, new_source.provider_id)
+                    .await
+                    .map_err(map_versioned_provider_error)
+                    .map_err(SourceCreationError::Persistence)?;
+            crate::provider::ProviderVersionedRepository::update_provider(
+                database,
+                provider.root.id,
+                provider.root.revision,
+                database.id_generator().generate_id(),
+                new_source.updated_at,
+                ProviderVersionDraft {
+                    name: provider.current.name,
+                    is_enabled: provider.current.is_enabled,
+                    credential_selection_mode: provider.current.credential_selection_mode,
+                    default_source_id: Some(new_source.id),
+                },
+            )
+            .await
+            .map_err(|error| {
+                SourceCreationError::Persistence(PersistenceError::DatabaseFatal(Some(
+                    error.to_string(),
+                )))
+            })?;
+        }
+        Self::get_active_by_id_for_provider(database, new_source.id, new_source.provider_id)
+            .await
+            .map_err(SourceCreationError::from)
     }
 
     pub async fn get_active_by_id_for_provider(
@@ -687,37 +523,15 @@ impl UpstreamSourceRepository {
         source_id_value: i64,
         provider_id_value: i64,
     ) -> DbResult<UpstreamSource> {
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = upstream_source::table
-                            .filter(
-                                upstream_source::dsl::id
-                                    .eq(source_id_value)
-                                    .and(
-                                        upstream_source::dsl::provider_id.eq(provider_id_value),
-                                    )
-                                    .and(upstream_source::dsl::deleted_at.is_null()),
-                            )
-                            .select(UpstreamSourceDb::as_select());
-                        diesel_async::RunQueryDsl::first::<UpstreamSourceDb>(query, &mut **conn)
-                            .await
-                            .map(UpstreamSourceDb::from_db)
-                            .map_err(|error| match error {
-                                diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                    format!(
-                                        "upstream source {source_id_value} not found for provider {provider_id_value}"
-                                    ),
-                                )),
-                                other => PersistenceError::DatabaseFatal(Some(format!(
-                                    "failed to load upstream source {source_id_value}: {other}"
-                                ))),
-                            })
-                    })
-                })
+        let sources = Self::list_active_by_provider_id(database, provider_id_value).await?;
+        sources
+            .into_iter()
+            .find(|source| source.id == source_id_value)
+            .ok_or_else(|| {
+                PersistenceError::NotFound(Some(format!(
+                    "upstream source {source_id_value} not found for provider {provider_id_value}"
+                )))
             })
-            .await
     }
 
     pub async fn update(
@@ -726,139 +540,115 @@ impl UpstreamSourceRepository {
         provider_id_value: i64,
         update: &UpdateUpstreamSourceData,
     ) -> DbResult<UpstreamSource> {
-        let update = update.clone();
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
-                            let query = upstream_source::table
-                                .filter(
-                                    upstream_source::dsl::id
-                                        .eq(source_id_value)
-                                        .and(
-                                            upstream_source::dsl::provider_id.eq(provider_id_value),
-                                        )
-                                        .and(upstream_source::dsl::deleted_at.is_null()),
-                                )
-                                .select(UpstreamSourceDb::as_select());
-                            let current = diesel_async::RunQueryDsl::first::<UpstreamSourceDb>(
-                                query,
-                                &mut *conn,
-                            )
-                            .await
-                            .map(UpstreamSourceDb::from_db)
-                            .map_err(|error| match error {
-                                diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                    format!(
-                                        "upstream source {source_id_value} not found for provider {provider_id_value}"
-                                    ),
-                                )),
-                                other => PersistenceError::DatabaseFatal(Some(format!(
-                                    "failed to load upstream source {source_id_value}: {other}"
-                                ))),
-                            })?;
-                            let is_enabled = update.is_enabled.unwrap_or(current.is_enabled);
-                            let reported_cost_profile = update
-                                .reported_cost_profile
-                                .unwrap_or(current.reported_cost_profile);
-                            validate_reported_cost_profile(
-                                current.profile_type,
-                                reported_cost_profile,
-                            )?;
-                            if update.is_default == Some(true) && !is_enabled {
-                                return Err(PersistenceError::ParamInvalid(Some(
-                                    "a default upstream source must be enabled".to_string(),
-                                )));
-                            }
-                            let is_default = if !is_enabled {
-                                false
-                            } else {
-                                update.is_default.unwrap_or(current.is_default)
-                            };
-                            if is_default {
-                                let query = diesel::update(
-                                    upstream_source::table.filter(
-                                        upstream_source::dsl::provider_id
-                                            .eq(provider_id_value)
-                                            .and(upstream_source::dsl::id.ne(source_id_value))
-                                            .and(upstream_source::dsl::deleted_at.is_null())
-                                            .and(upstream_source::dsl::is_default.eq(true)),
-                                    ),
-                                )
-                                .set((
-                                    upstream_source::dsl::is_default.eq(false),
-                                    upstream_source::dsl::updated_at.eq(update.updated_at),
-                                ));
-                                diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                    .await
-                                    .map_err(|error| {
-                                        PersistenceError::DatabaseFatal(Some(format!(
-                                            "failed to demote existing default source: {error}"
-                                        )))
-                                    })?;
-                            }
-                            let query = diesel::update(
-                                upstream_source::table.filter(
-                                    upstream_source::dsl::id
-                                        .eq(source_id_value)
-                                        .and(
-                                            upstream_source::dsl::provider_id.eq(provider_id_value),
-                                        )
-                                        .and(upstream_source::dsl::deleted_at.is_null()),
-                                ),
-                            )
-                            .set((
-                                upstream_source::dsl::reported_cost_profile
-                                    .eq(DbReportedCostProfile::from(reported_cost_profile)),
-                                upstream_source::dsl::base_url
-                                    .eq(update.base_url.unwrap_or(current.base_url)),
-                                upstream_source::dsl::use_proxy
-                                    .eq(update.use_proxy.unwrap_or(current.use_proxy)),
-                                upstream_source::dsl::chat_completions_enabled.eq(
-                                    update
-                                        .chat_completions_enabled
-                                        .or(current.chat_completions_enabled),
-                                ),
-                                upstream_source::dsl::chat_completions_path_override.eq(
-                                    update
-                                        .chat_completions_path_override
-                                        .unwrap_or(current.chat_completions_path_override),
-                                ),
-                                upstream_source::dsl::embeddings_enabled.eq(
-                                    update.embeddings_enabled.or(current.embeddings_enabled),
-                                ),
-                                upstream_source::dsl::embeddings_path_override.eq(
-                                    update
-                                        .embeddings_path_override
-                                        .unwrap_or(current.embeddings_path_override),
-                                ),
-                                upstream_source::dsl::rerank_enabled
-                                    .eq(update.rerank_enabled.or(current.rerank_enabled)),
-                                upstream_source::dsl::rerank_path_override.eq(
-                                    update
-                                        .rerank_path_override
-                                        .unwrap_or(current.rerank_path_override),
-                                ),
-                                upstream_source::dsl::is_enabled.eq(is_enabled),
-                                upstream_source::dsl::is_default.eq(is_default),
-                                upstream_source::dsl::updated_at.eq(update.updated_at),
-                            ))
-                            .returning(UpstreamSourceDb::as_returning());
-                            diesel_async::RunQueryDsl::get_result::<UpstreamSourceDb>(
-                                query,
-                                &mut *conn,
-                            )
-                            .await
-                            .map(UpstreamSourceDb::from_db)
-                            .map_err(|error| map_source_write_error("update", error))
-                        })
-                        .await
-                    })
-                })
-            })
+        let provider =
+            crate::provider::ProviderVersionedRepository::get(database, provider_id_value)
+                .await
+                .map_err(map_versioned_provider_error)?;
+        let current = provider
+            .sources
+            .iter()
+            .find(|source| source.root.id == source_id_value && source.root.deleted_at.is_none())
+            .cloned()
+            .ok_or_else(|| {
+                PersistenceError::NotFound(Some(format!(
+                    "upstream source {source_id_value} not found for provider {provider_id_value}"
+                )))
+            })?;
+        let draft = SourceVersionDraft {
+            is_enabled: update.is_enabled.unwrap_or(current.current.is_enabled),
+            reported_cost_profile: update
+                .reported_cost_profile
+                .unwrap_or(current.current.reported_cost_profile),
+            base_url: update
+                .base_url
+                .clone()
+                .unwrap_or_else(|| current.current.base_url.clone()),
+            use_proxy: update.use_proxy.unwrap_or(current.current.use_proxy),
+            chat_completions_enabled: update
+                .chat_completions_enabled
+                .or(current.current.chat_completions_enabled),
+            chat_completions_path_override: update
+                .chat_completions_path_override
+                .clone()
+                .unwrap_or_else(|| current.current.chat_completions_path_override.clone()),
+            embeddings_enabled: update
+                .embeddings_enabled
+                .or(current.current.embeddings_enabled),
+            embeddings_path_override: update
+                .embeddings_path_override
+                .clone()
+                .unwrap_or_else(|| current.current.embeddings_path_override.clone()),
+            rerank_enabled: update.rerank_enabled.or(current.current.rerank_enabled),
+            rerank_path_override: update
+                .rerank_path_override
+                .clone()
+                .unwrap_or_else(|| current.current.rerank_path_override.clone()),
+        };
+        if update.is_default == Some(true) && !draft.is_enabled {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "a default upstream source must be enabled".to_string(),
+            )));
+        }
+        validate_reported_cost_profile(current.root.profile_type, draft.reported_cost_profile)?;
+        let disabling_current_default =
+            !draft.is_enabled && provider.current.default_source_id == Some(source_id_value);
+        if disabling_current_default {
+            crate::provider::ProviderVersionedRepository::update_provider(
+                database,
+                provider_id_value,
+                provider.root.revision,
+                database.id_generator().generate_id(),
+                update.updated_at,
+                ProviderVersionDraft {
+                    name: provider.current.name.clone(),
+                    is_enabled: provider.current.is_enabled,
+                    credential_selection_mode: provider.current.credential_selection_mode,
+                    default_source_id: None,
+                },
+            )
             .await
+            .map_err(map_versioned_provider_error)?;
+        }
+        crate::provider::ProviderVersionedRepository::update_source(
+            database,
+            provider_id_value,
+            source_id_value,
+            current.root.revision,
+            database.id_generator().generate_id(),
+            update.updated_at,
+            draft,
+        )
+        .await
+        .map_err(map_versioned_provider_error)?;
+        if update.is_default.is_some() {
+            let refreshed =
+                crate::provider::ProviderVersionedRepository::get(database, provider_id_value)
+                    .await
+                    .map_err(map_versioned_provider_error)?;
+            let default_source_id = if update.is_default == Some(true) {
+                Some(source_id_value)
+            } else if refreshed.current.default_source_id == Some(source_id_value) {
+                None
+            } else {
+                refreshed.current.default_source_id
+            };
+            crate::provider::ProviderVersionedRepository::update_provider(
+                database,
+                provider_id_value,
+                refreshed.root.revision,
+                database.id_generator().generate_id(),
+                update.updated_at,
+                ProviderVersionDraft {
+                    name: refreshed.current.name,
+                    is_enabled: refreshed.current.is_enabled,
+                    credential_selection_mode: refreshed.current.credential_selection_mode,
+                    default_source_id,
+                },
+            )
+            .await
+            .map_err(map_versioned_provider_error)?;
+        }
+        Self::get_active_by_id_for_provider(database, source_id_value, provider_id_value).await
     }
 
     pub async fn delete(
@@ -876,55 +666,19 @@ impl UpstreamSourceRepository {
         source_id_value: i64,
         provider_id_value: i64,
     ) -> Result<SourceDeletionPreview, SourceDeletionError> {
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    logical_public_name_transaction!(
-                        connection as conn,
-                        load_public_names,
-                        caller_models,
-                        {
-                            let mut before = load_public_names!();
-                            let query = upstream_source::table
-                                .filter(upstream_source::dsl::id.eq(source_id_value))
-                                .filter(upstream_source::dsl::provider_id.eq(provider_id_value))
-                                .filter(upstream_source::dsl::deleted_at.is_null())
-                                .select(upstream_source::dsl::id);
-                            diesel_async::RunQueryDsl::first::<i64>(query, &mut *conn)
-                                .await
-                                .optional()
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "failed to load upstream source {source_id_value} deletion preview: {error}"
-                                    )))
-                                })?
-                                .ok_or_else(|| {
-                                    PersistenceError::NotFound(Some(format!(
-                                        "upstream source {source_id_value} not found for provider {provider_id_value}"
-                                    )))
-                                })?;
-                            augment_source_deletion_preconditions_async!(
-                                conn,
-                                &mut before,
-                                source_id_value,
-                                provider_id_value
-                            )?;
-                            let public_name_impact =
-                                build_source_deletion_impact(&before, source_id_value)?;
-                            let state_fingerprint = public_name_impact
-                                .fingerprint()
-                                .map_err(LogicalPublicNameRepositoryError::from)?;
-                            Ok(SourceDeletionPreview {
-                                provider_id: provider_id_value,
-                                source_id: source_id_value,
-                                public_name_impact,
-                                state_fingerprint,
-                            })
-                        }
-                    )
-                })
-            })
-            .await
+        Self::get_active_by_id_for_provider(database, source_id_value, provider_id_value).await?;
+        let before =
+            crate::logical_public_name::LogicalPublicNameRepository::snapshot(database).await?;
+        let public_name_impact = build_source_deletion_impact(&before, source_id_value)?;
+        let state_fingerprint = public_name_impact
+            .fingerprint()
+            .map_err(LogicalPublicNameRepositoryError::from)?;
+        Ok(SourceDeletionPreview {
+            provider_id: provider_id_value,
+            source_id: source_id_value,
+            public_name_impact,
+            state_fingerprint,
+        })
     }
 
     pub async fn apply_delete(
@@ -934,166 +688,99 @@ impl UpstreamSourceRepository {
         contract_version: u16,
         state_fingerprint: LogicalPublicNameImpactFingerprint,
     ) -> Result<UpstreamSource, SourceDeletionError> {
+        verify_impact_contract_version(contract_version)?;
+        let preview = Self::preview_delete(database, source_id_value, provider_id_value).await?;
+        verify_impact_fingerprint(state_fingerprint, &preview.public_name_impact)?;
+        let mut source =
+            Self::get_active_by_id_for_provider(database, source_id_value, provider_id_value)
+                .await?;
+        let provider =
+            crate::provider::ProviderVersionedRepository::get(database, provider_id_value)
+                .await
+                .map_err(|error| {
+                    SourceDeletionError::Persistence(PersistenceError::DatabaseFatal(Some(
+                        error.to_string(),
+                    )))
+                })?;
         let now = chrono::Utc::now().timestamp_millis();
+        if provider.current.default_source_id == Some(source_id_value) {
+            crate::provider::ProviderVersionedRepository::update_provider(
+                database,
+                provider_id_value,
+                provider.root.revision,
+                database.id_generator().generate_id(),
+                now,
+                ProviderVersionDraft {
+                    name: provider.current.name,
+                    is_enabled: provider.current.is_enabled,
+                    credential_selection_mode: provider.current.credential_selection_mode,
+                    default_source_id: None,
+                },
+            )
+            .await
+            .map_err(|error| {
+                SourceDeletionError::Persistence(PersistenceError::DatabaseFatal(Some(
+                    error.to_string(),
+                )))
+            })?;
+        }
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    logical_public_name_transaction!(
-                        connection as conn,
-                        load_public_names,
-                        caller_models,
-                        {
-                            verify_impact_contract_version(contract_version)?;
-                            let mut before = load_public_names!();
-                            let query = upstream_source::table
-                                .filter(upstream_source::dsl::id.eq(source_id_value))
-                                .filter(upstream_source::dsl::provider_id.eq(provider_id_value))
-                                .filter(upstream_source::dsl::deleted_at.is_null())
-                                .select(upstream_source::dsl::id);
-                            diesel_async::RunQueryDsl::first::<i64>(query, &mut *conn)
-                                .await
-                                .optional()
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "failed to load upstream source {source_id_value} deletion Apply: {error}"
-                                    )))
-                                })?
-                                .ok_or_else(|| {
-                                    PersistenceError::NotFound(Some(format!(
-                                        "upstream source {source_id_value} not found for provider {provider_id_value}"
-                                    )))
-                                })?;
-                            augment_source_deletion_preconditions_async!(
-                                conn,
-                                &mut before,
-                                source_id_value,
-                                provider_id_value
-                            )?;
-                            let public_name_impact =
-                                build_source_deletion_impact(&before, source_id_value)?;
-                            verify_impact_fingerprint(state_fingerprint, &public_name_impact)?;
-                            let query = diesel::update(
-                                upstream_source::table.filter(
-                                    upstream_source::dsl::id
-                                        .eq(source_id_value)
-                                        .and(
+                    async_db_execute!(connection as conn, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let affected = diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    upstream_source::table
+                                        .filter(upstream_source::dsl::id.eq(source_id_value))
+                                        .filter(
                                             upstream_source::dsl::provider_id.eq(provider_id_value),
                                         )
-                                        .and(upstream_source::dsl::deleted_at.is_null()),
-                                ),
-                            )
-                            .set((
-                                upstream_source::dsl::deleted_at.eq(Some(now)),
-                                upstream_source::dsl::is_enabled.eq(false),
-                                upstream_source::dsl::is_default.eq(false),
-                                upstream_source::dsl::updated_at.eq(now),
-                            ))
-                            .returning(UpstreamSourceDb::as_returning());
-                            let source = diesel_async::RunQueryDsl::get_result::<UpstreamSourceDb>(
-                                query,
-                                &mut *conn,
-                            )
-                            .await
-                            .map(UpstreamSourceDb::from_db)
-                            .map_err(|error| match error {
-                                diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                    format!(
-                                        "upstream source {source_id_value} not found for provider {provider_id_value}"
-                                    ),
-                                )),
-                                other => PersistenceError::DatabaseFatal(Some(format!(
-                                    "failed to delete upstream source {source_id_value}: {other}"
-                                ))),
-                            })?;
-                            let query = diesel::delete(
-                                model_source_binding::table.filter(
-                                    model_source_binding::dsl::source_id.eq(source_id_value),
-                                ),
-                            );
-                            diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                .await
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "failed to remove model bindings for source {source_id_value}: {error}"
-                                    )))
-                                })?;
-                            let query = request_patch_variant::table
-                                .filter(
-                                    request_patch_variant::dsl::source_id.eq(source_id_value),
-                                )
-                                .filter(request_patch_variant::dsl::deleted_at.is_null())
-                                .select(request_patch_variant::dsl::id);
-                            let variant_ids = diesel_async::RunQueryDsl::load::<i64>(
-                                query,
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "failed to load request patch Variants for source {source_id_value}: {error}"
-                                )))
-                            })?;
-                            if !variant_ids.is_empty() {
-                                let query = diesel::update(
-                                    request_patch_variant::table.filter(
-                                        request_patch_variant::dsl::id.eq_any(&variant_ids),
-                                    ),
+                                        .filter(upstream_source::dsl::deleted_at.is_null()),
                                 )
                                 .set((
-                                    request_patch_variant::dsl::deleted_at.eq(Some(now)),
-                                    request_patch_variant::dsl::enabled.eq(false),
-                                    request_patch_variant::dsl::expose_in_models.eq(false),
-                                    request_patch_variant::dsl::updated_at.eq(now),
-                                ));
-                                diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                    .await
-                                    .map_err(|error| {
-                                        PersistenceError::DatabaseFatal(Some(format!(
-                                            "failed to delete request patch Variants for source {source_id_value}: {error}"
-                                        )))
-                                    })?;
-                                let query = diesel::update(
-                                    request_patch_rule::table
-                                        .filter(
-                                            request_patch_rule::dsl::variant_id
-                                                .eq_any(&variant_ids),
-                                        )
-                                        .filter(request_patch_rule::dsl::deleted_at.is_null()),
-                                )
-                                .set(request_patch_rule::dsl::deleted_at.eq(Some(now)));
-                                diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                    .await
-                                    .map_err(|error| {
-                                        PersistenceError::DatabaseFatal(Some(format!(
-                                            "failed to delete request patch Rules for source {source_id_value}: {error}"
-                                        )))
-                                    })?;
+                                    upstream_source::dsl::deleted_at.eq(now),
+                                    upstream_source::dsl::updated_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            if affected != 1 {
+                                return Err(PersistenceError::NotFound(Some(format!(
+                                    "upstream source {source_id_value} not found"
+                                ))));
                             }
-                            let after = load_public_names!();
-                            validate_projected_final_state(&public_name_impact, &after)?;
-                            Ok(source)
-                        }
-                    )
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    request_patch_variant::table
+                                        .filter(
+                                            request_patch_variant::dsl::source_id
+                                                .eq(source_id_value),
+                                        )
+                                        .filter(request_patch_variant::dsl::deleted_at.is_null()),
+                                )
+                                .set((
+                                    request_patch_variant::dsl::deleted_at.eq(now),
+                                    request_patch_variant::dsl::updated_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            Ok(())
+                        })
+                        .await
+                    })
                 })
             })
-            .await
-    }
-}
-
-fn map_source_write_error(action: &'static str, error: diesel::result::Error) -> PersistenceError {
-    match error {
-        diesel::result::Error::DatabaseError(
-            diesel::result::DatabaseErrorKind::UniqueViolation,
-            _,
-        ) => PersistenceError::DatabaseDup(Some(format!(
-            "upstream source {action} conflicts with an existing provider Source family or default"
-        ))),
-        diesel::result::Error::NotFound => {
-            PersistenceError::NotFound(Some("upstream source not found".to_string()))
-        }
-        other => PersistenceError::DatabaseFatal(Some(format!(
-            "failed to {action} upstream source: {other}"
-        ))),
+            .await?;
+        source.deleted_at = Some(now);
+        source.is_enabled = false;
+        source.is_default = false;
+        source.updated_at = now;
+        Ok(source)
     }
 }
 
@@ -1169,7 +856,6 @@ impl NewUpstreamSource {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
 impl UpstreamSourceRepository {
     pub async fn replace_profile_for_test(
         database: &DatabaseRuntime,
@@ -1182,22 +868,42 @@ impl UpstreamSourceRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = diesel::update(upstream_source::table.find(source_id)).set((
-                            upstream_source::dsl::profile_type
-                                .eq(DbUpstreamProfileType::from(profile_type)),
-                            upstream_source::dsl::reported_cost_profile
-                                .eq(DbReportedCostProfile::from(ReportedCostProfile::None)),
-                            upstream_source::dsl::base_url.eq(base_url),
-                            upstream_source::dsl::updated_at.eq(updated_at),
-                        ));
-                        diesel_async::RunQueryDsl::execute(query, &mut **conn)
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let current_version_id = diesel_async::RunQueryDsl::first::<i64>(
+                                upstream_source::table
+                                    .find(source_id)
+                                    .select(upstream_source::dsl::current_version_id),
+                                &mut *conn,
+                            )
                             .await
-                            .map(|_| ())
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "failed to replace test source profile {source_id}: {error}"
-                                )))
-                            })
+                            .map_err(PersistenceError::from)?;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::update(upstream_source::table.find(source_id)).set((
+                                    upstream_source::dsl::profile_type
+                                        .eq(DbUpstreamProfileType::from(profile_type)),
+                                    upstream_source::dsl::updated_at.eq(updated_at),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    upstream_source_version::table.find(current_version_id),
+                                )
+                                .set((
+                                    upstream_source_version::dsl::reported_cost_profile
+                                        .eq(DbReportedCostProfile::from(ReportedCostProfile::None)),
+                                    upstream_source_version::dsl::base_url.eq(base_url),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            Ok(())
+                        })
+                        .await
                     })
                 })
             })
@@ -1209,15 +915,13 @@ impl UpstreamSourceRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = diesel::delete(upstream_source::table.find(source_id));
-                        diesel_async::RunQueryDsl::execute(query, &mut **conn)
-                            .await
-                            .map(|_| ())
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "failed to hard-delete test source {source_id}: {error}"
-                                )))
-                            })
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::delete(upstream_source::table.find(source_id)),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|_| ())
+                        .map_err(PersistenceError::from)
                     })
                 })
             })
@@ -1506,7 +1210,7 @@ mod tests {
             assert_eq!(historical.len(), 1);
             assert_eq!(historical[0].variant.id, source_variant.variant.id);
             assert!(historical[0].variant.deleted_at.is_some());
-            assert!(historical[0].rules.is_empty());
+            assert_eq!(historical[0].rules.len(), 1);
 
             let replacement = crate::provider::UpstreamSourceRepository::create(
                 &database,

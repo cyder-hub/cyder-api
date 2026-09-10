@@ -75,22 +75,25 @@ pub(in crate::proxy) fn new_request_evidence_context(
     context.evidence.record_target(TargetSnapshot {
         provider: ProviderSnapshot {
             id: input.target.provider.id,
+            version_id: input.target.provider.version_id,
             provider_key: input.target.provider.provider_key.clone(),
             name: input.target.provider.name.clone(),
         },
         model: ModelSnapshot {
             id: input.target.model.id,
+            version_id: input.target.model.version_id,
             name: input.target.model.model_name.clone(),
             real_model_name: real_model_name.to_string(),
             model_kind: input.target.model.model_kind,
         },
         source: Some(SourceSnapshot {
             id: input.target.upstream_source.id,
+            version_id: input.target.upstream_source.version_id,
             profile_type: input.target.upstream_source.profile_type,
             base_url: source_base_url,
             upstream_protocol: input.target.upstream_protocol,
             selection_reason: input.selection_reason,
-            provider_key: None,
+            provider_credential: None,
         }),
     });
     context
@@ -231,7 +234,13 @@ async fn finish_request_evidence_from_context(
     let mut on_terminal = Some(on_terminal);
     if let Some(timing) = context.transport_timing.as_ref() {
         let timing = timing.relative_snapshot();
+        let wall_clock = context
+            .transport_timing
+            .as_ref()
+            .expect("transport timing exists")
+            .snapshot();
         context.evidence.record_timing(RequestEvidenceTimingFacts {
+            upstream_request_sent_at: wall_clock.upstream_request_sent_at,
             upstream_request_sent_after_ms: timing.upstream_request_sent_after_ms,
             upstream_response_headers_after_ms: timing.upstream_response_headers_after_ms,
             upstream_first_body_chunk_after_ms: timing.upstream_first_body_chunk_after_ms,

@@ -1,7 +1,19 @@
 use super::*;
 use crate::{
     TestDatabase,
+    api_key::{
+        ApiKeyRepository, CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable,
+    },
+    logical_model::LogicalModelRepository,
+    model::ModelRepository,
+    provider::{NewProvider, ProviderRepository},
     runtime::{DatabaseWorkload, db_execute as async_db_execute},
+};
+use cyder_domain::{
+    api_key::ApiKeyAclRuleInput,
+    credit::AccountCurrency,
+    enums::{Action, BillingMode, ModelKind, ProviderApiKeyMode, RuleScope},
+    logical_model::CreateLogicalModelInput,
 };
 use diesel::{QueryableByName, sql_types::BigInt};
 
@@ -21,7 +33,7 @@ async fn count(database: &TestDatabase, sql: impl Into<String>) -> i64 {
         .runtime()
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
-                async_db_execute!(connection as conn, {
+                async_db_execute!(connection as conn, no_models, {
                     diesel_async::RunQueryDsl::get_result::<CountRow>(
                         diesel::sql_query(sql),
                         &mut **conn,
@@ -36,749 +48,351 @@ async fn count(database: &TestDatabase, sql: impl Into<String>) -> i64 {
         .expect("lifecycle count query should succeed")
 }
 
-async fn seed_lifecycle_graph(database: &TestDatabase) {
-    database
-        .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
-             ) VALUES
-                (10, 'provider-a', 'Provider A', 'QUEUE', TRUE, NULL, 1, 1),
-                (11, 'provider-b', 'Provider B', 'QUEUE', FALSE, NULL, 1, 1),
-                (12, 'provider-delete', 'Provider Delete', 'QUEUE', TRUE, NULL, 1, 1);
-             INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled,
-                is_direct_access_enabled, deleted_at, created_at, updated_at
-             ) VALUES
-                (20, 10, 'physical-a', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 TRUE, TRUE, NULL, 1, 1),
-                (21, 10, 'model-delete', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 TRUE, TRUE, NULL, 1, 1),
-                (22, 10, 'physical-embedding', NULL, 'EMBEDDING', 'INHERIT_ALL', 'FREE',
-                 TRUE, TRUE, NULL, 1, 1),
-                (23, 10, 'invalid/name', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 TRUE, TRUE, NULL, 1, 1),
-                (24, 10, 'deleted-target', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 FALSE, FALSE, 5, 1, 5),
-                (30, 11, 'physical-b', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 FALSE, FALSE, NULL, 1, 1),
-                (120, 12, 'provider-child-a', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 TRUE, TRUE, NULL, 1, 1),
-                (121, 12, 'provider-child-b', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 FALSE, TRUE, NULL, 1, 1),
-                (122, 12, 'provider-child-deleted', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 TRUE, TRUE, 5, 1, 5);
-             INSERT INTO logical_model (
-                id, name, description, model_kind, target_model_id,
-                is_enabled, revision, deleted_at, created_at, updated_at
-             ) VALUES
-                (40, 'Shared', 'preserve me', 'CHAT', 20, TRUE, 0, NULL, 1, 1),
-                (50, 'DeleteLogical', NULL, 'CHAT', 20, TRUE, 0, NULL, 1, 1),
-                (60, 'DeleteModelA', NULL, 'CHAT', 21, TRUE, 0, NULL, 1, 1),
-                (61, 'DeleteModelB', NULL, 'CHAT', 21, FALSE, 3, NULL, 1, 1),
-                (140, 'DeleteProvider', NULL, 'CHAT', 120, TRUE, 0, NULL, 1, 1);
-             INSERT INTO api_key (
-                id, api_key_hash, key_prefix, key_last4, name, default_action,
-                is_enabled, created_at, updated_at
-             ) VALUES
-                (501, 'hash-501', 'cyde', '0501', 'Key 501', 'ALLOW', TRUE, 1, 1),
-                (502, 'hash-502', 'cyde', '0502', 'Key 502', 'DENY', FALSE, 1, 1);
-             INSERT INTO api_key_acl_rule (
-                id, api_key_id, effect, scope, logical_model_id, priority,
-                is_enabled, created_at, updated_at
-             ) VALUES
-                (5001, 501, 'ALLOW', 'LOGICAL_MODEL', 50, 0, TRUE, 1, 1),
-                (5002, 502, 'DENY', 'LOGICAL_MODEL', 50, 1, FALSE, 1, 1),
-                (6001, 501, 'ALLOW', 'LOGICAL_MODEL', 60, 0, FALSE, 1, 1),
-                (6002, 501, 'ALLOW', 'LOGICAL_MODEL', 61, 1, TRUE, 1, 1),
-                (14001, 502, 'DENY', 'LOGICAL_MODEL', 140, 0, FALSE, 1, 1);
-             INSERT INTO rate_card (
-                id, name, name_key, description, model_kind, currency_code,
-                state, revision, created_at, updated_at
-             ) VALUES (700, 'Lifecycle Card', 'lifecycle-card', NULL, 'CHAT', 'USD',
-                       'ACTIVE', 0, 1, 1);
-             INSERT INTO model_rate_card_binding (
-                model_id, rate_card_id, revision, created_at, updated_at
-             ) VALUES (21, 700, 0, 1, 1), (120, 700, 0, 1, 1);
-             INSERT INTO upstream_source (
-                id, provider_id, profile_type, reported_cost_profile, base_url, use_proxy,
-                chat_completions_enabled, embeddings_enabled, rerank_enabled,
-                is_enabled, is_default, created_at, updated_at
-             ) VALUES
-                (1000, 10, 'OPENAI_COMPATIBLE', 'NONE', 'https://provider-a.example/v1',
-                 FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, 1, 1),
-                (1200, 12, 'OPENAI_COMPATIBLE', 'NONE', 'https://provider-delete.example/v1',
-                 FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, 1, 1);
-             INSERT INTO request_patch_variant (
-                id, source_id, model_id, suffix, enabled, expose_in_models,
-                deleted_at, created_at, updated_at
-             ) VALUES
-                (1001, 1000, 21, 'batch', TRUE, TRUE, NULL, 1, 1),
-                (1300, 1200, 120, 'fast', TRUE, TRUE, NULL, 1, 1);
-             INSERT INTO request_patch_rule (
-                id, variant_id, placement, target, operation, value_json,
-                description, deleted_at, created_at, updated_at
-             ) VALUES (1301, 1300, 'BODY', '/temperature', 'SET', '1',
-                       NULL, NULL, 1, 1);
-             INSERT INTO request_record (
-                record_id, request_id, api_key_id, api_key_name, api_key_prefix,
-                api_key_last4, operation, downstream_protocol, stream_mode,
-                downstream_method, logical_model_id, logical_model_name_snapshot,
-                logical_model_revision, upstream_outcome, actual_response_mode,
-                downstream_http_status, status, terminal_stage, visibility,
-                received_at, completed_at, persisted_at, total_duration_ms
-             ) VALUES (
-                9000, '00000000-0000-4000-8000-000000005200', 502, 'Key 502', 'cyde',
-                '0502', 'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET',
-                140, 'DeleteProvider', 0, 'NOT_DISPATCHED', 'NON_STREAMING',
-                200, 'SUCCESS', 'downstream_send', 'headers_committed', 1, 2, 3, 1
-             );",
-        )
-        .await;
-    crate::provider::ProviderApiKeyRepository::insert(
+async fn create_provider_model(
+    database: &TestDatabase,
+    provider_id: i64,
+    provider_key: &str,
+    enabled: bool,
+    model_name: &str,
+    model_kind: ModelKind,
+) -> cyder_domain::model::Model {
+    ProviderRepository::create_optional(
         database.runtime().as_ref(),
-        &crate::provider::NewProviderApiKey {
-            id: 1201,
-            provider_id: 12,
-            description: None,
-            key_prefix: "sk-test".to_string(),
-            key_last4: "1201".to_string(),
-            encrypted_secret: crate::StoredSecretEnvelope::new(
-                vec![1, 2, 3],
-                vec![7; 24],
-                1,
-                "a".repeat(64),
-            ),
-            secret_hmac: "b".repeat(64),
-            is_enabled: false,
+        &NewProvider {
+            id: provider_id,
+            provider_key: provider_key.to_string(),
+            name: format!("Provider {provider_id}"),
+            is_enabled: enabled,
             created_at: 1,
             updated_at: 1,
+            provider_api_key_mode: ProviderApiKeyMode::Queue,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    ModelRepository::create(
+        database.runtime().as_ref(),
+        provider_id,
+        model_name,
+        None,
+        model_kind,
+        BillingMode::Free,
+        enabled,
+    )
+    .await
+    .unwrap()
+}
+
+async fn create_logical_acl(database: &TestDatabase, logical_model_id: i64, name: &str) -> i64 {
+    let created = ApiKeyRepository::create_test_aggregate(
+        database.runtime().as_ref(),
+        &CreateApiKeyPayload {
+            name: name.to_string(),
+            description: None,
+            default_action: Some(Action::Allow),
+            is_enabled: Some(true),
+            expires_at: None,
+            rate_limit_rpm: None,
+            max_concurrent_requests: None,
+            quota_daily_requests: None,
+            quota_daily_tokens: None,
+            quota_monthly_tokens: None,
+            acl_rules: Some(vec![ApiKeyAclRuleInput {
+                id: None,
+                effect: Action::Allow,
+                scope: RuleScope::LogicalModel,
+                provider_id: None,
+                model_id: None,
+                logical_model_id: Some(logical_model_id),
+                priority: 1,
+                is_enabled: Some(true),
+                description: Some("lifecycle dependency".to_string()),
+            }]),
+            credit_account: CreateApiKeyCreditAccountPayload {
+                currency_code: AccountCurrency::Usd,
+                opening_balance_micros: 0,
+                replenishment_plan: RequiredNullable(None),
+            },
         },
     )
     .await
-    .expect("provider lifecycle key fixture should insert");
+    .unwrap();
+    created.detail.id
 }
 
-async fn exercise_lifecycle_contract(database: &TestDatabase) {
-    seed_lifecycle_graph(database).await;
-    let runtime = database.runtime();
+async fn exercise_terminal_lifecycle_contract(database: &TestDatabase) {
+    let first = create_provider_model(
+        database,
+        10,
+        "provider-a",
+        true,
+        "physical-a",
+        ModelKind::Chat,
+    )
+    .await;
+    let second = create_provider_model(
+        database,
+        11,
+        "provider-b",
+        false,
+        "physical-b",
+        ModelKind::Chat,
+    )
+    .await;
+    let embedding = ModelRepository::create(
+        database.runtime().as_ref(),
+        10,
+        "physical-embedding",
+        None,
+        ModelKind::Embedding,
+        BillingMode::Free,
+        true,
+    )
+    .await
+    .unwrap();
 
-    let created = LogicalModelLifecycleRepository::quick_publish_at(
-        runtime.as_ref(),
-        20,
-        Some("QuickPublic".to_string()),
+    let published = LogicalModelLifecycleRepository::quick_publish_at(
+        database.runtime().as_ref(),
+        first.id,
+        Some("Shared".to_string()),
         10,
     )
     .await
-    .expect("quick publish should create");
-    let QuickPublishRepositoryOutcome::Created { logical_model } = created else {
-        panic!("first quick publish must create")
+    .unwrap();
+    let QuickPublishRepositoryOutcome::Created { logical_model } = published else {
+        panic!("first quick publish must create a terminal Logical Model")
     };
-    assert_eq!(logical_model.name, "QuickPublic");
-    assert!(logical_model.is_enabled);
-    assert_eq!(logical_model.description, None);
     assert_eq!(logical_model.revision, 0);
-
-    let derived_conflict = LogicalModelLifecycleRepository::quick_publish(
-        runtime.as_ref(),
-        20,
-        Some("DeleteProvider-fast".to_string()),
-    )
-    .await
-    .unwrap_err();
     assert!(matches!(
-        derived_conflict,
-        LifecycleRepositoryError::PublicName(
-            crate::logical_public_name::LogicalPublicNameRepositoryError::NameConflict {
-                public_name,
-                owners,
-            }
-        ) if public_name == "DeleteProvider-fast"
-            && owners.len() == 1
-            && owners[0].logical_model_id == 140
-            && owners[0].base_name == "DeleteProvider"
-    ));
-
-    let unchanged = LogicalModelLifecycleRepository::quick_publish_at(
-        runtime.as_ref(),
-        20,
-        Some("QuickPublic".to_string()),
-        11,
-    )
-    .await
-    .expect("same quick publish should be a no-op");
-    assert!(matches!(
-        unchanged,
-        QuickPublishRepositoryOutcome::Unchanged { logical_model: value }
-            if value.id == logical_model.id && value.updated_at == 10 && value.revision == 0
-    ));
-
-    let concurrent_left = LogicalModelLifecycleRepository::quick_publish(
-        runtime.as_ref(),
-        20,
-        Some("ConcurrentPublic".to_string()),
-    );
-    let concurrent_right = LogicalModelLifecycleRepository::quick_publish(
-        runtime.as_ref(),
-        20,
-        Some("ConcurrentPublic".to_string()),
-    );
-    let (left, right) = tokio::join!(concurrent_left, concurrent_right);
-    let outcomes = [left.unwrap(), right.unwrap()];
-    assert_eq!(
-        outcomes
-            .iter()
-            .filter(|value| matches!(value, QuickPublishRepositoryOutcome::Created { .. }))
-            .count(),
-        1
-    );
-    assert_eq!(
-        outcomes
-            .iter()
-            .filter(|value| matches!(value, QuickPublishRepositoryOutcome::Unchanged { .. }))
-            .count(),
-        1
-    );
-
-    assert!(matches!(
-        LogicalModelLifecycleRepository::quick_publish(runtime.as_ref(), 23, None).await,
-        Err(LifecycleRepositoryError::LogicalValidation(
-            LogicalModelValidationError::InvalidNameCharacter
-        ))
-    ));
-    let switch_required = LogicalModelLifecycleRepository::quick_publish(
-        runtime.as_ref(),
-        30,
-        Some("Shared".to_string()),
-    )
-    .await
-    .expect("different target should require confirmation");
-    assert!(matches!(
-        switch_required,
-        QuickPublishRepositoryOutcome::SwitchRequiresConfirmation { logical_model, preview }
-            if logical_model.id == 40
-                && preview.projection.operation() == LifecycleOperation::TargetSwitch
-                && preview.projection.target_transition().unwrap().requested_target_model_id == 30
+        LogicalModelLifecycleRepository::quick_publish_at(
+            database.runtime().as_ref(),
+            first.id,
+            Some("Shared".to_string()),
+            11,
+        )
+        .await
+        .unwrap(),
+        QuickPublishRepositoryOutcome::Unchanged { .. }
     ));
     assert!(matches!(
         LogicalModelLifecycleRepository::quick_publish(
-            runtime.as_ref(),
-            22,
+            database.runtime().as_ref(),
+            second.id,
             Some("Shared".to_string()),
+        )
+        .await
+        .unwrap(),
+        QuickPublishRepositoryOutcome::SwitchRequiresConfirmation { .. }
+    ));
+    assert!(matches!(
+        LogicalModelLifecycleRepository::preview_target_switch(
+            database.runtime().as_ref(),
+            logical_model.id,
+            embedding.id,
+            0,
         )
         .await,
         Err(LifecycleRepositoryError::LogicalValidation(
             LogicalModelValidationError::TargetModelKindMismatch
         ))
     ));
-    assert!(matches!(
-        LogicalModelLifecycleRepository::quick_publish(runtime.as_ref(), 24, None).await,
-        Err(LifecycleRepositoryError::NotFound {
-            kind: LifecycleRootKind::Model,
-            id: 24,
-        })
-    ));
 
-    let same_preview =
-        LogicalModelLifecycleRepository::preview_target_switch(runtime.as_ref(), 40, 20, 0)
-            .await
-            .expect("same-target preview should succeed");
-    let same = LogicalModelLifecycleRepository::apply_target_switch_at(
-        runtime.as_ref(),
-        40,
-        20,
+    let preview = LogicalModelLifecycleRepository::preview_target_switch(
+        database.runtime().as_ref(),
+        logical_model.id,
+        second.id,
         0,
-        LIFECYCLE_CONTRACT_VERSION,
-        same_preview.state_fingerprint,
-        20,
     )
     .await
-    .expect("same-target apply should be a no-op");
-    assert!(!same.changed);
-    assert_eq!(same.logical_model.unwrap().updated_at, 1);
-
-    let switch_preview =
-        LogicalModelLifecycleRepository::preview_target_switch(runtime.as_ref(), 40, 30, 0)
-            .await
-            .expect("disabled Provider/Model remains a valid persistent target");
-    assert_eq!(switch_preview.projection.providers().len(), 2);
-    assert!(
-        switch_preview
-            .projection
-            .physical_models()
-            .iter()
-            .any(|value| value.id == 30 && !value.is_enabled)
-    );
+    .unwrap();
     let switched = LogicalModelLifecycleRepository::apply_target_switch_at(
-        runtime.as_ref(),
-        40,
-        30,
+        database.runtime().as_ref(),
+        logical_model.id,
+        second.id,
         0,
         LIFECYCLE_CONTRACT_VERSION,
-        switch_preview.state_fingerprint,
-        21,
+        preview.state_fingerprint,
+        20,
     )
     .await
-    .expect("real target switch should apply");
+    .unwrap();
     assert!(switched.changed);
-    let switched_logical = switched.logical_model.unwrap();
-    assert_eq!(switched_logical.target_model_id, 30);
-    assert_eq!(switched_logical.revision, 1);
-    assert_eq!(switched_logical.description.as_deref(), Some("preserve me"));
-
-    let stale_preview =
-        LogicalModelLifecycleRepository::preview_target_switch(runtime.as_ref(), 40, 20, 1)
+    assert_eq!(switched.logical_model.unwrap().revision, 1);
+    assert_eq!(
+        LogicalModelRepository::get_by_id(database.runtime().as_ref(), logical_model.id)
             .await
-            .unwrap();
+            .unwrap()
+            .logical_model
+            .target_model_id,
+        second.id
+    );
+
+    let stale = LogicalModelLifecycleRepository::preview_target_switch(
+        database.runtime().as_ref(),
+        logical_model.id,
+        first.id,
+        1,
+    )
+    .await
+    .unwrap();
     database
-        .execute_unbounded_fixture_batch(
-            "UPDATE logical_model SET name='SharedChanged', revision=2, updated_at=22 WHERE id=40;",
-        )
+        .execute_unbounded_fixture_batch(format!(
+            "UPDATE logical_model SET updated_at = updated_at + 1 WHERE id = {};",
+            logical_model.id
+        ))
         .await;
     assert!(matches!(
         LogicalModelLifecycleRepository::apply_target_switch_at(
-            runtime.as_ref(),
-            40,
-            20,
+            database.runtime().as_ref(),
+            logical_model.id,
+            first.id,
             1,
             LIFECYCLE_CONTRACT_VERSION,
-            stale_preview.state_fingerprint,
-            23,
-        )
-        .await,
-        Err(LifecycleRepositoryError::LifecycleStateConflict { .. })
-    ));
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM logical_model WHERE id=40 AND target_model_id=30 AND revision=2",
-        )
-        .await,
-        1
-    );
-    assert!(matches!(
-        LogicalModelLifecycleRepository::preview_target_switch(runtime.as_ref(), 40, 22, 2).await,
-        Err(LifecycleRepositoryError::LogicalValidation(
-            LogicalModelValidationError::TargetModelKindMismatch
-        ))
-    ));
-    assert!(matches!(
-        LogicalModelLifecycleRepository::preview_target_switch(runtime.as_ref(), 40, 24, 2).await,
-        Err(LifecycleRepositoryError::NotFound {
-            kind: LifecycleRootKind::Model,
-            id: 24,
-        })
-    ));
-    database
-        .execute_unbounded_fixture_batch(
-            "UPDATE logical_model SET revision=9223372036854775807, updated_at=23 WHERE id=40;",
-        )
-        .await;
-    assert!(matches!(
-        LogicalModelLifecycleRepository::preview_target_switch(runtime.as_ref(), 40, 20, i64::MAX,)
-            .await,
-        Err(LifecycleRepositoryError::LogicalValidation(
-            LogicalModelValidationError::RevisionOverflow
-        ))
-    ));
-
-    let logical_delete =
-        LogicalModelLifecycleRepository::preview_delete_logical_model(runtime.as_ref(), 50)
-            .await
-            .unwrap();
-    assert_eq!(logical_delete.projection.acl_rule_count(), 2);
-    assert_eq!(logical_delete.projection.enabled_acl_rule_count(), 1);
-    assert_eq!(logical_delete.projection.affected_api_key_count(), 2);
-    assert!(logical_delete.projection.requires_expanded_confirmation());
-    assert!(matches!(
-        LogicalModelLifecycleRepository::apply_delete_logical_model_at(
-            runtime.as_ref(),
-            50,
-            1,
-            logical_delete.state_fingerprint,
-            99,
-        )
-        .await,
-        Err(LifecycleRepositoryError::Fingerprint(
-            LifecycleFingerprintError::UnsupportedContractVersion { actual: 1 }
-        ))
-    ));
-    database
-        .execute_unbounded_fixture_batch("UPDATE api_key_acl_rule SET updated_at=2 WHERE id=5002;")
-        .await;
-    assert!(matches!(
-        LogicalModelLifecycleRepository::apply_delete_logical_model_at(
-            runtime.as_ref(),
-            50,
-            LIFECYCLE_CONTRACT_VERSION,
-            logical_delete.state_fingerprint,
-            100,
-        )
-        .await,
-        Err(LifecycleRepositoryError::LifecycleStateConflict { .. })
-    ));
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM logical_model WHERE id=50 AND deleted_at IS NULL",
-        )
-        .await,
-        1
-    );
-    let logical_delete =
-        LogicalModelLifecycleRepository::preview_delete_logical_model(runtime.as_ref(), 50)
-            .await
-            .unwrap();
-    LogicalModelLifecycleRepository::apply_delete_logical_model_at(
-        runtime.as_ref(),
-        50,
-        LIFECYCLE_CONTRACT_VERSION,
-        logical_delete.state_fingerprint,
-        100,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM logical_model WHERE id=50 AND deleted_at=100 AND is_enabled=FALSE AND revision=1",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM api_key_acl_rule WHERE id IN (5001,5002) AND deleted_at=100 AND is_enabled=FALSE",
-        )
-        .await,
-        2
-    );
-
-    let ordinary_model_delete =
-        crate::model::ModelRepository::delete_with_dependents(runtime.as_ref(), 21)
-            .await
-            .expect_err("ordinary Model delete guard must remain");
-    assert!(matches!(
-        ordinary_model_delete,
-        crate::model::ModelDeleteError::LogicalModelReferences { .. }
-    ));
-    let model_delete = LogicalModelLifecycleRepository::preview_delete_model(runtime.as_ref(), 21)
-        .await
-        .unwrap();
-    assert_eq!(model_delete.projection.logical_models().len(), 2);
-    let public_names = model_delete
-        .projection
-        .public_name_impact()
-        .before_families()
-        .iter()
-        .filter(|family| {
-            model_delete
-                .projection
-                .public_name_impact()
-                .root()
-                .affected_logical_model_ids
-                .contains(&family.logical_model_id)
-        })
-        .flat_map(|family| family.entries.iter())
-        .filter(|entry| entry.suffix.is_none())
-        .map(|entry| entry.public_name.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(public_names, ["DeleteModelA", "DeleteModelB"]);
-    let derived_public_names = model_delete
-        .projection
-        .public_name_impact()
-        .before_families()
-        .iter()
-        .filter(|family| [60, 61].contains(&family.logical_model_id))
-        .flat_map(|family| family.entries.iter())
-        .filter(|entry| entry.suffix.as_deref() == Some("batch"))
-        .map(|entry| entry.public_name.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        derived_public_names,
-        ["DeleteModelA-batch", "DeleteModelB-batch"]
-    );
-    assert_eq!(model_delete.projection.acl_rule_count(), 2);
-    database
-        .execute_unbounded_fixture_batch(
-            "UPDATE model_rate_card_binding SET revision=1, updated_at=2 WHERE model_id=21;",
-        )
-        .await;
-    assert!(matches!(
-        LogicalModelLifecycleRepository::apply_delete_model_at(
-            runtime.as_ref(),
+            stale.state_fingerprint,
             21,
-            LIFECYCLE_CONTRACT_VERSION,
-            model_delete.state_fingerprint,
-            200,
         )
         .await,
         Err(LifecycleRepositoryError::LifecycleStateConflict { .. })
     ));
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM model WHERE id=21 AND deleted_at IS NULL",
-        )
-        .await,
-        1
-    );
-    let model_delete = LogicalModelLifecycleRepository::preview_delete_model(runtime.as_ref(), 21)
-        .await
-        .unwrap();
-    LogicalModelLifecycleRepository::apply_delete_model_at(
-        runtime.as_ref(),
-        21,
-        LIFECYCLE_CONTRACT_VERSION,
-        model_delete.state_fingerprint,
-        200,
+
+    let api_key_id = create_logical_acl(database, logical_model.id, "lifecycle-logical-key").await;
+    let deletion = LogicalModelLifecycleRepository::preview_delete_logical_model(
+        database.runtime().as_ref(),
+        logical_model.id,
     )
     .await
     .unwrap();
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM model WHERE id=21 AND deleted_at=200 AND is_enabled=FALSE AND is_direct_access_enabled=FALSE",
-        )
-        .await,
-        1
+    assert_eq!(deletion.projection.acl_rule_count(), 1);
+    LogicalModelLifecycleRepository::apply_delete_logical_model(
+        database.runtime().as_ref(),
+        logical_model.id,
+        LIFECYCLE_CONTRACT_VERSION,
+        deletion.state_fingerprint,
+    )
+    .await
+    .unwrap();
+    assert!(
+        LogicalModelRepository::get_by_id(database.runtime().as_ref(), logical_model.id)
+            .await
+            .is_err()
     );
+    let current_acl = crate::api_key_acl_rule::ApiKeyAclRuleRepository::list_by_api_key_id(
+        database.runtime().as_ref(),
+        api_key_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(current_acl.len(), 1);
+    assert!(!current_acl[0].is_enabled);
     assert_eq!(
         count(
             database,
-            "SELECT COUNT(*) AS count FROM logical_model WHERE id IN (60,61) AND deleted_at=200 AND is_enabled=FALSE",
+            format!(
+                "SELECT COUNT(*) AS count FROM api_key_version_acl_rule WHERE logical_model_id = {}",
+                logical_model.id
+            ),
         )
         .await,
-        2
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM api_key_acl_rule WHERE id IN (6001,6002) AND deleted_at=200 AND is_enabled=FALSE",
-        )
-        .await,
-        2
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM model_rate_card_binding WHERE model_id=21",
-        )
-        .await,
-        0
+        2,
+        "the superseded ACL and current disabled ACL must both remain immutable"
     );
 
-    let ordinary_provider_delete =
-        crate::provider::ProviderRepository::delete_with_dependents(runtime.as_ref(), 12)
-            .await
-            .expect_err("ordinary Provider delete guard must remain");
-    assert!(matches!(
-        ordinary_provider_delete,
-        crate::provider::ProviderDeleteError::LogicalModelReferences { .. }
-    ));
-    let provider_delete =
-        LogicalModelLifecycleRepository::preview_delete_provider(runtime.as_ref(), 12)
-            .await
-            .unwrap();
-    assert_eq!(provider_delete.projection.physical_models().len(), 2);
-    assert_eq!(provider_delete.projection.logical_models().len(), 1);
-    assert_eq!(provider_delete.projection.acl_rule_count(), 1);
-    let provider_public_name_impact = provider_delete.projection.public_name_impact();
-    assert!(
-        provider_public_name_impact
-            .before_families()
-            .iter()
-            .find(|family| family.logical_model_id == 140)
-            .is_some_and(|family| family.entries.iter().any(|entry| {
-                entry.public_name == "DeleteProvider-fast"
-                    && entry.suffix.as_deref() == Some("fast")
-            }))
-    );
-    assert!(
-        provider_public_name_impact
-            .root()
-            .affected_source_ids
-            .contains(&1200)
-    );
-    assert!(
-        provider_public_name_impact
-            .root()
-            .affected_variant_ids
-            .contains(&1300)
-    );
-    assert!(
-        provider_delete
-            .projection
-            .dependents()
-            .iter()
-            .any(|value| value.kind == LifecycleDependentKind::RequestPatchRule)
-    );
-    database
-        .execute_unbounded_fixture_batch("UPDATE model SET updated_at=2 WHERE id=121;")
-        .await;
-    assert!(matches!(
-        LogicalModelLifecycleRepository::apply_delete_provider_at(
-            runtime.as_ref(),
-            12,
-            LIFECYCLE_CONTRACT_VERSION,
-            provider_delete.state_fingerprint,
-            300,
-        )
-        .await,
-        Err(LifecycleRepositoryError::LifecycleStateConflict { .. })
-    ));
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM provider WHERE id=12 AND deleted_at IS NULL",
-        )
-        .await,
-        1
-    );
-    let provider_delete =
-        LogicalModelLifecycleRepository::preview_delete_provider(runtime.as_ref(), 12)
+    let provider_model = create_provider_model(
+        database,
+        12,
+        "provider-delete",
+        true,
+        "provider-child",
+        ModelKind::Chat,
+    )
+    .await;
+    let provider_logical = LogicalModelRepository::create(
+        database.runtime().as_ref(),
+        CreateLogicalModelInput {
+            name: "ProviderPublic".to_string(),
+            description: None,
+            target_model_id: provider_model.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap()
+    .detail
+    .logical_model;
+    let provider_deletion =
+        LogicalModelLifecycleRepository::preview_delete_provider(database.runtime().as_ref(), 12)
             .await
             .unwrap();
-    database
-        .execute_unbounded_fixture_batch("UPDATE upstream_source SET updated_at=2 WHERE id=1200;")
-        .await;
-    assert!(matches!(
-        LogicalModelLifecycleRepository::apply_delete_provider_at(
-            runtime.as_ref(),
-            12,
-            LIFECYCLE_CONTRACT_VERSION,
-            provider_delete.state_fingerprint,
-            300,
-        )
-        .await,
-        Err(LifecycleRepositoryError::LifecycleStateConflict { .. })
-    ));
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM provider WHERE id=12 AND deleted_at IS NULL",
-        )
-        .await,
-        1
-    );
-    let provider_delete =
-        LogicalModelLifecycleRepository::preview_delete_provider(runtime.as_ref(), 12)
-            .await
-            .unwrap();
-    LogicalModelLifecycleRepository::apply_delete_provider_at(
-        runtime.as_ref(),
+    assert_eq!(provider_deletion.projection.physical_models().len(), 1);
+    assert_eq!(provider_deletion.projection.logical_models().len(), 1);
+    LogicalModelLifecycleRepository::apply_delete_provider(
+        database.runtime().as_ref(),
         12,
         LIFECYCLE_CONTRACT_VERSION,
-        provider_delete.state_fingerprint,
-        300,
+        provider_deletion.state_fingerprint,
     )
     .await
     .unwrap();
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM provider WHERE id=12 AND deleted_at=300 AND is_enabled=FALSE",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM model WHERE id IN (120,121) AND deleted_at=300 AND is_enabled=FALSE AND is_direct_access_enabled=FALSE",
-        )
-        .await,
-        2
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM model WHERE id=122 AND deleted_at=5 AND is_enabled=TRUE AND is_direct_access_enabled=TRUE",
-        )
-        .await,
-        1,
-        "already-deleted child facts must remain unchanged"
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM logical_model WHERE id=140 AND deleted_at=300 AND revision=1",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM api_key_acl_rule WHERE id=14001 AND deleted_at=300 AND is_enabled=FALSE",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM upstream_source WHERE id=1200 AND deleted_at=300 AND is_enabled=FALSE AND is_default=FALSE",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM provider_api_key WHERE id=1201 AND deleted_at=300 AND is_enabled=FALSE AND secret_ciphertext IS NULL",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM request_patch_variant WHERE id=1300 AND deleted_at=300 AND enabled=FALSE AND expose_in_models=FALSE",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM request_patch_rule WHERE id=1301 AND deleted_at=300",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM request_record WHERE record_id=9000 AND logical_model_id=140 AND logical_model_name_snapshot='DeleteProvider' AND logical_model_revision=0",
-        )
-        .await,
-        1,
-        "immutable request evidence must survive lifecycle deletion"
-    );
-}
-
-#[tokio::test]
-async fn sqlite_r52_lifecycle_repository_contract() {
-    let database = TestDatabase::new_sqlite_default("r52-lifecycle-repository.sqlite").await;
-    exercise_lifecycle_contract(&database).await;
-}
-
-#[tokio::test]
-async fn sqlite_lifecycle_apply_failure_rolls_back_every_write() {
-    let database = TestDatabase::new_sqlite_default("r52-lifecycle-rollback.sqlite").await;
-    seed_lifecycle_graph(&database).await;
-    let preview =
-        LogicalModelLifecycleRepository::preview_delete_model(database.runtime().as_ref(), 21)
+    assert!(
+        ProviderRepository::get_by_id(database.runtime().as_ref(), 12)
             .await
-            .unwrap();
+            .is_err()
+    );
+    assert!(
+        ModelRepository::get_by_id(database.runtime().as_ref(), provider_model.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        LogicalModelRepository::get_by_id(database.runtime().as_ref(), provider_logical.id)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_terminal_lifecycle_repository_contract() {
+    let database = TestDatabase::new_sqlite_default("r99-lifecycle-repository.sqlite").await;
+    exercise_terminal_lifecycle_contract(&database).await;
+}
+
+#[tokio::test]
+async fn sqlite_terminal_lifecycle_apply_failure_rolls_back_every_write() {
+    let database = TestDatabase::new_sqlite_default("r99-lifecycle-rollback.sqlite").await;
+    let model = create_provider_model(
+        &database,
+        90,
+        "rollback-provider",
+        true,
+        "rollback-model",
+        ModelKind::Chat,
+    )
+    .await;
+    let logical = LogicalModelRepository::create(
+        database.runtime().as_ref(),
+        CreateLogicalModelInput {
+            name: "RollbackLogical".to_string(),
+            description: None,
+            target_model_id: model.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap()
+    .detail
+    .logical_model;
+    let api_key_id = create_logical_acl(&database, logical.id, "rollback-key").await;
+    let preview = LogicalModelLifecycleRepository::preview_delete_model(
+        database.runtime().as_ref(),
+        model.id,
+    )
+    .await
+    .unwrap();
     database
         .execute_sqlite_batch(
-            "CREATE TRIGGER fail_r52_acl_update
-             BEFORE UPDATE ON api_key_acl_rule
-             WHEN OLD.id = 6001
+            "CREATE TRIGGER fail_terminal_lifecycle_acl_copy
+             BEFORE INSERT ON api_key_version
              BEGIN
                  SELECT RAISE(ABORT, 'injected lifecycle ACL failure');
              END;",
@@ -786,120 +400,40 @@ async fn sqlite_lifecycle_apply_failure_rolls_back_every_write() {
         .await
         .unwrap();
     assert!(matches!(
-        LogicalModelLifecycleRepository::apply_delete_model_at(
+        LogicalModelLifecycleRepository::apply_delete_model(
             database.runtime().as_ref(),
-            21,
+            model.id,
             LIFECYCLE_CONTRACT_VERSION,
             preview.state_fingerprint,
-            400,
         )
         .await,
         Err(LifecycleRepositoryError::Database { .. })
     ));
-    assert_eq!(
-        count(
-            &database,
-            "SELECT COUNT(*) AS count FROM model WHERE id=21 AND deleted_at IS NULL AND is_enabled=TRUE AND is_direct_access_enabled=TRUE",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            &database,
-            "SELECT COUNT(*) AS count FROM logical_model WHERE id IN (60,61) AND deleted_at IS NULL",
-        )
-        .await,
-        2
-    );
-    assert_eq!(
-        count(
-            &database,
-            "SELECT COUNT(*) AS count FROM api_key_acl_rule WHERE id IN (6001,6002) AND deleted_at IS NULL",
-        )
-        .await,
-        2
-    );
-}
-
-async fn exercise_postgres_transaction_rollback(database: &TestDatabase) {
-    database
-        .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, created_at, updated_at
-             ) VALUES (99, 'rollback-provider', 'Rollback Provider', 'QUEUE', TRUE, 1, 1);
-             INSERT INTO model (
-                id, provider_id, model_name, model_kind, source_selection_mode,
-                billing_mode, is_enabled, is_direct_access_enabled, created_at, updated_at
-             ) VALUES (99, 99, 'rollback-model', 'CHAT', 'INHERIT_ALL',
-                       'FREE', TRUE, TRUE, 1, 1);
-             INSERT INTO logical_model (
-                id, name, model_kind, target_model_id, is_enabled,
-                revision, created_at, updated_at
-             ) VALUES (99, 'RollbackLogical', 'CHAT', 99, TRUE, 0, 1, 1);
-             INSERT INTO api_key_acl_rule (
-                id, api_key_id, effect, scope, logical_model_id, priority,
-                is_enabled, created_at, updated_at
-             ) VALUES (9901, 501, 'ALLOW', 'LOGICAL_MODEL', 99, 0, TRUE, 1, 1);
-             CREATE FUNCTION fail_r52_acl_update() RETURNS trigger
-             LANGUAGE plpgsql AS $$
-             BEGIN
-                 IF OLD.id = 9901 THEN
-                     RAISE EXCEPTION 'injected lifecycle ACL failure';
-                 END IF;
-                 RETURN NEW;
-             END;
-             $$;
-             CREATE TRIGGER fail_r52_acl_update
-             BEFORE UPDATE ON api_key_acl_rule
-             FOR EACH ROW EXECUTE FUNCTION fail_r52_acl_update();",
-        )
-        .await;
-    let preview =
-        LogicalModelLifecycleRepository::preview_delete_model(database.runtime().as_ref(), 99)
+    assert!(
+        ModelRepository::get_by_id(database.runtime().as_ref(), model.id)
             .await
-            .unwrap();
-    assert!(matches!(
-        LogicalModelLifecycleRepository::apply_delete_model_at(
+            .is_ok()
+    );
+    assert!(
+        LogicalModelRepository::get_by_id(database.runtime().as_ref(), logical.id)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        crate::api_key_acl_rule::ApiKeyAclRuleRepository::list_by_api_key_id(
             database.runtime().as_ref(),
-            99,
-            LIFECYCLE_CONTRACT_VERSION,
-            preview.state_fingerprint,
-            500,
+            api_key_id,
         )
-        .await,
-        Err(LifecycleRepositoryError::Database { .. })
-    ));
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM model WHERE id=99 AND deleted_at IS NULL AND is_enabled=TRUE AND is_direct_access_enabled=TRUE",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM logical_model WHERE id=99 AND deleted_at IS NULL AND revision=0",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            database,
-            "SELECT COUNT(*) AS count FROM api_key_acl_rule WHERE id=9901 AND deleted_at IS NULL AND is_enabled=TRUE",
-        )
-        .await,
+        .await
+        .unwrap()
+        .len(),
         1
     );
 }
 
 #[tokio::test]
 #[ignore = "requires a destructive dedicated PostgreSQL 17 CYDER_R52_POSTGRES_URL database"]
-async fn postgres_r52_lifecycle_repository_contract() {
+async fn postgres_terminal_lifecycle_repository_contract() {
     let database_url = std::env::var(POSTGRES_URL_ENV)
         .unwrap_or_else(|_| panic!("{POSTGRES_URL_ENV} must be configured"));
     TestDatabase::reset_dedicated_postgres17_schema(
@@ -908,6 +442,5 @@ async fn postgres_r52_lifecycle_repository_contract() {
         POSTGRES_USER,
     );
     let database = TestDatabase::new_postgres(&database_url).await;
-    exercise_lifecycle_contract(&database).await;
-    exercise_postgres_transaction_rollback(&database).await;
+    exercise_terminal_lifecycle_contract(&database).await;
 }

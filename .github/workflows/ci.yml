@@ -59,7 +59,7 @@ jobs:
               [[ -z "$file" ]] && continue
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/*|config.example.yaml)
+                Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml)
                   run_backend=true
                   ;;
               esac
@@ -71,7 +71,7 @@ jobs:
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/Cargo.toml|server/benches/transform_benchmark.rs|server/src/bin/transform_quality_gate.rs|server/src/transform/*|server/src/domain/cost/*|server/src/domain/usage/*|server/src/domain/request_evidence/*|server/src/schema/enum_def.rs|server/src/utils/mod.rs|server/src/utils/sse.rs)
+                Cargo.toml|Cargo.lock|crates/domain/*|crates/transform/*|.github/actions/transform-quality-gate/*)
                   run_transform=true
                   ;;
               esac
@@ -87,6 +87,9 @@ jobs:
                   run_backend=true
                   run_frontend=true
                   run_transform=true
+                  run_docker_smoke=true
+                  run_migration_smoke=true
+                  run_s3_conformance=true
                   ;;
               esac
 
@@ -103,13 +106,13 @@ jobs:
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/Cargo.toml|server/src/database/mod.rs|server/src/database/migration_smoke_tests.rs|server/migrations/**|.github/workflows/ci.yml)
+                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|.github/workflows/ci.yml)
                   run_migration_smoke=true
                   ;;
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/Cargo.toml|config.example.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
+                Cargo.toml|Cargo.lock|crates/object-store/*|server/Cargo.toml|config.example.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
                   run_s3_conformance=true
                   ;;
               esac
@@ -231,7 +234,10 @@ jobs:
           echo "CYDER_DATA_DIR=$ci_data_dir" >> "$GITHUB_ENV"
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: Check all workspace targets
+        run: cargo check --locked --workspace --all-targets
 
       - name: Run log lint
         shell: bash
@@ -244,7 +250,7 @@ jobs:
         run: cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
 
       - name: Run backend tests
-        run: cargo test --locked -p cyder-api
+        run: cargo test --locked --workspace
 
   migration-smoke:
     needs: detect-changes
@@ -257,13 +263,13 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_DB: cyder_r1_migration_smoke
+          POSTGRES_DB: cyder_schema_test
           POSTGRES_USER: cyder
           POSTGRES_PASSWORD: cyder
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U cyder -d cyder_r1_migration_smoke"
+          --health-cmd "pg_isready -U cyder -d cyder_schema_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -295,12 +301,22 @@ jobs:
             ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-
 
       - name: Run SQLite migration smoke
-        run: cargo test --locked -p cyder-api migration_smoke_tests::sqlite_clean_upgrade_chain_from_empty -- --nocapture
+        run: >-
+          cargo test --locked -p cyder-database migration_smoke_tests:: -- --nocapture
+
+      - name: Check SQLite terminal schema contract
+        run: python3 scripts/schema_contract_check.py --backend sqlite
 
       - name: Run PostgreSQL migration smoke
         env:
-          CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL: postgres://cyder:cyder@127.0.0.1:5432/cyder_r1_migration_smoke
-        run: cargo test --locked -p cyder-api migration_smoke_tests::postgres_clean_upgrade_chain_from_empty -- --ignored --nocapture
+          CYDER_TEST_POSTGRES_URL: postgres://cyder:cyder@127.0.0.1:5432/cyder_schema_test
+        run: >-
+          cargo test --locked -p cyder-database migration_smoke_tests::postgres_empty_restart_and_partial_rejection_preserve_data -- --ignored --nocapture
+
+      - name: Check PostgreSQL terminal schema contract
+        run: >-
+          python3 scripts/schema_contract_check.py --backend postgres
+          --postgres-url postgres://cyder:cyder@127.0.0.1:5432/cyder_schema_test
 
   s3-conformance:
     needs: detect-changes
@@ -378,7 +394,11 @@ jobs:
           CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000 \
           CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="$access_key" \
           CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$secret_key" \
-            cargo test --locked -p cyder-api fixed_minio_s3_conformance -- --ignored --nocapture
+            cargo test --locked -p cyder-object-store fixed_minio_object_store_conformance -- --ignored --nocapture
+          CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000 \
+          CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="$access_key" \
+          CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$secret_key" \
+            cargo test --locked -p cyder-api fixed_minio_artifact_end_to_end -- --ignored --nocapture
 
   frontend:
     needs: detect-changes

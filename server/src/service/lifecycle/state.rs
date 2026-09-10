@@ -90,6 +90,7 @@ impl LifecycleSnapshot {
             .map(|deadline| deadline.checked_duration_since(now).unwrap_or_default())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn clamp_deadline(self, component_deadline: Instant) -> Instant {
         self.global_deadline
             .map_or(component_deadline, |global| component_deadline.min(global))

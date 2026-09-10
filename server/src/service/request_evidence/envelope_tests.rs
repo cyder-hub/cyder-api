@@ -292,6 +292,7 @@ fn canonical_v12_direct_and_logical_snapshots_have_distinct_fixed_hashes() {
     let mut logical_record = success_record_fixture(REQUEST_ID, 1_700_000_000_000);
     logical_record.logical_model = Some(LogicalModelSnapshot {
         id: 601,
+        version_id: 6_011,
         name: "public-model".to_string(),
         revision: 7,
     });
@@ -314,7 +315,7 @@ fn canonical_v12_direct_and_logical_snapshots_have_distinct_fixed_hashes() {
     );
     assert_eq!(
         logical.content_sha256(),
-        "114fa5db3c396a7cc1d29b1c60d932520cac841d7a2b0833ca41d54e10c541d0"
+        "777ddc4a0dfd55bd28ed362ada8a6560c2a1d154645030da713b4f2b30f266f2"
     );
     assert_ne!(direct.content_sha256(), logical.content_sha256());
     assert_eq!(ARTIFACT_SCHEMA_VERSION_V4, 4);
@@ -329,6 +330,7 @@ fn canonical_v12_direct_and_logical_snapshots_have_distinct_fixed_hashes() {
     let mut invalid = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
     invalid.logical_model = Some(LogicalModelSnapshot {
         id: 0,
+        version_id: 0,
         name: "bad/name".to_string(),
         revision: -1,
     });
@@ -494,14 +496,19 @@ fn v11_cost_evidence_invariants_and_canonical_order_are_enforced() {
         build(context.clone(), None, reported.clone()).unwrap_err(),
         EvidenceEnvelopeValidationError::InitialCostFactInvalid,
     );
-    assert_eq!(
-        build(context.clone(), cost.clone(), None).unwrap_err(),
-        EvidenceEnvelopeValidationError::ReportedCostEvidenceInvalid,
-    );
+    let without_reported = build(context.clone(), cost.clone(), None).unwrap();
+    assert!(without_reported.reported_cost_evidence().is_none());
+    assert_ne!(without_reported.content_sha256(), valid.content_sha256());
 
+    let mismatched_usage = complete_openai_usage_fact(
+        8,
+        UsageEvidenceSource::ProviderReported,
+        UsageFinality::Final,
+        true,
+    );
     let mismatched_cost = rate_cost_fact(RatingEngineInput {
-        request_outcome: RatingRequestOutcome::Failed,
-        usage: &usage,
+        request_outcome: RatingRequestOutcome::Succeeded,
+        usage: &mismatched_usage,
         context: context.as_ref(),
     })
     .unwrap();
@@ -981,7 +988,7 @@ fn maximum_event_and_text_bounds_use_the_single_pass_size_and_digest_writer() {
         &target,
     )
     .into_events();
-    assert_eq!(events.len(), MAX_DIAGNOSTIC_EVENTS_V3);
+    assert_eq!(events.len(), MAX_DIAGNOSTIC_EVENTS_V3 - 2);
     assert_eq!(
         events.last().unwrap().kind(),
         DiagnosticEventKindV3::CollectionTruncated

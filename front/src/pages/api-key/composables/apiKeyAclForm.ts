@@ -7,15 +7,14 @@ import type {
 type TranslateFn = (key: string, named?: Record<string, unknown>) => string;
 
 export interface EditableRule {
-  id?: number;
   effect: ApiKeyAction;
-  scope: ApiKeyAclRuleScope;
-  priority: string;
+  target_kind: ApiKeyAclRuleScope;
+  rule_order: string;
   provider_id: number | null;
   model_id: number | null;
   logical_model_id: number | null;
   is_enabled: boolean;
-  description: string;
+  note: string;
 }
 
 function priorityNumber(value: string, invalidNumberMessage: string): number | null {
@@ -35,7 +34,7 @@ export function updateEditableRuleScope(
   rule: EditableRule,
   scope: ApiKeyAclRuleScope,
 ): void {
-  rule.scope = scope;
+  rule.target_kind = scope;
   if (scope === "PROVIDER") {
     rule.model_id = null;
     rule.logical_model_id = null;
@@ -52,26 +51,26 @@ export function buildApiKeyAclRulePayloads(
   t: TranslateFn,
 ): ApiKeyAclRulePayload[] {
   return rules.map((rule, index) => {
-    const priority = priorityNumber(
-      rule.priority,
+    const ruleOrder = priorityNumber(
+      rule.rule_order,
       t("apiKeyEditModal.alert.invalidNumber"),
     );
-    if (priority === null) {
+    if (ruleOrder === null || !Number.isInteger(ruleOrder) || ruleOrder !== index + 1) {
       throw new Error(
         t("apiKeyEditModal.alert.rulePriorityRequired", { index: index + 1 }),
       );
     }
-    if (rule.scope === "PROVIDER" && rule.provider_id == null) {
+    if (rule.target_kind === "PROVIDER" && rule.provider_id == null) {
       throw new Error(
         t("apiKeyEditModal.alert.ruleProviderRequired", { index: index + 1 }),
       );
     }
-    if (rule.scope === "MODEL" && rule.model_id == null) {
+    if (rule.target_kind === "MODEL" && rule.model_id == null) {
       throw new Error(
         t("apiKeyEditModal.alert.ruleModelRequired", { index: index + 1 }),
       );
     }
-    if (rule.scope === "LOGICAL_MODEL" && rule.logical_model_id == null) {
+    if (rule.target_kind === "LOGICAL_MODEL" && rule.logical_model_id == null) {
       throw new Error(
         t("apiKeyEditModal.alert.ruleLogicalModelRequired", {
           index: index + 1,
@@ -80,16 +79,15 @@ export function buildApiKeyAclRulePayloads(
     }
 
     return {
-      ...(rule.id ? { id: rule.id } : {}),
+      rule_order: ruleOrder,
       effect: rule.effect,
-      scope: rule.scope,
-      priority,
-      provider_id: rule.scope === "LOGICAL_MODEL" ? null : rule.provider_id,
-      model_id: rule.scope === "MODEL" ? rule.model_id : null,
+      target_kind: rule.target_kind,
+      provider_id: rule.target_kind === "PROVIDER" ? rule.provider_id : null,
+      model_id: rule.target_kind === "MODEL" ? rule.model_id : null,
       logical_model_id:
-        rule.scope === "LOGICAL_MODEL" ? rule.logical_model_id : null,
+        rule.target_kind === "LOGICAL_MODEL" ? rule.logical_model_id : null,
       is_enabled: rule.is_enabled,
-      description: textOrNull(rule.description),
+      note: textOrNull(rule.note),
     };
   });
 }

@@ -858,7 +858,7 @@ async fn aggregate_model_source_routes_cover_crud_overview_tombstone_preview_exp
         .await;
         assert_eq!(updated.status(), StatusCode::OK);
         assert_eq!(
-            response_json(updated).await["data"]["variant"]["enabled"],
+            response_json(updated).await["data"]["variant"]["is_enabled"],
             false
         );
 

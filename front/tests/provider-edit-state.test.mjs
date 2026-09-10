@@ -71,7 +71,6 @@ test("Source payloads preserve official defaults and operation overrides", () =>
     base_url: "https://relay.example.com/v1/",
     use_proxy: false,
     is_enabled: true,
-    is_default: false,
     chat_completions_enabled: true,
     chat_completions_path_override: null,
     embeddings_enabled: false,
@@ -115,12 +114,12 @@ test("buildProviderBootstrapPayload trims values and keeps bootstrap flags", () 
       reported_cost_profile: "OPENROUTER_USAGE_COST_USD",
       base_url: "  https://api.example.com/v1  ",
       api_key: "  secret-key  ",
-      model_name: "  gemini-1.5-pro  ",
+      public_name: "  gemini-1.5-pro  ",
       api_key_description: "  first key  ",
       use_proxy: true,
       provider_name: "  Example Cloud  ",
       provider_key: "  example-cloud  ",
-      real_model_name: "  gemini-1.5-pro-latest  ",
+      upstream_model_name: "  gemini-1.5-pro-latest  ",
       model_kind: "CHAT",
       billing_mode: "FREE",
     },
@@ -136,15 +135,15 @@ test("buildProviderBootstrapPayload trims values and keeps bootstrap flags", () 
       is_enabled: true,
       is_default: true,
     },
-    api_key: "secret-key",
-    model_name: "gemini-1.5-pro",
+    credential_secret: "secret-key",
+    public_name: "gemini-1.5-pro",
     model_kind: "CHAT",
     billing_mode: "FREE",
     name: "Example Cloud",
     key: "example-cloud",
-    real_model_name: "gemini-1.5-pro-latest",
+    upstream_model_name: "gemini-1.5-pro-latest",
     save_and_test: true,
-    api_key_description: "first key",
+    credential_description: "first key",
   });
 });
 
@@ -154,7 +153,7 @@ test("buildProviderBootstrapPreview requires explicit provider key", () => {
     reported_cost_profile: "NONE",
     base_url: "https://api.example.com/v1",
     api_key: "",
-    model_name: "gpt-4o",
+    public_name: "gpt-4o",
     api_key_description: "",
     use_proxy: false,
     provider_name: "",
@@ -192,13 +191,13 @@ test("hydrateEditingProviderDataFromBootstrap merges bootstrap response and pres
   });
   editingData.models.push({
     id: 1,
-    model_name: "legacy-model",
-    real_model_name: "legacy-real",
+    public_name: "legacy-model",
+    upstream_model_name: "legacy-real",
     is_enabled: true,
     isEditing: false,
     checkStatus: "unchecked",
   });
-  editingData.provider_keys.push({
+  editingData.provider_credentials.push({
     id: 11,
     provider_id: 99,
     description: "legacy",
@@ -219,7 +218,7 @@ test("hydrateEditingProviderDataFromBootstrap merges bootstrap response and pres
       deleted_at: null,
       created_at: 1,
       updated_at: 2,
-      provider_api_key_mode: "ROUND_ROBIN",
+      credential_selection_mode: "RANDOM",
       upstream_sources: [
         {
         id: 100,
@@ -242,7 +241,7 @@ test("hydrateEditingProviderDataFromBootstrap merges bootstrap response and pres
         },
       ],
     },
-    created_key: {
+    created_credential: {
       id: 12,
       provider_id: 99,
       description: "bootstrap key",
@@ -254,8 +253,9 @@ test("hydrateEditingProviderDataFromBootstrap merges bootstrap response and pres
     },
     created_model: {
       id: 13,
-      model_name: "gemini-1.5-pro",
-      real_model_name: "gemini-1.5-pro-latest",
+      revision: 0,
+      public_name: "gemini-1.5-pro",
+      upstream_model_name: "gemini-1.5-pro-latest",
       model_kind: "CHAT",
       billing_mode: "FREE",
       is_enabled: false,
@@ -289,8 +289,8 @@ test("hydrateEditingProviderDataFromBootstrap merges bootstrap response and pres
       updated_at: 2,
     },
   ]);
-  assert.equal(hydrated.provider_keys.length, 2);
-  assert.deepEqual(hydrated.provider_keys[1], {
+  assert.equal(hydrated.provider_credentials.length, 2);
+  assert.deepEqual(hydrated.provider_credentials[1], {
     id: 12,
     provider_id: 99,
     description: "bootstrap key",
@@ -304,8 +304,9 @@ test("hydrateEditingProviderDataFromBootstrap merges bootstrap response and pres
   assert.equal(hydrated.models.length, 2);
   assert.deepEqual(hydrated.models[1], {
     id: 13,
-    model_name: "gemini-1.5-pro",
-    real_model_name: "gemini-1.5-pro-latest",
+    revision: 0,
+    public_name: "gemini-1.5-pro",
+    upstream_model_name: "gemini-1.5-pro-latest",
     model_kind: "CHAT",
     billing_mode: "FREE",
     source_config: {
@@ -390,7 +391,7 @@ test("syncProviderBootstrapFormState copies saved provider identity into the edi
     is_enabled: true,
     is_default: true,
     api_key: "",
-    model_name: "",
+    public_name: "",
     model_kind: "CHAT",
     billing_mode: "FREE",
     api_key_description: "",
@@ -429,7 +430,7 @@ test("buildProviderUpdatePayload keeps the existing provider key immutable", () 
     profile_type: "RESPONSES",
     base_url: " https://new.example.com/v1 ",
     api_key: "",
-    model_name: "",
+    public_name: "",
     api_key_description: "",
     use_proxy: true,
     provider_name: " Updated Name ",
@@ -437,9 +438,10 @@ test("buildProviderUpdatePayload keeps the existing provider key immutable", () 
   });
 
   assert.deepEqual(payload, {
+    expected_revision: 0,
     name: "Updated Name",
     is_enabled: true,
-    provider_api_key_mode: "QUEUE",
+    credential_selection_mode: "QUEUE",
   });
 });
 
@@ -487,8 +489,8 @@ test("provider state uses the aggregate Source contract without legacy fields", 
 test("provider credential plaintext stays in dialog-local state and clears on every boundary", () => {
   const state = useProviderCredentialSecretState();
   state.draftSecret.value = "draft-sensitive-marker";
-  state.openReplace(41);
-  state.draftSecret.value = "replacement-sensitive-marker";
+  state.openCreate();
+  state.draftSecret.value = "rotation-sensitive-marker";
   state.setRevealed({
     id: 41,
     provider_id: 7,
@@ -503,7 +505,6 @@ test("provider credential plaintext stays in dialog-local state and clears on ev
 
   state.providerChanged();
   assert.equal(state.draftSecret.value, "");
-  assert.equal(state.replacementKeyId.value, null);
   assert.equal(state.revealedSecret.value, null);
 
   state.draftSecret.value = "route-sensitive-marker";
@@ -520,7 +521,7 @@ test("provider credential service and UI keep saved summaries plaintext-free", a
     readFile(new URL("src/services/types/providers.ts", ROOT), "utf8"),
     readFile(new URL("src/services/providers.ts", ROOT), "utf8"),
     readFile(
-      new URL("src/pages/provider-edit/components/ProviderApiKeyList.vue", ROOT),
+      new URL("src/pages/provider-edit/components/ProviderCredentialList.vue", ROOT),
       "utf8",
     ),
     readFile(
@@ -534,7 +535,7 @@ test("provider credential service and UI keep saved summaries plaintext-free", a
   ]);
 
   const summaryContract = types.match(
-    /interface ProviderApiKeySummary \{[\s\S]*?\n\}/,
+    /interface ProviderCredentialSummary \{[\s\S]*?\n\}/,
   )?.[0];
   assert.ok(summaryContract);
   assert.doesNotMatch(summaryContract, /api_key\s*:/);
@@ -542,15 +543,15 @@ test("provider credential service and UI keep saved summaries plaintext-free", a
   assert.match(summaryContract, /key_last4: string/);
   assert.match(summaryContract, /is_enabled: boolean/);
 
-  assert.match(service, /provider\/\$\{id\}\/provider_keys`/);
-  assert.match(service, /provider_keys\/\$\{keyId\}\/replace/);
-  assert.match(service, /provider_keys\/\$\{keyId\}\/reveal/);
+  assert.match(service, /provider\/\$\{id\}\/credentials`/);
+  assert.match(service, /credentials\/\$\{credentialId\}\/reveal/);
+  assert.doesNotMatch(service, /replaceProviderCredential|\/replace/);
   assert.doesNotMatch(service, /sensitiveTotpRequestConfig|totpCode/);
   assert.doesNotMatch(service, /provider_key\/\$\{keyId\}/);
 
   assert.match(component, /api_key: secretInput\.value/);
-  assert.match(check, /provider_api_key_id: key\.id/);
-  assert.doesNotMatch(check, /provider_api_key: key/);
+  assert.match(check, /provider_credential_id: key\.id/);
+  assert.doesNotMatch(check, /provider_credential: key/);
   assert.doesNotMatch(component, /localStorage|sessionStorage|console\.error/);
   assert.doesNotMatch(bootstrap, /localStorage|sessionStorage|console\.error/);
 });

@@ -29,6 +29,7 @@ import type {
   AccountCurrency,
   CreditAccountSummary,
   CreditAdjustmentPayload,
+  CreditAdjustmentResult,
   CreditReplenishmentPlanPayload,
   CreditTransactionKind,
 } from "@/services/types";
@@ -58,6 +59,7 @@ const showPlan = ref(false);
 const showDisablePlan = ref(false);
 const mutationBusy = ref(false);
 const adjustmentIntentResetToken = ref(0);
+const lastAdjustment = ref<CreditAdjustmentResult | null>(null);
 
 const account = computed(() => state.account.value);
 const plan = computed(() => account.value?.replenishment_plan ?? null);
@@ -69,6 +71,7 @@ watch(
   () => props.summary.id,
   (accountId) => {
     state.reset();
+    lastAdjustment.value = null;
     void state.load(accountId);
   },
   { immediate: true },
@@ -121,7 +124,7 @@ function mutationError(error: unknown): string {
 async function handleAdjustment(payload: CreditAdjustmentPayload) {
   mutationBusy.value = true;
   try {
-    await state.adjust(props.summary.id, payload);
+    lastAdjustment.value = await state.adjust(props.summary.id, payload);
     showAdjustment.value = false;
     toastController.success(t("creditAccount.adjust.success"));
     emit("changed");
@@ -258,7 +261,7 @@ async function handleDisablePlan() {
         <span>{{ account.is_negative ? t("creditAccount.negativeWarning") : t("creditAccount.zeroBalanceWarning") }}</span>
       </div>
 
-      <dl class="grid grid-cols-2 gap-x-4 gap-y-3 text-xs sm:grid-cols-4">
+      <dl class="grid grid-cols-2 gap-x-4 gap-y-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
         <div>
           <dt class="text-gray-400">{{ t("creditAccount.unknownExposure") }}</dt>
           <dd class="mt-1 font-medium" :class="account.unknown_exposure_count ? 'text-amber-700' : 'text-gray-700'">{{ account.unknown_exposure_count }}</dd>
@@ -274,6 +277,14 @@ async function handleDisablePlan() {
         <div>
           <dt class="text-gray-400">{{ t("creditAccount.sourceTimestamp") }}</dt>
           <dd class="mt-1 font-medium text-gray-700">{{ formatDate(account.updated_at) }}</dd>
+        </div>
+        <div>
+          <dt class="text-gray-400">{{ t("creditAccount.accountRevision") }}</dt>
+          <dd class="mt-1 font-mono text-gray-700">{{ account.revision }}</dd>
+        </div>
+        <div>
+          <dt class="text-gray-400">{{ t("creditAccount.balanceRevision") }}</dt>
+          <dd class="mt-1 font-mono text-gray-700">{{ account.balance_revision }}</dd>
         </div>
       </dl>
 
@@ -336,6 +347,31 @@ async function handleDisablePlan() {
         <Button variant="outline" class="w-full" @click="showCurrency = true">
           {{ t("creditAccount.currencyChange.title") }}
         </Button>
+      </div>
+
+      <div v-if="lastAdjustment" class="rounded-lg border border-gray-200 bg-gray-50 p-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-xs font-semibold text-gray-900">{{ t("creditAccount.adjust.receiptTitle") }}</p>
+          <Badge variant="secondary" class="font-mono text-xs">
+            {{ lastAdjustment.created ? t("creditAccount.adjust.receiptCreated") : t("creditAccount.adjust.receiptReplayed") }}
+          </Badge>
+        </div>
+        <dl class="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+          <div>
+            <dt class="text-gray-400">{{ t("creditAccount.adjust.appliedDelta") }}</dt>
+            <dd class="mt-1 font-mono text-gray-800">{{ formatCreditAmount(lastAdjustment.receipt.applied_delta_micros, account.currency_code, lastAdjustment.receipt.applied_delta_sub_micro_nonzero) }}</dd>
+          </div>
+          <div>
+            <dt class="text-gray-400">{{ t("creditAccount.adjust.resultingBalance") }}</dt>
+            <dd class="mt-1 font-mono text-gray-800">{{ formatCreditAmount(lastAdjustment.receipt.resulting_available_amount_micros, account.currency_code, lastAdjustment.receipt.resulting_available_sub_micro_nonzero) }}</dd>
+          </div>
+          <div>
+            <dt class="text-gray-400">{{ t("creditAccount.adjust.balanceRevision") }}</dt>
+            <dd class="mt-1 font-mono text-gray-800">{{ lastAdjustment.receipt.balance_revision }}</dd>
+          </div>
+        </dl>
+        <p class="mt-3 text-xs text-gray-600">{{ lastAdjustment.receipt.reason }}</p>
+        <p class="mt-1 break-all font-mono text-[11px] text-gray-400">{{ lastAdjustment.receipt.operation_id }}</p>
       </div>
 
       <div class="border-t border-gray-100 pt-5">

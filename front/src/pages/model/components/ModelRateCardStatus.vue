@@ -20,8 +20,8 @@ const state = computed(() => modelRateCardDisplayState(props.rateCard));
     <template v-if="rateCard">
       <span class="max-w-40 truncate text-xs font-medium text-gray-700">{{ rateCard.name }}</span>
       <span class="font-mono text-[11px] text-gray-500">{{ rateCard.currency_code }}</span>
-      <span v-if="rateCard.current_version" class="font-mono text-[11px] text-gray-500">v{{ rateCard.current_version.version_number }}</span>
-      <span v-if="rateCard.next_future_version" class="font-mono text-[11px] text-gray-500">{{ $t("modelRateCard.next", { version: rateCard.next_future_version.version_number }) }}</span>
+      <span v-if="rateCard.current_version" class="font-mono text-[11px] text-gray-500">v{{ rateCard.current_version.version_no }}</span>
+      <span v-if="rateCard.next_future_version" class="font-mono text-[11px] text-gray-500">{{ $t("modelRateCard.next", { version: rateCard.next_future_version.version_no }) }}</span>
     </template>
   </div>
 </template>

@@ -30,15 +30,15 @@ test("formatCheckSourceEvidence exposes the exact Source and Key identity", () =
     formatCheckSourceEvidence({
       source_id: 42,
       profile_type: "RESPONSES",
-      provider_api_key_id: 17,
+      provider_credential_id: 17,
     }),
-    "RESPONSES · source #42 · key #17",
+    "RESPONSES · source #42 · credential #17",
   );
   assert.equal(
     formatCheckSourceEvidence({
       source_id: 42,
       profile_type: "RESPONSES",
-      provider_api_key_id: null,
+      provider_credential_id: null,
     }),
     "RESPONSES · source #42 · draft",
   );
@@ -80,15 +80,15 @@ test("automatic check options exclude disabled targets while preserving source i
   const models = [
     {
       id: 10,
-      model_name: "disabled-model",
-      real_model_name: null,
+      public_name: "disabled-model",
+      upstream_model_name: null,
       model_kind: "CHAT",
       is_enabled: false,
     },
     {
       id: 11,
-      model_name: "enabled-model",
-      real_model_name: null,
+      public_name: "enabled-model",
+      upstream_model_name: null,
       model_kind: "CHAT",
       is_enabled: true,
     },
@@ -112,7 +112,7 @@ test("automatic check options exclude disabled targets while preserving source i
     { value: 1, label: "OPENAI · #1" },
   ]);
   assert.deepEqual(
-    buildEnabledModelOptions(models, (item) => item.model_name),
+    buildEnabledModelOptions(models, (item) => item.public_name),
     [{ value: 1, label: "#1 enabled-model" }],
   );
   assert.deepEqual(
@@ -126,8 +126,8 @@ test("explicit models constrain check Sources and fixed-Source model candidates"
   const models = [
     {
       id: 10,
-      model_name: "explicit-one",
-      real_model_name: null,
+      public_name: "explicit-one",
+      upstream_model_name: null,
       model_kind: "CHAT",
       is_enabled: true,
       source_config: {
@@ -141,8 +141,8 @@ test("explicit models constrain check Sources and fixed-Source model candidates"
     },
     {
       id: 11,
-      model_name: "inherited",
-      real_model_name: null,
+      public_name: "inherited",
+      upstream_model_name: null,
       model_kind: "CHAT",
       is_enabled: true,
       source_config: {
@@ -161,7 +161,7 @@ test("explicit models constrain check Sources and fixed-Source model candidates"
     { value: 2, label: "GEMINI · #2" },
   ]);
   assert.deepEqual(
-    buildEnabledModelOptions(models, (item) => item.model_name, 1),
+    buildEnabledModelOptions(models, (item) => item.public_name, 1),
     [{ value: 1, label: "#1 inherited" }],
   );
   assert.deepEqual(resolveAutomaticSource(sources, models[0]), {
@@ -174,8 +174,8 @@ test("Source Check candidates include CHAT drafts and exclude non-CHAT models", 
   const models = [
     {
       id: null,
-      model_name: "draft-chat",
-      real_model_name: "draft-chat-upstream",
+      public_name: "draft-chat",
+      upstream_model_name: "draft-chat-upstream",
       model_kind: "CHAT",
       is_enabled: true,
       source_config: {
@@ -185,22 +185,22 @@ test("Source Check candidates include CHAT drafts and exclude non-CHAT models", 
     },
     {
       id: 12,
-      model_name: "embedding",
-      real_model_name: null,
+      public_name: "embedding",
+      upstream_model_name: null,
       model_kind: "EMBEDDING",
       is_enabled: true,
     },
     {
       id: 13,
-      model_name: "rerank",
-      real_model_name: null,
+      public_name: "rerank",
+      upstream_model_name: null,
       model_kind: "RERANK",
       is_enabled: true,
     },
   ];
 
   assert.deepEqual(
-    buildEnabledModelOptions(models, (item) => item.model_name, 1),
+    buildEnabledModelOptions(models, (item) => item.public_name, 1),
     [{ value: 0, label: "#1 draft-chat" }],
   );
   assert.equal(modelAllowsSource(models[0], 1), true);

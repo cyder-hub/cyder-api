@@ -4,12 +4,13 @@ impl ProviderApiKeyRepository {
     pub async fn insert(
         database: &DatabaseRuntime,
         new_key: &NewProviderApiKey,
-    ) -> DbResult<ProviderApiKeySummary> {
+    ) -> DbResult<ProviderCredentialSummary> {
         let new_key = new_key.clone();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = diesel::insert_into(provider_api_key::table)
                             .values((
                                 provider_api_key::dsl::id.eq(new_key.id),
@@ -54,78 +55,19 @@ impl ProviderApiKeyRepository {
             .await
     }
 
-    pub async fn replace_secret(
-        database: &DatabaseRuntime,
-        provider_id_value: i64,
-        key_id: i64,
-        key_prefix_value: String,
-        key_last4_value: String,
-        encrypted_secret: &StoredSecretEnvelope,
-        secret_hmac_value: &str,
-    ) -> DbResult<ProviderApiKeySummary> {
-        let current_time = Utc::now().timestamp_millis();
-        let ciphertext = encrypted_secret.ciphertext().to_vec();
-        let nonce = encrypted_secret.nonce().to_vec();
-        let format_version = encrypted_secret.format_version();
-        let fingerprint = encrypted_secret.key_fingerprint().to_string();
-        let secret_hmac_value = secret_hmac_value.to_string();
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = diesel::update(
-                            provider_api_key::table.filter(
-                                provider_api_key::dsl::id
-                                    .eq(key_id)
-                                    .and(provider_api_key::dsl::provider_id.eq(provider_id_value))
-                                    .and(provider_api_key::dsl::deleted_at.is_null()),
-                            ),
-                        )
-                        .set((
-                            provider_api_key::dsl::key_prefix.eq(key_prefix_value),
-                            provider_api_key::dsl::key_last4.eq(key_last4_value),
-                            provider_api_key::dsl::secret_ciphertext.eq(Some(ciphertext)),
-                            provider_api_key::dsl::secret_nonce.eq(Some(nonce)),
-                            provider_api_key::dsl::secret_format_version.eq(Some(format_version)),
-                            provider_api_key::dsl::secret_key_fingerprint.eq(Some(fingerprint)),
-                            provider_api_key::dsl::secret_hmac.eq(Some(secret_hmac_value)),
-                            provider_api_key::dsl::updated_at.eq(current_time),
-                        ))
-                        .returning((
-                            provider_api_key::dsl::id,
-                            provider_api_key::dsl::provider_id,
-                            provider_api_key::dsl::description,
-                            provider_api_key::dsl::key_prefix,
-                            provider_api_key::dsl::key_last4,
-                            provider_api_key::dsl::is_enabled,
-                            provider_api_key::dsl::created_at,
-                            provider_api_key::dsl::updated_at,
-                        ));
-                        diesel_async::RunQueryDsl::get_result::<ProviderApiKeySummaryTuple>(
-                            query,
-                            &mut **conn,
-                        )
-                        .await
-                        .map(provider_api_key_summary_from_tuple)
-                        .map_err(|error| map_provider_api_key_write_error("replace", error))
-                    })
-                })
-            })
-            .await
-    }
-
     pub async fn update_metadata(
         database: &DatabaseRuntime,
         provider_id_value: i64,
         key_id: i64,
         update: &UpdateProviderApiKeyMetadata,
-    ) -> DbResult<ProviderApiKeySummary> {
+    ) -> DbResult<ProviderCredentialSummary> {
         let current_time = Utc::now().timestamp_millis();
         let update = update.clone();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = diesel::update(
                             provider_api_key::table.filter(
                                 provider_api_key::dsl::id
@@ -181,6 +123,7 @@ impl ProviderApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = diesel::update(
                             provider_api_key::table.filter(
                                 provider_api_key::dsl::id
@@ -213,11 +156,12 @@ impl ProviderApiKeyRepository {
         database: &DatabaseRuntime,
         provider_id_value: i64,
         key_id: i64,
-    ) -> DbResult<ProviderApiKeySummary> {
+    ) -> DbResult<ProviderCredentialSummary> {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = provider_api_key::table
                             .filter(
                                 provider_api_key::dsl::id
@@ -260,11 +204,12 @@ impl ProviderApiKeyRepository {
     pub async fn list_summaries_by_provider_id(
         database: &DatabaseRuntime,
         provider_id_value: i64,
-    ) -> DbResult<Vec<ProviderApiKeySummary>> {
+    ) -> DbResult<Vec<ProviderCredentialSummary>> {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = provider_api_key::table
                             .filter(
                                 provider_api_key::dsl::provider_id
@@ -305,11 +250,12 @@ impl ProviderApiKeyRepository {
 
     pub async fn list_all_summaries(
         database: &DatabaseRuntime,
-    ) -> DbResult<Vec<ProviderApiKeySummary>> {
+    ) -> DbResult<Vec<ProviderCredentialSummary>> {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = provider_api_key::table
                             .filter(provider_api_key::dsl::deleted_at.is_null())
                             .order(provider_api_key::dsl::created_at.desc())
@@ -352,6 +298,7 @@ impl ProviderApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = provider_api_key::table
                             .filter(
                                 provider_api_key::dsl::id
@@ -393,6 +340,7 @@ impl ProviderApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = diesel::update(provider_api_key::table.filter(
                             provider_api_key::dsl::id
                                 .eq(key_id)
@@ -429,6 +377,7 @@ impl ProviderApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = diesel::update(provider_api_key::table.filter(
                             provider_api_key::dsl::id
                                 .eq(key_id)
@@ -466,6 +415,7 @@ impl ProviderApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = provider_api_key::table
                             .filter(
                                 provider_api_key::dsl::provider_id
@@ -513,6 +463,7 @@ impl ProviderApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
+                        use provider_credential as provider_api_key;
                         let query = provider_api_key::table
                             .filter(
                                 provider_api_key::dsl::deleted_at

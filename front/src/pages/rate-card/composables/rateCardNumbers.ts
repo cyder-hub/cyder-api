@@ -1,4 +1,4 @@
-import type { RateCardConfig } from "../../../services/types/rateCards";
+import type { PricingPayload } from "../../../services/types/rateCards";
 
 export type RateCardNumberErrorCode =
   | "EMPTY"
@@ -154,10 +154,10 @@ export const parsePicoAmount = (raw: string): number =>
 export const formatPicoAmount = (value: number): string =>
   formatScaledInteger(value, 12);
 
-export const parseMultiplierPpm = (raw: string): number =>
+export const parseFactorPpm = (raw: string): number =>
   parseScaledNonNegativeInteger(raw, 6, 10_000_000);
 
-export const formatMultiplierPpm = (value: number): string =>
+export const formatFactorPpm = (value: number): string =>
   formatScaledInteger(value, 6);
 
 export const parsePercentPpm = (raw: string): number =>
@@ -238,8 +238,8 @@ export interface EditableIntegerIssue {
   message: string;
 }
 
-export function validateEditableRateCardConfig(
-  config: RateCardConfig,
+export function validatePricingPayloadIntegers(
+  pricing: PricingPayload,
 ): EditableIntegerIssue[] {
   const issues: EditableIntegerIssue[] = [];
   const check = (value: number, path: string, bounds: IntegerBounds) => {
@@ -255,13 +255,18 @@ export function validateEditableRateCardConfig(
     }
   };
 
-  if (config.effective_from !== null) {
-    check(config.effective_from, "effective_from", { min: 0 });
-  }
-  const bands = [
-    ...(config.base ? [{ band: config.base, path: "base" }] : []),
-    ...config.tiers.map((band, index) => ({ band, path: `tiers[${index}]` })),
-  ];
+  const profiles = pricing.standard
+    ? [{ profile: pricing.standard, path: "standard" }]
+    : pricing.scheduled
+      ? [
+          { profile: pricing.scheduled.default_profile, path: "scheduled.default_profile" },
+          { profile: pricing.scheduled.alternate_profile, path: "scheduled.alternate_profile" },
+        ]
+      : [];
+  const bands = profiles.flatMap(({ profile, path }) => [
+    { band: profile.base, path: `${path}.base` },
+    ...profile.tiers.map((band, index) => ({ band, path: `${path}.tiers[${index}]` })),
+  ]);
   bands.forEach(({ band, path: bandPath }) => {
     check(band.min_total_input_tokens, `${bandPath}.min_total_input_tokens`, {
       min: 0,
@@ -277,19 +282,14 @@ export function validateEditableRateCardConfig(
       );
     });
   });
-  config.tou_windows.forEach((window, index) => {
-    check(window.weekday, `tou_windows[${index}].weekday`, { min: 1, max: 7 });
-    check(window.start_minute, `tou_windows[${index}].start_minute`, {
+  pricing.scheduled?.windows.forEach((window, index) => {
+    check(window.start_minute, `scheduled.windows[${index}].start_minute`, {
       min: 0,
       max: 1_439,
     });
-    check(window.end_minute, `tou_windows[${index}].end_minute`, {
+    check(window.end_minute, `scheduled.windows[${index}].end_minute`, {
       min: 1,
       max: 1_440,
-    });
-    check(window.multiplier_ppm, `tou_windows[${index}].multiplier_ppm`, {
-      min: 0,
-      max: 10_000_000,
     });
   });
   return issues;

@@ -29,7 +29,7 @@ pub(crate) enum RatingContextFailureKind {
     RateCardSnapshotMissing,
     InvalidRateCardSnapshot,
     ModelKindMismatch,
-    PromotionStore,
+    PricingAdjustmentStore,
     InvalidContextSnapshot,
 }
 
@@ -93,7 +93,7 @@ impl RatingContextResolution {
             snapshot.upstream_source_id(),
             snapshot.binding(),
             snapshot.version().cloned(),
-            snapshot.promotion().cloned(),
+            snapshot.adjustment(),
             snapshot.state(),
         )
         .ok()?;
@@ -250,8 +250,8 @@ pub(crate) async fn resolve_dispatch_rating_context(
         );
     }
 
-    let promotion_resolution = match catalog
-        .resolve_effective_promotion(target.provider_id, target.model_id, pricing_at)
+    let adjustment_resolution = match catalog
+        .resolve_effective_pricing_adjustment(target.model_id, pricing_at)
         .await
     {
         Ok(resolution) => resolution,
@@ -260,13 +260,13 @@ pub(crate) async fn resolve_dispatch_rating_context(
                 target,
                 pricing_at,
                 Some(binding),
-                RatingContextFailureKind::PromotionStore,
+                RatingContextFailureKind::PricingAdjustmentStore,
             );
         }
     };
     let valid_until = next_version_at
         .into_iter()
-        .chain(promotion_resolution.next_change_at)
+        .chain(adjustment_resolution.next_change_at)
         .min();
     match RatingContextSnapshot::try_new(
         pricing_at,
@@ -275,7 +275,7 @@ pub(crate) async fn resolve_dispatch_rating_context(
         target.upstream_source_id,
         Some(binding),
         Some(version),
-        promotion_resolution.winner,
+        adjustment_resolution.winner,
         RatingContextState::Resolved,
     ) {
         Ok(snapshot) => RatingContextResolution::snapshot(snapshot, valid_until),
@@ -291,18 +291,7 @@ pub(crate) async fn resolve_dispatch_rating_context(
 fn freeze_rate_card_version(
     cached: &CachePublishedVersionSnapshot,
 ) -> Option<RateCardVersionSnapshot> {
-    let published = cached.clone().try_into_domain().ok()?;
-    RateCardVersionSnapshot::try_new(
-        published.rate_card_id(),
-        published.version_id(),
-        published.version_number().get(),
-        published.revision().get(),
-        published.model_kind(),
-        published.currency().clone(),
-        published.effective_from(),
-        published.config().config().clone(),
-    )
-    .ok()
+    cached.clone().try_into_rating_snapshot().ok()
 }
 
 #[cfg(test)]

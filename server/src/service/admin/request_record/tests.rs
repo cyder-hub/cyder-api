@@ -4,6 +4,7 @@ use cyder_database::{TestDatabase, request_record::success_record_fixture};
 #[tokio::test]
 async fn read_service_owns_record_queries_and_classifies_missing_artifact_context() {
     let database = TestDatabase::new_sqlite_default("request-record-read-service.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let runtime = database.runtime();
     let request_id = "2f1cc9e5-12f7-45eb-a020-71a0b742fef2";
     RequestRecordRepository::insert(&runtime, &success_record_fixture(request_id, 100))

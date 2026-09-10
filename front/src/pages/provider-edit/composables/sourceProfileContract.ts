@@ -167,15 +167,14 @@ export const buildSourceCreatePayload = (
 
 export const buildSourceUpdatePayload = (
   draft: ProviderSourceDraft,
-): UpstreamSourceUpdatePayload => {
-  const payload: UpstreamSourceUpdatePayload = {
+): Omit<UpstreamSourceUpdatePayload, "expected_revision"> => {
+  const payload: Omit<UpstreamSourceUpdatePayload, "expected_revision"> = {
     reported_cost_profile: sourceSupportsReportedCostProfile(draft.profile_type)
       ? draft.reported_cost_profile
       : "NONE",
     base_url: draft.base_url.trim() || null,
     use_proxy: draft.use_proxy,
     is_enabled: draft.is_enabled,
-    is_default: draft.is_default,
   };
   if (sourceSupportsOperation(draft.profile_type, "chat_completions")) {
     payload.chat_completions_enabled = draft.chat_completions_enabled;

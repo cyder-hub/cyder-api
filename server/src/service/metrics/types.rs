@@ -10,20 +10,20 @@ pub enum MetricsScopeType {
     Source,
     Model,
     ApiKey,
-    ProviderApiKey,
+    ProviderCredential,
     ProviderModel,
 }
 
 impl MetricsScopeType {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Global => "global",
-            Self::Provider => "provider",
-            Self::Source => "source",
-            Self::Model => "model",
-            Self::ApiKey => "api_key",
-            Self::ProviderApiKey => "provider_api_key",
-            Self::ProviderModel => "provider_model",
+            Self::Global => "GLOBAL",
+            Self::Provider => "PROVIDER",
+            Self::Source => "SOURCE",
+            Self::Model => "MODEL",
+            Self::ApiKey => "API_KEY",
+            Self::ProviderCredential => "PROVIDER_CREDENTIAL",
+            Self::ProviderModel => "PROVIDER_MODEL",
         }
     }
 }
@@ -33,6 +33,8 @@ pub struct MetricsScope {
     pub scope_type: MetricsScopeType,
     pub scope_id: String,
     pub scope_label: Option<String>,
+    pub label_received_at: Option<i64>,
+    pub label_request_record_id: Option<i64>,
 }
 
 impl MetricsScope {
@@ -41,6 +43,8 @@ impl MetricsScope {
             scope_type: MetricsScopeType::Global,
             scope_id: "global".to_string(),
             scope_label: None,
+            label_received_at: None,
+            label_request_record_id: None,
         }
     }
 }
@@ -58,6 +62,7 @@ pub struct MetricsIngestOutcome {
     pub ingested: bool,
     pub skipped_existing: bool,
     pub request_rollup_deltas: usize,
+    pub usage_rollup_deltas: usize,
     pub http_status_deltas: usize,
 }
 
@@ -96,7 +101,6 @@ pub struct MetricsRepairSummary {
     pub expanded_ingest_end_time: i64,
     pub deleted_ingest_markers: usize,
     pub deleted_request_rollups: usize,
-    pub deleted_http_status_rollups: usize,
     pub reconciliation: MetricsReconciliationSummary,
 }
 
@@ -105,6 +109,7 @@ pub struct MetricsIngestStatus {
     pub ingested_request_record_count: i64,
     pub pending_reconciliation_count: Option<i64>,
     pub generated_at: i64,
+    pub repair_in_progress: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

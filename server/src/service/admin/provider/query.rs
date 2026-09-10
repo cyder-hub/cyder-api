@@ -10,7 +10,7 @@ pub struct ProviderModelAdminDetail {
 pub struct ProviderAdminDetail {
     pub provider: ProviderAggregate,
     pub models: Vec<ProviderModelAdminDetail>,
-    pub provider_keys: Vec<ProviderApiKeySummary>,
+    pub provider_keys: Vec<ProviderCredentialSummary>,
     pub request_patch_variants: Vec<RequestPatchVariantAggregate>,
 }
 
@@ -266,9 +266,11 @@ impl ProviderAdminService {
                     ))));
                 }
             }
-            let bindings =
-                ModelSourceBindingRepository::list_visible_by_model_id(&database, model.id).await?;
-            Some(CacheModel::from_db_with_bindings(model, bindings))
+            let aggregate =
+                cyder_database::model::ModelVersionedRepository::get(&database, model.id)
+                    .await
+                    .map_err(|error| ProviderAdminError::Invariant(Some(error.to_string())))?;
+            Some(CacheModel::from_versioned(&aggregate))
         } else {
             None
         };
@@ -287,11 +289,12 @@ impl ProviderAdminService {
         &self,
         model: Model,
     ) -> Result<CacheModel, ProviderAdminError> {
-        let bindings = ModelSourceBindingRepository::list_visible_by_model_id(
+        let aggregate = cyder_database::model::ModelVersionedRepository::get(
             &self.mutation_runner.database(),
             model.id,
         )
-        .await?;
-        Ok(CacheModel::from_db_with_bindings(model, bindings))
+        .await
+        .map_err(|error| ProviderAdminError::Invariant(Some(error.to_string())))?;
+        Ok(CacheModel::from_versioned(&aggregate))
     }
 }

@@ -222,6 +222,7 @@ pub async fn get_provider_runtime_aggregates_in_range(
             Box::pin(async move {
                 async_db_execute!(connection as conn, no_models, {
                     let mut query = request_record::table
+                        .inner_join(request_record_detail::table)
                         .filter(request_record::dsl::received_at.ge(start_time_ms))
                         .filter(request_record::dsl::received_at.lt(end_time_ms))
                         .filter(request_record::dsl::provider_id.is_not_null())
@@ -244,7 +245,7 @@ pub async fn get_provider_runtime_aggregates_in_range(
                             request_record::dsl::stream_mode,
                             request_record::dsl::total_duration_ms,
                             request_record::dsl::status,
-                            request_record::dsl::upstream_http_status,
+                            request_record_detail::dsl::upstream_http_status,
                         ))
                         .order(request_record::dsl::received_at.asc());
                     let rows = diesel_async::RunQueryDsl::load::<(

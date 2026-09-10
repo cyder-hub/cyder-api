@@ -140,11 +140,11 @@ impl FxRateService {
 
     async fn refresh_enabled(
         &self,
-        state: PersistedFxRateSourceState,
+        _state: PersistedFxRateSourceState,
         attempted_at: i64,
         server_local_date: NaiveDate,
     ) -> Result<FxAutomaticRefreshOutcome, FxRateServiceError> {
-        let provider = state.pending_provider.unwrap_or(state.active_provider);
+        let provider = FxRateProvider::Ecb;
         let adapter = match self.providers.get(provider) {
             Ok(adapter) => adapter,
             Err(error) => {
@@ -183,13 +183,11 @@ impl FxRateService {
         &self,
         observation: FxProviderObservation,
     ) -> Result<AppendFxObservationResult, FxRateRepositoryError> {
-        let (candidate, published_at, effective_at, source_fingerprint, raw_sha256) =
-            observation.into_parts();
+        let (candidate, published_at, effective_at, raw_sha256) = observation.into_parts();
         let input = FxAutomaticObservationInput::try_new(
             candidate,
             published_at,
             effective_at,
-            source_fingerprint,
             raw_sha256,
         )?;
         FxRateRepository::append_automatic(&self.database, input).await
@@ -211,7 +209,6 @@ impl FxRateService {
         let error_code = error.safe_code();
         let source_state = match FxRateRepository::record_automatic_failure(
             &self.database,
-            provider,
             attempted_at,
             error_code,
         )
@@ -240,7 +237,6 @@ impl FxRateService {
         &self,
         expected_revision: i64,
         enabled: bool,
-        provider: FxRateProvider,
         attempted_at: i64,
         server_local_date: NaiveDate,
     ) -> Result<FxAutomaticSourceCommandOutcome, FxRateServiceError> {
@@ -253,7 +249,6 @@ impl FxRateService {
             &self.database,
             expected_revision,
             enabled,
-            provider,
             attempted_at,
         )
         .await?;

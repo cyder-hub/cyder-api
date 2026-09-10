@@ -114,7 +114,7 @@ evidence:
   - id: logical-model-generation-32-cells
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::logical_generation_matrix_covers_four_downstreams_and_four_upstream_wires"
-    summary: "Executes Logical Model resolution through all 4x4 downstream/upstream generation cells in finite and stream modes, preserving the public alias, one physical upstream target, Evidence V12, and one upstream call."
+    summary: "Executes Logical Model resolution through all 4x4 downstream/upstream generation cells in finite and stream modes, preserving the public alias, one physical upstream target, Evidence V13, and one upstream call."
   - id: logical-model-utilities
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::logical_utilities_resolve_one_physical_target_without_inventing_public_identity"
@@ -146,7 +146,7 @@ evidence:
   - id: r5-3-logical-derived-evidence
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::r53_logical_suffix_execution_freezes_public_and_physical_evidence"
-    summary: "Freezes the full/base/suffix Logical identity, physical Model, Selected Source, and final Patch plan into the existing Evidence V12 contract without adding an Evidence version."
+    summary: "Freezes the full/base/suffix Logical identity, physical Model, Selected Source, and final Patch plan into the current Evidence V13 contract."
   - id: r5-2-direct-access-four-protocol
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::closed_direct_access_blocks_four_protocol_base_and_suffix_before_upstream_but_logical_runs"
@@ -262,7 +262,7 @@ evidence:
   - id: r4-4-envelope-transaction
     kind: test
     reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Executes the preserved Evidence V11 RequestRecord/Diagnostic V3/UsageFact/CostFact/reported-cost/Artifact/receipt compatibility transaction, including canonical idempotency, rollback, and first-writer-wins races while the current writer uses Evidence V12."
+    summary: "Executes the preserved Evidence V11 RequestRecord/Diagnostic V3/UsageFact/CostFact/reported-cost/Artifact/receipt compatibility transaction, including canonical idempotency, rollback, and first-writer-wins races while the current writer uses Evidence V13."
   - id: r4-4-writer-runtime
     kind: test
     reference: "service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract"
@@ -270,11 +270,11 @@ evidence:
   - id: r4-3-four-protocol-success
     kind: test
     reference: "proxy::direct_execution_regression::request_record_generation_routes_persist_typed_metadata_for_every_protocol_and_alias"
-    summary: "Executes every public generation protocol and alias with one RequestRecord, the ordered ACL/Source/Governance/Provider Key decision set, and exactly one upstream call."
+    summary: "Executes every public generation protocol and alias with one RequestRecord, the ordered ACL/Source/Governance/Provider Credential decision set, and exactly one upstream call."
   - id: r4-3-four-protocol-acl-deny
     kind: test
     reference: "proxy::direct_execution_regression::typed_acl_denial_is_protocol_stable_and_never_selects_a_source"
-    summary: "Executes typed ACL denial through all four downstream envelopes with one ACL event, no Source/Governance/Provider Key event, and zero upstream calls."
+    summary: "Executes typed ACL denial through all four downstream envelopes with one ACL event, no Source/Governance/Provider Credential event, and zero upstream calls."
   - id: r4-3-four-protocol-source-failure
     kind: test
     reference: "proxy::direct_execution_regression::typed_source_failure_is_protocol_stable_and_never_calls_upstream"
@@ -286,7 +286,7 @@ evidence:
   - id: r4-3-provider-key-failure
     kind: test
     reference: "proxy::direct_execution_regression::request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upstream_send"
-    summary: "Pins Provider Key selection failure after governance to one typed failure with eligible count, no selected credential, no upstream send, and no fabricated retry or fallback."
+    summary: "Pins Provider Credential selection failure after governance to one typed failure with eligible count, no selected credential, no upstream send, and no fabricated retry or fallback."
   - id: r4-3-patch-conflict
     kind: test
     reference: "proxy::direct_execution_regression::request_patch_conflict_rejection_does_not_decrypt_provider_credential"
@@ -342,7 +342,7 @@ evidence:
   - id: r4-5-envelope-artifact-transaction
     kind: test
     reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the preserved Evidence V11, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 compatibility envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while the current writer uses Evidence V12."
+    summary: "Pins the preserved Evidence V11, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 compatibility envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while the current writer uses Evidence V13."
   - id: r4-5-local-path-safety
     kind: test
     reference: "local::store::tests::production_local_backend_uses_only_nofollow_dirfd_primitives"
@@ -398,7 +398,7 @@ evidence:
   - id: r4-6-envelope-artifact-transaction
     kind: test
     reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the preserved Evidence V11 actual-response and Artifact V4 compatibility facts to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races while the current writer uses Evidence V12."
+    summary: "Pins the preserved Evidence V11 actual-response and Artifact V4 compatibility facts to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races while the current writer uses Evidence V13."
   - id: r4-6-plaintext-reservation
     kind: test
     reference: "service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting"
@@ -454,7 +454,7 @@ evidence:
   - id: r4-7-envelope-artifact-transaction
     kind: test
     reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the preserved Evidence V11 PARTIAL Artifact compatibility facts to one atomic PostgreSQL transaction while the current writer uses Evidence V12."
+    summary: "Pins the preserved Evidence V11 PARTIAL Artifact compatibility facts to one atomic PostgreSQL transaction while the current writer uses Evidence V13."
   - id: r4-7-incremental-single-member
     kind: test
     reference: "service::artifact::local::writer::tests::incremental_stream_is_byte_identical_to_one_shot_single_member_gzip"
@@ -1306,7 +1306,7 @@ evidence:
   - id: r7-2-evidence-v11
     kind: test
     reference: "service::request_evidence::envelope_tests::canonical_v11_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
-    summary: "Pins UsageFact presence, quantity, source, and status into the preserved Evidence V11 canonical digest independently from the current Evidence V12 contract."
+    summary: "Pins UsageFact presence, quantity, source, and status into the preserved Evidence V11 canonical digest independently from the current Evidence V13 contract."
   - id: r7-2-diagnostic-v3
     kind: test
     reference: "domain::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping"
@@ -1467,7 +1467,7 @@ gemini_wire_contract:
 usage_fact_contract:
   owner: R7.2
   schema_version: 1
-  evidence_schema_version: 12
+  evidence_schema_version: 13
   diagnostic_schema_version: 3
   storage: request_record_shared_primary_key_wide_row
   fact_source: upstream_wire_observation_only

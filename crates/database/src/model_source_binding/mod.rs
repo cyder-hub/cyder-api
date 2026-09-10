@@ -130,40 +130,29 @@ fn build_model_source_config_impact(
     )?)
 }
 
-macro_rules! binding_rows {
-    ($module:ident, $schema:ident) => {
-        pub(crate) mod $module {
-            use super::*;
-            use crate::$schema::model_source_binding;
-
-            #[derive(Queryable, Selectable, Identifiable)]
-            #[diesel(table_name = model_source_binding)]
-            #[diesel(primary_key(model_id, source_id))]
-            pub(crate) struct ModelSourceBindingDb {
-                model_id: i64,
-                source_id: i64,
-                is_default: bool,
-                created_at: i64,
-                updated_at: i64,
-            }
-
-            impl ModelSourceBindingDb {
-                pub(crate) fn from_db(self) -> ModelSourceBinding {
-                    ModelSourceBinding {
-                        model_id: self.model_id,
-                        source_id: self.source_id,
-                        is_default: self.is_default,
-                        created_at: self.created_at,
-                        updated_at: self.updated_at,
-                    }
-                }
-            }
-        }
-    };
+#[derive(Queryable)]
+pub(crate) struct ModelSourceBindingDb {
+    model_id: i64,
+    source_id: i64,
+    is_default: bool,
+    created_at: i64,
+    updated_at: i64,
 }
 
-binding_rows!(_postgres_model, _postgres_schema);
-binding_rows!(_sqlite_model, _sqlite_schema);
+impl ModelSourceBindingDb {
+    pub(crate) fn from_db(self) -> ModelSourceBinding {
+        ModelSourceBinding {
+            model_id: self.model_id,
+            source_id: self.source_id,
+            is_default: self.is_default,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+mod _postgres_model {}
+mod _sqlite_model {}
 
 fn source_validation_error(message: impl Into<String>) -> PersistenceError {
     PersistenceError::ParamInvalid(Some(message.into()))
@@ -247,14 +236,13 @@ macro_rules! load_source_rows_async {
 }
 
 macro_rules! insert_model_source_bindings_async {
-    ($conn:expr, $model_id:expr, $config:expr, $now:expr) => {{
+    ($conn:expr, $model_version_id:expr, $provider_id:expr, $config:expr) => {{
         for binding in &$config.bindings {
-            let query = diesel::insert_into(model_source_binding::table).values((
-                model_source_binding::dsl::model_id.eq($model_id),
-                model_source_binding::dsl::source_id.eq(binding.source_id),
-                model_source_binding::dsl::is_default.eq(binding.is_default),
-                model_source_binding::dsl::created_at.eq($now),
-                model_source_binding::dsl::updated_at.eq($now),
+            let query = diesel::insert_into(model_version_source_binding::table).values((
+                model_version_source_binding::dsl::model_version_id.eq($model_version_id),
+                model_version_source_binding::dsl::provider_id.eq($provider_id),
+                model_version_source_binding::dsl::source_id.eq(binding.source_id),
+                model_version_source_binding::dsl::is_default.eq(binding.is_default),
             ));
             diesel_async::RunQueryDsl::execute(query, &mut *$conn)
                 .await
@@ -270,12 +258,17 @@ macro_rules! insert_model_source_bindings_async {
 
 macro_rules! augment_model_source_preconditions_async {
     ($conn:expr, $snapshot:expr, $model_id:expr, $requested_source_ids:expr) => {{
-        let query = model::table.filter(model::dsl::id.eq($model_id)).select((
-            model::dsl::provider_id,
-            model::dsl::source_selection_mode,
-            model::dsl::deleted_at,
-            model::dsl::updated_at,
-        ));
+        let query = model::table
+            .inner_join(
+                model_version::table.on(model_version::dsl::id.eq(model::dsl::current_version_id)),
+            )
+            .filter(model::dsl::id.eq($model_id))
+            .select((
+                model::dsl::provider_id,
+                model_version::dsl::source_selection_mode,
+                model::dsl::deleted_at,
+                model::dsl::updated_at,
+            ));
         let (provider_id, source_selection_mode, deleted_at, updated_at) =
             diesel_async::RunQueryDsl::first::<(i64, String, Option<i64>, i64)>(query, &mut *$conn)
                 .await
@@ -294,13 +287,17 @@ macro_rules! augment_model_source_preconditions_async {
                 deleted: deleted_at.is_some(),
             },
         );
-        let query = model_source_binding::table
-            .filter(model_source_binding::dsl::model_id.eq($model_id))
+        let query = model_version_source_binding::table
+            .inner_join(
+                model::table.on(model::dsl::current_version_id
+                    .eq(model_version_source_binding::dsl::model_version_id)),
+            )
+            .filter(model::dsl::id.eq($model_id))
             .select((
-                model_source_binding::dsl::model_id,
-                model_source_binding::dsl::source_id,
-                model_source_binding::dsl::is_default,
-                model_source_binding::dsl::updated_at,
+                model::dsl::id,
+                model_version_source_binding::dsl::source_id,
+                model_version_source_binding::dsl::is_default,
+                model::dsl::updated_at,
             ));
         let binding_rows =
             diesel_async::RunQueryDsl::load::<(i64, i64, bool, i64)>(query, &mut *$conn)
@@ -328,11 +325,14 @@ macro_rules! augment_model_source_preconditions_async {
         }
         if !source_ids.is_empty() {
             let query = upstream_source::table
+                .inner_join(upstream_source_version::table.on(
+                    upstream_source_version::dsl::id.eq(upstream_source::dsl::current_version_id),
+                ))
                 .filter(upstream_source::dsl::id.eq_any(source_ids.iter().copied()))
                 .select((
                     upstream_source::dsl::id,
                     upstream_source::dsl::provider_id,
-                    upstream_source::dsl::is_enabled,
+                    upstream_source_version::dsl::is_enabled,
                     upstream_source::dsl::deleted_at,
                     upstream_source::dsl::updated_at,
                 ));
@@ -406,16 +406,13 @@ impl ModelSourceBindingRepository {
                             let query = diesel::insert_into(model::table).values((
                                 model::dsl::id.eq(new_model.id),
                                 model::dsl::provider_id.eq(new_model.provider_id),
-                                model::dsl::model_name.eq(new_model.model_name),
-                                model::dsl::real_model_name.eq(new_model.real_model_name),
+                                model::dsl::current_version_id.eq(new_model.id),
+                                model::dsl::current_public_name.eq(&new_model.model_name),
                                 model::dsl::model_kind.eq(DbModelKind::from(new_model.model_kind)),
-                                model::dsl::source_selection_mode
-                                    .eq(new_model.source_selection_mode),
                                 model::dsl::billing_mode
                                     .eq(DbBillingMode::from(new_model.billing_mode)),
-                                model::dsl::is_enabled.eq(new_model.is_enabled),
-                                model::dsl::is_direct_access_enabled
-                                    .eq(new_model.is_direct_access_enabled),
+                                model::dsl::current_rate_card_id.eq(None::<i64>),
+                                model::dsl::revision.eq(0_i64),
                                 model::dsl::created_at.eq(new_model.created_at),
                                 model::dsl::updated_at.eq(new_model.updated_at),
                             ));
@@ -426,11 +423,35 @@ impl ModelSourceBindingRepository {
                                         "failed to create model with source config: {error}"
                                     )))
                                 })?;
+                            let query = diesel::insert_into(model_version::table).values((
+                                model_version::dsl::id.eq(new_model.id),
+                                model_version::dsl::model_id.eq(new_model.id),
+                                model_version::dsl::provider_id.eq(new_model.provider_id),
+                                model_version::dsl::version_no.eq(1_i64),
+                                model_version::dsl::public_name.eq(&new_model.model_name),
+                                model_version::dsl::upstream_model_name.eq(new_model
+                                    .real_model_name
+                                    .as_deref()
+                                    .unwrap_or(&new_model.model_name)),
+                                model_version::dsl::source_selection_mode
+                                    .eq(&new_model.source_selection_mode),
+                                model_version::dsl::is_enabled.eq(new_model.is_enabled),
+                                model_version::dsl::direct_access_enabled
+                                    .eq(new_model.is_direct_access_enabled),
+                                model_version::dsl::created_at.eq(new_model.created_at),
+                            ));
+                            diesel_async::RunQueryDsl::execute(query, &mut *conn)
+                                .await
+                                .map_err(|error| {
+                                    PersistenceError::DatabaseFatal(Some(format!(
+                                        "failed to create initial model version: {error}"
+                                    )))
+                                })?;
                             insert_model_source_bindings_async!(
                                 conn,
                                 model_id,
-                                effective_config,
-                                new_model.created_at
+                                new_model.provider_id,
+                                effective_config
                             )?;
                             Ok(())
                         })
@@ -545,6 +566,7 @@ impl ModelSourceBindingRepository {
             .map(|binding| binding.source_id)
             .collect::<Vec<_>>();
         let now = Utc::now().timestamp_millis();
+        let new_version_id = database.id_generator().generate_id();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -598,40 +620,112 @@ impl ModelSourceBindingRepository {
                                 &normalized,
                             )?;
                             verify_impact_fingerprint(state_fingerprint, &public_name_impact)?;
-                            let query = diesel::delete(
-                                model_source_binding::table
-                                    .filter(model_source_binding::dsl::model_id.eq(model_id_value)),
-                            );
-                            diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                .await
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "failed to clear model {} source bindings: {error}",
-                                        model_id_value
-                                    )))
-                                })?;
-                            let query = diesel::update(
-                                model::table.filter(model::dsl::id.eq(model_id_value)),
+                            let current = model::table
+                                .inner_join(
+                                    model_version::table.on(
+                                        model_version::dsl::id
+                                            .eq(model::dsl::current_version_id),
+                                    ),
+                                )
+                                .filter(model::dsl::id.eq(model_id_value))
+                                .select((
+                                    model::dsl::provider_id,
+                                    model::dsl::revision,
+                                    model_version::dsl::version_no,
+                                    model_version::dsl::public_name,
+                                    model_version::dsl::upstream_model_name,
+                                    model_version::dsl::is_enabled,
+                                    model_version::dsl::direct_access_enabled,
+                                ));
+                            let (
+                                provider_id,
+                                revision,
+                                version_no,
+                                public_name,
+                                upstream_model_name,
+                                is_enabled,
+                                direct_access_enabled,
+                            ) = diesel_async::RunQueryDsl::first::<(
+                                i64,
+                                i64,
+                                i64,
+                                String,
+                                String,
+                                bool,
+                                bool,
+                            )>(current, &mut *conn)
+                            .await
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "failed to load current model version: {error}"
+                                )))
+                            })?;
+                            let next_version_no = version_no.checked_add(1).ok_or_else(|| {
+                                PersistenceError::ParamInvalid(Some(
+                                    "model version number overflow".to_string(),
+                                ))
+                            })?;
+                            let next_revision = revision.checked_add(1).ok_or_else(|| {
+                                PersistenceError::ParamInvalid(Some(
+                                    "model revision overflow".to_string(),
+                                ))
+                            })?;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(model_version::table).values((
+                                    model_version::dsl::id.eq(new_version_id),
+                                    model_version::dsl::model_id.eq(model_id_value),
+                                    model_version::dsl::provider_id.eq(provider_id),
+                                    model_version::dsl::version_no.eq(next_version_no),
+                                    model_version::dsl::public_name.eq(public_name),
+                                    model_version::dsl::upstream_model_name
+                                        .eq(upstream_model_name),
+                                    model_version::dsl::source_selection_mode
+                                        .eq(&normalized.source_selection_mode),
+                                    model_version::dsl::is_enabled.eq(is_enabled),
+                                    model_version::dsl::direct_access_enabled
+                                        .eq(direct_access_enabled),
+                                    model_version::dsl::created_at.eq(now),
+                                )),
+                                &mut *conn,
                             )
-                            .set((
-                                model::dsl::source_selection_mode
-                                    .eq(normalized.source_selection_mode.clone()),
-                                model::dsl::updated_at.eq(now),
-                            ));
-                            diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                .await
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "failed to update model {} source selection mode: {error}",
-                                        model_id_value
-                                    )))
-                                })?;
+                            .await
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "failed to append model source-config version: {error}"
+                                )))
+                            })?;
                             insert_model_source_bindings_async!(
                                 conn,
-                                model_id_value,
-                                normalized,
-                                now
+                                new_version_id,
+                                provider_id,
+                                normalized
                             )?;
+                            let affected = diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    model::table
+                                        .filter(model::dsl::id.eq(model_id_value))
+                                        .filter(model::dsl::revision.eq(revision)),
+                                )
+                                .set((
+                                    model::dsl::current_version_id.eq(new_version_id),
+                                    model::dsl::revision.eq(next_revision),
+                                    model::dsl::updated_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "failed to switch model source-config version: {error}"
+                                )))
+                            })?;
+                            if affected != 1 {
+                                return Err(PersistenceError::DatabaseFatal(Some(
+                                    "model revision changed during source-config update"
+                                        .to_string(),
+                                ))
+                                .into());
+                            }
                             let after = load_public_names!();
                             validate_projected_final_state(&public_name_impact, &after)?;
                             Ok(normalized)
@@ -669,10 +763,20 @@ impl ModelSourceBindingRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = model_source_binding::table
-                            .filter(model_source_binding::dsl::model_id.eq(model_id_value))
-                            .order(model_source_binding::dsl::source_id.asc())
-                            .select(ModelSourceBindingDb::as_select());
+                        let query = model_version_source_binding::table
+                            .inner_join(
+                                model::table.on(model::dsl::current_version_id
+                                    .eq(model_version_source_binding::dsl::model_version_id)),
+                            )
+                            .filter(model::dsl::id.eq(model_id_value))
+                            .order(model_version_source_binding::dsl::source_id.asc())
+                            .select((
+                                model::dsl::id,
+                                model_version_source_binding::dsl::source_id,
+                                model_version_source_binding::dsl::is_default,
+                                model::dsl::created_at,
+                                model::dsl::updated_at,
+                            ));
                         diesel_async::RunQueryDsl::load::<ModelSourceBindingDb>(query, &mut **conn)
                             .await
                             .map(|rows| {
@@ -700,17 +804,28 @@ impl ModelSourceBindingRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = model_source_binding::table
-                            .inner_join(upstream_source::table.on(
-                                upstream_source::dsl::id.eq(model_source_binding::dsl::source_id),
-                            ))
+                        let query = model_version_source_binding::table
+                            .inner_join(
+                                model::table.on(model::dsl::current_version_id
+                                    .eq(model_version_source_binding::dsl::model_version_id)),
+                            )
+                            .inner_join(
+                                upstream_source::table.on(upstream_source::dsl::id
+                                    .eq(model_version_source_binding::dsl::source_id)),
+                            )
                             .filter(
-                                model_source_binding::dsl::model_id
+                                model::dsl::id
                                     .eq(model_id_value)
                                     .and(upstream_source::dsl::deleted_at.is_null()),
                             )
-                            .order(model_source_binding::dsl::source_id.asc())
-                            .select(ModelSourceBindingDb::as_select());
+                            .order(model_version_source_binding::dsl::source_id.asc())
+                            .select((
+                                model::dsl::id,
+                                model_version_source_binding::dsl::source_id,
+                                model_version_source_binding::dsl::is_default,
+                                model::dsl::created_at,
+                                model::dsl::updated_at,
+                            ));
                         let result: Result<Vec<ModelSourceBindingDb>, diesel::result::Error> =
                             diesel_async::RunQueryDsl::load(query, &mut **conn).await;
                         result
@@ -743,20 +858,31 @@ impl ModelSourceBindingRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = model_source_binding::table
-                            .inner_join(upstream_source::table.on(
-                                upstream_source::dsl::id.eq(model_source_binding::dsl::source_id),
-                            ))
+                        let query = model_version_source_binding::table
+                            .inner_join(
+                                model::table.on(model::dsl::current_version_id
+                                    .eq(model_version_source_binding::dsl::model_version_id)),
+                            )
+                            .inner_join(
+                                upstream_source::table.on(upstream_source::dsl::id
+                                    .eq(model_version_source_binding::dsl::source_id)),
+                            )
                             .filter(
-                                model_source_binding::dsl::model_id
+                                model::dsl::id
                                     .eq_any(&model_ids)
                                     .and(upstream_source::dsl::deleted_at.is_null()),
                             )
                             .order((
-                                model_source_binding::dsl::model_id.asc(),
-                                model_source_binding::dsl::source_id.asc(),
+                                model::dsl::id.asc(),
+                                model_version_source_binding::dsl::source_id.asc(),
                             ))
-                            .select(ModelSourceBindingDb::as_select());
+                            .select((
+                                model::dsl::id,
+                                model_version_source_binding::dsl::source_id,
+                                model_version_source_binding::dsl::is_default,
+                                model::dsl::created_at,
+                                model::dsl::updated_at,
+                            ));
                         let rows: Vec<ModelSourceBindingDb> =
                             diesel_async::RunQueryDsl::load(query, &mut **conn)
                                 .await

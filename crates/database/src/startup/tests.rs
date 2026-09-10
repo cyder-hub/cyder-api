@@ -71,7 +71,7 @@ fn sqlite_startup_connection_applies_migrations_and_fixed_pragmas() {
 }
 
 #[test]
-fn sqlite_startup_rejects_existing_foreign_key_violations() {
+fn sqlite_startup_rejects_a_partial_current_schema_before_writing() {
     let temp_dir = tempfile::tempdir().expect("sqlite startup temp dir should create");
     let db_url = temp_dir.path().join("invalid-foreign-key.sqlite");
     let db_url = db_url.to_str().expect("sqlite path should be UTF-8");
@@ -82,22 +82,31 @@ fn sqlite_startup_rejects_existing_foreign_key_violations() {
 
     let mut fixture = SqliteConnection::establish(db_url).expect("sqlite fixture should connect");
     fixture
-        .batch_execute(
-            "PRAGMA foreign_keys = OFF;
-                 INSERT INTO api_key_rollup_daily (
-                     api_key_id, day_bucket, request_count,
-                     known_token_lower_bound, token_usage_gap_count,
-                     created_at, updated_at
-                 ) VALUES (999999, 0, 0, 0, 0, 1, 1);",
-        )
-        .expect("invalid foreign key fixture should insert");
+        .batch_execute("DROP TABLE metric_http_status_rollup_minute;")
+        .expect("partial schema fixture should apply");
     drop(fixture);
 
     let error = StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
         .err()
-        .expect("startup must reject existing foreign key violations");
+        .expect("startup must reject the partial schema");
     assert!(matches!(
         error,
-        DatabaseInitError::SqliteForeignKeyCheck { violations: 1, .. }
+        DatabaseInitError::Migration {
+            backend: "sqlite",
+            ..
+        }
     ));
+
+    let mut fixture = SqliteConnection::establish(db_url).expect("sqlite fixture should reconnect");
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT COUNT(*) AS value FROM sqlite_master
+             WHERE type='table' AND name='metric_http_status_rollup_minute'",
+        )
+        .get_result::<IntegerValue>(&mut fixture)
+        .unwrap()
+        .value,
+        0,
+        "rejected startup must not repair or rewrite the partial database"
+    );
 }

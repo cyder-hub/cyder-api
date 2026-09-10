@@ -9,6 +9,11 @@ x-cyder-web-security-client-identity-contract: ../web-security-client-identity.m
 x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
 x-cyder-default-cache-control: no-store
 x-cyder-auth-body-limit-bytes: 4096
+x-cyder-persistence:
+  identity: fixed Rust/JWT subject admin; no persisted manager identity columns
+  credential: optional singleton row with id 1; absence means uninitialized
+  reset: deleting the credential clears login instances and recovery-code verifiers
+  challenges: in-memory only
 x-cyder-refresh-family:
   browserVisible: false
   absoluteLifetimeSeconds: 2592000

@@ -72,8 +72,10 @@ const models = [
     provider_id: 7,
     provider_key: "openai-main",
     provider_name: "OpenAI Main",
-    model_name: "gpt-4o",
-    real_model_name: "gpt-4o-2024-11-20",
+    revision: 1,
+    current_version_id: 111,
+    public_name: "gpt-4o",
+    upstream_model_name: "gpt-4o-2024-11-20",
     model_kind: "CHAT",
     billing_mode: "FREE",
     billing_readiness: "FREE",
@@ -81,15 +83,17 @@ const models = [
     source_config: sourceConfig,
     rate_card: null,
     is_enabled: true,
-    is_direct_access_enabled: true,
+    direct_access_enabled: true,
   },
   {
     id: 12,
     provider_id: 8,
     provider_key: "standby",
     provider_name: "Standby Provider",
-    model_name: "gpt-4o-next",
-    real_model_name: null,
+    revision: 1,
+    current_version_id: 112,
+    public_name: "gpt-4o-next",
+    upstream_model_name: "gpt-4o-next",
     model_kind: "CHAT",
     billing_mode: "FREE",
     billing_readiness: "FREE",
@@ -97,7 +101,7 @@ const models = [
     source_config: sourceConfig,
     rate_card: null,
     is_enabled: false,
-    is_direct_access_enabled: false,
+    direct_access_enabled: false,
   },
 ];
 
@@ -106,14 +110,16 @@ function modelDetail(model) {
     model: {
       id: model.id,
       provider_id: model.provider_id,
-      model_name: model.model_name,
-      real_model_name: model.real_model_name,
+      revision: model.revision,
+      current_version_id: model.current_version_id,
+      public_name: model.public_name,
+      upstream_model_name: model.upstream_model_name,
       model_kind: model.model_kind,
       billing_mode: model.billing_mode,
       source_selection_mode: model.source_selection_mode,
       deleted_at: null,
       is_enabled: model.is_enabled,
-      is_direct_access_enabled: model.is_direct_access_enabled,
+      direct_access_enabled: model.direct_access_enabled,
       created_at: now,
       updated_at: now,
     },
@@ -134,13 +140,13 @@ function providerDetail(provider) {
       deleted_at: null,
       created_at: now,
       updated_at: now,
-      provider_api_key_mode: "ROUND_ROBIN",
+      credential_selection_mode: "RANDOM",
       upstream_sources: [],
     },
     models: models
       .filter((model) => model.provider_id === provider.id)
       .map(modelDetail),
-    provider_keys: [],
+    provider_credentials: [],
     request_patch_variants: [],
   };
 }
@@ -151,7 +157,8 @@ function logicalDetail() {
   return {
     logical_model: {
       id: 41,
-      name: "stable-chat",
+      current_version_id: 141,
+      public_name: "stable-chat",
       description: "Stable public chat name",
       model_kind: "CHAT",
       target_model_id: target.id,
@@ -164,8 +171,8 @@ function logicalDetail() {
     target: {
       id: target.id,
       provider_id: target.provider_id,
-      model_name: target.model_name,
-      real_model_name: target.real_model_name,
+      public_name: target.public_name,
+      upstream_model_name: target.upstream_model_name,
       model_kind: target.model_kind,
       is_enabled: target.is_enabled,
       provider: {
@@ -183,6 +190,7 @@ const creditAccount = {
   currency_code: "USD",
   status: "OPEN",
   revision: 1,
+  balance_revision: 0,
   available_amount_micros: 1_000_000,
   available_sub_micro_nonzero: false,
   consumed_amount_micros: 0,
@@ -195,6 +203,9 @@ const creditAccount = {
 };
 const apiKey = {
   id: 91,
+  current_version_id: 191,
+  credential_id: 291,
+  revision: 1,
   can_reveal: false,
   key_prefix: "cyder",
   key_last4: "r52k",
@@ -270,11 +281,11 @@ function availabilityData(apiKeyId) {
       model: {
         id: target.id,
         provider_id: target.provider_id,
-        name: target.model_name,
-        real_model_name: target.real_model_name,
+        public_name: target.public_name,
+        upstream_model_name: target.upstream_model_name,
         model_kind: target.model_kind,
         is_enabled: target.is_enabled,
-        direct_access_enabled: target.is_direct_access_enabled,
+        direct_access_enabled: target.direct_access_enabled,
       },
     },
     api_key: keyed
@@ -333,28 +344,48 @@ const recordIdentities = [
   {
     requestId: "req-current",
     fullName: "stable-chat",
-    logical: { id: 41, name_snapshot: "stable-chat", revision: 3, exists: true },
+    logical: { id: 41, version_id: 141, version_no: 3, public_name: "stable-chat", exists: true },
   },
   {
     requestId: "req-deleted",
     fullName: "stable-deleted",
-    logical: { id: 42, name_snapshot: "stable-deleted", revision: 7, exists: false },
+    logical: { id: 42, version_id: 142, version_no: 7, public_name: "stable-deleted", exists: false },
   },
   { requestId: "req-unresolved", fullName: "missing-logical", logical: null },
 ];
 
 function recordTarget(detail = false) {
   return {
-    provider: { id: 7, provider_key: "openai-main", name: "OpenAI Main" },
-    model: { id: 11, name: "gpt-4o", real_model_name: "gpt-4o-2024-11-20", model_kind: "CHAT" },
+    provider: {
+      id: 7,
+      version_id: 107,
+      version_no: 1,
+      provider_key: "openai-main",
+      name: "OpenAI Main",
+    },
+    model: {
+      id: 11,
+      version_id: 111,
+      version_no: 1,
+      public_name: "gpt-4o",
+      upstream_model_name: "gpt-4o-2024-11-20",
+      model_kind: "CHAT",
+    },
     source: {
       id: 21,
+      version_id: 121,
+      version_no: 1,
       profile_type: "OPENAI",
       upstream_protocol: "OPENAI",
-      selection_reason: "PROTOCOL_MATCH",
-      provider_key: null,
       ...(detail
-        ? { base_url: { value: "https://api.openai.example/v1", truncated: false, original_bytes: 29 } }
+        ? {
+            selection_reason: "PROTOCOL_MATCH",
+            provider_credential: {
+              id: 31,
+              key_prefix: "sk-provider",
+              key_last4: "r52p",
+            },
+          }
         : {}),
     },
   };
@@ -365,7 +396,13 @@ function recordListItem(identity, index) {
     identity: {
       request_id: identity.requestId,
       client_request_id: null,
-      api_key: { id: 91, name: "ops-key", key_prefix: "cyder", key_last4: "r52k" },
+    },
+    api_key: {
+      id: 91,
+      version_id: 191,
+      version_no: 1,
+      name: "ops-key",
+      credential: { id: 291, key_prefix: "cyder", key_last4: "r52k" },
     },
     request: { operation: "GENERATION", downstream_protocol: "OPENAI", stream_mode: "NON_STREAMING" },
     requested_model: {
@@ -384,6 +421,7 @@ function recordListItem(identity, index) {
       error_code: null,
       error_http_status: null,
       upstream_http_status: 200,
+      upstream_outcome: "SUCCEEDED",
       actual_response_mode: "NON_STREAMING",
       downstream_http_status: 200,
     },
@@ -407,14 +445,19 @@ function recordDetail(identity, index) {
     identity: { ...item.identity, client_ip: "127.0.0.1" },
     request: {
       ...item.request,
-      downstream_method: "POST",
-      downstream_request_url: { value: "/ai/openai/v1/chat/completions", truncated: false, original_bytes: 31 },
+      method: "POST",
+      route_id: "openai.chat.completions",
     },
     target: recordTarget(true),
     upstream: {
-      upstream_method: "POST",
-      upstream_request_url: { value: "https://api.openai.example/v1/chat/completions", truncated: false, original_bytes: 46 },
-      upstream_http_status: 200,
+      protocol: "OPENAI",
+      outcome: "SUCCEEDED",
+      request_target: {
+        value: "https://api.openai.example/v1/chat/completions",
+        truncated: false,
+        original_bytes: 46,
+      },
+      http_status: 200,
     },
     outcome: {
       ...item.outcome,
@@ -427,6 +470,7 @@ function recordDetail(identity, index) {
     timing: {
       ...item.timing,
       persisted_at: item.timing.completed_at + 4,
+      upstream_request_sent_at: item.timing.received_at + 12,
       upstream_request_sent_after_ms: 12,
       upstream_response_headers_after_ms: 80,
       upstream_first_body_chunk_after_ms: 90,
@@ -434,6 +478,7 @@ function recordDetail(identity, index) {
       first_token_after_ms: 96,
       max_upstream_response_idle_ms: 10,
     },
+    evidence: { schema_version: 13 },
     usage_fact: null,
   };
 }
@@ -472,7 +517,7 @@ function costRequest(identity, index) {
     provider_name: "OpenAI Main",
     provider_exists: true,
     model_id: 11,
-    model_name: "gpt-4o",
+    model_public_name: "gpt-4o",
     model_exists: true,
     source_id: 21,
     source_name: "primary-openai",
@@ -495,8 +540,8 @@ function costRequest(identity, index) {
       rate_card_id: null,
       rate_card_exists: false,
       rate_card_version_id: null,
-      rate_card_version_number: null,
-      promotion_id: null,
+      selected_price_profile: null,
+      pricing_adjustment_id: null,
     },
     reported_cost: { profile: "NONE", state: "ABSENT", currency_code: null, reported_amount_picos: null },
     reported_comparison: { state: "NOT_CONFIGURED", reason: "PRODUCER_NOT_CONFIGURED", difference_amount_picos: null },
@@ -540,10 +585,10 @@ function lifecycleModel(model) {
   return {
     id: model.id,
     provider_id: model.provider_id,
-    model_name: model.model_name,
+    model_name: model.public_name,
     model_kind: model.model_kind,
     is_enabled: model.is_enabled,
-    is_direct_access_enabled: model.is_direct_access_enabled,
+    direct_access_enabled: model.direct_access_enabled,
     updated_at: now,
     deleted_at: null,
   };
@@ -553,7 +598,7 @@ function lifecycleLogical() {
   const detail = logicalDetail().logical_model;
   return {
     id: detail.id,
-    name: detail.name,
+    name: detail.public_name,
     model_kind: detail.model_kind,
     target_model_id: detail.target_model_id,
     is_enabled: detail.is_enabled,
@@ -614,7 +659,7 @@ function preview(operation, root, { expanded = true, transition = null } = {}) {
       ],
       dependents: [
         {
-          kind: "MODEL_RATE_CARD_BINDING",
+          kind: "MODEL_RATE_CARD_REFERENCE",
           id: 601,
           owner_id: 11,
           related_id: null,
@@ -752,15 +797,14 @@ const server = createServer(async (req, res) => {
         ...apiKey,
         acl_rules: [
           {
-            id: 501,
+            rule_order: 1,
             effect: "ALLOW",
-            priority: 10,
-            scope: "LOGICAL_MODEL",
+            target_kind: "LOGICAL_MODEL",
             provider_id: null,
             model_id: null,
             logical_model_id: 41,
             is_enabled: true,
-            description: null,
+            note: null,
           },
         ],
       },
@@ -1515,7 +1559,7 @@ try {
     (request) => request.method === "PUT" && request.path === "/ai/manager/api/model/11",
     "direct access update",
   );
-  assert.equal(directUpdate.body.is_direct_access_enabled, false);
+  assert.equal(directUpdate.body.direct_access_enabled, false);
   await waitFor("document.body?.innerText.includes('Model updated successfully.')", "direct access saved feedback");
   await assertNoHorizontalOverflow("desktop Model edit");
   await screenshot(screenshots.desktopDirect);

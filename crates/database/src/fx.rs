@@ -11,13 +11,6 @@ db_object_no_default! {
     pub struct FxRateSourceStateRow {
         pub(crate) id: i16,
         pub(crate) automatic_enabled: bool,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbFxRateProvider)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbFxRateProvider)]
-        pub(crate) active_provider: FxRateProvider,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbNullableFxRateProvider)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbNullableFxRateProvider)]
-        pub(crate) pending_provider: Option<FxRateProvider>,
-        pub(crate) manual_override: bool,
         pub(crate) revision: i64,
         pub(crate) last_attempt_at: Option<i64>,
         pub(crate) last_success_at: Option<i64>,
@@ -32,18 +25,16 @@ db_object_no_default! {
         #[diesel(deserialize_as = crate::schema::db_enum::DbFxObservationKind)]
         #[diesel(serialize_as = crate::schema::db_enum::DbFxObservationKind)]
         pub(crate) kind: FxObservationKind,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbFxRateProvider)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbFxRateProvider)]
-        pub(crate) provider: FxRateProvider,
-        pub(crate) provider_date: String,
-        pub(crate) published_at: i64,
-        pub(crate) fetched_at: i64,
-        pub(crate) effective_at: i64,
+        #[diesel(deserialize_as = crate::schema::db_enum::DbNullableFxRateProvider)]
+        #[diesel(serialize_as = crate::schema::db_enum::DbNullableFxRateProvider)]
+        pub(crate) provider: Option<FxRateProvider>,
+        pub(crate) provider_date: Option<String>,
+        pub(crate) published_at: Option<i64>,
+        pub(crate) observed_at: i64,
         pub(crate) server_local_date: String,
-        pub(crate) fingerprint: String,
-        pub(crate) raw_sha256: Option<String>,
+        pub(crate) idempotency_sha256: Vec<u8>,
+        pub(crate) raw_sha256: Option<Vec<u8>>,
         pub(crate) manual_reason: Option<String>,
-        pub(crate) created_at: i64,
     }
 
     #[derive(Queryable, Selectable, Insertable, Identifiable, Debug, Clone)]
@@ -51,6 +42,7 @@ db_object_no_default! {
     pub struct FxRateFactRow {
         pub(crate) id: i64,
         pub(crate) observation_id: i64,
+        pub(crate) ordinal: i16,
         pub(crate) base_currency: String,
         pub(crate) quote_currency: String,
         pub(crate) rate_numerator: i64,
@@ -60,10 +52,6 @@ db_object_no_default! {
         pub(crate) derivation: FxRateDerivation,
         pub(crate) parent_fact_id_a: Option<i64>,
         pub(crate) parent_fact_id_b: Option<i64>,
-        pub(crate) provider_date: String,
-        pub(crate) published_at: i64,
         pub(crate) effective_at: i64,
-        pub(crate) fingerprint: String,
-        pub(crate) created_at: i64,
     }
 }

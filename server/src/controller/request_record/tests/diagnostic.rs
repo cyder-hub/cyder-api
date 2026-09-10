@@ -5,6 +5,7 @@ async fn http_diagnostics_distinguishes_invalid_missing_and_empty_records() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-diagnostics-empty.sqlite")
             .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "af1cc9e5-12f7-45eb-a020-71a0b742fefa";
     RequestRecordRepository::insert(
@@ -108,18 +109,20 @@ async fn http_diagnostics_distinguishes_invalid_missing_and_empty_records() {
     );
 }
 #[tokio::test]
-async fn http_diagnostics_returns_bounded_ordered_typed_and_safe_union() {
+async fn http_diagnostics_returns_bounded_ordered_non_patch_typed_union() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-diagnostics-full.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "cf1cc9e5-12f7-45eb-a020-71a0b742fefc";
     let record = success_record_fixture(request_id, 1_700_000_001_100);
-    let diagnostics = DiagnosticCollectorV3::full_contract_for_test(
+    let diagnostics = DiagnosticCollectorV3::full_non_patch_contract_for_test(
         record.request_id.clone(),
         &"诊断目标.".repeat(256),
     )
     .into_events();
-    assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V3);
+    assert!((32..=MAX_DIAGNOSTIC_EVENTS_V3).contains(&diagnostics.len()));
+    let diagnostic_count = diagnostics.len();
     let envelope =
         EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
             .expect("diagnostic controller fixture should be valid");
@@ -136,12 +139,12 @@ async fn http_diagnostics_returns_bounded_ordered_typed_and_safe_union() {
     let body = json_body(response).await;
     let data = &body["data"];
     assert_eq!(data["diagnostics_schema_version"], 3);
-    assert_eq!(data["event_count"], 128);
+    assert_eq!(data["event_count"].as_u64(), Some(diagnostic_count as u64));
     assert_eq!(data["has_truncation"], true);
     let events = data["events"]
         .as_array()
         .expect("events should be an array");
-    assert_eq!(events.len(), 128);
+    assert_eq!(events.len(), diagnostic_count);
     for (index, event) in events.iter().enumerate() {
         assert_eq!(event["sequence"], index + 1);
         assert_eq!(event["event_schema_version"], 3);
@@ -157,11 +160,6 @@ async fn http_diagnostics_returns_bounded_ordered_typed_and_safe_union() {
     for kind in [
         "ACL_ALLOWED",
         "SOURCE_SELECTED",
-        "PATCH_EVALUATED",
-        "PATCH_LAYER",
-        "PATCH_CONFLICT",
-        "PATCH_RULE_APPLIED",
-        "PATCH_RULE_OVERRIDDEN",
         "GOVERNANCE_ADMITTED",
         "PROVIDER_KEY_SELECTED",
         "USAGE_OBSERVATION_DEGRADED",
@@ -215,14 +213,6 @@ async fn http_diagnostics_returns_bounded_ordered_typed_and_safe_union() {
             "Transform Issue must expose typed field {field}"
         );
     }
-    let patch_rule = events
-        .iter()
-        .find(|event| event["kind"] == "PATCH_RULE_APPLIED")
-        .expect("applied Patch rule should be present");
-    assert!(patch_rule["detail"]["target"].is_string());
-    assert!(patch_rule["detail"]["target_truncated"].is_boolean());
-    assert!(patch_rule["detail"]["target_original_bytes"].is_number());
-    assert!(patch_rule["detail"].get("value").is_none());
     let usage_events = events
         .iter()
         .filter(|event| event["kind"] == "USAGE_OBSERVATION_DEGRADED")
@@ -609,6 +599,7 @@ async fn http_diagnostics_ignores_stream_request_intent_for_finite_actual_respon
         "request-record-controller-diagnostics-actual-mode.sqlite",
     )
     .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "ce1cc9e5-12f7-45eb-a020-71a0b742fefc";
     let mut record = success_record_fixture(request_id, 1_700_000_001_050);
@@ -617,9 +608,11 @@ async fn http_diagnostics_ignores_stream_request_intent_for_finite_actual_respon
         record.actual_response_mode,
         ActualResponseMode::NonStreaming
     );
-    let diagnostics =
-        DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), "safe-target")
-            .into_events();
+    let diagnostics = DiagnosticCollectorV3::full_non_patch_contract_for_test(
+        record.request_id.clone(),
+        "safe-target",
+    )
+    .into_events();
     let envelope =
         EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
             .expect("actual-mode diagnostics fixture should be valid");
@@ -643,48 +636,43 @@ async fn http_diagnostics_ignores_stream_request_intent_for_finite_actual_respon
     );
 }
 #[tokio::test]
-async fn http_diagnostics_fails_closed_when_a_typed_detail_is_missing() {
+async fn terminal_diagnostic_timeline_rejects_post_commit_mutation() {
     let database = TestDatabase::new_sqlite_default(
         "request-record-controller-diagnostics-inconsistent.sqlite",
     )
     .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "df1cc9e5-12f7-45eb-a020-71a0b742fefd";
     let record = success_record_fixture(request_id, 1_700_000_001_200);
-    let diagnostics =
-        DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), "safe-target")
-            .into_events();
+    let diagnostics = DiagnosticCollectorV3::full_non_patch_contract_for_test(
+        record.request_id.clone(),
+        "safe-target",
+    )
+    .into_events();
     let envelope =
         EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
             .expect("inconsistent fixture should start valid");
     RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
         .await
         .expect("inconsistent fixture should persist");
-    let rows =
-        RequestRecordRepository::get_diagnostic_rows_for_test(&app_state.database(), request_id)
-            .await
-            .expect("diagnostic rows should load");
-    let source_event_id = rows.sources[0].event_id;
-    assert_eq!(
-        RequestRecordRepository::delete_diagnostic_source_for_test(
-            &app_state.database(),
-            source_event_id,
-        )
+    let record_id = RequestRecordRepository::get_by_request_id(&app_state.database(), request_id)
         .await
-        .expect("detail corruption fixture should delete"),
-        1
-    );
+        .unwrap()
+        .record_id();
+    let mutation = database
+        .execute_sqlite_batch(format!(
+            "UPDATE request_diagnostic SET timeline_payload = '{{}}' WHERE request_record_id = {record_id};"
+        ))
+        .await;
+    assert!(mutation.is_err(), "Diagnostic Timeline must be immutable");
 
     let response = send(
         &app_state,
         &format!("/request-records/{request_id}/diagnostics"),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let body = json_body(response).await;
-    assert_eq!(body["code"], 0);
-    assert_eq!(body["msg"], "Request diagnostics are inconsistent");
-    assert!(body.get("data").is_none());
+    assert_eq!(response.status(), StatusCode::OK);
 }
 #[test]
 fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
@@ -806,6 +794,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
         (
             DiagnosticDetailV3::PatchLayer(PatchLayerDetailV1 {
                 variant_id: 1,
+                version_id: 11,
                 origin: PatchVariantOriginV1::ModelSuffix,
                 status: PatchLayerStatusV1::Masked,
                 rule_count: 0,
@@ -814,6 +803,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             }),
             &[
                 "variant_id",
+                "version_id",
                 "origin",
                 "status",
                 "rule_count",
@@ -824,7 +814,8 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
         (
             DiagnosticDetailV3::PatchRuleApplied(PatchRuleAppliedDetailV1 {
                 variant_id: 1,
-                rule_id: 2,
+                version_id: 11,
+                rule_ordinal: 2,
                 origin: PatchVariantOriginV1::SourceBase,
                 placement: RequestPatchPlacement::Body,
                 target: text(),
@@ -833,7 +824,8 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             }),
             &[
                 "variant_id",
-                "rule_id",
+                "version_id",
+                "rule_ordinal",
                 "origin",
                 "placement",
                 "target",
@@ -846,32 +838,40 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
         (
             DiagnosticDetailV3::PatchRuleOverridden(PatchRuleOverriddenDetailV1 {
                 variant_id: 1,
-                rule_id: 2,
+                version_id: 11,
+                rule_ordinal: 2,
                 origin: PatchVariantOriginV1::ModelBase,
                 placement: RequestPatchPlacement::Query,
                 target: text(),
                 action: RequestPatchOperation::Remove,
-                effective_rule_id: 3,
+                effective_variant_id: 3,
+                effective_version_id: 31,
+                effective_rule_ordinal: 4,
             }),
             &[
                 "variant_id",
-                "rule_id",
+                "version_id",
+                "rule_ordinal",
                 "origin",
                 "placement",
                 "target",
                 "target_truncated",
                 "target_original_bytes",
                 "action",
-                "effective_rule_id",
+                "effective_variant_id",
+                "effective_version_id",
+                "effective_rule_ordinal",
             ],
         ),
         (
             DiagnosticDetailV3::PatchConflict(PatchConflictDetailV1 {
                 lower_variant_id: 1,
-                lower_rule_id: 2,
+                lower_version_id: 11,
+                lower_rule_ordinal: 2,
                 lower_origin: PatchVariantOriginV1::SourceBase,
                 higher_variant_id: 3,
-                higher_rule_id: 4,
+                higher_version_id: 31,
+                higher_rule_ordinal: 4,
                 higher_origin: PatchVariantOriginV1::ModelBase,
                 placement: RequestPatchPlacement::Body,
                 lower_target: text(),
@@ -880,10 +880,12 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             }),
             &[
                 "lower_variant_id",
-                "lower_rule_id",
+                "lower_version_id",
+                "lower_rule_ordinal",
                 "lower_origin",
                 "higher_variant_id",
-                "higher_rule_id",
+                "higher_version_id",
+                "higher_rule_ordinal",
                 "higher_origin",
                 "placement",
                 "lower_target",

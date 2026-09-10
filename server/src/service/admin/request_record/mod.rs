@@ -16,9 +16,8 @@ use {
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
     cyder_domain::request_evidence::{
         ArtifactCaptureOutcomeV4, ArtifactKindV4, TransformAction, TransformFailureOrigin,
-        TransformReasonCode, TransformSegmentV3,
+        TransformProjectionOutcome, TransformReasonCode, TransformSegmentV3,
     },
-    cyder_domain::transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
 };
 
 mod artifact;
@@ -69,7 +68,7 @@ pub struct RequestRecordListFiltersInput {
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
     pub source_id: Option<i64>,
-    pub provider_key_id: Option<i64>,
+    pub provider_credential_id: Option<i64>,
     pub logical_model_id: Option<i64>,
     pub requested_model_namespace: Option<RequestedModelNamespace>,
     pub requested_model_variant: Option<RequestedModelVariant>,
@@ -88,9 +87,9 @@ pub struct RequestRecordListFiltersInput {
     pub total_duration_ms_max: Option<i64>,
     pub known_token_lower_bound_min: Option<i64>,
     pub known_token_lower_bound_max: Option<i64>,
-    pub transform_outcome: Option<TransformDiagnosticOutcome>,
+    pub transform_outcome: Option<TransformProjectionOutcome>,
     pub transform_segment: Option<TransformSegmentV3>,
-    pub transform_issue_outcome: Option<TransformIssueOutcome>,
+    pub transform_issue_outcome: Option<TransformProjectionOutcome>,
     pub transform_action: Option<TransformAction>,
     pub transform_reason_code: Option<TransformReasonCode>,
     pub transform_failure_origin: Option<TransformFailureOrigin>,
@@ -115,7 +114,7 @@ impl From<RequestRecordListInput> for RequestRecordListQuery {
                 provider_id: filters.provider_id,
                 model_id: filters.model_id,
                 source_id: filters.source_id,
-                provider_key_id: filters.provider_key_id,
+                provider_credential_id: filters.provider_credential_id,
                 logical_model_id: filters.logical_model_id,
                 requested_model_namespace: filters.requested_model_namespace,
                 requested_model_variant: filters.requested_model_variant,
@@ -163,20 +162,12 @@ impl RequestRecordReadService {
     ) -> Result<RequestRecordListView, RequestRecordReadError> {
         let page = RequestRecordRepository::list(&self.database, input.into()).await?;
         let mut usage_facts = page.usage_facts;
-        let existing_logical_model_ids = page.existing_logical_model_ids;
         let items = page
             .items
             .into_iter()
             .map(|row| {
                 let usage_fact = usage_facts.remove(&row.record_id());
-                let logical_model_exists = row
-                    .logical_model_id()
-                    .is_some_and(|id| existing_logical_model_ids.contains(&id));
-                record::RequestRecordListItemResponse::try_from((
-                    row,
-                    usage_fact,
-                    logical_model_exists,
-                ))
+                record::RequestRecordListItemResponse::try_from((row, usage_fact))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(RequestRecordListView {
@@ -192,16 +183,7 @@ impl RequestRecordReadService {
         let (row, usage_fact) =
             RequestRecordRepository::get_with_usage_fact_by_request_id(&self.database, request_id)
                 .await?;
-        let logical_model_ids = row.logical_model_id.into_iter().collect::<Vec<_>>();
-        let existing = RequestRecordRepository::load_existing_logical_model_ids(
-            &self.database,
-            &logical_model_ids,
-        )
-        .await?;
-        let logical_model_exists = logical_model_ids
-            .first()
-            .is_some_and(|id| existing.contains(id));
-        (row, usage_fact, logical_model_exists).try_into()
+        (row, usage_fact).try_into()
     }
 
     pub(crate) async fn diagnostics(

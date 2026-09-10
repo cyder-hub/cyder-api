@@ -44,13 +44,7 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         assert_eq!(record.visibility, ResponseVisibility::NotVisible);
         assert_eq!(record.operation, RequestOperation::Generation);
         assert_eq!(record.stream_mode, RequestStreamMode::Unknown);
-        let downstream_url = record
-            .downstream_request_url
-            .as_deref()
-            .expect("malformed authenticated request URL should persist safely");
-        assert!(!downstream_url.contains("parse-secret"));
-        assert!(downstream_url.contains("token=%5BREDACTED%5D"));
-        assert!(downstream_url.contains("view=full"));
+        assert_eq!(record.downstream_route_id, "OPENAI_CHAT_COMPLETIONS");
         assert_eq!(record.error_code.as_deref(), Some("invalid_request_error"));
         assert_eq!(record.error_http_status, Some(400));
         assert_eq!(
@@ -72,7 +66,7 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
             Some(error_summary.len() as i64)
         );
         assert!(record.provider_id.is_none());
-        assert!(record.upstream_request_url.is_none());
+        assert!(record.upstream_request_target.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(record.upstream_response_headers_after_ms.is_none());
         assert!(record.upstream_first_body_chunk_after_ms.is_none());
@@ -173,7 +167,7 @@ fn cost_analysis_projection_failure_never_changes_proxy_status_body_or_request_r
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         failure_database
             .execute_sqlite_batch(
-                "DROP TABLE cost_analysis_gap_projection;
+                "DROP TABLE cost_analysis_measure_projection;
                  DROP TABLE cost_analysis_request_projection;",
             )
             .await
@@ -674,30 +668,56 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
             assert!(!layer.tombstone);
         }
         assert_eq!(diagnostics.patch_rules.len(), 4);
-        for (rule_id, origin, order) in [
-            (model_base.rules[0].id, "MODEL_BASE", 1),
-            (source_suffix.rules[0].id, "SOURCE_SUFFIX", 2),
-            (model_suffix.rules[0].id, "MODEL_SUFFIX", 3),
+        for (version_id, rule_ordinal, origin, order) in [
+            (
+                model_base.rules[0].version_id,
+                model_base.rules[0].ordinal,
+                "MODEL_BASE",
+                1,
+            ),
+            (
+                source_suffix.rules[0].version_id,
+                source_suffix.rules[0].ordinal,
+                "SOURCE_SUFFIX",
+                2,
+            ),
+            (
+                model_suffix.rules[0].version_id,
+                model_suffix.rules[0].ordinal,
+                "MODEL_SUFFIX",
+                3,
+            ),
         ] {
             let rule = diagnostics
                 .patch_rules
                 .iter()
-                .find(|rule| rule.rule_id == rule_id)
+                .find(|rule| rule.version_id == version_id && rule.rule_ordinal == rule_ordinal)
                 .expect("each applied Rule should persist");
             assert_eq!(rule.disposition, "APPLIED");
             assert_eq!(rule.origin, origin);
             assert_eq!(rule.application_order, Some(order));
-            assert!(rule.effective_rule_id.is_none());
+            assert!(rule.effective_version_id.is_none());
+            assert!(rule.effective_rule_ordinal.is_none());
         }
         let overridden = diagnostics
             .patch_rules
             .iter()
-            .find(|rule| rule.rule_id == source_base.rules[0].id)
+            .find(|rule| {
+                rule.version_id == source_base.rules[0].version_id
+                    && rule.rule_ordinal == source_base.rules[0].ordinal
+            })
             .expect("overridden Source base Rule should persist");
         assert_eq!(overridden.disposition, "OVERRIDDEN");
         assert_eq!(overridden.origin, "SOURCE_BASE");
         assert!(overridden.application_order.is_none());
-        assert_eq!(overridden.effective_rule_id, Some(model_base.rules[0].id));
+        assert_eq!(
+            overridden.effective_version_id,
+            Some(model_base.rules[0].version_id)
+        );
+        assert_eq!(
+            overridden.effective_rule_ordinal,
+            Some(model_base.rules[0].ordinal)
+        );
         assert!(diagnostics.patch_conflicts.is_empty());
         assert!(diagnostics.truncations.is_empty());
         for private in [
@@ -805,14 +825,14 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
             record.base_requested_model_name.as_deref(),
             Some(router.requested_model().as_str())
         );
-        let upstream_url = record
-            .upstream_request_url
+        let upstream_target = record
+            .upstream_request_target
             .as_deref()
-            .expect("materialized upstream URL should persist");
-        assert!(!upstream_url.contains(PATCH_QUERY_SECRET));
-        assert!(upstream_url.contains("token=%5BREDACTED%5D"));
-        assert!(!upstream_url.contains(PROVIDER_SECRET));
-        assert!(!upstream_url.contains(&router.downstream_key));
+            .expect("materialized upstream request target should persist");
+        assert!(!upstream_target.contains(PATCH_QUERY_SECRET));
+        assert!(upstream_target.contains("token=%5BREDACTED%5D"));
+        assert!(!upstream_target.contains(PROVIDER_SECRET));
+        assert!(!upstream_target.contains(&router.downstream_key));
         assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
         assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -846,13 +866,15 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
         let rule = &diagnostics.patch_rules[0];
         assert_eq!(rule.disposition, "APPLIED");
         assert_eq!(rule.variant_id, patch_variant.variant.id);
-        assert_eq!(rule.rule_id, patch_variant.rules[0].id);
+        assert_eq!(rule.version_id, patch_variant.rules[0].version_id);
+        assert_eq!(rule.rule_ordinal, patch_variant.rules[0].ordinal);
         assert_eq!(rule.origin, "SOURCE_SUFFIX");
         assert_eq!(rule.placement, RequestPatchPlacement::Query);
         assert_eq!(rule.target, "token");
         assert_eq!(rule.action, RequestPatchOperation::Set);
         assert_eq!(rule.application_order, Some(1));
-        assert!(rule.effective_rule_id.is_none());
+        assert!(rule.effective_version_id.is_none());
+        assert!(rule.effective_rule_ordinal.is_none());
         assert!(diagnostics.patch_conflicts.is_empty());
         assert!(diagnostics.truncations.is_empty());
         assert!(
@@ -1019,19 +1041,12 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
         assert_eq!(record.provider_key_id, Some(router.provider_key_id));
         assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
         assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
-        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
         assert_eq!(record.upstream_http_status, Some(200));
         assert!(
             record
-                .upstream_request_url
+                .upstream_request_target
                 .as_deref()
                 .is_some_and(|url| url.ends_with("/v1/chat/completions"))
-        );
-        assert!(
-            record
-                .source_base_url
-                .as_deref()
-                .is_some_and(|url| url.ends_with("/v1"))
         );
         let sent = record
             .upstream_request_sent_after_ms
@@ -1067,8 +1082,8 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
         assert_eq!(after_provider_delete.provider_name, record.provider_name);
         assert_eq!(after_provider_delete.model_name, record.model_name);
         assert_eq!(
-            after_provider_delete.source_base_url,
-            record.source_base_url
+            after_provider_delete.upstream_request_target,
+            record.upstream_request_target
         );
         assert_eq!(
             after_provider_delete.provider_key_prefix,

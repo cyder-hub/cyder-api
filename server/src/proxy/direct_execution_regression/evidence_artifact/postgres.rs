@@ -1,18 +1,14 @@
 use super::*;
 
 #[test]
-#[ignore = "requires a destructive dedicated PostgreSQL 17 database"]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 fn postgres_proxy_persists_request_record_by_canonical_id() {
-    const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-    const POSTGRES_SMOKE_DATABASE: &str = "cyder_r1_migration_smoke";
-    let database_url = std::env::var(POSTGRES_SMOKE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{POSTGRES_SMOKE_URL_ENV} must point to the dedicated PostgreSQL smoke database")
+    const DATABASE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const DATABASE_NAME: &str = "cyder_schema_test";
+    let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
+        panic!("{DATABASE_URL_ENV} must point to the dedicated PostgreSQL 17 test database")
     });
-    TestDatabase::reset_dedicated_postgres17_schema(
-        &database_url,
-        POSTGRES_SMOKE_DATABASE,
-        "postgres",
-    );
+    TestDatabase::reset_dedicated_postgres17_schema(&database_url, DATABASE_NAME, "postgres");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -54,15 +50,15 @@ fn postgres_proxy_persists_request_record_by_canonical_id() {
 }
 
 #[test]
-#[ignore = "requires the destructive dedicated R4.2 PostgreSQL 17 database"]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
-    const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
-    const DATABASE_NAME: &str = "cyder_r42_migration_test";
-    const DATABASE_USER: &str = "cyder_r42_test";
+    const DATABASE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const DATABASE_NAME: &str = "cyder_schema_test";
+    const DATABASE_USER: &str = "postgres";
     const ADVISORY_LOCK_ID: i64 = 4_200_043;
 
     let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{DATABASE_URL_ENV} must point to the dedicated R4.2 PostgreSQL 17 database")
+        panic!("{DATABASE_URL_ENV} must point to the dedicated PostgreSQL 17 test database")
     });
     let version = TestDatabase::reset_dedicated_postgres17_schema(
         &database_url,
@@ -94,7 +90,7 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
             ))
             .await;
 
-        for (case_index, (name, fixture)) in fixtures().into_iter().enumerate() {
+        for (case_index, (name, fixture)) in openai_target_fixtures().into_iter().enumerate() {
             let upstream = TestUpstream::spawn(ScriptedReply::Json {
                 status: StatusCode::OK,
                 body: fixture.non_stream.upstream_response.clone(),
@@ -147,6 +143,8 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
                         client_request_id: None,
                         api_key: ApiKeySnapshot {
                             id: router.downstream_api_key_id,
+                            version_id: router.downstream_api_key_id,
+                            credential_id: router.downstream_api_key_id,
                             name: router.downstream_key_name.clone(),
                             key_prefix: "cyde".to_string(),
                             key_last4: "test".to_string(),
@@ -163,6 +161,10 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
                     },
                 )
                 .expect("PostgreSQL saturation prefill handle should construct");
+                assert!(handle.record_actual_response(
+                    ActualResponseMode::NonStreaming,
+                    Some(StatusCode::OK.as_u16()),
+                ));
                 assert_eq!(
                     handle.finish_success(ResponseVisibility::HeadersCommitted),
                     RequestEvidenceFinish::Submitted
@@ -226,6 +228,21 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
                 .is_err(),
                 "{name}: saturated admission gap must not fabricate a RequestRecord"
             );
+            timeout(WAIT_TIMEOUT, async {
+                loop {
+                    if writer
+                        .snapshot()
+                        .gaps_by_reason
+                        .get(&EvidenceGapReason::AdmissionWaitersFull)
+                        == Some(&1)
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("saturated proxy Evidence gap should be recorded");
             let saturated = writer.snapshot();
             assert_eq!(saturated.in_flight, 4, "{name}");
             assert_eq!(saturated.queue_depth, 1, "{name}");

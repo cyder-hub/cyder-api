@@ -5,7 +5,7 @@ const sortModelSummaries = (models: ModelSummaryItem[]) =>
   [...models].sort((left, right) => {
     return (
       left.provider_name.localeCompare(right.provider_name) ||
-      left.model_name.localeCompare(right.model_name)
+      left.public_name.localeCompare(right.public_name)
     );
   });
 
@@ -21,8 +21,8 @@ export const buildModelPageState = (
         const haystack = [
           item.provider_name,
           item.provider_key,
-        item.model_name,
-        item.real_model_name || "",
+        item.public_name,
+        item.upstream_model_name,
         item.model_kind,
         ]
           .join(" ")

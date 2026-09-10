@@ -514,7 +514,7 @@ fn lifecycle_invalidation_effects(preview: &LifecyclePreview) -> Vec<AdminMutati
     let mut rate_cards = BTreeSet::new();
     for dependent in projection.dependents() {
         match dependent.kind {
-            LifecycleDependentKind::ProviderApiKey => {
+            LifecycleDependentKind::ProviderCredential => {
                 provider_api_key_owners.insert(dependent.owner_id);
             }
             LifecycleDependentKind::RequestPatchVariant => {
@@ -523,7 +523,7 @@ fn lifecycle_invalidation_effects(preview: &LifecyclePreview) -> Vec<AdminMutati
                     patch_models.insert(model_id);
                 }
             }
-            LifecycleDependentKind::ModelRateCardBinding => {
+            LifecycleDependentKind::ModelRateCardReference => {
                 if let Some(rate_card_id) = dependent.related_id {
                     rate_cards.insert(rate_card_id);
                 }

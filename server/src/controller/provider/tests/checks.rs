@@ -573,7 +573,7 @@ async fn gemini_source_check_saved_and_draft_share_patch_contract_without_reques
                     &app_state,
                     json_request(
                         Method::POST,
-                        &format!("/provider/{provider_id}/provider_keys"),
+                        &format!("/provider/{provider_id}/credentials"),
                         json!({"api_key":"saved-gemini-check-secret"}),
                     ),
                 )
@@ -588,13 +588,13 @@ async fn gemini_source_check_saved_and_draft_share_patch_contract_without_reques
                     json_request(
                         Method::POST,
                         &format!("/provider/{provider_id}/sources/{source_id}/check"),
-                        json!({"model_id":saved_model.id,"provider_api_key_id":key_id}),
+                        json!({"model_id":saved_model.id,"provider_credential_id":key_id}),
                     ),
                 )
                 .await;
                 assert_eq!(saved.status(), StatusCode::OK);
                 let saved_body = response_json(saved).await;
-                assert_eq!(saved_body["data"]["provider_api_key_id"], key_id);
+                assert_eq!(saved_body["data"]["provider_credential_id"], key_id);
 
                 let draft = send(
                     &app_state,
@@ -603,13 +603,13 @@ async fn gemini_source_check_saved_and_draft_share_patch_contract_without_reques
                         &format!("/provider/{provider_id}/sources/{source_id}/check"),
                         json!({
                             "draft_model":{"model_kind":"CHAT","upstream_model_name":"draft-gemini-upstream-model"},
-                            "provider_api_key":"draft-gemini-check-secret"
+                            "provider_credential":"draft-gemini-check-secret"
                         }),
                     ),
                 )
                 .await;
                 assert_eq!(draft.status(), StatusCode::OK);
-                assert_eq!(response_json(draft).await["data"]["provider_api_key_id"], Value::Null);
+                assert_eq!(response_json(draft).await["data"]["provider_credential_id"], Value::Null);
 
                 let requests = timeout(Duration::from_secs(2), requests_rx)
                     .await
@@ -738,7 +738,7 @@ async fn gemini_source_check_invalid_model_and_patch_fail_before_saved_key_decry
             &app_state,
             json_request(
                 Method::POST,
-                &format!("/provider/{provider_id}/provider_keys"),
+                &format!("/provider/{provider_id}/credentials"),
                 json!({"api_key":"gemini-check-saved-private-key"}),
             ),
         )
@@ -755,7 +755,7 @@ async fn gemini_source_check_invalid_model_and_patch_fail_before_saved_key_decry
                 json_request(
                     Method::POST,
                     &format!("/provider/{provider_id}/sources/{source_id}/check"),
-                    json!({"model_id":model_id,"provider_api_key_id":key_id}),
+                    json!({"model_id":model_id,"provider_credential_id":key_id}),
                 ),
             )
             .await;
@@ -1030,7 +1030,7 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
             &app_state,
             json_request(
                 Method::POST,
-                &format!("/provider/{provider_id}/provider_keys"),
+                &format!("/provider/{provider_id}/credentials"),
                 json!({
                     "api_key": "saved-check-secret",
                     "description": "saved check key"
@@ -1053,7 +1053,7 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
                 &format!("/provider/{provider_id}/sources/{source_id}/check"),
                 json!({
                     "model_id": saved_model.id,
-                    "provider_api_key_id": key_id
+                    "provider_credential_id": key_id
                 }),
             ),
         )
@@ -1061,14 +1061,14 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
         assert_eq!(saved.status(), StatusCode::OK);
         let saved_body = response_json(saved).await;
         assert_eq!(saved_body["data"]["source_id"], source_id);
-        assert_eq!(saved_body["data"]["provider_api_key_id"], key_id);
+        assert_eq!(saved_body["data"]["provider_credential_id"], key_id);
         assert!(!saved_body.to_string().contains("saved-check-secret"));
 
         let disabled = send(
             &app_state,
             json_request(
                 Method::PUT,
-                &format!("/provider/{provider_id}/provider_keys/{key_id}"),
+                &format!("/provider/{provider_id}/credentials/{key_id}"),
                 json!({ "is_enabled": false }),
             ),
         )
@@ -1082,14 +1082,17 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
                 &format!("/provider/{provider_id}/sources/{source_id}/check"),
                 json!({
                     "model_id": saved_model.id,
-                    "provider_api_key_id": key_id
+                    "provider_credential_id": key_id
                 }),
             ),
         )
         .await;
         assert_eq!(disabled_saved.status(), StatusCode::OK);
         let disabled_saved_body = response_json(disabled_saved).await;
-        assert_eq!(disabled_saved_body["data"]["provider_api_key_id"], key_id);
+        assert_eq!(
+            disabled_saved_body["data"]["provider_credential_id"],
+            key_id
+        );
         assert!(
             !disabled_saved_body
                 .to_string()
@@ -1120,16 +1123,16 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
                         "model_kind": "CHAT",
                         "upstream_model_name": "draft-check-model"
                     },
-                    "provider_api_key": "draft-check-secret"
+                    "provider_credential": "draft-check-secret"
                 }),
             ),
         )
         .await;
         assert_eq!(draft.status(), StatusCode::OK);
         let draft_body = response_json(draft).await;
-        assert_eq!(draft_body["data"]["provider_api_key_id"], Value::Null);
+        assert_eq!(draft_body["data"]["provider_credential_id"], Value::Null);
         assert!(!draft_body.to_string().contains("draft-check-secret"));
-        assert_ne!(draft_body["data"]["provider_api_key_id"], 0);
+        assert_ne!(draft_body["data"]["provider_credential_id"], 0);
         assert_eq!(
             cyder_database::model::ModelRepository::list_by_provider_id(
                 &test_db_context,
@@ -1228,7 +1231,7 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
             &app_state,
             json_request(
                 Method::POST,
-                &format!("/provider/{provider_id}/provider_keys"),
+                &format!("/provider/{provider_id}/credentials"),
                 json!({
                     "api_key": "saved-responses-secret",
                     "description": "saved Responses check key"
@@ -1248,7 +1251,7 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
                 &format!("/provider/{provider_id}/sources/{source_id}/check"),
                 json!({
                     "model_id": saved_model.id,
-                    "provider_api_key_id": key_id
+                    "provider_credential_id": key_id
                 }),
             ),
         )
@@ -1256,7 +1259,7 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
         assert_eq!(saved.status(), StatusCode::OK);
         let saved_evidence = response_json(saved).await;
         assert_eq!(saved_evidence["data"]["profile_type"], "RESPONSES");
-        assert_eq!(saved_evidence["data"]["provider_api_key_id"], key_id);
+        assert_eq!(saved_evidence["data"]["provider_credential_id"], key_id);
 
         let draft = send(
             &app_state,
@@ -1268,7 +1271,7 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
                         "model_kind": "CHAT",
                         "upstream_model_name": "draft-responses-model"
                     },
-                    "provider_api_key": "draft-responses-secret"
+                    "provider_credential": "draft-responses-secret"
                 }),
             ),
         )
@@ -1276,7 +1279,10 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
         assert_eq!(draft.status(), StatusCode::OK);
         let draft_evidence = response_json(draft).await;
         assert_eq!(draft_evidence["data"]["profile_type"], "RESPONSES");
-        assert_eq!(draft_evidence["data"]["provider_api_key_id"], Value::Null);
+        assert_eq!(
+            draft_evidence["data"]["provider_credential_id"],
+            Value::Null
+        );
 
         let requests = timeout(Duration::from_secs(2), requests_rx)
             .await
@@ -1432,7 +1438,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 &format!("/provider/{provider_id}/sources/{checked_source_id}/check"),
                 json!({
                     "model_id": model.id,
-                    "provider_api_key": "draft-check-secret"
+                    "provider_credential": "draft-check-secret"
                 }),
             ),
         )
@@ -1440,7 +1446,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
         assert_eq!(valid.status(), StatusCode::OK);
         let valid_body = response_json(valid).await;
         assert_eq!(valid_body["data"]["source_id"], checked_source_id);
-        assert_eq!(valid_body["data"]["provider_api_key_id"], Value::Null);
+        assert_eq!(valid_body["data"]["provider_credential_id"], Value::Null);
         assert!(!valid_body.to_string().contains("draft-check-secret"));
         assert!(
             request_rx
@@ -1456,7 +1462,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 &format!("/provider/{provider_id}/sources/{unbound_source_id}/check"),
                 json!({
                     "model_id": model.id,
-                    "provider_api_key": "draft-check-secret"
+                    "provider_credential": "draft-check-secret"
                 }),
             ),
         )
@@ -1512,7 +1518,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 &format!("/provider/{provider_id}/sources/{checked_source_id}/check"),
                 json!({
                     "model_id": other_model.id,
-                    "provider_api_key": "draft-check-secret"
+                    "provider_credential": "draft-check-secret"
                 }),
             ),
         )
@@ -1542,7 +1548,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 &format!("/provider/{provider_id}/sources/{checked_source_id}/check"),
                 json!({
                     "model_id": model.id,
-                    "provider_api_key": "draft-check-secret"
+                    "provider_credential": "draft-check-secret"
                 }),
             ),
         )
@@ -1612,7 +1618,7 @@ async fn source_check_rejects_non_chat_saved_and_draft_models_without_upstream_c
                 &format!("/provider/{provider_id}/sources/{source_id}/check"),
                 json!({
                     "model_id": embedding_model.id,
-                    "provider_api_key": "must-not-leak-saved-kind"
+                    "provider_credential": "must-not-leak-saved-kind"
                 }),
             ),
         )
@@ -1632,7 +1638,7 @@ async fn source_check_rejects_non_chat_saved_and_draft_models_without_upstream_c
                         "model_kind": "RERANK",
                         "upstream_model_name": "rerank-check-model"
                     },
-                    "provider_api_key": "must-not-leak-draft-kind"
+                    "provider_credential": "must-not-leak-draft-kind"
                 }),
             ),
         )
@@ -1643,14 +1649,14 @@ async fn source_check_rejects_non_chat_saved_and_draft_models_without_upstream_c
         assert!(!draft_body.to_string().contains("must-not-leak-draft-kind"));
 
         for invalid_payload in [
-            json!({ "provider_api_key": "must-not-leak-empty-model" }),
+            json!({ "provider_credential": "must-not-leak-empty-model" }),
             json!({
                 "model_id": embedding_model.id,
                 "draft_model": {
                     "model_kind": "CHAT",
                     "upstream_model_name": "ambiguous-model"
                 },
-                "provider_api_key": "must-not-leak-ambiguous-model"
+                "provider_credential": "must-not-leak-ambiguous-model"
             }),
         ] {
             let invalid = send(
@@ -1678,7 +1684,7 @@ async fn source_check_rejects_non_chat_saved_and_draft_models_without_upstream_c
                         "model_kind": "CHAT",
                         "upstream_model_name": "chat-model"
                     },
-                    "provider_api_key": "must-not-leak-disabled-operation"
+                    "provider_credential": "must-not-leak-disabled-operation"
                 }),
             ),
         )
@@ -1808,7 +1814,7 @@ async fn saved_check_applies_model_patch_while_draft_check_uses_source_patch_onl
                 &format!("/provider/{provider_id}/sources/{source_id}/check"),
                 json!({
                     "model_id": saved_model.id,
-                    "provider_api_key": "saved-patch-secret"
+                    "provider_credential": "saved-patch-secret"
                 }),
             ),
         )
@@ -1825,7 +1831,7 @@ async fn saved_check_applies_model_patch_while_draft_check_uses_source_patch_onl
                         "model_kind": "CHAT",
                         "upstream_model_name": "draft-patch-check-model"
                     },
-                    "provider_api_key": "draft-patch-secret"
+                    "provider_credential": "draft-patch-secret"
                 }),
             ),
         )
@@ -1969,8 +1975,8 @@ async fn bootstrap_save_and_test_checks_chat_and_skips_non_chat_after_persisting
                         "is_enabled": true,
                         "is_default": true
                     },
-                    "api_key": chat_secret,
-                    "model_name": "bootstrap-chat-model",
+                    "credential_secret": chat_secret,
+                    "public_name": "bootstrap-chat-model",
                     "model_kind": "CHAT",
                     "billing_mode": "METERED",
                     "key": "bootstrap-chat-provider",
@@ -2013,8 +2019,8 @@ async fn bootstrap_save_and_test_checks_chat_and_skips_non_chat_after_persisting
                         "is_enabled": true,
                         "is_default": true
                     },
-                    "api_key": embedding_secret,
-                    "model_name": "bootstrap-embedding-model",
+                    "credential_secret": embedding_secret,
+                    "public_name": "bootstrap-embedding-model",
                     "model_kind": "EMBEDDING",
                     "billing_mode": "FREE",
                     "key": "bootstrap-embedding-provider",

@@ -24,6 +24,9 @@ use cyder_domain::enums::{Action, DownstreamProtocol, ExecutionStage};
 fn governance_cache_api_key() -> CacheApiKey {
     CacheApiKey {
         id: 42,
+        version_id: 420,
+        credential_id: 421,
+        revision: 0,
         api_key_hash: "hash".to_string(),
         key_prefix: "cyder-prefix".to_string(),
         key_last4: "1234".to_string(),

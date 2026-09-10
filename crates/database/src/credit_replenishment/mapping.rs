@@ -24,7 +24,8 @@ pub(super) fn decode_version(
     if terms.mode() != row.mode
         || row.id <= 0
         || row.plan_id <= 0
-        || row.version <= 0
+        || row.version_no <= 0
+        || row.schema_version != CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION as i16
         || row.effective_from < 0
         || row.created_at < 0
         || row.timezone.trim() != row.timezone
@@ -36,7 +37,8 @@ pub(super) fn decode_version(
     }
     Ok(CreditReplenishmentPlanVersionSnapshot {
         id: row.id,
-        version: row.version,
+        version_no: row.version_no,
+        schema_version: row.schema_version as u16,
         mode: row.mode,
         amount_picos: row.amount_picos,
         cap_amount_picos: row.cap_amount_picos,
@@ -72,7 +74,7 @@ pub(super) fn decode_plan(
         next_scheduled_at: row.next_scheduled_at,
         created_at: row.created_at,
         updated_at: row.updated_at,
-        current_version: decode_version(version)?,
+        latest_version: decode_version(version)?,
     })
 }
 
@@ -121,39 +123,6 @@ pub(super) fn boundary_for_version(
     Ok(boundary)
 }
 
-pub(super) fn applicable_version(
-    versions: &[CreditReplenishmentPlanVersionSnapshot],
-    scheduled_at: i64,
-) -> Result<&CreditReplenishmentPlanVersionSnapshot, CreditReplenishmentRepositoryError> {
-    versions
-        .iter()
-        .filter(|version| version.effective_from <= scheduled_at)
-        .max_by_key(|version| (version.effective_from, version.version))
-        .ok_or_else(|| {
-            CreditReplenishmentRepositoryError::Integrity(
-                "no replenishment plan version applies to the scheduled cycle".to_string(),
-            )
-        })
-}
-
-pub(super) fn next_schedule_after(
-    versions: &[CreditReplenishmentPlanVersionSnapshot],
-    current_boundary: &cyder_domain::credit::CreditCycleBoundary,
-) -> Result<i64, CreditReplenishmentRepositoryError> {
-    let mut next_scheduled_at = next_cycle(current_boundary)?.scheduled_at_ms;
-    if let Some(transition_at) = versions
-        .iter()
-        .filter(|version| version.effective_from > current_boundary.scheduled_at_ms)
-        .map(|version| version.effective_from)
-        .min()
-    {
-        next_scheduled_at = next_scheduled_at.min(transition_at);
-    }
-    let next_version = applicable_version(versions, next_scheduled_at)?;
-    let _ = boundary_for_version(next_version, next_scheduled_at)?;
-    Ok(next_scheduled_at)
-}
-
 pub(super) fn decode_projection_for_cycle(
     row: CreditBalanceProjectionRow,
 ) -> Result<CreditBalanceProjectionRow, CreditReplenishmentRepositoryError> {
@@ -162,7 +131,6 @@ pub(super) fn decode_projection_for_cycle(
         || row.consumed_amount_picos < 0
         || row.unknown_exposure_count < 0
         || row.updated_at < 0
-        || (row.revision == 0) != row.last_transaction_id.is_none()
     {
         return Err(CreditReplenishmentRepositoryError::Integrity(
             "invalid credit balance projection for replenishment".to_string(),

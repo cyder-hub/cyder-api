@@ -15,7 +15,6 @@ use self::lifecycle::LifecycleAdminService;
 use self::logical_model::LogicalModelAdminService;
 use self::model::ModelAdminService;
 use self::mutation::AdminMutationRunner;
-use self::promotion::PromotionAdminService;
 use self::provider::ProviderAdminService;
 use self::rate_card::RateCardAdminService;
 use self::request_patch::RequestPatchAdminService;
@@ -33,7 +32,6 @@ pub mod logical_model;
 pub mod model;
 pub mod mutation;
 pub mod portable_config;
-pub mod promotion;
 pub mod provider;
 pub mod rate_card;
 pub mod request_patch;
@@ -57,15 +55,14 @@ pub struct AdminServices {
     pub cost_fact: Arc<CostFactAdminService>,
     pub fx_rate: Arc<FxRateAdminService>,
     pub credit_account: Arc<CreditAccountAdminService>,
-    pub promotion: Arc<PromotionAdminService>,
     pub api_key: Arc<ApiKeyAdminService>,
     pub logical_model: Arc<LogicalModelAdminService>,
     pub lifecycle: Arc<LifecycleAdminService>,
     pub model: Arc<ModelAdminService>,
+    pub rate_card: Arc<RateCardAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
     pub request_record: Arc<RequestRecordReadService>,
     pub transform_diagnostics: Arc<TransformDiagnosticsAdminService>,
-    pub rate_card: Arc<RateCardAdminService>,
     pub secret_encryption: Arc<SecretEncryptionService>,
     pub portable_config: Arc<portable_config::PortableConfigExportService>,
     pub portable_config_preview: Arc<portable_config::PortableConfigPreviewService>,
@@ -137,7 +134,6 @@ impl AdminServices {
                 timezone.timezone(),
                 Arc::clone(&credit_runtime),
             )),
-            promotion: Arc::new(PromotionAdminService::new(Arc::clone(&mutation_runner))),
             api_key: Arc::new(ApiKeyAdminService::new(
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
@@ -147,12 +143,12 @@ impl AdminServices {
             logical_model: Arc::new(LogicalModelAdminService::new(Arc::clone(&mutation_runner))),
             lifecycle: Arc::new(LifecycleAdminService::new(Arc::clone(&mutation_runner))),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
+            rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
             request_record: Arc::new(RequestRecordReadService::new(Arc::clone(&database))),
             transform_diagnostics: Arc::new(TransformDiagnosticsAdminService::new(Arc::clone(
                 &database,
             ))),
-            rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
             portable_config_preview: Arc::new(portable_config::PortableConfigPreviewService::new(
                 Arc::clone(&database),
                 portable_config.crypto(),
@@ -201,7 +197,7 @@ mod tests {
         ));
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
-            services.promotion.mutation_runner(),
+            services.fx_rate.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),

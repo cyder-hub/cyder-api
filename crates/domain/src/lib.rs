@@ -5,11 +5,13 @@ pub mod id;
 
 pub mod api_key;
 pub mod auth;
+pub mod canonical;
 pub mod cost;
 pub mod credit;
 pub mod fx;
 pub mod logical_model;
 pub mod model;
+pub mod payload;
 pub mod portable_config;
 pub mod provider;
 pub mod request_evidence;

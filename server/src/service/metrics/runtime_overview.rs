@@ -206,9 +206,9 @@ fn merge_provider_runtime_item(
     existing.enabled_model_count = existing
         .enabled_model_count
         .max(incoming.enabled_model_count);
-    existing.enabled_provider_key_count = existing
-        .enabled_provider_key_count
-        .max(incoming.enabled_provider_key_count);
+    existing.enabled_provider_credential_count = existing
+        .enabled_provider_credential_count
+        .max(incoming.enabled_provider_credential_count);
     merge_status_code_breakdown(
         &mut existing.status_code_breakdown,
         &incoming.status_code_breakdown,
@@ -368,7 +368,7 @@ mod tests {
             source_is_enabled: true,
             source_is_default: true,
             enabled_model_count: 1,
-            enabled_provider_key_count: 1,
+            enabled_provider_credential_count: 1,
             runtime_level,
             runtime_state_backend_degraded: false,
             runtime_state_backend_error: None,

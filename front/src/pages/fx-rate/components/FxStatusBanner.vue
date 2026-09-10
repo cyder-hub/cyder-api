@@ -40,7 +40,7 @@ function formatAge(value: number | null) {
 }
 
 function modeLabel(status: FxRateStatus) {
-  if (status.source_state.manual_override) return t("fxRatePage.mode.manual");
+  if (status.latest_source === "manual") return t("fxRatePage.mode.manual");
   if (status.source_state.automatic_enabled) return t("fxRatePage.mode.automatic");
   return t("fxRatePage.mode.disabled");
 }
@@ -91,11 +91,11 @@ function providerError(status: FxRateStatus) {
       </div>
       <dl class="grid grid-cols-1 gap-x-5 gap-y-4 px-4 py-4 text-xs sm:grid-cols-2 sm:px-6 lg:grid-cols-4">
         <div><dt class="text-gray-400">{{ t("fxRatePage.status.mode") }}</dt><dd class="mt-1 font-medium text-gray-800">{{ modeLabel(status) }}</dd></div>
-        <div><dt class="text-gray-400">{{ t("fxRatePage.status.provider") }}</dt><dd class="mt-1 font-medium text-gray-800">{{ status.source_state.pending_provider ?? status.source_state.active_provider }}</dd></div>
+        <div><dt class="text-gray-400">{{ t("fxRatePage.status.provider") }}</dt><dd class="mt-1 font-medium text-gray-800">{{ status.latest_source?.toUpperCase() ?? t("common.notAvailable") }}</dd></div>
         <div><dt class="text-gray-400">{{ t("fxRatePage.status.lastSuccess") }}</dt><dd class="mt-1 font-medium text-gray-800">{{ formatDate(status.source_state.last_success_at) }}</dd></div>
         <div><dt class="text-gray-400">{{ t("fxRatePage.status.age") }}</dt><dd class="mt-1 font-medium text-gray-800">{{ formatAge(status.stale_age_ms) }}</dd></div>
         <div><dt class="text-gray-400">{{ t("fxRatePage.status.providerDate") }}</dt><dd class="mt-1 font-medium text-gray-800">{{ latestFact?.provider_date ?? t("common.notAvailable") }}</dd></div>
-        <div><dt class="text-gray-400">{{ t("fxRatePage.status.fetchedAt") }}</dt><dd class="mt-1 font-medium text-gray-800">{{ formatDate(latestFact?.fetched_at) }}</dd></div>
+        <div><dt class="text-gray-400">{{ t("fxRatePage.status.fetchedAt") }}</dt><dd class="mt-1 font-medium text-gray-800">{{ formatDate(latestFact?.observed_at) }}</dd></div>
         <div>
           <dt class="text-gray-400">{{ t("fxRatePage.status.activeFact") }}</dt>
           <dd class="mt-1 font-medium text-gray-800">

@@ -1,16 +1,16 @@
-use std::{
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
 };
+#[cfg(test)]
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 use super::supervision::SupervisedTaskHandle;
 
 enum WorkerHandle {
+    #[cfg(test)]
     Legacy(tokio::task::JoinHandle<()>),
     Supervised(SupervisedTaskHandle),
 }
@@ -40,6 +40,7 @@ impl WorkerRegistry {
         self.cancellation.clone()
     }
 
+    #[cfg(test)]
     pub(super) fn push(&self, handle: tokio::task::JoinHandle<()>) {
         self.handles
             .lock()
@@ -58,6 +59,7 @@ impl WorkerRegistry {
         self.cancellation.cancel();
     }
 
+    #[cfg(test)]
     pub(super) async fn stop_and_join(&self, overdue_after: Duration) -> WorkerDrainReport {
         self.stop_and_join_until(tokio::time::Instant::now() + overdue_after)
             .await
@@ -128,6 +130,7 @@ impl WorkerRegistry {
 
 async fn join_worker(handle: &mut WorkerHandle) {
     match handle {
+        #[cfg(test)]
         WorkerHandle::Legacy(handle) => {
             if let Err(_error) = (&mut *handle).await {
                 crate::error_event!("persistence.worker_join_failed",);
@@ -139,6 +142,7 @@ async fn join_worker(handle: &mut WorkerHandle) {
 
 fn abort_worker(handle: &WorkerHandle) {
     match handle {
+        #[cfg(test)]
         WorkerHandle::Legacy(handle) => handle.abort(),
         WorkerHandle::Supervised(handle) => handle.abort(),
     }

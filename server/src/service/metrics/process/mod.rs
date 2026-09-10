@@ -274,6 +274,7 @@ impl ProcessMetrics {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn enabled(&self) -> bool {
         self.inner.is_some()
     }
@@ -747,6 +748,7 @@ pub(crate) enum PrometheusEncodeFailure {
 }
 
 impl PrometheusExporter {
+    #[cfg(test)]
     pub(crate) fn from_process_metrics(process_metrics: &ProcessMetrics) -> Option<Self> {
         let inner = process_metrics.inner.as_ref()?;
         let mut registry = Registry::with_prefix("cyder_api");
@@ -787,6 +789,7 @@ impl PrometheusExporter {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> Result<String, fmt::Error> {
         self.encoder.encode()
     }
@@ -1389,6 +1392,8 @@ mod tests {
             0,
             RatingIssueCode::MissingUsage,
             Some(UsageMeter::TokenOutput),
+            None,
+            None,
             None,
             None,
         )

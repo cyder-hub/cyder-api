@@ -1,4 +1,5 @@
 use chrono::Utc;
+use std::sync::atomic::Ordering;
 
 use cyder_database::metrics::{
     count_uningested_request_records_in_range, delete_metrics_data_in_range,
@@ -48,7 +49,11 @@ impl MetricsService {
             .reconcile_request_records(MetricsReconciliationParams {
                 start_time,
                 end_time,
-                limit: self.config.reconciliation_batch_size.max(1),
+                limit: self
+                    .config
+                    .reconciliation_batch_size
+                    .max(1)
+                    .min(cyder_database::metrics::METRIC_RECONCILIATION_BATCH_MAX),
                 dry_run: false,
             })
             .await
@@ -81,12 +86,18 @@ impl MetricsService {
                 "start_time must be before end_time".to_string(),
             )));
         }
-        if params.limit == 0 || params.limit > self.config.reconciliation_batch_size.max(1) {
+        let maximum = self
+            .config
+            .reconciliation_batch_size
+            .max(1)
+            .min(cyder_database::metrics::METRIC_RECONCILIATION_BATCH_MAX);
+        if params.limit == 0 || params.limit > maximum {
             return Err(MetricsError::InvalidInput(Some(format!(
                 "limit must be between 1 and {}",
-                self.config.reconciliation_batch_size.max(1)
+                maximum
             ))));
         }
+        let _operation = self.operation_gate.lock().await;
 
         let rows = list_uningested_request_record_ids(
             &self.database,
@@ -107,8 +118,9 @@ impl MetricsService {
             return Ok(summary);
         }
 
-        for row in rows {
-            match self.ingest_request_record_id(row.record_id).await {
+        let record_ids = rows.iter().map(|row| row.record_id).collect::<Vec<_>>();
+        for outcome in self.ingest_request_record_ids_locked(&record_ids).await {
+            match outcome {
                 Ok(outcome) if outcome.ingested => summary.ingested += 1,
                 Ok(_) => summary.skipped += 1,
                 Err(err) => {
@@ -130,15 +142,21 @@ impl MetricsService {
                 "start_time must be before end_time".to_string(),
             )));
         }
-        if params.limit == 0 || params.limit > self.config.reconciliation_batch_size.max(1) {
+        let maximum = self
+            .config
+            .reconciliation_batch_size
+            .max(1)
+            .min(cyder_database::metrics::METRIC_RECONCILIATION_BATCH_MAX);
+        if params.limit == 0 || params.limit > maximum {
             return Err(MetricsError::InvalidInput(Some(format!(
                 "limit must be between 1 and {}",
-                self.config.reconciliation_batch_size.max(1)
+                maximum
             ))));
         }
 
-        let bucket_start = align_bucket_start(params.start_time, self.config.rollup_bucket_seconds);
-        let bucket_end = align_bucket_end(params.end_time, self.config.rollup_bucket_seconds);
+        let bucket_start = align_bucket_start(params.start_time);
+        let bucket_end = align_bucket_end(params.end_time);
+        let _operation = self.operation_gate.lock().await;
 
         if params.dry_run {
             let reconciliation = self
@@ -154,17 +172,20 @@ impl MetricsService {
             });
         }
 
-        let deleted = delete_metrics_data_in_range(
-            &self.database,
-            bucket_start,
-            bucket_end,
-            bucket_start,
-            bucket_end,
-        )
-        .await?;
-        let reconciliation = self
-            .reingest_request_records_in_range(bucket_start, bucket_end, params.limit, false)
-            .await?;
+        self.repair_in_progress.store(true, Ordering::Release);
+        let repaired = async {
+            let deleted =
+                delete_metrics_data_in_range(&self.database, bucket_start, bucket_end).await?;
+            let reconciliation = self
+                .reingest_request_records_in_range(bucket_start, bucket_end, params.limit, false)
+                .await?;
+            Ok::<_, MetricsError>((deleted, reconciliation))
+        }
+        .await;
+        if repaired.is_ok() {
+            self.repair_in_progress.store(false, Ordering::Release);
+        }
+        let (deleted, reconciliation) = repaired?;
 
         Ok(MetricsRepairSummary {
             requested_start_time: params.start_time,
@@ -173,7 +194,6 @@ impl MetricsService {
             expanded_ingest_end_time: bucket_end,
             deleted_ingest_markers: deleted.deleted_ingest_markers,
             deleted_request_rollups: deleted.deleted_request_rollups,
-            deleted_http_status_rollups: deleted.deleted_http_status_rollups,
             reconciliation,
         })
     }
@@ -221,8 +241,9 @@ impl MetricsService {
             if dry_run {
                 summary.skipped += batch_len;
             } else {
-                for row in &rows {
-                    match self.ingest_request_record_id(row.record_id).await {
+                let record_ids = rows.iter().map(|row| row.record_id).collect::<Vec<_>>();
+                for outcome in self.ingest_request_record_ids_locked(&record_ids).await {
+                    match outcome {
                         Ok(outcome) if outcome.ingested => summary.ingested += 1,
                         Ok(_) => summary.skipped += 1,
                         Err(err) => {
@@ -248,13 +269,13 @@ impl MetricsService {
     }
 }
 
-fn align_bucket_start(timestamp_ms: i64, bucket_seconds: u64) -> i64 {
-    let bucket_ms = (bucket_seconds.max(1) as i64).saturating_mul(1_000);
-    timestamp_ms.div_euclid(bucket_ms) * bucket_ms
+fn align_bucket_start(timestamp_ms: i64) -> i64 {
+    timestamp_ms.div_euclid(cyder_database::metrics::METRIC_BUCKET_MS)
+        * cyder_database::metrics::METRIC_BUCKET_MS
 }
 
-fn align_bucket_end(timestamp_ms: i64, bucket_seconds: u64) -> i64 {
-    let bucket_ms = (bucket_seconds.max(1) as i64).saturating_mul(1_000);
+fn align_bucket_end(timestamp_ms: i64) -> i64 {
+    let bucket_ms = cyder_database::metrics::METRIC_BUCKET_MS;
     let last_inclusive = timestamp_ms.saturating_sub(1);
     last_inclusive.div_euclid(bucket_ms) * bucket_ms + bucket_ms
 }

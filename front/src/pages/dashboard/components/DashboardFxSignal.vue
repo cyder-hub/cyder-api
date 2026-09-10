@@ -53,7 +53,7 @@ onMounted(() => void refresh());
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2"><h2 class="text-sm font-semibold text-gray-900">{{ t("dashboard.fx.title") }}</h2><Badge :class="view.badgeClass">{{ t(view.labelKey) }}</Badge></div>
           <p class="mt-1 text-xs leading-5 text-gray-600">{{ t(view.descriptionKey) }}</p>
-          <p class="mt-1 text-[11px] text-gray-500">{{ t("dashboard.fx.summary", { provider: status.source_state.active_provider, time: status.source_state.last_success_at == null ? t("common.notAvailable") : formatTimestamp(status.source_state.last_success_at, locale) }) }}</p>
+          <p class="mt-1 text-[11px] text-gray-500">{{ t("dashboard.fx.summary", { provider: status.latest_source?.toUpperCase() ?? t("common.notAvailable"), time: status.source_state.last_success_at == null ? t("common.notAvailable") : formatTimestamp(status.source_state.last_success_at, locale) }) }}</p>
         </div>
       </div>
       <Button variant="outline" size="sm" class="w-full shrink-0 sm:w-auto" @click="emit('openFx')">{{ t("dashboard.fx.action") }}</Button>

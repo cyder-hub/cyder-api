@@ -18,7 +18,7 @@ function detail(overrides = {}) {
   return {
     logical_model: {
       id: 41,
-      name: "public-chat",
+      public_name: "public-chat",
       description: "operator note",
       model_kind: "CHAT",
       target_model_id: 7,
@@ -32,8 +32,8 @@ function detail(overrides = {}) {
     target: {
       id: 7,
       provider_id: 5,
-      model_name: "physical-chat",
-      real_model_name: "upstream-chat",
+      public_name: "physical-chat",
+      upstream_model_name: "upstream-chat",
       model_kind: "CHAT",
       is_enabled: true,
       provider: {
@@ -55,7 +55,7 @@ test("Logical Model form emits explicit create fields and immutable name/target 
     is_enabled: false,
   };
   assert.deepEqual(buildLogicalModelPayload(createDraft, "create"), {
-    name: "public-chat",
+    public_name: "public-chat",
     description: "operator note",
     target_model_id: 7,
     is_enabled: false,
@@ -69,7 +69,7 @@ test("Logical Model form emits explicit create fields and immutable name/target 
     is_enabled: true,
     expected_revision: 3,
   });
-  assert.equal("name" in buildLogicalModelPayload(editDraft, "edit"), false);
+  assert.equal("public_name" in buildLogicalModelPayload(editDraft, "edit"), false);
   assert.equal("target_model_id" in buildLogicalModelPayload(editDraft, "edit"), false);
 });
 

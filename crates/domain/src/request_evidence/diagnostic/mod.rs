@@ -2,11 +2,13 @@ mod collector;
 mod contract;
 mod detail;
 mod event;
+mod timeline;
 
 pub use collector::DiagnosticCollectorV3;
 pub use contract::{
     DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticEventKindV3, DiagnosticScopeV3, DiagnosticTextV1,
-    DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V3, MAX_DIAGNOSTIC_SUMMARY_BYTES_V1,
+    DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V3, MAX_DIAGNOSTIC_PAYLOAD_BYTES,
+    MAX_DIAGNOSTIC_SUMMARY_BYTES_V1,
 };
 pub use detail::{
     AclDecisionDetailV1, AclDecisionOriginV1, AclEffectV1, AclRuleScopeV1, BillingDecisionDetailV1,
@@ -22,6 +24,12 @@ pub use detail::{
     UsageObservationDegradedDetailV1,
 };
 pub use event::DiagnosticEventV3;
+pub use timeline::{
+    DIAGNOSTIC_TIMELINE_DIGEST_DOMAIN, DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1,
+    DiagnosticTimelineError, DiagnosticTimelineV1, DiagnosticTransformProjections,
+    MAX_TRANSFORM_ISSUE_PROJECTIONS_PER_SEGMENT, TransformIssueProjection,
+    TransformProjectionOutcome, TransformProjectionSegment, TransformSegmentProjection,
+};
 
 #[cfg(test)]
 use collector::full_transform_batch_for_test;

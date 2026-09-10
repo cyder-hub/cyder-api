@@ -94,7 +94,8 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
     if (!editingData.value.id) return;
     const detail = await providerService.getProviderDetail(editingData.value.id);
     editingData.value.is_enabled = detail.provider.is_enabled;
-    editingData.value.provider_api_key_mode = detail.provider.provider_api_key_mode;
+    editingData.value.revision = detail.provider.revision;
+    editingData.value.credential_selection_mode = detail.provider.credential_selection_mode;
     syncSources(detail.provider.upstream_sources);
 
     const sourceSummaries = new Map(
@@ -204,15 +205,22 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
             "providerEditPage.sources.confirmSetDefaultFallback",
           );
           if (confirmed) {
-            await providerService.updateProviderSource(providerId, createdSource.id, {
-              is_enabled: true,
-              is_default: true,
+            await providerService.updateProvider(providerId, {
+              expected_revision: editingData.value.revision,
+              name: editingData.value.name,
+              is_enabled: editingData.value.is_enabled,
+              credential_selection_mode: editingData.value.credential_selection_mode,
+              default_source_id: createdSource.id,
             });
             await refreshSources();
           }
         }
       } else {
+        if (!currentSource) {
+          throw new Error("Source disappeared before update");
+        }
         await providerService.updateProviderSource(providerId, editingSourceId.value, {
+          expected_revision: currentSource.revision,
           ...buildSourceUpdatePayload(draft),
           is_enabled: nextIsEnabled,
         });
@@ -241,7 +249,7 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
 
   const updateSourceState = async (
     source: EditingProviderSource,
-    payload: { is_enabled?: boolean; is_default?: boolean },
+    payload: { is_enabled?: boolean },
   ) => {
     const providerId = editingData.value.id;
     if (!providerId || busySourceId.value !== null) return;
@@ -256,7 +264,10 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
     }
     busySourceId.value = source.id;
     try {
-      await providerService.updateProviderSource(providerId, source.id, payload);
+      await providerService.updateProviderSource(providerId, source.id, {
+        expected_revision: source.revision,
+        ...payload,
+      });
       await refreshSources();
     } catch (error) {
       await recoverAfterMutationFailure();
@@ -286,10 +297,18 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
         : "providerEditPage.sources.confirmSetDefaultFallback",
     );
     if (!confirmed) return;
-    await updateSourceState(source, {
-      is_default: !source.is_default,
-      ...(source.is_default || source.is_enabled ? {} : { is_enabled: true }),
+    if (!source.is_default && !source.is_enabled) {
+      await updateSourceState(source, { is_enabled: true });
+      await refreshSources();
+    }
+    await providerService.updateProvider(editingData.value.id as number, {
+      expected_revision: editingData.value.revision,
+      name: editingData.value.name,
+      is_enabled: editingData.value.is_enabled,
+      credential_selection_mode: editingData.value.credential_selection_mode,
+      default_source_id: source.is_default ? null : source.id,
     });
+    await refreshSources();
   };
 
   const deleteSource = async (source: EditingProviderSource) => {

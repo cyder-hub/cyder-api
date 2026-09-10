@@ -27,7 +27,7 @@ watch(
   () => props.open,
   async (open) => {
     if (!open) return;
-    name.value = props.detail?.logical_model.name ?? "";
+    name.value = props.detail?.logical_model.public_name ?? "";
     await nextTick();
     input.value?.focus();
     input.value?.select();
@@ -36,7 +36,7 @@ watch(
 
 function submit(): void {
   const normalized = name.value.trim();
-  if (!validName.test(normalized) || normalized === props.detail?.logical_model.name) return;
+  if (!validName.test(normalized) || normalized === props.detail?.logical_model.public_name) return;
   emit("submit", normalized);
 }
 </script>
@@ -56,7 +56,7 @@ function submit(): void {
         </div>
         <DialogFooter class="flex-col gap-2 sm:flex-row sm:justify-end">
           <Button type="button" variant="ghost" class="w-full sm:w-auto" @click="emit('update:open', false)">{{ $t("common.cancel") }}</Button>
-          <Button type="submit" class="w-full sm:w-auto" :disabled="!validName.test(name.trim()) || name.trim() === detail?.logical_model.name">{{ $t("logicalModelPage.rename.review") }}</Button>
+          <Button type="submit" class="w-full sm:w-auto" :disabled="!validName.test(name.trim()) || name.trim() === detail?.logical_model.public_name">{{ $t("logicalModelPage.rename.review") }}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

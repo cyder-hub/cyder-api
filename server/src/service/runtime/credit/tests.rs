@@ -45,7 +45,6 @@ fn account(id: i64, available_amount_picos: i64) -> CreditAccountSnapshot {
             available_amount_picos,
             consumed_amount_picos: 0,
             unknown_exposure_count: 0,
-            last_transaction_id: Some(id + 20_000),
             updated_at: 1_000,
         },
     }
@@ -608,7 +607,6 @@ async fn persisted_credit_snapshot_replaces_projection_without_releasing_in_flig
     committed.projection.revision += 1;
     committed.projection.available_amount_picos = 25;
     committed.projection.consumed_amount_picos = 75;
-    committed.projection.last_transaction_id = Some(30_023);
     committed.projection.updated_at += 1;
 
     service
@@ -653,7 +651,6 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
     committed.projection.available_amount_picos = -25;
     committed.projection.consumed_amount_picos = 125;
     committed.projection.unknown_exposure_count = 2;
-    committed.projection.last_transaction_id = Some(30_024);
     committed.projection.updated_at += 1;
 
     let inner = Arc::new(MemoryCreditRuntimeStore::default());
@@ -726,7 +723,6 @@ async fn recovered_primary_cannot_admit_an_older_positive_balance_than_fallback(
     committed.projection.revision += 1;
     committed.projection.available_amount_picos = -25;
     committed.projection.consumed_amount_picos = 125;
-    committed.projection.last_transaction_id = Some(30_025);
     committed.projection.updated_at += 1;
 
     let inner = Arc::new(MemoryCreditRuntimeStore::default());
@@ -865,7 +861,6 @@ async fn real_database_reconciliation_rebuilds_projection_before_runtime_publish
                  available_amount_picos = -13,
                  consumed_amount_picos = 41,
                  unknown_exposure_count = 5,
-                 last_transaction_id = NULL,
                  updated_at = updated_at + 1
              WHERE credit_account_id = {}",
             expected.id
@@ -991,7 +986,6 @@ async fn reconciliation_pages_exactly_five_hundred_and_restart_drops_in_flight()
     accounts[0].projection.consumed_amount_picos = 91;
     accounts[0].projection.unknown_exposure_count = 3;
     accounts[0].projection.revision = 7;
-    accounts[0].projection.last_transaction_id = Some(42_001);
     let accounts = Arc::new(accounts);
     let source = Arc::new(FakeSource {
         accounts,
@@ -1062,7 +1056,6 @@ async fn redis_store_satisfies_same_contract_when_test_redis_is_available() {
     persisted.projection.revision = 8;
     persisted.projection.consumed_amount_picos = 144;
     persisted.projection.unknown_exposure_count = 4;
-    persisted.projection.last_transaction_id = Some(42_601);
     let restart_prefix = format!("cyder:test:restart:{}:", uuid::Uuid::new_v4());
     let restarted_store: Arc<dyn CreditRuntimeStore> =
         Arc::new(RedisCreditRuntimeStore::new(pool.clone(), restart_prefix));

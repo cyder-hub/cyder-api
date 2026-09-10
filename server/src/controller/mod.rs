@@ -21,7 +21,7 @@ use logical_model::create_logical_model_router;
 use metrics::create_metrics_router;
 use model::create_model_controller_router;
 use portable_config::create_portable_config_router;
-use promotion::create_promotion_router;
+use pricing_adjustment::create_pricing_adjustment_router;
 use provider::create_provider_router;
 use provider_runtime::create_provider_runtime_router;
 use rate_card::create_rate_card_router;
@@ -48,8 +48,8 @@ mod lifecycle;
 mod logical_model;
 mod model;
 mod portable_config;
+mod pricing_adjustment;
 mod prometheus;
-mod promotion;
 mod provider;
 mod provider_runtime;
 mod rate_card;
@@ -122,11 +122,11 @@ fn create_manager_router_with_public_dir(
             .merge(create_provider_router())
             .merge(create_provider_runtime_router())
             .merge(create_portable_config_router())
-            .merge(create_promotion_router())
+            .merge(create_rate_card_router())
+            .merge(create_pricing_adjustment_router())
             .merge(create_api_key_management_router())
             .merge(create_logical_model_router())
             .merge(create_model_controller_router())
-            .merge(create_rate_card_router())
             .merge(create_request_patch_router())
             .merge(create_metrics_router())
             .merge(create_stat_router())
@@ -691,7 +691,7 @@ mod tests {
                 &app_state,
                 request(
                     Method::POST,
-                    "/manager/api/promotion",
+                    "/manager/api/pricing-adjustment",
                     Some(&tokens.access_token),
                     Body::from("{"),
                 ),
@@ -703,6 +703,7 @@ mod tests {
             for (method, uri) in [
                 (Method::DELETE, "/manager/api/promotion/1"),
                 (Method::POST, "/manager/api/promotion/bulk"),
+                (Method::GET, "/manager/api/promotion/list"),
                 (Method::GET, "/manager/api/cost"),
                 (Method::GET, "/manager/api/cost-catalog"),
                 (
@@ -727,32 +728,6 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {uri}");
                 assert_no_store(&response);
             }
-
-            let response = send(
-                &app_state,
-                request(
-                    Method::GET,
-                    "/manager/api/promotion/list",
-                    Some(&tokens.access_token),
-                    Body::empty(),
-                ),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            assert_no_store(&response);
-
-            let response = send(
-                &app_state,
-                request(
-                    Method::GET,
-                    "/manager/api/promotion/list",
-                    None,
-                    Body::empty(),
-                ),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-            assert_no_store(&response);
 
             let response = send(
                 &app_state,
@@ -1128,6 +1103,7 @@ mod tests {
     async fn manager_router_registers_request_record_api_and_removes_legacy_log_routes() {
         let database =
             TestDatabase::new_sqlite_default("manager-request-record-routes.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
         (async {
             let app_state = create_test_app_state(database.clone()).await;
             let tokens = app_state

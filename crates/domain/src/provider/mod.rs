@@ -3,7 +3,9 @@
 mod credential;
 mod entity;
 mod source;
+mod versioned;
 
-pub use credential::ProviderApiKeySummary;
+pub use credential::ProviderCredentialSummary;
 pub use entity::{Provider, ProviderAggregate, ProviderSummaryItem};
 pub use source::UpstreamSource;
+pub use versioned::*;

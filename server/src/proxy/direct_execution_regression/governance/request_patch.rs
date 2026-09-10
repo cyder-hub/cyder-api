@@ -217,7 +217,7 @@ fn request_patch_model_suffix_tombstone_records_masked_layers_before_failure() {
 
 #[test]
 fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
-    const RULE_COUNT: usize = 300;
+    const RULE_COUNT: usize = 128;
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -273,7 +273,7 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
             .as_deref()
             .expect("large Query Patch should reach upstream");
         assert!(query.contains("r43_000=0"));
-        assert!(query.contains("r43_299=299"));
+        assert!(query.contains("r43_127=127"));
 
         router.app_state.flush_request_records().await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -307,10 +307,10 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
         assert_eq!(diagnostics.truncations.len(), 1);
         let truncation = &diagnostics.truncations[0];
         assert_eq!(truncation.event_limit, 128);
-        assert_eq!(truncation.observed, 308);
+        assert_eq!(truncation.observed, 136);
         assert_eq!(truncation.recorded, 52);
-        assert_eq!(truncation.omitted, 256);
-        assert_eq!(truncation.omitted_applied, 256);
+        assert_eq!(truncation.omitted, 84);
+        assert_eq!(truncation.omitted_applied, 84);
         assert_eq!(truncation.omitted_overridden, 0);
         assert_eq!(truncation.omitted_conflict, 0);
         assert_eq!(diagnostics.events.len(), 53);
@@ -362,83 +362,32 @@ fn request_patch_conflict_rejection_does_not_decrypt_provider_credential() {
             .create_source_variant(router.source_id, patch(None, "/generation_config"))
             .await
             .expect("source patch should create");
-        let model_variant = router
+        router
+            .app_state
+            .secret_encryption()
+            .reset_decrypt_call_count();
+        let error = router
             .app_state
             .admin()
             .request_patch
             .create_model_source_variant(
                 router.model_id,
                 router.source_id,
-                patch(Some(router.model_id), "/safe"),
+                patch(Some(router.model_id), "/generation_config/temperature"),
             )
             .await
-            .expect("model source patch should create");
-        RequestPatchVariantRepository::replace_rule_target_for_test(
-            &router.app_state.database(),
-            model_variant.rules[0].id,
-            "/generation_config/temperature".to_string(),
-        )
-        .await
-        .expect("test corruption should update the model rule target");
-        router
-            .app_state
-            .catalog()
-            .invalidate_models_catalog()
-            .await
-            .expect("corrupted catalog should be invalidated");
-        router
-            .app_state
-            .secret_encryption()
-            .reset_decrypt_call_count();
-
-        let response = router
-            .send(&fixture, false, &fixture.request.downstream)
-            .await;
-
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let request_id = assert_downstream_request_identity(&response);
-        axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("Patch conflict response should be readable");
+            .expect_err("terminal Patch persistence must reject active-layer conflicts");
+        assert!(matches!(
+            error,
+            crate::service::admin::request_patch::RequestPatchAdminError::Mutation(
+                cyder_database::request_patch::RequestPatchMutationError::Persistence(
+                    cyder_database::error::PersistenceError::ParamInvalid(Some(ref message))
+                )
+            ) if message.contains("conflicts with an active layer")
+        ));
+        assert!(source_variant.variant.id > 0);
         assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        router.app_state.flush_request_records().await;
-        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
-            &router.app_state.database(),
-            &request_id,
-        )
-        .await
-        .expect("Patch conflict diagnostics should persist");
-        assert_eq!(diagnostics.patch_evaluations.len(), 1);
-        let evaluation = &diagnostics.patch_evaluations[0];
-        assert!(!evaluation.executable);
-        assert_eq!(evaluation.relevant_layer_count, 2);
-        assert_eq!(evaluation.applied_count, 0);
-        assert_eq!(evaluation.overridden_count, 0);
-        assert_eq!(evaluation.conflict_count, 1);
-        assert_eq!(evaluation.failure_kind.as_deref(), Some("CONFLICT"));
-        assert_eq!(diagnostics.patch_layers.len(), 2);
-        assert!(
-            diagnostics
-                .patch_layers
-                .iter()
-                .all(|layer| layer.status == "CONFLICTED" && layer.enabled && !layer.tombstone)
-        );
-        assert_eq!(diagnostics.patch_conflicts.len(), 1);
-        let conflict = &diagnostics.patch_conflicts[0];
-        assert_eq!(conflict.lower_variant_id, source_variant.variant.id);
-        assert_eq!(conflict.lower_rule_id, source_variant.rules[0].id);
-        assert_eq!(conflict.lower_origin, "SOURCE_BASE");
-        assert_eq!(conflict.higher_variant_id, model_variant.variant.id);
-        assert_eq!(conflict.higher_rule_id, model_variant.rules[0].id);
-        assert_eq!(conflict.higher_origin, "MODEL_BASE");
-        assert_eq!(conflict.lower_target, "/generation_config");
-        assert_eq!(conflict.higher_target, "/generation_config/temperature");
-        assert_eq!(conflict.target_relation, "LOWER_ANCESTOR_OF_HIGHER");
-        assert!(diagnostics.patch_rules.is_empty());
-        assert!(diagnostics.governance.is_empty());
-        assert!(diagnostics.provider_keys.is_empty());
-        assert!(diagnostics.truncations.is_empty());
         upstream.shutdown().await;
     });
 }

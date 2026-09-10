@@ -192,7 +192,11 @@ impl CostAnalysisService {
                         )
                         .await
                     }
-                    (ReconciliationClassification::CorruptChild, Some(expected)) => {
+                    (
+                        ReconciliationClassification::CorruptChild
+                        | ReconciliationClassification::FingerprintConflict,
+                        Some(expected),
+                    ) => {
                         CostAnalysisRepository::repair_projection_content(
                             self.database.as_ref(),
                             expected,
@@ -341,27 +345,25 @@ pub(super) fn classify_projection(
             expected: Some(expected),
         });
     };
-    if stored.parent.projection_epoch != active_epoch
-        || stored.parent.source_changed_at < expected.parent.source_changed_at
-    {
+    if stored.parent.projection_epoch != active_epoch {
         return Some(ClassifiedProjection {
             request_record_id,
             classification: ReconciliationClassification::MissingProjection,
             expected: Some(expected),
         });
     }
-    if stored.parent.source_fingerprint != expected.parent.source_fingerprint {
+    if stored.parent.source_presence_mask != expected.parent.source_presence_mask
+        || stored.parent.source_fingerprint != expected.parent.source_fingerprint
+    {
         return Some(ClassifiedProjection {
             request_record_id,
             classification: ReconciliationClassification::FingerprintConflict,
-            expected: None,
+            expected: Some(expected),
         });
     }
     let mut comparable_parent = expected.parent.clone();
     comparable_parent.projected_at = stored.parent.projected_at;
-    if serde_json::to_value(&comparable_parent).ok() != serde_json::to_value(&stored.parent).ok()
-        || serde_json::to_value(&expected.gaps).ok() != serde_json::to_value(&stored.gaps).ok()
-    {
+    if comparable_parent != stored.parent || expected.measure != stored.measure {
         return Some(ClassifiedProjection {
             request_record_id,
             classification: ReconciliationClassification::CorruptChild,
@@ -462,6 +464,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_reconciliation_repairs_items_without_replacing_global_health() {
         let database = TestDatabase::new_sqlite_default("r75-reconciliation.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
         let service = Arc::new(CostAnalysisService::new(
             database.runtime(),
             CostAnalysisConfig::default(),
@@ -573,8 +576,8 @@ mod tests {
         assert_eq!(repaired.counts.missing_projection, 0);
         assert_eq!(repaired.counts.corrupt_child, 1);
         assert_eq!(repaired.counts.fingerprint_conflict, 1);
-        assert_eq!(repaired.counts.repaired, 1);
-        assert_eq!(repaired.counts.failed, 1);
+        assert_eq!(repaired.counts.repaired, 2);
+        assert_eq!(repaired.counts.failed, 0);
         let restored = CostAnalysisRepository::load_projection(
             &database,
             ids[1],
@@ -583,7 +586,7 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert_ne!(restored.parent.api_key_name, "corrupt snapshot label");
+        assert_ne!(restored.measure.detail_payload, "corrupt snapshot label");
 
         let status = service.status().await.unwrap();
         assert_eq!(status.mode, CostAnalysisProjectionMode::Ready);
@@ -615,18 +618,24 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        let active_epoch = stored.parent.projection_epoch;
         let mut invalid_source = source.clone();
         invalid_source.request.request_id = "invalid-reference".into();
         assert_eq!(
-            classify_projection(invalid_source.clone(), Some(&stored), 1, now)
-                .unwrap()
-                .classification,
+            classify_projection(
+                invalid_source.clone(),
+                Some(&stored),
+                active_epoch,
+                delayed_at,
+            )
+            .unwrap()
+            .classification,
             ReconciliationClassification::InvalidReference
         );
         let mut corrupt_source = source;
         corrupt_source.latest_cost_fact = LatestCostFactSource::Corrupt;
         assert_eq!(
-            classify_projection(corrupt_source, Some(&stored), 1, now)
+            classify_projection(corrupt_source, Some(&stored), active_epoch, delayed_at)
                 .unwrap()
                 .classification,
             ReconciliationClassification::CorruptChild
@@ -636,6 +645,7 @@ mod tests {
     #[tokio::test]
     async fn rolling_cursor_survives_service_restart_and_worker_uses_own_config() {
         let database = TestDatabase::new_sqlite_default("r75-reconciliation-cursor.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
         let config = CostAnalysisConfig {
             reconciliation_batch_size: 1,
             reconciliation_worker_interval_seconds: 1,
@@ -667,7 +677,8 @@ mod tests {
         .unwrap();
         let first_tick = service.tick_reconciliation_worker().await.unwrap();
         assert_eq!(first_tick.counts.scanned, 1);
-        assert_eq!(first_tick.counts.failed, 1);
+        assert_eq!(first_tick.counts.repaired, 1);
+        assert_eq!(first_tick.counts.failed, 0);
         let state = CostAnalysisRepository::load_state(&database, DatabaseWorkload::Foreground)
             .await
             .unwrap();
@@ -680,8 +691,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.rolling_audit_cursor_request_record_id, Some(second));
-        assert_eq!(state.health, "DEGRADED");
-        assert_eq!(state.last_observed_failed, 1);
+        assert_eq!(state.health, "HEALTHY");
+        assert_eq!(state.last_observed_failed, 0);
     }
 
     #[tokio::test]
@@ -695,6 +706,7 @@ mod tests {
             "postgres",
         );
         let database = TestDatabase::new_postgres(&database_url).await;
+        database.seed_terminal_evidence_identity_fixture().await;
         let now = Utc::now().timestamp_millis();
         let first = insert_request(&database, 21, now - 2_000).await;
         let second = insert_request(&database, 22, now - 1_000).await;

@@ -51,9 +51,9 @@ function handleContinuation() {
           </div>
           <dl class="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
             <div><dt class="text-gray-400">{{ t("fxRatePage.facts.ratio") }}</dt><dd class="mt-0.5 break-all font-mono text-gray-800">{{ formatFxRatio(fact.rate_numerator, fact.rate_denominator) }}</dd></div>
-            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.providerDate") }}</dt><dd class="mt-0.5 text-gray-800">{{ fact.provider_date }}</dd></div>
-            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.publishedAt") }}</dt><dd class="mt-0.5 text-gray-800">{{ formatDate(fact.published_at) }}</dd></div>
-            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.fetchedAt") }}</dt><dd class="mt-0.5 text-gray-800">{{ formatDate(fact.fetched_at) }}</dd></div>
+            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.providerDate") }}</dt><dd class="mt-0.5 text-gray-800">{{ fact.provider_date ?? t("common.notAvailable") }}</dd></div>
+            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.publishedAt") }}</dt><dd class="mt-0.5 text-gray-800">{{ fact.published_at == null ? t("common.notAvailable") : formatDate(fact.published_at) }}</dd></div>
+            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.fetchedAt") }}</dt><dd class="mt-0.5 text-gray-800">{{ formatDate(fact.observed_at) }}</dd></div>
           </dl>
           <p v-if="fact.manual_reason" class="truncate text-xs text-gray-500" :title="fact.manual_reason">{{ fact.manual_reason }}</p>
         </article>
@@ -67,7 +67,7 @@ function handleContinuation() {
               <td class="px-4 py-3 text-gray-700"><p>{{ fact.source.toUpperCase() }}</p><p class="mt-1">{{ fact.observation_kind }}</p></td>
               <td class="max-w-64 break-all px-4 py-3 font-mono text-gray-800">{{ formatFxRatio(fact.rate_numerator, fact.rate_denominator) }}</td>
               <td class="px-4 py-3 text-gray-700">{{ t(derivationLabelKey(fact.derivation)) }}</td>
-              <td class="px-4 py-3 text-gray-700"><p>{{ fact.provider_date }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.publishedShort") }} {{ formatDate(fact.published_at) }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.fetchedShort") }} {{ formatDate(fact.fetched_at) }}</p></td>
+              <td class="px-4 py-3 text-gray-700"><p>{{ fact.provider_date ?? t("common.notAvailable") }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.publishedShort") }} {{ fact.published_at == null ? t("common.notAvailable") : formatDate(fact.published_at) }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.fetchedShort") }} {{ formatDate(fact.observed_at) }}</p></td>
               <td class="max-w-56 px-4 py-3 text-gray-600"><p class="truncate" :title="fact.manual_reason ?? undefined">{{ fact.manual_reason ?? t("common.notAvailable") }}</p><p v-if="fact.parent_fact_ids.length" class="mt-1 text-gray-400">{{ t("fxRatePage.facts.parents", { ids: fact.parent_fact_ids.join(', ') }) }}</p></td>
             </tr>
           </tbody>

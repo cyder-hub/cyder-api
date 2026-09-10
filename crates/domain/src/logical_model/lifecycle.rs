@@ -104,20 +104,20 @@ pub struct LifecycleAclRuleState {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum LifecycleDependentKind {
     ProviderSource,
-    ProviderApiKey,
+    ProviderCredential,
     RequestPatchVariant,
     RequestPatchRule,
-    ModelRateCardBinding,
+    ModelRateCardReference,
 }
 
 impl LifecycleDependentKind {
     const fn canonical_order(self) -> u8 {
         match self {
             Self::ProviderSource => 0,
-            Self::ProviderApiKey => 1,
+            Self::ProviderCredential => 1,
             Self::RequestPatchVariant => 2,
             Self::RequestPatchRule => 3,
-            Self::ModelRateCardBinding => 4,
+            Self::ModelRateCardReference => 4,
         }
     }
 }
@@ -1079,6 +1079,8 @@ mod tests {
         Model {
             id,
             provider_id,
+            current_version_id: id,
+            revision: 0,
             model_name: format!("physical-{id}"),
             real_model_name: None,
             model_kind: kind,
@@ -1194,7 +1196,7 @@ mod tests {
                 deleted_at: None,
             },
             LifecycleDependentState {
-                kind: LifecycleDependentKind::ModelRateCardBinding,
+                kind: LifecycleDependentKind::ModelRateCardReference,
                 id: 800,
                 owner_id: 20,
                 related_id: Some(900),
@@ -1309,7 +1311,7 @@ mod tests {
         assert_eq!(fingerprint, reordered.fingerprint().unwrap());
         assert_eq!(
             fingerprint.as_hex(),
-            "98de97015924f9ce1054901ba2dab8669526a646c9f2cfd85fa8924a4d5f3a73"
+            "072e07940727f0575e551d93bf92037033a229a6868c5197c5b1ef17363b8c35"
         );
         assert!(matches!(
             LifecycleStateFingerprint::parse_for_contract(1, &fingerprint.as_hex()),
@@ -1418,7 +1420,7 @@ mod tests {
         assert_eq!(fingerprint, reordered.fingerprint().unwrap());
         assert_eq!(
             fingerprint.as_hex(),
-            "3fc36108edf2dee62c64e2c7146ab458549d49b61c20ab86009d131dffc74dc6"
+            "46ad720581dc7fa014dd947d3f8d61a1394a09d1f4c3d9f9c2f392543d5caaf0"
         );
         let encoded = serde_json::to_vec(&ordered).unwrap();
         assert!(encoded.starts_with(b"{\"contract_version\":2,"));

@@ -10,7 +10,7 @@ pub async fn get_usage_stats_aggregates(
     provider_id_filter: Option<i64>,
     model_id_filter: Option<i64>,
     api_key_id_filter: Option<i64>,
-    provider_api_key_id_filter: Option<i64>,
+    provider_credential_id_filter: Option<i64>,
 ) -> DbResult<Vec<UsageStatsQueryItem>> {
     let interval = interval.to_string();
     let (group_select_sql, group_by_sql, group_id_sql) = usage_group_sql(group_by);
@@ -18,7 +18,7 @@ pub async fn get_usage_stats_aggregates(
     let execution_filter_sql = if group_by != UsageStatsGroupBy::ApiKey
         || provider_id_filter.is_some()
         || model_id_filter.is_some()
-        || provider_api_key_id_filter.is_some()
+        || provider_credential_id_filter.is_some()
     {
         "AND rr.upstream_request_sent_after_ms IS NOT NULL"
     } else {
@@ -68,7 +68,9 @@ pub async fn get_usage_stats_aggregates(
                              FROM request_record rr
                              LEFT JOIN provider p ON p.id = rr.provider_id
                              LEFT JOIN model m ON m.id = rr.model_id
+                             LEFT JOIN model_version mv ON mv.id = m.current_version_id
                              LEFT JOIN api_key ak ON ak.id = rr.api_key_id
+                             LEFT JOIN api_key_credential akc ON akc.id = rr.api_key_credential_id
                              LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
                              WHERE rr.received_at >= $1
                                AND rr.received_at < $2
@@ -76,7 +78,7 @@ pub async fn get_usage_stats_aggregates(
                                AND ($3 IS NULL OR rr.provider_id = $3)
                                AND ($4 IS NULL OR rr.model_id = $4)
                                AND ($5 IS NULL OR rr.api_key_id = $5)
-                               AND ($6 IS NULL OR rr.provider_key_id = $6)
+                               AND ($6 IS NULL OR rr.provider_credential_id = $6)
                                {execution_filter_sql}
                              GROUP BY 1, {group_by_sql}
                              ORDER BY 1 ASC"
@@ -86,7 +88,7 @@ pub async fn get_usage_stats_aggregates(
                         .bind::<Nullable<BigInt>, _>(provider_id_filter)
                         .bind::<Nullable<BigInt>, _>(model_id_filter)
                         .bind::<Nullable<BigInt>, _>(api_key_id_filter)
-                        .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter);
+                        .bind::<Nullable<BigInt>, _>(provider_credential_id_filter);
                         diesel_async::RunQueryDsl::load::<UsageStatsBaseRow>(
                             base_query,
                             &mut **conn,
@@ -139,7 +141,9 @@ pub async fn get_usage_stats_aggregates(
                              FROM request_record rr
                              LEFT JOIN provider p ON p.id = rr.provider_id
                              LEFT JOIN model m ON m.id = rr.model_id
+                             LEFT JOIN model_version mv ON mv.id = m.current_version_id
                              LEFT JOIN api_key ak ON ak.id = rr.api_key_id
+                             LEFT JOIN api_key_credential akc ON akc.id = rr.api_key_credential_id
                              LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
                              WHERE rr.received_at >= ?
                                AND rr.received_at < ?
@@ -147,7 +151,7 @@ pub async fn get_usage_stats_aggregates(
                                AND (? IS NULL OR rr.provider_id = ?)
                                AND (? IS NULL OR rr.model_id = ?)
                                AND (? IS NULL OR rr.api_key_id = ?)
-                               AND (? IS NULL OR rr.provider_key_id = ?)
+                               AND (? IS NULL OR rr.provider_credential_id = ?)
                                {execution_filter_sql}
                              GROUP BY 1, {group_by_sql}
                              ORDER BY 1 ASC"
@@ -160,8 +164,8 @@ pub async fn get_usage_stats_aggregates(
                         .bind::<Nullable<BigInt>, _>(model_id_filter)
                         .bind::<Nullable<BigInt>, _>(api_key_id_filter)
                         .bind::<Nullable<BigInt>, _>(api_key_id_filter)
-                        .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter)
-                        .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter);
+                        .bind::<Nullable<BigInt>, _>(provider_credential_id_filter)
+                        .bind::<Nullable<BigInt>, _>(provider_credential_id_filter);
                         diesel_async::RunQueryDsl::load::<UsageStatsBaseRow>(
                             base_query,
                             &mut **conn,
@@ -205,8 +209,8 @@ pub async fn get_usage_stats_aggregates(
                 model_id: row.model_id,
                 api_key_id: row.api_key_id,
                 provider_key: row.provider_key,
-                model_name: row.model_name,
-                real_model_name: row.real_model_name,
+                public_name: row.model_name,
+                upstream_model_name: row.real_model_name,
                 api_key_name: row.api_key_name,
                 group_label: row.group_label.unwrap_or_default(),
                 group_detail: row.group_detail,
@@ -340,13 +344,13 @@ fn usage_group_sql(group_by: UsageStatsGroupBy) -> (&'static str, &'static str, 
              rr.provider_id AS provider_id,
              CAST(NULL AS BIGINT) AS model_id,
              CAST(NULL AS BIGINT) AS api_key_id,
-             COALESCE(p.provider_key, rr.provider_key) AS provider_key,
+             p.provider_key AS provider_key,
              CAST(NULL AS TEXT) AS model_name,
              CAST(NULL AS TEXT) AS real_model_name,
              CAST(NULL AS TEXT) AS api_key_name,
-             COALESCE(p.provider_key, rr.provider_key, '') AS group_label,
-             COALESCE(p.name, rr.provider_name) AS group_detail",
-            "rr.provider_id, p.provider_key, rr.provider_key, p.name, rr.provider_name",
+             COALESCE(p.provider_key, '') AS group_label,
+             p.current_name AS group_detail",
+            "rr.provider_id, p.provider_key, p.current_name",
             "rr.provider_id",
         ),
         UsageStatsGroupBy::Model => (
@@ -354,13 +358,13 @@ fn usage_group_sql(group_by: UsageStatsGroupBy) -> (&'static str, &'static str, 
              rr.provider_id AS provider_id,
              rr.model_id AS model_id,
              CAST(NULL AS BIGINT) AS api_key_id,
-             COALESCE(p.provider_key, rr.provider_key) AS provider_key,
-             COALESCE(m.model_name, rr.model_name) AS model_name,
-             COALESCE(m.real_model_name, rr.real_model_name) AS real_model_name,
+             p.provider_key AS provider_key,
+             m.current_public_name AS model_name,
+             mv.upstream_model_name AS real_model_name,
              CAST(NULL AS TEXT) AS api_key_name,
-             COALESCE(p.provider_key, rr.provider_key, '') || '/' || COALESCE(m.model_name, rr.model_name, '') AS group_label,
-             COALESCE(m.real_model_name, rr.real_model_name) AS group_detail",
-            "rr.model_id, rr.provider_id, p.provider_key, rr.provider_key, m.model_name, rr.model_name, m.real_model_name, rr.real_model_name",
+             COALESCE(p.provider_key, '') || '/' || COALESCE(m.current_public_name, '') AS group_label,
+             mv.upstream_model_name AS group_detail",
+            "rr.model_id, rr.provider_id, p.provider_key, m.current_public_name, mv.upstream_model_name",
             "rr.model_id",
         ),
         UsageStatsGroupBy::ApiKey => (
@@ -371,13 +375,10 @@ fn usage_group_sql(group_by: UsageStatsGroupBy) -> (&'static str, &'static str, 
              CAST(NULL AS TEXT) AS provider_key,
              CAST(NULL AS TEXT) AS model_name,
              CAST(NULL AS TEXT) AS real_model_name,
-             COALESCE(ak.name, rr.api_key_name) AS api_key_name,
-             COALESCE(ak.name, rr.api_key_name, '') AS group_label,
-             CASE
-                 WHEN ak.id IS NULL THEN rr.api_key_prefix || '***' || rr.api_key_last4
-                 ELSE ak.key_prefix || '***' || ak.key_last4
-             END AS group_detail",
-            "rr.api_key_id, rr.api_key_name, rr.api_key_prefix, rr.api_key_last4, ak.id, ak.name, ak.key_prefix, ak.key_last4",
+             ak.current_name AS api_key_name,
+             COALESCE(ak.current_name, '') AS group_label,
+             akc.key_prefix || '***' || akc.key_last4 AS group_detail",
+            "rr.api_key_id, ak.current_name, akc.key_prefix, akc.key_last4",
             "rr.api_key_id",
         ),
     }

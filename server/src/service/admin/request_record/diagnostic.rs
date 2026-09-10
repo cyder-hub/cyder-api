@@ -237,6 +237,7 @@ pub(crate) fn request_transform_classification(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn response_transform_status(
     record: &RequestDiagnosticRecordContext,
     evidence: TransformSegmentEvidence,
@@ -372,7 +373,8 @@ struct PatchEvaluatedDetailResponse<'a> {
 #[derive(Serialize)]
 struct PatchRuleAppliedDetailResponse<'a> {
     variant_id: i64,
-    rule_id: i64,
+    version_id: i64,
+    rule_ordinal: u16,
     origin: cyder_domain::request_evidence::PatchVariantOriginV1,
     placement: cyder_domain::enums::RequestPatchPlacement,
     target: &'a str,
@@ -385,23 +387,28 @@ struct PatchRuleAppliedDetailResponse<'a> {
 #[derive(Serialize)]
 struct PatchRuleOverriddenDetailResponse<'a> {
     variant_id: i64,
-    rule_id: i64,
+    version_id: i64,
+    rule_ordinal: u16,
     origin: cyder_domain::request_evidence::PatchVariantOriginV1,
     placement: cyder_domain::enums::RequestPatchPlacement,
     target: &'a str,
     target_truncated: bool,
     target_original_bytes: usize,
     action: cyder_domain::enums::RequestPatchOperation,
-    effective_rule_id: i64,
+    effective_variant_id: i64,
+    effective_version_id: i64,
+    effective_rule_ordinal: u16,
 }
 
 #[derive(Serialize)]
 struct PatchConflictDetailResponse<'a> {
     lower_variant_id: i64,
-    lower_rule_id: i64,
+    lower_version_id: i64,
+    lower_rule_ordinal: u16,
     lower_origin: cyder_domain::request_evidence::PatchVariantOriginV1,
     higher_variant_id: i64,
-    higher_rule_id: i64,
+    higher_version_id: i64,
+    higher_rule_ordinal: u16,
     higher_origin: cyder_domain::request_evidence::PatchVariantOriginV1,
     placement: cyder_domain::enums::RequestPatchPlacement,
     lower_target: &'a str,
@@ -447,7 +454,8 @@ impl Serialize for RequestDiagnosticDetailResponse {
             DiagnosticDetailV3::PatchLayer(detail) => detail.serialize(serializer),
             DiagnosticDetailV3::PatchRuleApplied(detail) => PatchRuleAppliedDetailResponse {
                 variant_id: detail.variant_id,
-                rule_id: detail.rule_id,
+                version_id: detail.version_id,
+                rule_ordinal: detail.rule_ordinal,
                 origin: detail.origin,
                 placement: detail.placement,
                 target: detail.target.value(),
@@ -459,22 +467,27 @@ impl Serialize for RequestDiagnosticDetailResponse {
             .serialize(serializer),
             DiagnosticDetailV3::PatchRuleOverridden(detail) => PatchRuleOverriddenDetailResponse {
                 variant_id: detail.variant_id,
-                rule_id: detail.rule_id,
+                version_id: detail.version_id,
+                rule_ordinal: detail.rule_ordinal,
                 origin: detail.origin,
                 placement: detail.placement,
                 target: detail.target.value(),
                 target_truncated: detail.target.truncated(),
                 target_original_bytes: detail.target.original_bytes(),
                 action: detail.action,
-                effective_rule_id: detail.effective_rule_id,
+                effective_variant_id: detail.effective_variant_id,
+                effective_version_id: detail.effective_version_id,
+                effective_rule_ordinal: detail.effective_rule_ordinal,
             }
             .serialize(serializer),
             DiagnosticDetailV3::PatchConflict(detail) => PatchConflictDetailResponse {
                 lower_variant_id: detail.lower_variant_id,
-                lower_rule_id: detail.lower_rule_id,
+                lower_version_id: detail.lower_version_id,
+                lower_rule_ordinal: detail.lower_rule_ordinal,
                 lower_origin: detail.lower_origin,
                 higher_variant_id: detail.higher_variant_id,
-                higher_rule_id: detail.higher_rule_id,
+                higher_version_id: detail.higher_version_id,
+                higher_rule_ordinal: detail.higher_rule_ordinal,
                 higher_origin: detail.higher_origin,
                 placement: detail.placement,
                 lower_target: detail.lower_target.value(),

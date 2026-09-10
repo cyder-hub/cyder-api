@@ -88,46 +88,40 @@ impl CatalogService {
             &cache_key,
             "timeline",
             || async {
-                let Some(aggregate) = RateCardRepository::load(&self.database, rate_card_id)
-                    .await
-                    .map_err(|error| {
-                        AppStoreError::DatabaseError(format!(
+                let aggregate = match RateCardV1Repository::get(&self.database, rate_card_id).await
+                {
+                    Ok(aggregate) => aggregate,
+                    Err(cyder_database::rate_card::RateCardV1ReadError::Persistence(
+                        PersistenceError::NotFound(_),
+                    )) => return Ok(None),
+                    Err(error) => {
+                        return Err(AppStoreError::DatabaseError(format!(
                             "failed to load Rate Card {rate_card_id} timeline: {error:?}"
-                        ))
-                    })?
-                else {
-                    return Ok(None);
+                        )));
+                    }
                 };
                 let mut versions = aggregate
                     .versions
                     .iter()
-                    .filter(|version| {
-                        version.state == cyder_domain::cost::rate_card::VersionState::Published
+                    .filter(|version| version.cancelled_at.is_none())
+                    .map(|version| CachePublishedVersionRef {
+                        version_id: version.id,
+                        version_number: version.version_no,
+                        revision: aggregate.root.revision,
+                        effective_from: version.effective_from,
                     })
-                    .map(|version| {
-                        Ok(CachePublishedVersionRef {
-                            version_id: version.id,
-                            version_number: version.version_number.get(),
-                            revision: version.revision.get(),
-                            effective_from: version.effective_from.ok_or_else(|| {
-                                AppStoreError::DatabaseError(format!(
-                                    "published Rate Card version {} has no effective time",
-                                    version.id
-                                ))
-                            })?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, AppStoreError>>()?;
+                    .collect::<Vec<_>>();
                 versions.sort_by_key(|version| (version.effective_from, version.version_id));
                 Ok(Some(CacheRateCardTimeline {
                     rate_card_id,
-                    state: match aggregate.card.state {
-                        cyder_domain::cost::rate_card::CardState::Active => "ACTIVE",
-                        cyder_domain::cost::rate_card::CardState::Archived => "ARCHIVED",
+                    state: if aggregate.root.archived_at.is_some() {
+                        "ARCHIVED"
+                    } else {
+                        "ACTIVE"
                     }
                     .to_string(),
-                    model_kind: aggregate.card.model_kind,
-                    currency_code: aggregate.card.currency.as_str().to_string(),
+                    model_kind: aggregate.root.model_kind,
+                    currency_code: aggregate.root.currency_code.as_str().to_string(),
                     versions,
                 }))
             },
@@ -135,45 +129,40 @@ impl CatalogService {
         .await
     }
 
-    pub async fn get_promotion_timeline(
+    pub async fn get_pricing_adjustment_timeline(
         &self,
-        target: cyder_domain::cost::promotion::PromotionTarget,
-    ) -> Result<Option<Arc<CachePromotionTimeline>>, AppStoreError> {
-        let (scope, target_id) = match target {
-            cyder_domain::cost::promotion::PromotionTarget::Provider { provider_id } => {
-                ("PROVIDER", provider_id)
-            }
-            cyder_domain::cost::promotion::PromotionTarget::Model { model_id } => {
-                ("MODEL", model_id)
-            }
-        };
-        let cache_key = CacheKey::PromotionTimeline(scope, target_id).to_compact_string();
+        model_id: i64,
+    ) -> Result<Option<Arc<CachePricingAdjustmentTimeline>>, AppStoreError> {
+        let cache_key = CacheKey::PricingAdjustmentTimeline(model_id).to_compact_string();
         self.get_or_load_catalog_timeline(
-            &self.promotion_timeline_cache,
+            &self.pricing_adjustment_timeline_cache,
             &cache_key,
-            "promotion_timeline",
+            "pricing_adjustment_timeline",
             || async {
-                let rows = PromotionRepository::load_timeline(&self.database, target)
+                let rows = RateCardV1Repository::list_adjustments(&self.database, Some(model_id))
                     .await
                     .map_err(|error| {
                         AppStoreError::DatabaseError(format!(
-                            "failed to load {scope} Promotion timeline for {target_id}: {error}"
+                            "failed to load Pricing Adjustment timeline for Model {model_id}: {error}"
                         ))
                     })?;
                 if rows.is_empty() {
                     return Ok(None);
                 }
-                Ok(Some(CachePromotionTimeline {
-                    scope: scope.to_string(),
-                    target_id,
+                Ok(Some(CachePricingAdjustmentTimeline {
+                    model_id,
                     entries: rows
                         .into_iter()
-                        .map(|row| CachePromotionTimelineEntry {
-                            promotion_id: row.id,
-                            revision: row.revision,
-                            multiplier_ppm: row.multiplier.ppm(),
+                        .map(|row| CachePricingAdjustmentEntry {
+                            id: row.id,
+                            model_id: row.model_id,
+                            name: row.name,
+                            description: row.description,
+                            factor_ppm: row.factor_ppm,
                             starts_at: row.starts_at,
                             ends_at: row.ends_at,
+                            stopped_at: row.stopped_at,
+                            created_at: row.created_at,
                         })
                         .collect(),
                 }))
@@ -182,78 +171,33 @@ impl CatalogService {
         .await
     }
 
-    pub async fn resolve_effective_promotion(
+    pub async fn resolve_effective_pricing_adjustment(
         &self,
-        provider_id: i64,
         model_id: i64,
         pricing_at: i64,
-    ) -> Result<CatalogPromotionResolution, AppStoreError> {
-        let provider_target = cyder_domain::cost::promotion::PromotionTarget::provider(provider_id)
-            .map_err(|error| AppStoreError::DatabaseError(error.to_string()))?;
-        let model_target = cyder_domain::cost::promotion::PromotionTarget::model(model_id)
-            .map_err(|error| AppStoreError::DatabaseError(error.to_string()))?;
-        let (provider_timeline, model_timeline) = tokio::try_join!(
-            self.get_promotion_timeline(provider_target),
-            self.get_promotion_timeline(model_target),
-        )?;
-        let provider_candidate = provider_timeline
+    ) -> Result<CatalogPricingAdjustmentResolution, AppStoreError> {
+        let timeline = self.get_pricing_adjustment_timeline(model_id).await?;
+        let winner = timeline
             .as_ref()
-            .map(|timeline| timeline.resolve(pricing_at))
-            .transpose()
-            .map_err(AppStoreError::DatabaseError)?
-            .flatten()
-            .map(|entry| entry.try_into_snapshot(provider_target))
+            .and_then(|timeline| timeline.resolve(pricing_at))
+            .map(|entry| entry.try_into_snapshot(pricing_at))
             .transpose()
             .map_err(AppStoreError::DatabaseError)?;
-        let model_candidate = model_timeline
+        let next_change_at = timeline
             .as_ref()
-            .map(|timeline| timeline.resolve(pricing_at))
-            .transpose()
-            .map_err(AppStoreError::DatabaseError)?
-            .flatten()
-            .map(|entry| entry.try_into_snapshot(model_target))
-            .transpose()
-            .map_err(AppStoreError::DatabaseError)?;
-        let (winner_scope, winner) = if let Some(candidate) = model_candidate.clone() {
-            (Some(CatalogPromotionWinnerScope::Model), Some(candidate))
-        } else if let Some(candidate) = provider_candidate.clone() {
-            (Some(CatalogPromotionWinnerScope::Provider), Some(candidate))
-        } else {
-            (None, None)
-        };
-        let next_change_at = provider_timeline
-            .as_ref()
-            .and_then(|timeline| timeline.next_change_after(pricing_at))
-            .into_iter()
-            .chain(
-                model_timeline
-                    .as_ref()
-                    .and_then(|timeline| timeline.next_change_after(pricing_at)),
-            )
-            .min();
-        Ok(CatalogPromotionResolution {
-            provider_candidate,
-            model_candidate,
-            winner_scope,
+            .and_then(|timeline| timeline.next_change_after(pricing_at));
+        Ok(CatalogPricingAdjustmentResolution {
             winner,
             next_change_at,
         })
     }
 
-    pub async fn invalidate_promotion_timeline(
+    pub async fn invalidate_pricing_adjustment_timeline(
         &self,
-        target: cyder_domain::cost::promotion::PromotionTarget,
+        model_id: i64,
     ) -> Result<(), AppStoreError> {
-        let (scope, target_id) = match target {
-            cyder_domain::cost::promotion::PromotionTarget::Provider { provider_id } => {
-                ("PROVIDER", provider_id)
-            }
-            cyder_domain::cost::promotion::PromotionTarget::Model { model_id } => {
-                ("MODEL", model_id)
-            }
-        };
-        self.promotion_timeline_cache
-            .delete(&CacheKey::PromotionTimeline(scope, target_id).to_compact_string())
+        self.pricing_adjustment_timeline_cache
+            .delete(&CacheKey::PricingAdjustmentTimeline(model_id).to_compact_string())
             .await?;
         Ok(())
     }
@@ -268,18 +212,18 @@ impl CatalogService {
             &cache_key,
             "published_version",
             || async {
-                RateCardRepository::load_published_snapshot(&self.database, version_id)
-                    .await
-                    .map(|snapshot| {
-                        snapshot
-                            .as_ref()
-                            .map(CachePublishedVersionSnapshot::from_domain)
-                    })
-                    .map_err(|error| {
-                        AppStoreError::DatabaseError(format!(
-                            "failed to load published Rate Card version {version_id}: {error:?}"
-                        ))
-                    })
+                match RateCardV1Repository::get_version(&self.database, version_id).await {
+                    Ok((root, version)) if version.cancelled_at.is_none() => Ok(Some(
+                        CachePublishedVersionSnapshot::from_persisted(&root, &version),
+                    )),
+                    Ok(_) => Ok(None),
+                    Err(cyder_database::rate_card::RateCardV1ReadError::Persistence(
+                        PersistenceError::NotFound(_),
+                    )) => Ok(None),
+                    Err(error) => Err(AppStoreError::DatabaseError(format!(
+                        "failed to load Rate Card version {version_id}: {error:?}"
+                    ))),
+                }
             },
         )
         .await

@@ -1,7 +1,8 @@
 use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4, DiagnosticDetailV3,
-    ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1, ProviderKeySelectionFailureV1,
-    ProviderKeySelectionStrategyV1, ProviderKeySnapshot, TransformSegmentV3, normalize_url,
+    ProviderCredentialSnapshot, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
+    ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, TransformSegmentV3,
+    normalize_url,
 };
 use std::sync::Arc;
 
@@ -595,7 +596,7 @@ pub(in crate::proxy) async fn execute_request(
     let provider_key_recorded =
         evidence_context
             .evidence
-            .record_provider_key(ProviderKeySnapshot {
+            .record_provider_credential(ProviderCredentialSnapshot {
                 id: selected_provider_key_id,
                 key_prefix: selected_provider_credential.key_prefix().to_string(),
                 key_last4: selected_provider_credential.key_last4().to_string(),

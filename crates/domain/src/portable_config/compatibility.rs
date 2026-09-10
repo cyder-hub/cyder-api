@@ -1,11 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::v1::{
-    V1Manifest, V1PromotionScope, V1RateCardState, V1RateVersionState, V1SemanticManifest,
-    V1SourceSelectionMode, V1ValidationError,
-};
+use super::v1::{V1Manifest, V1SemanticManifest, V1SourceSelectionMode, V1ValidationError};
 use crate::{
-    cost::rate_card::{CardState, CurrencyCode, VersionState},
+    cost::rate_card::CurrencyCode,
     enums::{
         AccountCurrency, BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile,
         RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
@@ -254,16 +251,7 @@ fn map_current_semantics(manifest: &V1Manifest) -> Result<(), V1ValidationError>
             super::v1::V1ModelKind::Embedding => ModelKind::Embedding,
             super::v1::V1ModelKind::Rerank => ModelKind::Rerank,
         };
-        let _ = match card.state {
-            V1RateCardState::Active => CardState::Active,
-            V1RateCardState::Archived => CardState::Archived,
-        };
         for version in &card.versions {
-            let _ = match version.state {
-                V1RateVersionState::Draft => VersionState::Draft,
-                V1RateVersionState::Published => VersionState::Published,
-                V1RateVersionState::Cancelled => VersionState::Cancelled,
-            };
             let bands = version.base.iter().chain(version.tiers.iter());
             for band in bands {
                 for item in &band.items {
@@ -273,12 +261,6 @@ fn map_current_semantics(manifest: &V1Manifest) -> Result<(), V1ValidationError>
                 }
             }
         }
-    }
-    for promotion in &manifest.modules.cost_configuration.promotions {
-        let _ = match promotion.scope {
-            V1PromotionScope::Provider => "PROVIDER",
-            V1PromotionScope::Model => "MODEL",
-        };
     }
     for key in &manifest.modules.downstream_api_key.api_keys {
         let _ = match key.account_currency {

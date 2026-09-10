@@ -107,7 +107,7 @@ fn model_resolution_preserves_logical_miss_and_direct_capability_error_codes() {
             assert!(record.model_id.is_none());
             assert!(record.source_id.is_none());
             assert!(record.provider_key_id.is_none());
-            assert!(record.upstream_request_url.is_none());
+            assert!(record.upstream_request_target.is_none());
         }
 
         assert!(upstream.requests().await.is_empty());
@@ -374,6 +374,13 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
                     .replace_default_openai_profile_in_place(&upstream.base_url, profile_type)
                     .await;
             }
+            router
+                .update_source_operation(UpdateUpstreamSourceData {
+                    embeddings_enabled: Some(true),
+                    updated_at: chrono::Utc::now().timestamp_millis(),
+                    ..UpdateUpstreamSourceData::test_defaults()
+                })
+                .await;
             let request = match profile_type {
                 UpstreamProfileType::Openai => json!({
                     "model": router.requested_model(),
@@ -663,7 +670,7 @@ fn disabled_or_invalid_source_operation_fails_before_decryption_and_upstream_acc
         .expect("disabled Source operation should persist RequestRecord");
         assert_eq!(disabled_record.terminal_stage, ExecutionStage::Capability);
         assert!(disabled_record.provider_key_id.is_none());
-        assert!(disabled_record.upstream_request_url.is_none());
+        assert!(disabled_record.upstream_request_target.is_none());
 
         let invalid = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         invalid
@@ -696,12 +703,13 @@ fn disabled_or_invalid_source_operation_fails_before_decryption_and_upstream_acc
         )
         .await
         .expect("invalid Source operation should persist RequestRecord");
-        assert_eq!(invalid_record.terminal_stage, ExecutionStage::Materialize);
-        assert_eq!(invalid_record.provider_id, Some(invalid.provider_id));
-        assert_eq!(invalid_record.model_id, Some(invalid.model_id));
-        assert_eq!(invalid_record.source_id, Some(invalid.source_id));
+        assert_eq!(invalid_record.terminal_stage, ExecutionStage::Capability);
+        assert_eq!(invalid_record.error_code.as_deref(), Some("server_error"));
+        assert!(invalid_record.provider_id.is_none());
+        assert!(invalid_record.model_id.is_none());
+        assert!(invalid_record.source_id.is_none());
         assert!(invalid_record.provider_key_id.is_none());
-        assert!(invalid_record.upstream_request_url.is_none());
+        assert!(invalid_record.upstream_request_target.is_none());
 
         assert!(
             upstream.requests().await.is_empty(),

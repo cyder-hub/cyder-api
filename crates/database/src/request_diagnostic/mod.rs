@@ -1,490 +1,244 @@
-//! Typed relational rows for the R4.3 per-request Diagnostic Timeline.
+//! Terminal persistence mapping for the single-row Diagnostic Timeline and
+//! its two narrow Transform query projections.
 //!
-//! Transaction ownership remains in `RequestRecordRepository`; this module
-//! deliberately defines no independent writer or transaction entry point.
+//! Transaction ownership remains with the Evidence writer. This module only
+//! maps the already-final Timeline object; it never accepts collector state.
 
-use std::collections::BTreeMap;
-
-use {
-    crate::db_object_no_default,
-    cyder_domain::enums::{
-        ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestPatchOperation,
-        RequestPatchPlacement, UpstreamProtocol,
-    },
-    cyder_domain::request_evidence::{
-        AclDecisionDetailV1, AclDecisionOriginV1, AclEffectV1, AclRuleScopeV1,
-        BillingDecisionDetailV1, BillingDiagnosticReasonV1, CollectionTruncatedDetailV1,
-        DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticDetailV3, DiagnosticEventV3,
-        DiagnosticScopeV3, DiagnosticTextV1, GovernanceDimensionV1, GovernanceFailedDetailV1,
-        GovernanceFailureKindV1, GovernanceRejectedDetailV1, MAX_DIAGNOSTIC_EVENTS_V3,
-        MAX_DIAGNOSTIC_SUMMARY_BYTES_V1, PatchConflictDetailV1, PatchEvaluatedDetailV1,
-        PatchEvaluationFailureKindV1, PatchLayerDetailV1, PatchLayerStatusV1,
-        PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1, PatchTargetRelationV1,
-        PatchVariantOriginV1, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
-        ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, SourceSelectedDetailV1,
-        SourceSelectionFailedDetailV1, SourceSelectionFailureV1, SourceSelectionModeV1,
-        SourceSelectionReasonV1, TransformFailureOrigin, TransformIssueDetailV3,
-        TransformSegmentSummaryDetailV3, TransformSegmentV3, UsageObservationDegradedDetailV1,
-    },
-    cyder_domain::usage::{UsageFieldSet, UsageIssueReason},
+use cyder_domain::enums::{
+    ActualResponseMode, DownstreamProtocol, ExecutionStage, UpstreamProtocol,
 };
+use cyder_domain::request_evidence::{
+    DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1, DiagnosticDetailV3, DiagnosticEventV3,
+    DiagnosticScopeV3, DiagnosticTimelineError, DiagnosticTimelineV1,
+};
+
+use crate::db_object_no_default;
 
 db_object_no_default! {
     #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_event)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticEventRow {
-        pub(crate) event_id: i64,
-        pub(crate) request_id: String,
+    #[diesel(table_name = request_diagnostic)]
+    #[diesel(primary_key(request_record_id))]
+    pub struct RequestDiagnosticRow {
         pub(crate) request_record_id: i64,
-        pub(crate) sequence: i32,
-        pub(crate) scope: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbExecutionStage)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbExecutionStage)]
-        pub(crate) stage: ExecutionStage,
-        pub(crate) kind: String,
-        pub(crate) event_schema_version: i32,
-        pub(crate) occurred_after_ms: i64,
-        pub(crate) summary: String,
-        pub(crate) summary_truncated: bool,
-        pub(crate) summary_original_bytes: i64,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_source)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticSourceRow {
-        pub(crate) event_id: i64,
-        pub(crate) selected: bool,
-        pub(crate) selection_mode: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbDownstreamProtocol)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbDownstreamProtocol)]
-        pub(crate) downstream_protocol: DownstreamProtocol,
-        pub(crate) selection_reason: Option<String>,
-        pub(crate) selection_failure: Option<String>,
-        pub(crate) source_id: Option<i64>,
-        pub(crate) total_count: i64,
-        pub(crate) eligible_count: i64,
-        pub(crate) protocol_match_count: i64,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_acl)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticAclRow {
-        pub(crate) event_id: i64,
-        pub(crate) allowed: bool,
-        pub(crate) decision_origin: String,
-        pub(crate) effect: String,
-        pub(crate) rule_id: Option<i64>,
-        pub(crate) rule_scope: Option<String>,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_governance)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticGovernanceRow {
-        pub(crate) event_id: i64,
-        pub(crate) decision: String,
-        pub(crate) dimension: Option<String>,
-        pub(crate) limit_value: Option<i64>,
-        pub(crate) observed_value: Option<i64>,
-        pub(crate) retry_after_ms: Option<i64>,
-        pub(crate) failure_kind: Option<String>,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_usage)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticUsageRow {
-        pub(crate) event_id: i64,
-        pub(crate) reason: String,
-        pub(crate) affected_fields: i64,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_billing)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticBillingRow {
-        pub(crate) event_id: i64,
-        pub(crate) reason: String,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_provider_key)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticProviderKeyRow {
-        pub(crate) event_id: i64,
-        pub(crate) selected: bool,
-        pub(crate) strategy: String,
-        pub(crate) eligible_count: i64,
-        pub(crate) provider_key_id: Option<i64>,
-        pub(crate) failure_kind: Option<String>,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_patch_evaluation)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticPatchEvaluationRow {
-        pub(crate) event_id: i64,
-        pub(crate) source_id: i64,
-        pub(crate) model_id: Option<i64>,
-        pub(crate) suffix: Option<String>,
-        pub(crate) suffix_truncated: Option<bool>,
-        pub(crate) suffix_original_bytes: Option<i64>,
-        pub(crate) executable: bool,
-        pub(crate) relevant_layer_count: i64,
-        pub(crate) applied_count: i64,
-        pub(crate) overridden_count: i64,
-        pub(crate) conflict_count: i64,
-        pub(crate) failure_kind: Option<String>,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_patch_layer)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticPatchLayerRow {
-        pub(crate) event_id: i64,
-        pub(crate) variant_id: i64,
-        pub(crate) origin: String,
-        pub(crate) status: String,
-        pub(crate) rule_count: i64,
-        pub(crate) enabled: bool,
-        pub(crate) tombstone: bool,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_patch_rule)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticPatchRuleRow {
-        pub(crate) event_id: i64,
-        pub(crate) disposition: String,
-        pub(crate) variant_id: i64,
-        pub(crate) rule_id: i64,
-        pub(crate) origin: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbRequestPatchPlacement)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbRequestPatchPlacement)]
-        pub(crate) placement: RequestPatchPlacement,
-        pub(crate) target: String,
-        pub(crate) target_truncated: bool,
-        pub(crate) target_original_bytes: i64,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbRequestPatchOperation)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbRequestPatchOperation)]
-        pub(crate) action: RequestPatchOperation,
-        pub(crate) application_order: Option<i64>,
-        pub(crate) effective_rule_id: Option<i64>,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_patch_conflict)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticPatchConflictRow {
-        pub(crate) event_id: i64,
-        pub(crate) lower_variant_id: i64,
-        pub(crate) lower_rule_id: i64,
-        pub(crate) lower_origin: String,
-        pub(crate) higher_variant_id: i64,
-        pub(crate) higher_rule_id: i64,
-        pub(crate) higher_origin: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbRequestPatchPlacement)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbRequestPatchPlacement)]
-        pub(crate) placement: RequestPatchPlacement,
-        pub(crate) lower_target: String,
-        pub(crate) lower_target_truncated: bool,
-        pub(crate) lower_target_original_bytes: i64,
-        pub(crate) higher_target: String,
-        pub(crate) higher_target_truncated: bool,
-        pub(crate) higher_target_original_bytes: i64,
-        pub(crate) target_relation: String,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_transform_segment)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticTransformSegmentRow {
-        pub(crate) event_id: i64,
-        pub(crate) segment: String,
-        pub(crate) total_fact_count: i64,
-        pub(crate) internal_retained_count: i64,
-        pub(crate) internal_dropped_count: i64,
-        pub(crate) issue_group_retained_count: i64,
-        pub(crate) omitted_fatal_issue_fact_count: i64,
-        pub(crate) omitted_reject_issue_fact_count: i64,
-        pub(crate) omitted_major_loss_issue_fact_count: i64,
-        pub(crate) omitted_observation_degraded_issue_fact_count: i64,
-        pub(crate) omitted_minor_loss_issue_fact_count: i64,
-        pub(crate) passthrough_count: i64,
-        pub(crate) lossless_count: i64,
-        pub(crate) controlled_loss_minor_count: i64,
-        pub(crate) controlled_loss_major_count: i64,
-        pub(crate) explicit_reject_count: i64,
-        pub(crate) fatal_error_count: i64,
-        pub(crate) observation_degraded_count: i64,
-        pub(crate) highest_outcome: String,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_transform_issue)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticTransformIssueRow {
-        pub(crate) event_id: i64,
-        pub(crate) segment: String,
-        pub(crate) phase: String,
-        pub(crate) semantic_unit: String,
-        pub(crate) outcome: String,
-        pub(crate) action: String,
-        pub(crate) reason_code: String,
-        pub(crate) occurrence_count: i64,
-        pub(crate) first_internal_sequence: i64,
-        pub(crate) failure_origin: Option<String>,
-    }
-
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_truncation)]
-    #[diesel(primary_key(event_id))]
-    pub struct RequestDiagnosticTruncationRow {
-        pub(crate) event_id: i64,
-        pub(crate) event_limit: i64,
-        pub(crate) observed: i64,
-        pub(crate) recorded: i64,
-        pub(crate) omitted: i64,
-        pub(crate) omitted_applied: i64,
-        pub(crate) omitted_overridden: i64,
-        pub(crate) omitted_conflict: i64,
+        pub(crate) payload_schema_version: i32,
+        pub(crate) timeline_payload: String,
     }
 
     #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_event)]
+    #[diesel(table_name = request_diagnostic)]
     #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticEventRow {
-        pub(crate) request_id: String,
+    pub struct NewRequestDiagnosticRow {
         pub(crate) request_record_id: i64,
-        pub(crate) sequence: i32,
-        pub(crate) scope: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbExecutionStage)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbExecutionStage)]
-        pub(crate) stage: ExecutionStage,
-        pub(crate) kind: String,
-        pub(crate) event_schema_version: i32,
-        pub(crate) occurred_after_ms: i64,
-        pub(crate) summary: String,
-        pub(crate) summary_truncated: bool,
-        pub(crate) summary_original_bytes: i64,
+        pub(crate) payload_schema_version: i32,
+        pub(crate) timeline_payload: String,
     }
 
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_source)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticSourceRow {
-        pub(crate) event_id: i64,
-        pub(crate) selected: bool,
-        pub(crate) selection_mode: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbDownstreamProtocol)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbDownstreamProtocol)]
-        pub(crate) downstream_protocol: DownstreamProtocol,
-        pub(crate) selection_reason: Option<String>,
-        pub(crate) selection_failure: Option<String>,
-        pub(crate) source_id: Option<i64>,
-        pub(crate) total_count: i64,
-        pub(crate) eligible_count: i64,
-        pub(crate) protocol_match_count: i64,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_acl)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticAclRow {
-        pub(crate) event_id: i64,
-        pub(crate) allowed: bool,
-        pub(crate) decision_origin: String,
-        pub(crate) effect: String,
-        pub(crate) rule_id: Option<i64>,
-        pub(crate) rule_scope: Option<String>,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_governance)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticGovernanceRow {
-        pub(crate) event_id: i64,
-        pub(crate) decision: String,
-        pub(crate) dimension: Option<String>,
-        pub(crate) limit_value: Option<i64>,
-        pub(crate) observed_value: Option<i64>,
-        pub(crate) retry_after_ms: Option<i64>,
-        pub(crate) failure_kind: Option<String>,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_usage)]
-    pub struct NewRequestDiagnosticUsageRow {
-        pub(crate) event_id: i64,
-        pub(crate) reason: String,
-        pub(crate) affected_fields: i64,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_billing)]
-    pub struct NewRequestDiagnosticBillingRow {
-        pub(crate) event_id: i64,
-        pub(crate) reason: String,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_provider_key)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticProviderKeyRow {
-        pub(crate) event_id: i64,
-        pub(crate) selected: bool,
-        pub(crate) strategy: String,
-        pub(crate) eligible_count: i64,
-        pub(crate) provider_key_id: Option<i64>,
-        pub(crate) failure_kind: Option<String>,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_patch_evaluation)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticPatchEvaluationRow {
-        pub(crate) event_id: i64,
-        pub(crate) source_id: i64,
-        pub(crate) model_id: Option<i64>,
-        pub(crate) suffix: Option<String>,
-        pub(crate) suffix_truncated: Option<bool>,
-        pub(crate) suffix_original_bytes: Option<i64>,
-        pub(crate) executable: bool,
-        pub(crate) relevant_layer_count: i64,
-        pub(crate) applied_count: i64,
-        pub(crate) overridden_count: i64,
-        pub(crate) conflict_count: i64,
-        pub(crate) failure_kind: Option<String>,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_patch_layer)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticPatchLayerRow {
-        pub(crate) event_id: i64,
-        pub(crate) variant_id: i64,
-        pub(crate) origin: String,
-        pub(crate) status: String,
-        pub(crate) rule_count: i64,
-        pub(crate) enabled: bool,
-        pub(crate) tombstone: bool,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_patch_rule)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticPatchRuleRow {
-        pub(crate) event_id: i64,
-        pub(crate) disposition: String,
-        pub(crate) variant_id: i64,
-        pub(crate) rule_id: i64,
-        pub(crate) origin: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbRequestPatchPlacement)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbRequestPatchPlacement)]
-        pub(crate) placement: RequestPatchPlacement,
-        pub(crate) target: String,
-        pub(crate) target_truncated: bool,
-        pub(crate) target_original_bytes: i64,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbRequestPatchOperation)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbRequestPatchOperation)]
-        pub(crate) action: RequestPatchOperation,
-        pub(crate) application_order: Option<i64>,
-        pub(crate) effective_rule_id: Option<i64>,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_patch_conflict)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticPatchConflictRow {
-        pub(crate) event_id: i64,
-        pub(crate) lower_variant_id: i64,
-        pub(crate) lower_rule_id: i64,
-        pub(crate) lower_origin: String,
-        pub(crate) higher_variant_id: i64,
-        pub(crate) higher_rule_id: i64,
-        pub(crate) higher_origin: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbRequestPatchPlacement)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbRequestPatchPlacement)]
-        pub(crate) placement: RequestPatchPlacement,
-        pub(crate) lower_target: String,
-        pub(crate) lower_target_truncated: bool,
-        pub(crate) lower_target_original_bytes: i64,
-        pub(crate) higher_target: String,
-        pub(crate) higher_target_truncated: bool,
-        pub(crate) higher_target_original_bytes: i64,
-        pub(crate) target_relation: String,
-    }
-
-    #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_transform_segment)]
-    #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticTransformSegmentRow {
-        pub(crate) event_id: i64,
+    #[derive(Queryable, Selectable, Identifiable, Associations, Debug, Clone)]
+    #[diesel(table_name = request_transform_segment_projection)]
+    #[diesel(primary_key(request_record_id, segment))]
+    #[diesel(belongs_to(RequestDiagnosticRow, foreign_key = request_record_id))]
+    pub struct RequestTransformSegmentProjectionRow {
+        pub(crate) request_record_id: i64,
         pub(crate) segment: String,
-        pub(crate) total_fact_count: i64,
-        pub(crate) internal_retained_count: i64,
-        pub(crate) internal_dropped_count: i64,
-        pub(crate) issue_group_retained_count: i64,
-        pub(crate) omitted_fatal_issue_fact_count: i64,
-        pub(crate) omitted_reject_issue_fact_count: i64,
-        pub(crate) omitted_major_loss_issue_fact_count: i64,
-        pub(crate) omitted_observation_degraded_issue_fact_count: i64,
-        pub(crate) omitted_minor_loss_issue_fact_count: i64,
-        pub(crate) passthrough_count: i64,
-        pub(crate) lossless_count: i64,
-        pub(crate) controlled_loss_minor_count: i64,
-        pub(crate) controlled_loss_major_count: i64,
-        pub(crate) explicit_reject_count: i64,
-        pub(crate) fatal_error_count: i64,
-        pub(crate) observation_degraded_count: i64,
         pub(crate) highest_outcome: String,
     }
 
     #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_transform_issue)]
+    #[diesel(table_name = request_transform_segment_projection)]
     #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticTransformIssueRow {
-        pub(crate) event_id: i64,
+    pub struct NewRequestTransformSegmentProjectionRow {
+        pub(crate) request_record_id: i64,
         pub(crate) segment: String,
-        pub(crate) phase: String,
-        pub(crate) semantic_unit: String,
+        pub(crate) highest_outcome: String,
+    }
+
+    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
+    #[diesel(table_name = request_transform_issue_projection)]
+    #[diesel(primary_key(request_record_id, segment, issue_ordinal))]
+    pub struct RequestTransformIssueProjectionRow {
+        pub(crate) request_record_id: i64,
+        pub(crate) segment: String,
+        pub(crate) issue_ordinal: i32,
         pub(crate) outcome: String,
         pub(crate) action: String,
         pub(crate) reason_code: String,
-        pub(crate) occurrence_count: i64,
-        pub(crate) first_internal_sequence: i64,
         pub(crate) failure_origin: Option<String>,
+        pub(crate) occurrence_count: i64,
     }
 
     #[derive(Insertable, Debug, Clone)]
-    #[diesel(table_name = request_diagnostic_truncation)]
+    #[diesel(table_name = request_transform_issue_projection)]
     #[diesel(treat_none_as_default_value = false)]
-    pub struct NewRequestDiagnosticTruncationRow {
-        pub(crate) event_id: i64,
-        pub(crate) event_limit: i64,
-        pub(crate) observed: i64,
-        pub(crate) recorded: i64,
-        pub(crate) omitted: i64,
-        pub(crate) omitted_applied: i64,
-        pub(crate) omitted_overridden: i64,
-        pub(crate) omitted_conflict: i64,
+    pub struct NewRequestTransformIssueProjectionRow {
+        pub(crate) request_record_id: i64,
+        pub(crate) segment: String,
+        pub(crate) issue_ordinal: i32,
+        pub(crate) outcome: String,
+        pub(crate) action: String,
+        pub(crate) reason_code: String,
+        pub(crate) failure_origin: Option<String>,
+        pub(crate) occurrence_count: i64,
     }
 }
 
-mod mapping;
-mod reconstruction;
+#[derive(Debug, Clone)]
+pub(crate) struct MappedRequestDiagnostic {
+    pub(crate) timeline: NewRequestDiagnosticRow,
+    pub(crate) segments: Vec<NewRequestTransformSegmentProjectionRow>,
+    pub(crate) issues: Vec<NewRequestTransformIssueProjectionRow>,
+}
 
-#[cfg(test)]
-use mapping::map_detail;
-pub(crate) use mapping::{MappedRequestDiagnosticDetail, MappedRequestDiagnosticEvent};
-pub use reconstruction::{
-    ReconstructedRequestDiagnosticEvent, RequestDiagnosticRecordContext, RequestDiagnosticTimeline,
-};
-pub(crate) use reconstruction::{RequestDiagnosticDetailRows, reconstruct_request_diagnostics};
-#[cfg(test)]
-use reconstruction::{reconstruct_transform_issue, reconstruct_transform_segment};
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RequestDiagnosticMappingError {
+    #[error("request record ID must be positive")]
+    InvalidRequestRecordId,
+    #[error("Diagnostic Timeline cannot be mapped")]
+    Timeline(#[from] DiagnosticTimelineError),
+    #[error("Diagnostic Timeline projection value exceeds database range")]
+    NumericOverflow,
+    #[error("Diagnostic Timeline request identity does not match the selected request")]
+    RequestIdentityMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestDiagnosticRecordContext {
+    pub downstream_protocol: DownstreamProtocol,
+    pub actual_response_mode: ActualResponseMode,
+    pub upstream_protocol: Option<UpstreamProtocol>,
+    pub upstream_http_status: Option<i32>,
+    pub terminal_stage: ExecutionStage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestDiagnosticTimeline {
+    pub request_id: String,
+    pub record_context: RequestDiagnosticRecordContext,
+    pub events: Vec<ReconstructedRequestDiagnosticEvent>,
+    pub has_truncation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconstructedRequestDiagnosticEvent {
+    pub sequence: u16,
+    pub scope: DiagnosticScopeV3,
+    pub stage: ExecutionStage,
+    pub event_schema_version: u16,
+    pub occurred_after_ms: i64,
+    pub summary: String,
+    pub summary_truncated: bool,
+    pub summary_original_bytes: u64,
+    pub detail: DiagnosticDetailV3,
+}
+
+impl From<&DiagnosticEventV3> for ReconstructedRequestDiagnosticEvent {
+    fn from(event: &DiagnosticEventV3) -> Self {
+        Self {
+            sequence: event.sequence(),
+            scope: event.scope(),
+            stage: event.stage(),
+            event_schema_version: event.event_schema_version(),
+            occurred_after_ms: event.occurred_after_ms(),
+            summary: event.summary().value().to_string(),
+            summary_truncated: event.summary().truncated(),
+            summary_original_bytes: event.summary().original_bytes() as u64,
+            detail: event.detail().clone(),
+        }
+    }
+}
+
+impl MappedRequestDiagnostic {
+    pub(crate) fn try_from_timeline(
+        request_record_id: i64,
+        timeline: &DiagnosticTimelineV1,
+    ) -> Result<Self, RequestDiagnosticMappingError> {
+        if request_record_id <= 0 {
+            return Err(RequestDiagnosticMappingError::InvalidRequestRecordId);
+        }
+        let projections = timeline.transform_projections()?;
+        let payload_schema_version = i32::try_from(timeline.schema_version())
+            .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?;
+        let segments = projections
+            .segments
+            .into_iter()
+            .map(|segment| NewRequestTransformSegmentProjectionRow {
+                request_record_id,
+                segment: segment.segment.as_str().to_string(),
+                highest_outcome: segment.highest_outcome.as_str().to_string(),
+            })
+            .collect();
+        let issues = projections
+            .issues
+            .into_iter()
+            .map(|issue| {
+                Ok(NewRequestTransformIssueProjectionRow {
+                    request_record_id,
+                    segment: issue.segment.as_str().to_string(),
+                    issue_ordinal: i32::from(issue.issue_ordinal),
+                    outcome: issue.outcome.as_str().to_string(),
+                    action: issue.action.as_str().to_ascii_uppercase(),
+                    reason_code: issue.reason_code.as_str().to_ascii_uppercase(),
+                    failure_origin: issue
+                        .failure_origin
+                        .map(|origin| origin.as_str().to_ascii_uppercase()),
+                    occurrence_count: i64::try_from(issue.occurrence_count)
+                        .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?,
+                })
+            })
+            .collect::<Result<Vec<_>, RequestDiagnosticMappingError>>()?;
+        Ok(Self {
+            timeline: NewRequestDiagnosticRow {
+                request_record_id,
+                payload_schema_version,
+                timeline_payload: timeline.canonical_payload().to_string(),
+            },
+            segments,
+            issues,
+        })
+    }
+}
+
+impl RequestDiagnosticRow {
+    pub fn decode_timeline(&self) -> Result<DiagnosticTimelineV1, RequestDiagnosticMappingError> {
+        let schema_version = u32::try_from(self.payload_schema_version)
+            .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?;
+        DiagnosticTimelineV1::decode(schema_version, &self.timeline_payload).map_err(Into::into)
+    }
+
+    pub fn requires_supported_decoder(&self) -> Result<(), RequestDiagnosticMappingError> {
+        if self.payload_schema_version
+            != i32::try_from(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1)
+                .expect("Timeline schema version fits i32")
+        {
+            return Err(RequestDiagnosticMappingError::Timeline(
+                DiagnosticTimelineError::UnsupportedSchemaVersion,
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl RequestDiagnosticTimeline {
+    pub(crate) fn try_from_row(
+        selected_request_id: &str,
+        record_context: RequestDiagnosticRecordContext,
+        row: &RequestDiagnosticRow,
+    ) -> Result<Self, RequestDiagnosticMappingError> {
+        let timeline = row.decode_timeline()?;
+        if timeline.request_id().as_str() != selected_request_id {
+            return Err(RequestDiagnosticMappingError::RequestIdentityMismatch);
+        }
+        let has_truncation = timeline
+            .events()
+            .iter()
+            .any(|event| matches!(event.detail(), DiagnosticDetailV3::CollectionTruncated(_)));
+        Ok(Self {
+            request_id: selected_request_id.to_string(),
+            record_context,
+            events: timeline.events().iter().map(Into::into).collect(),
+            has_truncation,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests;

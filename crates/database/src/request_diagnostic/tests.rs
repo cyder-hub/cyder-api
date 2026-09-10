@@ -1,100 +1,63 @@
-use super::*;
 use cyder_domain::request_evidence::{
-    TransformAction, TransformOutcomeKind, TransformPhase, TransformReasonCode,
-    TransformSemanticUnit,
+    DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1, DiagnosticCollectorV3, DiagnosticTimelineError,
+    DiagnosticTimelineV1, RequestRecordId,
 };
 
-#[test]
-fn transform_segment_all_typed_fields_round_trip_through_relational_row() {
-    let detail = DiagnosticDetailV3::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
-        segment: TransformSegmentV3::StreamResponse,
-        total_fact_count: 7,
-        internal_retained_count: 2,
-        internal_dropped_count: 5,
-        issue_group_retained_count: 1,
-        omitted_fatal_issue_fact_count: 11,
-        omitted_reject_issue_fact_count: 12,
-        omitted_major_loss_issue_fact_count: 13,
-        omitted_observation_degraded_issue_fact_count: 14,
-        omitted_minor_loss_issue_fact_count: 15,
-        passthrough_count: 1,
-        lossless_count: 1,
-        controlled_loss_minor_count: 1,
-        controlled_loss_major_count: 1,
-        explicit_reject_count: 1,
-        fatal_error_count: 1,
-        observation_degraded_count: 1,
-        highest_outcome: TransformOutcomeKind::FatalError,
-    });
-    let MappedRequestDiagnosticDetail::TransformSegment(row) =
-        map_detail(&detail).expect("valid Transform segment should map")
-    else {
-        panic!("Transform segment mapped to the wrong relational family");
-    };
-    let persisted = RequestDiagnosticTransformSegmentRow {
-        event_id: 41,
-        segment: row.segment,
-        total_fact_count: row.total_fact_count,
-        internal_retained_count: row.internal_retained_count,
-        internal_dropped_count: row.internal_dropped_count,
-        issue_group_retained_count: row.issue_group_retained_count,
-        omitted_fatal_issue_fact_count: row.omitted_fatal_issue_fact_count,
-        omitted_reject_issue_fact_count: row.omitted_reject_issue_fact_count,
-        omitted_major_loss_issue_fact_count: row.omitted_major_loss_issue_fact_count,
-        omitted_observation_degraded_issue_fact_count: row
-            .omitted_observation_degraded_issue_fact_count,
-        omitted_minor_loss_issue_fact_count: row.omitted_minor_loss_issue_fact_count,
-        passthrough_count: row.passthrough_count,
-        lossless_count: row.lossless_count,
-        controlled_loss_minor_count: row.controlled_loss_minor_count,
-        controlled_loss_major_count: row.controlled_loss_major_count,
-        explicit_reject_count: row.explicit_reject_count,
-        fatal_error_count: row.fatal_error_count,
-        observation_degraded_count: row.observation_degraded_count,
-        highest_outcome: row.highest_outcome,
-    };
-    assert_eq!(reconstruct_transform_segment(persisted).unwrap(), detail);
+use super::*;
+
+fn timeline() -> DiagnosticTimelineV1 {
+    let request_id =
+        RequestRecordId::parse("6bd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c").expect("request id");
+    let events = DiagnosticCollectorV3::full_contract_for_test(request_id.clone(), "safe.target")
+        .into_events();
+    DiagnosticTimelineV1::from_final_events(request_id, events).expect("Timeline")
 }
 
 #[test]
-fn transform_issue_all_typed_fields_round_trip_and_unknown_enum_fails_closed() {
-    let detail = DiagnosticDetailV3::TransformIssueGrouped(TransformIssueDetailV3 {
-        segment: TransformSegmentV3::Request,
-        phase: TransformPhase::RequestDecode,
-        semantic_unit: TransformSemanticUnit::ToolDefinitions,
-        outcome: TransformOutcomeKind::ExplicitReject,
-        action: TransformAction::Reject,
-        reason_code: TransformReasonCode::UnsupportedToolDefinitions,
-        occurrence_count: 3,
-        first_internal_sequence: 9,
-        failure_origin: Some(TransformFailureOrigin::DownstreamInput),
-    });
-    let MappedRequestDiagnosticDetail::TransformIssue(row) =
-        map_detail(&detail).expect("valid Transform Issue should map")
-    else {
-        panic!("Transform Issue mapped to the wrong relational family");
-    };
-    let persisted = RequestDiagnosticTransformIssueRow {
-        event_id: 42,
-        segment: row.segment,
-        phase: row.phase,
-        semantic_unit: row.semantic_unit,
-        outcome: row.outcome,
-        action: row.action,
-        reason_code: row.reason_code,
-        occurrence_count: row.occurrence_count,
-        first_internal_sequence: row.first_internal_sequence,
-        failure_origin: row.failure_origin,
+fn final_timeline_maps_to_one_payload_and_bounded_deterministic_projections() {
+    let timeline = timeline();
+    let mapped = MappedRequestDiagnostic::try_from_timeline(7, &timeline).expect("mapping");
+    assert_eq!(mapped.timeline.request_record_id, 7);
+    assert_eq!(
+        mapped.timeline.payload_schema_version,
+        i32::try_from(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1).unwrap()
+    );
+    assert_eq!(
+        mapped.timeline.timeline_payload,
+        timeline.canonical_payload()
+    );
+    assert_eq!(mapped.segments.len(), 2);
+    assert_eq!(mapped.issues.len(), 64);
+    assert!(
+        mapped
+            .issues
+            .iter()
+            .all(|row| (1..=32).contains(&row.issue_ordinal))
+    );
+    assert_eq!(mapped.issues[0].request_record_id, 7);
+}
+
+#[test]
+fn row_decode_requires_a_known_schema_and_canonical_payload() {
+    let timeline = timeline();
+    let row = RequestDiagnosticRow {
+        request_record_id: 7,
+        payload_schema_version: 1,
+        timeline_payload: timeline.canonical_payload().to_string(),
     };
     assert_eq!(
-        reconstruct_transform_issue(persisted.clone()).unwrap(),
-        detail
+        row.decode_timeline().expect("decode").digest(),
+        timeline.digest()
     );
 
-    let mut invalid = persisted;
-    invalid.phase = "UNKNOWN".to_string();
+    let unsupported = RequestDiagnosticRow {
+        payload_schema_version: 2,
+        ..row
+    };
     assert_eq!(
-        reconstruct_transform_issue(invalid).unwrap_err().reason(),
-        "unknown Transform detail enum value"
+        unsupported.requires_supported_decoder(),
+        Err(RequestDiagnosticMappingError::Timeline(
+            DiagnosticTimelineError::UnsupportedSchemaVersion
+        ))
     );
 }

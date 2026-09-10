@@ -1,43 +1,47 @@
+use chrono::{Datelike, TimeZone, Utc};
+use cyder_domain::{
+    api_key::ApiKeyQuotaWindowKind,
+    canonical::ContentDigest,
+    request_evidence::{
+        DiagnosticDetailV3, DiagnosticTimelineV1, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V13,
+    },
+    request_patch::{REQUEST_PATCH_RULES_SCHEMA_VERSION, RequestPatchRulesPayload},
+};
+
 use super::{credit::*, error::*, *};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DiagnosticDetailTable {
-    Source,
-    Acl,
-    Governance,
-    Usage,
-    Billing,
-    ProviderKey,
-    PatchEvaluation,
-    PatchLayer,
-    PatchRule,
-    PatchConflict,
-    TransformSegment,
-    TransformIssue,
-    Truncation,
-}
+const REQUEST_EVIDENCE_LOCK_NAMESPACE: i64 = 0x4556_4944_454E_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PersistEnvelopeFailpoint {
     None,
     BeforeTransactionTransient,
     BeforeRequestRecordInsert,
-    BeforeRequestRecordUrlSnapshotInsert,
     AfterRequestRecordInsert,
+    AfterRequestDetailInsert,
+    AfterDiagnosticInsert,
     AfterUsageFactInsert,
     AfterInitialCostFactInsert,
-    AfterInitialCostFactLineInsert,
-    AfterInitialCostFactIssueInsert,
-    AfterCreditTransactionInsert,
-    AfterCreditSettlementInsert,
-    AfterCreditProjectionUpdate,
     AfterReportedCostEvidenceInsert,
-    AfterApiKeyRollupInsert,
-    AfterDiagnosticEventInsert,
-    AfterDiagnosticDetailInsert(DiagnosticDetailTable),
+    AfterCreditSettlementInsert,
+    AfterCreditTransactionInsert,
+    AfterCreditProjectionUpdate,
+    AfterQuotaRollupInsert,
     AfterArtifactInsert,
-    AfterReceiptInsert,
     AfterCommitAmbiguous,
+}
+
+#[derive(Debug)]
+enum PersistenceAttemptOutcome {
+    Committed(PersistOutcome),
+    UniqueCollision,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PatchReferenceRequirement {
+    maximum_rule_ordinal: u16,
+    exact_rule_count: Option<u32>,
 }
 
 fn fail_if(
@@ -49,6 +53,188 @@ fn fail_if(
     } else {
         Ok(())
     }
+}
+
+fn permanent(category: EvidenceErrorCategory) -> EvidencePersistenceError {
+    EvidencePersistenceError::Permanent { category }
+}
+
+pub(super) fn is_supported_evidence_schema(schema_version: i32) -> bool {
+    [
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12,
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V13,
+    ]
+    .into_iter()
+    .filter_map(|version| i32::try_from(version).ok())
+    .any(|version| version == schema_version)
+}
+
+fn request_advisory_key(request_id: &RequestRecordId) -> i64 {
+    let digest = Sha256::digest(request_id.as_str().as_bytes());
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    i64::from_be_bytes(bytes) ^ REQUEST_EVIDENCE_LOCK_NAMESPACE
+}
+
+fn quota_window_starts(timestamp_ms: i64) -> Result<(i64, i64), EvidencePersistenceError> {
+    let timestamp = Utc
+        .timestamp_millis_opt(timestamp_ms)
+        .single()
+        .ok_or_else(|| permanent(EvidenceErrorCategory::Validation))?;
+    let day = Utc
+        .with_ymd_and_hms(
+            timestamp.year(),
+            timestamp.month(),
+            timestamp.day(),
+            0,
+            0,
+            0,
+        )
+        .single()
+        .ok_or_else(|| permanent(EvidenceErrorCategory::Validation))?
+        .timestamp_millis();
+    let month = Utc
+        .with_ymd_and_hms(timestamp.year(), timestamp.month(), 1, 0, 0, 0)
+        .single()
+        .ok_or_else(|| permanent(EvidenceErrorCategory::Validation))?
+        .timestamp_millis();
+    Ok((day, month))
+}
+
+fn include_patch_reference(
+    references: &mut BTreeMap<(i64, i64), PatchReferenceRequirement>,
+    variant_id: i64,
+    version_id: i64,
+    rule_ordinal: Option<u16>,
+    exact_rule_count: Option<u32>,
+) -> Result<(), EvidencePersistenceError> {
+    if variant_id <= 0 || version_id <= 0 || rule_ordinal == Some(0) {
+        return Err(permanent(EvidenceErrorCategory::Validation));
+    }
+    let requirement = references.entry((variant_id, version_id)).or_default();
+    requirement.maximum_rule_ordinal = requirement
+        .maximum_rule_ordinal
+        .max(rule_ordinal.unwrap_or_default());
+    if let Some(exact) = exact_rule_count {
+        if requirement
+            .exact_rule_count
+            .is_some_and(|current| current != exact)
+        {
+            return Err(permanent(EvidenceErrorCategory::Validation));
+        }
+        requirement.exact_rule_count = Some(exact);
+    }
+    Ok(())
+}
+
+fn collect_patch_references(
+    timeline: &DiagnosticTimelineV1,
+) -> Result<BTreeMap<(i64, i64), PatchReferenceRequirement>, EvidencePersistenceError> {
+    let mut references = BTreeMap::new();
+    for event in timeline.events() {
+        match event.detail() {
+            DiagnosticDetailV3::PatchLayer(detail) => include_patch_reference(
+                &mut references,
+                detail.variant_id,
+                detail.version_id,
+                None,
+                Some(detail.rule_count),
+            )?,
+            DiagnosticDetailV3::PatchRuleApplied(detail) => include_patch_reference(
+                &mut references,
+                detail.variant_id,
+                detail.version_id,
+                Some(detail.rule_ordinal),
+                None,
+            )?,
+            DiagnosticDetailV3::PatchRuleOverridden(detail) => {
+                include_patch_reference(
+                    &mut references,
+                    detail.variant_id,
+                    detail.version_id,
+                    Some(detail.rule_ordinal),
+                    None,
+                )?;
+                include_patch_reference(
+                    &mut references,
+                    detail.effective_variant_id,
+                    detail.effective_version_id,
+                    Some(detail.effective_rule_ordinal),
+                    None,
+                )?;
+            }
+            DiagnosticDetailV3::PatchConflict(detail) => {
+                include_patch_reference(
+                    &mut references,
+                    detail.lower_variant_id,
+                    detail.lower_version_id,
+                    Some(detail.lower_rule_ordinal),
+                    None,
+                )?;
+                include_patch_reference(
+                    &mut references,
+                    detail.higher_variant_id,
+                    detail.higher_version_id,
+                    Some(detail.higher_rule_ordinal),
+                    None,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(references)
+}
+
+macro_rules! load_existing_envelope {
+    ($conn:expr, $request_id:expr, $schema_version:expr, $content_sha256:expr) => {{
+        async {
+            let record_id = diesel_async::RunQueryDsl::first::<i64>(
+                request_record::table
+                    .filter(request_record::dsl::request_id.eq($request_id))
+                    .select(request_record::dsl::record_id),
+                &mut *$conn,
+            )
+            .await
+            .optional()?;
+            let Some(existing_request_record_id) = record_id else {
+                return Ok::<_, EvidenceTransactionError>(None);
+            };
+            let detail = diesel_async::RunQueryDsl::first::<TerminalRequestRecordDetailRowDb>(
+                request_record_detail::table
+                    .filter(
+                        request_record_detail::dsl::request_record_id
+                            .eq(existing_request_record_id),
+                    )
+                    .select(TerminalRequestRecordDetailRowDb::as_select()),
+                &mut *$conn,
+            )
+            .await
+            .optional()?;
+            let Some(detail) = detail.map(TerminalRequestRecordDetailRowDb::from_db) else {
+                return Ok(Some(PersistOutcome::Conflict {
+                    existing_request_record_id,
+                    conflict_kind: EvidenceConflictKind::RecordWithoutDetail,
+                }));
+            };
+            if !is_supported_evidence_schema(detail.evidence_schema_version) {
+                return Err(EvidenceTransactionError::UnsupportedSchemaVersion);
+            }
+            if detail.evidence_schema_version == $schema_version
+                && detail.evidence_content_sha256.as_slice() == $content_sha256
+            {
+                Ok(Some(PersistOutcome::AlreadyPersisted {
+                    request_record_id: existing_request_record_id,
+                }))
+            } else {
+                Ok(Some(PersistOutcome::Conflict {
+                    existing_request_record_id,
+                    conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+                }))
+            }
+        }
+        .await
+    }};
 }
 
 impl RequestRecordRepository {
@@ -87,191 +273,234 @@ impl RequestRecordRepository {
                 category: EvidenceErrorCategory::Execution,
             });
         }
+        let schema_version = i32::try_from(envelope.schema_version())
+            .map_err(|_| permanent(EvidenceErrorCategory::Encoding))?;
+        if !is_supported_evidence_schema(schema_version) {
+            return Err(permanent(EvidenceErrorCategory::Encoding));
+        }
+        let record_id = database.id_generator().generate_id();
+        let received_at = envelope.request_record().timing.received_at;
+        let persisted_at = Utc::now().timestamp_millis().max(received_at);
         let new_record =
-            NewRequestRecordAggregate::try_from(envelope.request_record()).map_err(|_| {
-                EvidencePersistenceError::Permanent {
-                    category: EvidenceErrorCategory::Validation,
-                }
-            })?;
-        let mapped_diagnostic_events = envelope
-            .diagnostic_events()
-            .iter()
-            .map(|event| MappedRequestDiagnosticEvent::try_from_domain(event, 1))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| EvidencePersistenceError::Permanent {
-                category: EvidenceErrorCategory::Validation,
-            })?;
-        let diagnostic_event_count =
-            i32::try_from(mapped_diagnostic_events.len()).map_err(|_| {
-                EvidencePersistenceError::Permanent {
-                    category: EvidenceErrorCategory::Invariant,
-                }
-            })?;
-        let artifact_initial_manifests = envelope.artifact_initial_manifests().to_vec();
-        let artifact_count = i32::try_from(artifact_initial_manifests.len()).map_err(|_| {
-            EvidencePersistenceError::Permanent {
-                category: EvidenceErrorCategory::Invariant,
-            }
-        })?;
-        let usage_fact = envelope.usage_fact().cloned();
-        let usage_totals = usage_fact
-            .as_ref()
+            NewTerminalRequestRecordAggregate::try_from_envelope(record_id, persisted_at, envelope)
+                .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let expected_content_sha256 = new_record.detail.evidence_content_sha256.clone();
+        let request_id = envelope.request_id().clone();
+        let diagnostic_timeline = match envelope.diagnostic_timeline() {
+            Some(timeline) => timeline.clone(),
+            None => DiagnosticTimelineV1::from_final_events(
+                request_id.clone(),
+                envelope.diagnostic_events().to_vec(),
+            )
+            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?,
+        };
+        if diagnostic_timeline.request_id() != &request_id {
+            return Err(permanent(EvidenceErrorCategory::Validation));
+        }
+        let diagnostic = diagnostic_store::MappedRequestDiagnostic::try_from_timeline(
+            record_id,
+            &diagnostic_timeline,
+        )
+        .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let patch_references = collect_patch_references(&diagnostic_timeline)?;
+        let usage_fact = envelope
+            .usage_fact()
+            .map(|fact| encode_usage_fact_row(record_id, fact))
+            .transpose()
+            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let usage_totals = envelope
+            .usage_fact()
             .map(|fact| fact.derived_totals())
             .transpose()
-            .map_err(|_| EvidencePersistenceError::Permanent {
-                category: EvidenceErrorCategory::Validation,
-            })?;
-        let usage_fact_present = usage_fact.is_some();
-        let initial_cost_fact = envelope.initial_cost_fact().cloned();
-        let cost_fact_present = initial_cost_fact.is_some();
-        let billing_context = envelope.billing_context().cloned();
-        let credit_settlement = envelope.credit_settlement().cloned();
-        let credit_transaction = envelope.credit_transaction().copied();
-        let credit_balance_projection = envelope.credit_balance_projection().copied();
-        let credit_settlement_present = credit_settlement.is_some();
-        let credit_transaction_count = i32::from(credit_transaction.is_some());
-        let reported_cost_evidence = envelope.reported_cost_evidence().cloned();
-        let initial_cost_fact_id = initial_cost_fact
-            .as_ref()
-            .map(|_| database.id_generator().generate_id());
-        let request_id = envelope.request_id().as_str().to_string();
-        let schema_version = i32::try_from(envelope.schema_version()).map_err(|_| {
-            EvidencePersistenceError::Permanent {
-                category: EvidenceErrorCategory::Invariant,
-            }
-        })?;
-        let content_sha256 = envelope.content_sha256().to_string();
-        let backend = database.backend();
-        let id_generator = std::sync::Arc::clone(database.id_generator());
-
-        let attempt_request_id = request_id.clone();
-        let attempt_content_sha256 = content_sha256.clone();
-        let attempt_diagnostic_events = mapped_diagnostic_events;
-        let attempt_artifact_initial_manifests = artifact_initial_manifests;
-        let attempt_usage_fact = usage_fact;
-        let attempt_initial_cost_fact = initial_cost_fact;
-        let attempt_billing_context = billing_context;
-        let attempt_credit_settlement = credit_settlement;
-        let attempt_credit_transaction = credit_transaction;
-        let attempt_credit_balance_projection = credit_balance_projection;
-        let attempt_reported_cost_evidence = reported_cost_evidence;
-        let attempt_known_token_lower_bound =
+            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let cost_fact = envelope
+            .initial_cost_fact()
+            .map(|fact| encode_cost_fact_aggregate(record_id, persisted_at, fact))
+            .transpose()
+            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let reported_cost = envelope
+            .reported_cost_evidence()
+            .filter(|evidence| evidence.profile() != cyder_domain::enums::ReportedCostProfile::None)
+            .map(|evidence| encode_reported_cost_evidence_row(record_id, evidence))
+            .transpose()
+            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let artifacts = envelope
+            .artifact_initial_manifests()
+            .iter()
+            .map(|manifest| NewRequestArtifactRow::try_from_manifest(record_id, manifest))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let completed_at = received_at
+            .checked_add(envelope.request_record().timing.total_duration_ms)
+            .ok_or_else(|| permanent(EvidenceErrorCategory::Validation))?;
+        let (day_window_start, month_window_start) = quota_window_starts(completed_at)?;
+        let known_token_lower_bound =
             usage_totals.map_or(0, |totals| totals.known_token_lower_bound);
-        let attempt_token_usage_gap_count =
+        let token_usage_gap_count =
             i64::from(usage_totals.is_some_and(|totals| totals.token_usage_gap));
-        let result = database
+        let quota_rows = [
+            ApiKeyQuotaRollupRow {
+                api_key_id: new_record.parent.api_key_id,
+                window_kind: ApiKeyQuotaWindowKind::Day,
+                window_start: day_window_start,
+                request_count: 1,
+                known_token_lower_bound,
+                token_usage_gap_count,
+            },
+            ApiKeyQuotaRollupRow {
+                api_key_id: new_record.parent.api_key_id,
+                window_kind: ApiKeyQuotaWindowKind::Month,
+                window_start: month_window_start,
+                request_count: 1,
+                known_token_lower_bound,
+                token_usage_gap_count,
+            },
+        ];
+        let billing_context = envelope.billing_context().cloned();
+        let settlement = envelope.credit_settlement().cloned();
+        let transaction_draft = envelope.credit_transaction().copied();
+        let projection_draft = envelope.credit_balance_projection().copied();
+        if settlement.is_some() != projection_draft.is_some()
+            || settlement.is_none() && transaction_draft.is_some()
+            || settlement.is_some() && cost_fact.is_none()
+        {
+            return Err(permanent(EvidenceErrorCategory::Validation));
+        }
+        let transaction_id = transaction_draft.map(|_| database.id_generator().generate_id());
+        let backend = database.backend();
+        let advisory_key = request_advisory_key(&request_id);
+
+        let attempt_request_id = request_id.as_str().to_string();
+        let lookup_content_sha256 = expected_content_sha256.clone();
+        let attempt = database
             .run_domain_error(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
                         connection as conn,
                         models(envelope_postgres_model, envelope_sqlite_model),
-                        insert_rows(insert_diagnostic_rows),
+                        insert_rows(insert_rows),
                         {
-                        use diesel::OptionalExtension;
-                        use diesel_async::AsyncConnection;
+                            use diesel::OptionalExtension;
+                            use diesel_async::AsyncConnection;
 
-                        let lookup_request_id = attempt_request_id.clone();
-                        let lookup_content_sha256 = attempt_content_sha256.clone();
-                        let transaction_result: Result<
-                            PersistOutcome,
-                            EvidenceTransactionError,
-                        > = conn
-                            .transaction(async move |conn| {
-                                let query = request_evidence_envelope_receipt::table
-                                    .filter(
-                                        request_evidence_envelope_receipt::dsl::request_id
-                                            .eq(&attempt_request_id),
-                                    )
-                                    .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
-                                let existing_receipt =
-                                    diesel_async::RunQueryDsl::first::<
-                                        RequestEvidenceEnvelopeReceiptRowDb,
-                                    >(query, &mut *conn)
-                                    .await
-                                    .optional()?
-                                    .map(|row| row.from_db());
-                                if let Some(receipt) = existing_receipt {
-                                    return Ok(outcome_for_receipt(
-                                        &receipt,
-                                        schema_version,
-                                        &attempt_content_sha256,
-                                        diagnostic_event_count,
-                                        artifact_count,
-                                        usage_fact_present,
-                                        cost_fact_present,
-                                        credit_settlement_present,
-                                        credit_transaction_count,
-                                    ));
-                                }
-
-                                let query = request_record::table
-                                    .filter(
-                                        request_record::dsl::request_id
-                                            .eq(&attempt_request_id),
-                                    )
-                                    .select(request_record::dsl::record_id);
-                                let existing_record_id =
-                                    diesel_async::RunQueryDsl::first::<i64>(query, &mut *conn)
-                                        .await
-                                        .optional()?;
-                                if let Some(existing_request_record_id) = existing_record_id {
-                                    // Under PostgreSQL READ COMMITTED, a receipt can become visible
-                                    // between the first receipt query and this Record query. Check
-                                    // once more before classifying an actual concurrent winner as
-                                    // a Record-without-receipt conflict.
-                                    let query = request_evidence_envelope_receipt::table
-                                        .filter(
-                                            request_evidence_envelope_receipt::dsl::request_id
-                                                .eq(&attempt_request_id),
-                                        )
-                                        .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
-                                    let committed_receipt =
-                                        diesel_async::RunQueryDsl::first::<
-                                            RequestEvidenceEnvelopeReceiptRowDb,
-                                        >(query, &mut *conn)
-                                        .await
-                                        .optional()?
-                                        .map(|row| row.from_db());
-                                    if let Some(receipt) = committed_receipt {
-                                        return Ok(outcome_for_receipt(
-                                            &receipt,
-                                            schema_version,
-                                            &attempt_content_sha256,
-                                            diagnostic_event_count,
-                                            artifact_count,
-                                            usage_fact_present,
-                                            cost_fact_present,
-                                            credit_settlement_present,
-                                            credit_transaction_count,
-                                        ));
-                                    }
-                                    return Ok(PersistOutcome::Conflict {
-                                        existing_request_record_id,
-                                        conflict_kind:
-                                            EvidenceConflictKind::RecordWithoutReceipt,
-                                    });
-                                }
-
-                                let mut locked_credit = if let Some(settlement) =
-                                    attempt_credit_settlement.as_ref()
-                                {
-                                    let context = attempt_billing_context
-                                        .as_ref()
-                                        .ok_or(EvidenceTransactionError::Injected)?;
-                                    let projection_draft = attempt_credit_balance_projection
-                                        .as_ref()
-                                        .ok_or(EvidenceTransactionError::Injected)?;
+                            let transaction_result: Result<
+                                PersistOutcome,
+                                EvidenceTransactionError,
+                            > = conn
+                                .transaction(async move |conn| {
                                     match backend {
                                         DatabaseBackendKind::Postgres => {
-                                            let lock_key = CREDIT_ACCOUNT_LOCK_NAMESPACE
-                                                ^ settlement.credit_account_id.rotate_left(17);
                                             diesel_async::RunQueryDsl::execute(
                                                 diesel::sql_query(format!(
-                                                    "SELECT pg_advisory_xact_lock({lock_key})"
+                                                    "SELECT pg_advisory_xact_lock({advisory_key})"
                                                 )),
                                                 &mut *conn,
                                             )
                                             .await?;
+                                        }
+                                        DatabaseBackendKind::Sqlite => {
+                                            diesel_async::RunQueryDsl::execute(
+                                                diesel::update(request_record::table.filter(
+                                                    request_record::dsl::record_id.eq(i64::MIN),
+                                                ))
+                                                .set(
+                                                    request_record::dsl::record_id.eq(i64::MIN),
+                                                ),
+                                                &mut *conn,
+                                            )
+                                            .await?;
+                                        }
+                                    }
+                                    if let Some(outcome) = load_existing_envelope!(
+                                        conn,
+                                        &attempt_request_id,
+                                        schema_version,
+                                        lookup_content_sha256.as_slice()
+                                    )? {
+                                        return Ok(outcome);
+                                    }
+
+                                    if backend == DatabaseBackendKind::Postgres {
+                                        diesel_async::RunQueryDsl::execute(
+                                            diesel::sql_query(format!(
+                                                "SELECT pg_advisory_xact_lock({})",
+                                                quota_advisory_key(new_record.parent.api_key_id)
+                                            )),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                    }
+
+                                    if !patch_references.is_empty() {
+                                        let version_ids = patch_references
+                                            .keys()
+                                            .map(|(_, version_id)| *version_id)
+                                            .collect::<Vec<_>>();
+                                        let versions = diesel_async::RunQueryDsl::load::<(
+                                            i64,
+                                            i64,
+                                            i16,
+                                            String,
+                                            Vec<u8>,
+                                        )>(
+                                            request_patch_variant_version::table
+                                                .filter(
+                                                    request_patch_variant_version::dsl::id
+                                                        .eq_any(version_ids),
+                                                )
+                                                .select((
+                                                    request_patch_variant_version::dsl::id,
+                                                    request_patch_variant_version::dsl::variant_id,
+                                                    request_patch_variant_version::dsl::rules_schema_version,
+                                                    request_patch_variant_version::dsl::rules_payload,
+                                                    request_patch_variant_version::dsl::payload_hash,
+                                                )),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if versions.len() != patch_references.len() {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                        for (
+                                            version_id,
+                                            variant_id,
+                                            rules_schema_version,
+                                            rules_payload,
+                                            payload_hash,
+                                        ) in versions
+                                        {
+                                            let Some(requirement) =
+                                                patch_references.get(&(variant_id, version_id))
+                                            else {
+                                                return Err(EvidenceTransactionError::Injected);
+                                            };
+                                            if u32::try_from(rules_schema_version)
+                                                != Ok(REQUEST_PATCH_RULES_SCHEMA_VERSION)
+                                            {
+                                                return Err(EvidenceTransactionError::Injected);
+                                            }
+                                            let digest = ContentDigest::try_from_slice(&payload_hash)
+                                                .map_err(|_| EvidenceTransactionError::Injected)?;
+                                            let payload = RequestPatchRulesPayload::decode(
+                                                &rules_payload,
+                                                digest,
+                                            )
+                                            .map_err(|_| EvidenceTransactionError::Injected)?;
+                                            let rule_count = u32::try_from(payload.rules().len())
+                                                .map_err(|_| EvidenceTransactionError::Injected)?;
+                                            if u32::from(requirement.maximum_rule_ordinal)
+                                                > rule_count
+                                                || requirement
+                                                    .exact_rule_count
+                                                    .is_some_and(|expected| expected != rule_count)
+                                            {
+                                                return Err(EvidenceTransactionError::Injected);
+                                            }
+                                        }
+                                    }
+
+                                    let mut locked_credit = if let Some(settlement) = settlement.as_ref() {
+                                        if backend == DatabaseBackendKind::Postgres {
                                             let locked = diesel_async::RunQueryDsl::get_result::<
                                                 CreditAccountLockRow,
                                             >(
@@ -288,160 +517,113 @@ impl RequestRecordRepository {
                                             {
                                                 return Err(EvidenceTransactionError::Injected);
                                             }
-                                        }
-                                        DatabaseBackendKind::Sqlite => {
-                                            diesel_async::RunQueryDsl::execute(
-                                                diesel::update(
-                                                    credit_account::table.filter(
-                                                        credit_account::dsl::id.eq(i64::MIN),
-                                                    ),
-                                                )
-                                                .set(
-                                                    credit_account::dsl::updated_at
-                                                        .eq(credit_account::dsl::updated_at),
-                                                ),
+                                            let locked = diesel_async::RunQueryDsl::get_result::<
+                                                CreditAccountLockRow,
+                                            >(
+                                                diesel::sql_query(format!(
+                                                    "SELECT credit_account_id AS id FROM credit_balance_projection WHERE credit_account_id = {} FOR UPDATE",
+                                                    settlement.credit_account_id
+                                                )),
                                                 &mut *conn,
                                             )
-                                            .await?;
+                                            .await
+                                            .optional()?;
+                                            if locked.as_ref().map(|row| row.id)
+                                                != Some(settlement.credit_account_id)
+                                            {
+                                                return Err(EvidenceTransactionError::Injected);
+                                            }
                                         }
-                                    }
-                                    let account = diesel_async::RunQueryDsl::first::<
-                                        CreditAccountRowDb,
-                                    >(
-                                        credit_account::table
-                                            .filter(
-                                                credit_account::dsl::id
-                                                    .eq(settlement.credit_account_id),
-                                            )
-                                            .select(CreditAccountRowDb::as_select()),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .optional()?
-                                    .map(|row| row.from_db())
-                                    .ok_or(EvidenceTransactionError::Injected)?;
-                                    let projection = diesel_async::RunQueryDsl::first::<
-                                        CreditBalanceProjectionRowDb,
-                                    >(
-                                        credit_balance_projection::table
-                                            .filter(
-                                                credit_balance_projection::dsl::credit_account_id
-                                                    .eq(settlement.credit_account_id),
-                                            )
-                                            .select(CreditBalanceProjectionRowDb::as_select()),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .optional()?
-                                    .map(|row| row.from_db())
-                                    .ok_or(EvidenceTransactionError::Injected)?;
-                                    let fx_fact = diesel_async::RunQueryDsl::first::<FxRateFactRowDb>(
-                                        fx_rate_fact::table
-                                            .filter(
-                                                fx_rate_fact::dsl::id.eq(settlement.fx_rate_fact_id),
-                                            )
-                                            .select(FxRateFactRowDb::as_select()),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .optional()?
-                                    .map(|row| row.from_db())
-                                    .ok_or(EvidenceTransactionError::Injected)?;
-                                    let fx_observation = diesel_async::RunQueryDsl::first::<
-                                        FxRateObservationRowDb,
-                                    >(
-                                        fx_rate_observation::table
-                                            .filter(
-                                                fx_rate_observation::dsl::id
-                                                    .eq(fx_fact.observation_id),
-                                            )
-                                            .select(FxRateObservationRowDb::as_select()),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .optional()?
-                                    .map(|row| row.from_db())
-                                    .ok_or(EvidenceTransactionError::Injected)?;
-                                    validate_credit_persistence_basis(
-                                        new_record.parent.api_key_id,
-                                        context,
-                                        settlement,
-                                        attempt_credit_transaction.as_ref(),
-                                        projection_draft,
-                                        &account,
-                                        &projection,
-                                        &fx_fact,
-                                        &fx_observation,
-                                    )?;
-                                    Some((account, projection))
-                                } else {
-                                    if attempt_credit_transaction.is_some()
-                                        || attempt_credit_balance_projection.is_some()
-                                    {
-                                        return Err(EvidenceTransactionError::Injected);
-                                    }
-                                    None
-                                };
+                                        let account = diesel_async::RunQueryDsl::first::<
+                                            CreditAccountRowDb,
+                                        >(
+                                            credit_account::table
+                                                .filter(
+                                                    credit_account::dsl::id
+                                                        .eq(settlement.credit_account_id),
+                                                )
+                                                .select(CreditAccountRowDb::as_select()),
+                                            &mut *conn,
+                                        )
+                                        .await
+                                        .optional()?
+                                        .map(CreditAccountRowDb::from_db)
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                        let projection = diesel_async::RunQueryDsl::first::<
+                                            CreditBalanceProjectionRowDb,
+                                        >(
+                                            credit_balance_projection::table
+                                                .filter(
+                                                    credit_balance_projection::dsl::credit_account_id
+                                                        .eq(settlement.credit_account_id),
+                                                )
+                                                .select(CreditBalanceProjectionRowDb::as_select()),
+                                            &mut *conn,
+                                        )
+                                        .await
+                                        .optional()?
+                                        .map(CreditBalanceProjectionRowDb::from_db)
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                        let fx_fact = diesel_async::RunQueryDsl::first::<
+                                            FxRateFactRowDb,
+                                        >(
+                                            fx_rate_fact::table
+                                                .filter(
+                                                    fx_rate_fact::dsl::id
+                                                        .eq(settlement.fx_rate_fact_id),
+                                                )
+                                                .select(FxRateFactRowDb::as_select()),
+                                            &mut *conn,
+                                        )
+                                        .await
+                                        .optional()?
+                                        .map(FxRateFactRowDb::from_db)
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                        let fx_observation = diesel_async::RunQueryDsl::first::<
+                                            FxRateObservationRowDb,
+                                        >(
+                                            fx_rate_observation::table
+                                                .filter(
+                                                    fx_rate_observation::dsl::id
+                                                        .eq(fx_fact.observation_id),
+                                                )
+                                                .select(FxRateObservationRowDb::as_select()),
+                                            &mut *conn,
+                                        )
+                                        .await
+                                        .optional()?
+                                        .map(FxRateObservationRowDb::from_db)
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                        validate_credit_persistence_basis(
+                                            new_record.parent.api_key_id,
+                                            billing_context
+                                                .as_ref()
+                                                .ok_or(EvidenceTransactionError::Injected)?,
+                                            settlement,
+                                            transaction_draft.as_ref(),
+                                            projection_draft
+                                                .as_ref()
+                                                .ok_or(EvidenceTransactionError::Injected)?,
+                                            &account,
+                                            &projection,
+                                            &fx_fact,
+                                            &fx_observation,
+                                        )?;
+                                        Some((account, projection))
+                                    } else {
+                                        None
+                                    };
 
-                                fail_if(
-                                    failpoint,
-                                    PersistEnvelopeFailpoint::BeforeRequestRecordInsert,
-                                )?;
-                                let query = diesel::insert_into(request_record::table)
-                                    .values(NewRequestRecordRowDb::to_db(&new_record.parent))
-                                    .returning(RequestRecordParentRowDb::as_returning());
-                                let inserted = diesel_async::RunQueryDsl::get_result::<
-                                    RequestRecordParentRowDb,
-                                >(query, &mut *conn)
-                                .await?
-                                .from_db();
-                                fail_if(
-                                    failpoint,
-                                    PersistEnvelopeFailpoint::BeforeRequestRecordUrlSnapshotInsert,
-                                )?;
-                                let urls = new_record.url_row(inserted.record_id);
-                                let query = diesel::insert_into(request_record_url_snapshot::table)
-                                    .values(NewRequestRecordUrlSnapshotRowDb::to_db(&urls));
-                                let affected = diesel_async::RunQueryDsl::execute(
-                                    query,
-                                    &mut *conn,
-                                )
-                                .await?;
-                                if affected != 1 {
-                                    return Err(EvidenceTransactionError::Injected);
-                                }
-                                fail_if(
-                                    failpoint,
-                                    PersistEnvelopeFailpoint::AfterRequestRecordInsert,
-                                )?;
-
-                                if let Some(fact) = attempt_usage_fact.as_ref() {
-                                    let usage_fact_row =
-                                        encode_usage_fact_row(inserted.record_id, fact)
-                                            .map_err(|_| EvidenceTransactionError::Injected)?;
-                                    let query = diesel::insert_into(usage_fact::table)
-                                        .values(UsageFactRowDb::to_db(&usage_fact_row));
-                                    diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
                                     fail_if(
                                         failpoint,
-                                        PersistEnvelopeFailpoint::AfterUsageFactInsert,
+                                        PersistEnvelopeFailpoint::BeforeRequestRecordInsert,
                                     )?;
-                                }
-
-                                if let Some(fact) = attempt_initial_cost_fact.as_ref() {
-                                    let cost_fact_id = initial_cost_fact_id
-                                        .ok_or(EvidenceTransactionError::Injected)?;
-                                    let (parent, lines, issues) = encode_cost_fact_aggregate(
-                                        cost_fact_id,
-                                        inserted.record_id,
-                                        inserted.persisted_at,
-                                        fact,
-                                    )
-                                    .map_err(|_| EvidenceTransactionError::Injected)?;
-                                    let query = diesel::insert_into(cost_fact::table)
-                                        .values(CostFactRowDb::to_db(&parent));
                                     let affected = diesel_async::RunQueryDsl::execute(
-                                        query,
+                                        diesel::insert_into(request_record::table).values(
+                                            NewTerminalRequestRecordRowDb::to_db(
+                                                &new_record.parent,
+                                            ),
+                                        ),
                                         &mut *conn,
                                     )
                                     .await?;
@@ -450,53 +632,145 @@ impl RequestRecordRepository {
                                     }
                                     fail_if(
                                         failpoint,
+                                        PersistEnvelopeFailpoint::AfterRequestRecordInsert,
+                                    )?;
+
+                                    let affected = diesel_async::RunQueryDsl::execute(
+                                        diesel::insert_into(request_record_detail::table).values(
+                                            NewTerminalRequestRecordDetailRowDb::to_db(
+                                                &new_record.detail,
+                                            ),
+                                        ),
+                                        &mut *conn,
+                                    )
+                                    .await?;
+                                    if affected != 1 {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterRequestDetailInsert,
+                                    )?;
+
+                                    let affected = diesel_async::RunQueryDsl::execute(
+                                        diesel::insert_into(request_diagnostic::table).values(
+                                            NewRequestDiagnosticRowDb::to_db(
+                                                &diagnostic.timeline,
+                                            ),
+                                        ),
+                                        &mut *conn,
+                                    )
+                                    .await?;
+                                    if affected != 1 {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                    if !diagnostic.segments.is_empty() {
+                                        let rows = diagnostic
+                                            .segments
+                                            .iter()
+                                            .map(NewRequestTransformSegmentProjectionRowDb::to_db)
+                                            .collect::<Vec<_>>();
+                                        if insert_rows!(
+                                            &mut *conn,
+                                            request_transform_segment_projection::table,
+                                            &rows
+                                        ) != rows.len()
+                                        {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    if !diagnostic.issues.is_empty() {
+                                        let rows = diagnostic
+                                            .issues
+                                            .iter()
+                                            .map(NewRequestTransformIssueProjectionRowDb::to_db)
+                                            .collect::<Vec<_>>();
+                                        if insert_rows!(
+                                            &mut *conn,
+                                            request_transform_issue_projection::table,
+                                            &rows
+                                        ) != rows.len()
+                                        {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterDiagnosticInsert,
+                                    )?;
+
+                                    if let Some(row) = usage_fact.as_ref() {
+                                        let affected = diesel_async::RunQueryDsl::execute(
+                                            diesel::insert_into(usage_fact::table)
+                                                .values(UsageFactRowDb::to_db(row)),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if affected != 1 {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterUsageFactInsert,
+                                    )?;
+
+                                    if let Some(row) = cost_fact.as_ref() {
+                                        let affected = diesel_async::RunQueryDsl::execute(
+                                            diesel::insert_into(cost_fact::table)
+                                                .values(CostFactRowDb::to_db(row)),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if affected != 1 {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    fail_if(
+                                        failpoint,
                                         PersistEnvelopeFailpoint::AfterInitialCostFactInsert,
                                     )?;
 
-                                    for line in &lines {
-                                        let query = diesel::insert_into(cost_fact_line::table)
-                                            .values(CostFactLineRowDb::to_db(line));
-                                        diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                            .await?;
-                                        fail_if(
-                                            failpoint,
-                                            PersistEnvelopeFailpoint::AfterInitialCostFactLineInsert,
-                                        )?;
-                                    }
-                                    for issue in &issues {
-                                        let query = diesel::insert_into(cost_fact_issue::table)
-                                            .values(CostFactIssueRowDb::to_db(issue));
-                                        diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                            .await?;
-                                        fail_if(
-                                            failpoint,
-                                            PersistEnvelopeFailpoint::AfterInitialCostFactIssueInsert,
-                                        )?;
-                                    }
-                                }
-
-                                let mut committed_credit_account = None;
-                                if let Some(settlement) = attempt_credit_settlement.as_ref() {
-                                    let (account, mut projection) = locked_credit
-                                        .take()
-                                        .ok_or(EvidenceTransactionError::Injected)?;
-                                    let transaction = attempt_credit_transaction.map(|draft| {
-                                        CreditTransactionRow {
-                                            id: id_generator.generate_id(),
-                                            credit_account_id: settlement.credit_account_id,
-                                            kind: draft.kind,
-                                            amount_picos: draft.amount_picos,
-                                            operation_id: None,
-                                            reason: None,
-                                            request_record_id: Some(inserted.record_id),
-                                            replenishment_cycle_id: None,
-                                            created_at: inserted.persisted_at,
-                                        }
-                                    });
-                                    if let Some(transaction) = transaction.as_ref() {
+                                    if let Some(row) = reported_cost.as_ref() {
                                         let affected = diesel_async::RunQueryDsl::execute(
-                                            diesel::insert_into(credit_transaction::table).values(
-                                                CreditTransactionRowDb::to_db(transaction),
+                                            diesel::insert_into(reported_cost_evidence::table)
+                                                .values(ReportedCostEvidenceRowDb::to_db(row)),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if affected != 1 {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterReportedCostEvidenceInsert,
+                                    )?;
+
+                                    let mut committed_credit_account = None;
+                                    if let Some(settlement) = settlement.as_ref() {
+                                        let (account, mut projection) = locked_credit
+                                            .take()
+                                            .ok_or(EvidenceTransactionError::Injected)?;
+                                        let settlement_row = CreditSettlementRow {
+                                            request_record_id: record_id,
+                                            schema_version: i16::try_from(settlement.schema_version)
+                                                .map_err(|_| EvidenceTransactionError::Injected)?,
+                                            api_key_id: settlement.api_key_id,
+                                            credit_account_id: settlement.credit_account_id,
+                                            fx_rate_fact_id: settlement.fx_rate_fact_id,
+                                            status: settlement.status,
+                                            account_currency_code: settlement.account_currency,
+                                            converted_amount_picos: settlement
+                                                .converted_amount_picos,
+                                            failure_reason: settlement
+                                                .failure_reason
+                                                .map(|reason| reason.as_str().to_string()),
+                                            created_at: persisted_at,
+                                        };
+                                        let affected = diesel_async::RunQueryDsl::execute(
+                                            diesel::insert_into(credit_settlement::table).values(
+                                                CreditSettlementRowDb::to_db(&settlement_row),
                                             ),
                                             &mut *conn,
                                         )
@@ -506,658 +780,202 @@ impl RequestRecordRepository {
                                         }
                                         fail_if(
                                             failpoint,
-                                            PersistEnvelopeFailpoint::AfterCreditTransactionInsert,
+                                            PersistEnvelopeFailpoint::AfterCreditSettlementInsert,
                                         )?;
-                                    }
 
-                                    let settlement_row = CreditSettlementRow {
-                                        id: id_generator.generate_id(),
-                                        request_record_id: inserted.record_id,
-                                        cost_fact_id: initial_cost_fact_id
-                                            .ok_or(EvidenceTransactionError::Injected)?,
-                                        credit_account_id: settlement.credit_account_id,
-                                        fx_rate_fact_id: settlement.fx_rate_fact_id,
-                                        status: settlement.status,
-                                        source_currency: settlement
-                                            .source_currency
-                                            .as_ref()
-                                            .map(|currency| currency.as_str().to_string()),
-                                        source_amount_picos: settlement.source_amount_picos,
-                                        account_currency: settlement.account_currency,
-                                        converted_amount_picos: settlement.converted_amount_picos,
-                                        credit_transaction_id: transaction
-                                            .as_ref()
-                                            .map(|transaction| transaction.id),
-                                        unknown_exposure_delta: i64::try_from(
-                                            settlement.unknown_exposure_delta,
-                                        )
-                                        .map_err(|_| EvidenceTransactionError::Injected)?,
-                                        failure_reason: settlement
-                                            .failure_reason
-                                            .map(|reason| reason.as_str().to_string()),
-                                        created_at: inserted.persisted_at,
-                                    };
-                                    let affected = diesel_async::RunQueryDsl::execute(
-                                        diesel::insert_into(credit_settlement::table)
-                                            .values(CreditSettlementRowDb::to_db(&settlement_row)),
-                                        &mut *conn,
-                                    )
-                                    .await?;
-                                    if affected != 1 {
-                                        return Err(EvidenceTransactionError::Injected);
-                                    }
-                                    fail_if(
-                                        failpoint,
-                                        PersistEnvelopeFailpoint::AfterCreditSettlementInsert,
-                                    )?;
-
-                                    let mutation = attempt_credit_balance_projection
-                                        .as_ref()
-                                        .ok_or(EvidenceTransactionError::Injected)?;
-                                    apply_credit_projection_mutation(
-                                        &mut projection,
-                                        mutation,
-                                        transaction.as_ref().map(|transaction| transaction.id),
-                                        inserted.persisted_at,
-                                    )?;
-                                    let affected = diesel_async::RunQueryDsl::execute(
-                                        diesel::update(credit_balance_projection::table.filter(
-                                            credit_balance_projection::dsl::credit_account_id
-                                                .eq(projection.credit_account_id),
-                                        ))
-                                        .set((
-                                            credit_balance_projection::dsl::revision
-                                                .eq(projection.revision),
-                                            credit_balance_projection::dsl::available_amount_picos
-                                                .eq(projection.available_amount_picos),
-                                            credit_balance_projection::dsl::consumed_amount_picos
-                                                .eq(projection.consumed_amount_picos),
-                                            credit_balance_projection::dsl::unknown_exposure_count
-                                                .eq(projection.unknown_exposure_count),
-                                            credit_balance_projection::dsl::last_transaction_id
-                                                .eq(projection.last_transaction_id),
-                                            credit_balance_projection::dsl::updated_at
-                                                .eq(projection.updated_at),
-                                        )),
-                                        &mut *conn,
-                                    )
-                                    .await?;
-                                    if affected != 1 {
-                                        return Err(EvidenceTransactionError::Injected);
-                                    }
-                                    fail_if(
-                                        failpoint,
-                                        PersistEnvelopeFailpoint::AfterCreditProjectionUpdate,
-                                    )?;
-                                    committed_credit_account = Some(credit_account_snapshot(
-                                        account,
-                                        projection,
-                                    )?);
-                                }
-
-                                if let Some(evidence) = attempt_reported_cost_evidence.as_ref() {
-                                    let row = encode_reported_cost_evidence_row(
-                                        inserted.record_id,
-                                        evidence,
-                                    );
-                                    let query = diesel::insert_into(reported_cost_evidence::table)
-                                        .values(ReportedCostEvidenceRowDb::to_db(&row));
-                                    let affected = diesel_async::RunQueryDsl::execute(
-                                        query,
-                                        &mut *conn,
-                                    )
-                                    .await?;
-                                    if affected != 1 {
-                                        return Err(EvidenceTransactionError::Injected);
-                                    }
-                                    fail_if(
-                                        failpoint,
-                                        PersistEnvelopeFailpoint::AfterReportedCostEvidenceInsert,
-                                    )?;
-                                }
-
-                                let api_key_exists =
-                                    diesel_async::RunQueryDsl::first::<i64>(
-                                        api_key::table
-                                            .filter(api_key::dsl::id.eq(inserted.api_key_id))
-                                            .select(api_key::dsl::id),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .optional()?
-                                    .is_some();
-                                if api_key_exists {
-                                    let settled_at = inserted.persisted_at;
-                                    let daily_rollup = NewApiKeyRollupDaily {
-                                        api_key_id: inserted.api_key_id,
-                                        day_bucket: day_bucket_start(inserted.completed_at),
-                                        request_count: 1,
-                                        known_token_lower_bound: attempt_known_token_lower_bound,
-                                        token_usage_gap_count: attempt_token_usage_gap_count,
-                                        last_request_at: Some(inserted.completed_at),
-                                        created_at: settled_at,
-                                        updated_at: settled_at,
-                                    };
-                                    let query = diesel::insert_into(api_key_rollup_daily::table)
-                                        .values(NewApiKeyRollupDailyDb::to_db(&daily_rollup))
-                                        .on_conflict((
-                                            api_key_rollup_daily::dsl::api_key_id,
-                                            api_key_rollup_daily::dsl::day_bucket,
-                                        ))
-                                        .do_update()
-                                        .set((
-                                            api_key_rollup_daily::dsl::request_count.eq(
-                                                api_key_rollup_daily::dsl::request_count
-                                                    + excluded(
-                                                        api_key_rollup_daily::dsl::request_count,
-                                                    ),
-                                            ),
-                                            api_key_rollup_daily::dsl::known_token_lower_bound.eq(
-                                                api_key_rollup_daily::dsl::known_token_lower_bound
-                                                    + excluded(
-                                                        api_key_rollup_daily::dsl::known_token_lower_bound,
-                                                    ),
-                                            ),
-                                            api_key_rollup_daily::dsl::token_usage_gap_count.eq(
-                                                api_key_rollup_daily::dsl::token_usage_gap_count
-                                                    + excluded(
-                                                        api_key_rollup_daily::dsl::token_usage_gap_count,
-                                                    ),
-                                            ),
-                                            api_key_rollup_daily::dsl::last_request_at.eq(excluded(
-                                                api_key_rollup_daily::dsl::last_request_at,
-                                            )),
-                                            api_key_rollup_daily::dsl::updated_at.eq(excluded(
-                                                api_key_rollup_daily::dsl::updated_at,
-                                            )),
-                                        ));
-                                    diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
-
-                                    let monthly_rollup = NewApiKeyRollupMonthly {
-                                        api_key_id: inserted.api_key_id,
-                                        month_bucket: month_bucket_start(inserted.completed_at),
-                                        request_count: 1,
-                                        known_token_lower_bound: attempt_known_token_lower_bound,
-                                        token_usage_gap_count: attempt_token_usage_gap_count,
-                                        last_request_at: Some(inserted.completed_at),
-                                        created_at: settled_at,
-                                        updated_at: settled_at,
-                                    };
-                                    let query = diesel::insert_into(api_key_rollup_monthly::table)
-                                        .values(NewApiKeyRollupMonthlyDb::to_db(&monthly_rollup))
-                                        .on_conflict((
-                                            api_key_rollup_monthly::dsl::api_key_id,
-                                            api_key_rollup_monthly::dsl::month_bucket,
-                                        ))
-                                        .do_update()
-                                        .set((
-                                            api_key_rollup_monthly::dsl::request_count.eq(
-                                                api_key_rollup_monthly::dsl::request_count
-                                                    + excluded(
-                                                        api_key_rollup_monthly::dsl::request_count,
-                                                    ),
-                                            ),
-                                            api_key_rollup_monthly::dsl::known_token_lower_bound.eq(
-                                                api_key_rollup_monthly::dsl::known_token_lower_bound
-                                                    + excluded(
-                                                        api_key_rollup_monthly::dsl::known_token_lower_bound,
-                                                    ),
-                                            ),
-                                            api_key_rollup_monthly::dsl::token_usage_gap_count.eq(
-                                                api_key_rollup_monthly::dsl::token_usage_gap_count
-                                                    + excluded(
-                                                        api_key_rollup_monthly::dsl::token_usage_gap_count,
-                                                    ),
-                                            ),
-                                            api_key_rollup_monthly::dsl::last_request_at.eq(
-                                                excluded(
-                                                    api_key_rollup_monthly::dsl::last_request_at,
-                                                ),
-                                            ),
-                                            api_key_rollup_monthly::dsl::updated_at.eq(excluded(
-                                                api_key_rollup_monthly::dsl::updated_at,
-                                            )),
-                                        ));
-                                    diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
-                                }
-                                fail_if(
-                                    failpoint,
-                                    PersistEnvelopeFailpoint::AfterApiKeyRollupInsert,
-                                )?;
-
-                                let mut mapped_diagnostic_events = attempt_diagnostic_events;
-                                for mapped in &mut mapped_diagnostic_events {
-                                    mapped.set_request_record_id(inserted.record_id);
-                                }
-                                let new_event_rows = mapped_diagnostic_events
-                                    .iter()
-                                    .map(|mapped| {
-                                        NewRequestDiagnosticEventRowDb::to_db(&mapped.event)
-                                    })
-                                    .collect::<Vec<_>>();
-                                if !new_event_rows.is_empty() {
-                                    let expected_count = new_event_rows.len();
-                                    let inserted_count = insert_diagnostic_rows!(
-                                        &mut *conn,
-                                        request_diagnostic_event::table,
-                                        new_event_rows
-                                    );
-                                    if inserted_count != expected_count {
-                                        return Err(EvidenceTransactionError::Injected);
-                                    }
-                                }
-                                let query = request_diagnostic_event::table
-                                    .filter(
-                                        request_diagnostic_event::dsl::request_record_id
-                                            .eq(inserted.record_id),
-                                    )
-                                    .order(request_diagnostic_event::dsl::sequence.asc())
-                                    .select(RequestDiagnosticEventRowDb::as_select());
-                                let inserted_event_rows =
-                                    diesel_async::RunQueryDsl::load::<
-                                        RequestDiagnosticEventRowDb,
-                                    >(query, &mut *conn)
-                                    .await?
-                                    .into_iter()
-                                    .map(RequestDiagnosticEventRowDb::from_db)
-                                    .collect::<Vec<_>>();
-                                if inserted_event_rows.len() != mapped_diagnostic_events.len() {
-                                    return Err(EvidenceTransactionError::Injected);
-                                }
-                                fail_if(
-                                    failpoint,
-                                    PersistEnvelopeFailpoint::AfterDiagnosticEventInsert,
-                                )?;
-
-                                let mut source_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticSourceRow,
-                                > = Vec::new();
-                                let mut acl_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticAclRow,
-                                > = Vec::new();
-                                let mut governance_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticGovernanceRow,
-                                > = Vec::new();
-                                let mut usage_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticUsageRow,
-                                > = Vec::new();
-                                let mut billing_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticBillingRow,
-                                > = Vec::new();
-                                let mut provider_key_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticProviderKeyRow,
-                                > = Vec::new();
-                                let mut patch_evaluation_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticPatchEvaluationRow,
-                                > = Vec::new();
-                                let mut patch_layer_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticPatchLayerRow,
-                                > = Vec::new();
-                                let mut patch_rule_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticPatchRuleRow,
-                                > = Vec::new();
-                                let mut patch_conflict_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticPatchConflictRow,
-                                > = Vec::new();
-                                let mut transform_segment_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticTransformSegmentRow,
-                                > = Vec::new();
-                                let mut transform_issue_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticTransformIssueRow,
-                                > = Vec::new();
-                                let mut truncation_rows: Vec<
-                                    request_diagnostic::NewRequestDiagnosticTruncationRow,
-                                > = Vec::new();
-
-                                for (mut mapped, inserted_event) in mapped_diagnostic_events
-                                    .into_iter()
-                                    .zip(inserted_event_rows)
-                                {
-                                    if i32::from(mapped.event.sequence)
-                                        != inserted_event.sequence
-                                        || mapped.event.request_id != inserted_event.request_id
-                                        || mapped.event.request_record_id
-                                            != inserted_event.request_record_id
-                                    {
-                                        return Err(EvidenceTransactionError::Injected);
-                                    }
-                                    mapped.detail.set_event_id(inserted_event.event_id);
-                                    match mapped.detail {
-                                        MappedRequestDiagnosticDetail::Source(row) => {
-                                            source_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::Acl(row) => acl_rows.push(row),
-                                        MappedRequestDiagnosticDetail::Governance(row) => {
-                                            governance_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::Usage(row) => {
-                                            usage_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::Billing(row) => {
-                                            billing_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::ProviderKey(row) => {
-                                            provider_key_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::PatchEvaluation(row) => {
-                                            patch_evaluation_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::PatchLayer(row) => {
-                                            patch_layer_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::PatchRule(row) => {
-                                            patch_rule_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::PatchConflict(row) => {
-                                            patch_conflict_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::TransformSegment(row) => {
-                                            transform_segment_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::TransformIssue(row) => {
-                                            transform_issue_rows.push(row)
-                                        }
-                                        MappedRequestDiagnosticDetail::Truncation(row) => {
-                                            truncation_rows.push(row)
-                                        }
-                                    }
-                                }
-
-                                macro_rules! insert_detail_rows {
-                                    ($counter:ident, $rows:ident, $table:ident, $db_row:ident, $kind:ident) => {
-                                        if !$rows.is_empty() {
-                                            let db_rows = $rows
-                                                .iter()
-                                                .map($db_row::to_db)
-                                                .collect::<Vec<_>>();
-                                            $counter = $counter
-                                                .checked_add(
-                                                    insert_diagnostic_rows!(
-                                                        &mut *conn,
-                                                        $table::table,
-                                                        db_rows
-                                                    ),
-                                                )
-                                                .ok_or(EvidenceTransactionError::Injected)?;
-                                            fail_if(
-                                                failpoint,
-                                                PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
-                                                    DiagnosticDetailTable::$kind,
-                                                ),
-                                            )?;
-                                        }
-                                    };
-                                }
-
-                                let mut detail_rows_inserted = 0_usize;
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    source_rows,
-                                    request_diagnostic_source,
-                                    NewRequestDiagnosticSourceRowDb,
-                                    Source
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    acl_rows,
-                                    request_diagnostic_acl,
-                                    NewRequestDiagnosticAclRowDb,
-                                    Acl
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    governance_rows,
-                                    request_diagnostic_governance,
-                                    NewRequestDiagnosticGovernanceRowDb,
-                                    Governance
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    usage_rows,
-                                    request_diagnostic_usage,
-                                    NewRequestDiagnosticUsageRowDb,
-                                    Usage
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    billing_rows,
-                                    request_diagnostic_billing,
-                                    NewRequestDiagnosticBillingRowDb,
-                                    Billing
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    provider_key_rows,
-                                    request_diagnostic_provider_key,
-                                    NewRequestDiagnosticProviderKeyRowDb,
-                                    ProviderKey
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    patch_evaluation_rows,
-                                    request_diagnostic_patch_evaluation,
-                                    NewRequestDiagnosticPatchEvaluationRowDb,
-                                    PatchEvaluation
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    patch_layer_rows,
-                                    request_diagnostic_patch_layer,
-                                    NewRequestDiagnosticPatchLayerRowDb,
-                                    PatchLayer
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    patch_rule_rows,
-                                    request_diagnostic_patch_rule,
-                                    NewRequestDiagnosticPatchRuleRowDb,
-                                    PatchRule
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    patch_conflict_rows,
-                                    request_diagnostic_patch_conflict,
-                                    NewRequestDiagnosticPatchConflictRowDb,
-                                    PatchConflict
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    transform_segment_rows,
-                                    request_diagnostic_transform_segment,
-                                    NewRequestDiagnosticTransformSegmentRowDb,
-                                    TransformSegment
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    transform_issue_rows,
-                                    request_diagnostic_transform_issue,
-                                    NewRequestDiagnosticTransformIssueRowDb,
-                                    TransformIssue
-                                );
-                                insert_detail_rows!(
-                                    detail_rows_inserted,
-                                    truncation_rows,
-                                    request_diagnostic_truncation,
-                                    NewRequestDiagnosticTruncationRowDb,
-                                    Truncation
-                                );
-                                if detail_rows_inserted
-                                    != usize::try_from(diagnostic_event_count)
-                                        .map_err(|_| EvidenceTransactionError::Injected)?
-                                {
-                                    return Err(EvidenceTransactionError::Injected);
-                                }
-
-                                let artifact_rows = attempt_artifact_initial_manifests
-                                    .iter()
-                                    .map(|manifest| {
-                                        NewRequestArtifactRow::try_from_manifest(
-                                            inserted.record_id,
-                                            manifest,
-                                        )
-                                        .map_err(|_| EvidenceTransactionError::Injected)
-                                    })
-                                    .collect::<Result<Vec<_>, _>>()?;
-                                if !artifact_rows.is_empty() {
-                                    let db_rows = artifact_rows
-                                        .iter()
-                                        .map(NewRequestArtifactRowDb::to_db)
-                                        .collect::<Vec<_>>();
-                                    let inserted_count = insert_diagnostic_rows!(
-                                        &mut *conn,
-                                        request_artifact::table,
-                                        &db_rows
-                                    );
-                                    if inserted_count != artifact_rows.len() {
-                                        return Err(EvidenceTransactionError::Injected);
-                                    }
-                                }
-                                fail_if(failpoint, PersistEnvelopeFailpoint::AfterArtifactInsert)?;
-
-                                let receipt = NewRequestEvidenceEnvelopeReceiptRow {
-                                    request_id: attempt_request_id,
-                                    request_record_id: inserted.record_id,
-                                    schema_version,
-                                    content_sha256: attempt_content_sha256,
-                                    diagnostic_event_count,
-                                    artifact_count,
-                                    usage_fact_present,
-                                    cost_fact_present,
-                                    credit_settlement_present,
-                                    credit_transaction_count,
-                                    persisted_at: inserted.persisted_at,
-                                };
-                                let query =
-                                    diesel::insert_into(request_evidence_envelope_receipt::table)
-                                        .values(NewRequestEvidenceEnvelopeReceiptRowDb::to_db(
-                                            &receipt,
-                                        ));
-                                diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
-                                fail_if(
-                                    failpoint,
-                                    PersistEnvelopeFailpoint::AfterReceiptInsert,
-                                )?;
-
-                                Ok(PersistOutcome::Inserted {
-                                    request_record_id: inserted.record_id,
-                                    credit_account: committed_credit_account,
-                                })
-                            })
-                            .await;
-
-                        let outcome = match transaction_result {
-                            Ok(outcome) => outcome,
-                            Err(error) if is_unique_violation(&error) => {
-                                let query = request_evidence_envelope_receipt::table
-                                    .filter(
-                                        request_evidence_envelope_receipt::dsl::request_id
-                                            .eq(&lookup_request_id),
-                                    )
-                                    .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
-                                let receipt = diesel_async::RunQueryDsl::first::<
-                                    RequestEvidenceEnvelopeReceiptRowDb,
-                                >(query, &mut **conn)
-                                .await
-                                .optional()
-                                .map_err(|error| classify_diesel_error(error, backend))?
-                                .map(|row| row.from_db());
-                                if let Some(receipt) = receipt {
-                                    outcome_for_receipt(
-                                        &receipt,
-                                        schema_version,
-                                        &lookup_content_sha256,
-                                        diagnostic_event_count,
-                                        artifact_count,
-                                        usage_fact_present,
-                                        cost_fact_present,
-                                        credit_settlement_present,
-                                        credit_transaction_count,
-                                    )
-                                } else {
-                                    let query = request_record::table
-                                        .filter(
-                                            request_record::dsl::request_id
-                                                .eq(&lookup_request_id),
-                                        )
-                                        .select(request_record::dsl::record_id);
-                                    match diesel_async::RunQueryDsl::first::<i64>(
-                                        query,
-                                        &mut **conn,
-                                    )
-                                    .await
-                                    .optional()
-                                    .map_err(|error| classify_diesel_error(error, backend))?
-                                    {
-                                        Some(existing_request_record_id) => {
-                                            let query = request_evidence_envelope_receipt::table
-                                                .filter(
-                                                    request_evidence_envelope_receipt::dsl::request_id
-                                                        .eq(&lookup_request_id),
-                                                )
-                                                .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
-                                            let committed_receipt = diesel_async::RunQueryDsl::first::<
-                                                RequestEvidenceEnvelopeReceiptRowDb,
-                                            >(query, &mut **conn)
-                                            .await
-                                            .optional()
-                                            .map_err(|error| classify_diesel_error(error, backend))?
-                                            .map(|row| row.from_db());
-                                            if let Some(receipt) = committed_receipt {
-                                                outcome_for_receipt(
-                                                    &receipt,
-                                                    schema_version,
-                                                    &lookup_content_sha256,
-                                                    diagnostic_event_count,
-                                                    artifact_count,
-                                                    usage_fact_present,
-                                                    cost_fact_present,
-                                                    credit_settlement_present,
-                                                    credit_transaction_count,
-                                                )
-                                            } else {
-                                                PersistOutcome::Conflict {
-                                                    existing_request_record_id,
-                                                    conflict_kind: EvidenceConflictKind::RecordWithoutReceipt,
-                                                }
+                                        if let Some(draft) = transaction_draft {
+                                            let transaction = CreditTransactionRow {
+                                                id: transaction_id
+                                                    .ok_or(EvidenceTransactionError::Injected)?,
+                                                credit_account_id: settlement.credit_account_id,
+                                                kind: draft.kind,
+                                                amount_picos: draft.amount_picos,
+                                                manager_operation_id: None,
+                                                request_record_id: Some(record_id),
+                                                replenishment_cycle_id: None,
+                                                created_at: persisted_at,
+                                            };
+                                            let affected = diesel_async::RunQueryDsl::execute(
+                                                diesel::insert_into(credit_transaction::table)
+                                                    .values(CreditTransactionRowDb::to_db(
+                                                        &transaction,
+                                                    )),
+                                                &mut *conn,
+                                            )
+                                            .await?;
+                                            if affected != 1 {
+                                                return Err(EvidenceTransactionError::Injected);
                                             }
                                         }
-                                        None => {
-                                            return Err(EvidencePersistenceError::Permanent {
-                                                category: EvidenceErrorCategory::Constraint,
-                                            });
+                                        fail_if(
+                                            failpoint,
+                                            PersistEnvelopeFailpoint::AfterCreditTransactionInsert,
+                                        )?;
+
+                                        let old_revision = projection.revision;
+                                        apply_credit_projection_mutation(
+                                            &mut projection,
+                                            projection_draft
+                                                .as_ref()
+                                                .ok_or(EvidenceTransactionError::Injected)?,
+                                            persisted_at,
+                                        )?;
+                                        let affected = diesel_async::RunQueryDsl::execute(
+                                            diesel::update(
+                                                credit_balance_projection::table
+                                                    .filter(
+                                                        credit_balance_projection::dsl::credit_account_id
+                                                            .eq(projection.credit_account_id),
+                                                    )
+                                                    .filter(
+                                                        credit_balance_projection::dsl::revision
+                                                            .eq(old_revision),
+                                                    ),
+                                            )
+                                            .set((
+                                                credit_balance_projection::dsl::revision
+                                                    .eq(projection.revision),
+                                                credit_balance_projection::dsl::available_amount_picos
+                                                    .eq(projection.available_amount_picos),
+                                                credit_balance_projection::dsl::consumed_amount_picos
+                                                    .eq(projection.consumed_amount_picos),
+                                                credit_balance_projection::dsl::unknown_exposure_count
+                                                    .eq(projection.unknown_exposure_count),
+                                                credit_balance_projection::dsl::updated_at
+                                                    .eq(projection.updated_at),
+                                            )),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if affected != 1 {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                        fail_if(
+                                            failpoint,
+                                            PersistEnvelopeFailpoint::AfterCreditProjectionUpdate,
+                                        )?;
+                                        committed_credit_account =
+                                            Some(credit_account_snapshot(account, projection)?);
+                                    }
+
+                                    for row in &quota_rows {
+                                        let query = diesel::insert_into(api_key_quota_rollup::table)
+                                            .values(ApiKeyQuotaRollupRowDb::to_db(row))
+                                            .on_conflict((
+                                                api_key_quota_rollup::dsl::api_key_id,
+                                                api_key_quota_rollup::dsl::window_kind,
+                                                api_key_quota_rollup::dsl::window_start,
+                                            ))
+                                            .do_update()
+                                            .set((
+                                                api_key_quota_rollup::dsl::request_count.eq(
+                                                    api_key_quota_rollup::dsl::request_count
+                                                        + excluded(
+                                                            api_key_quota_rollup::dsl::request_count,
+                                                        ),
+                                                ),
+                                                api_key_quota_rollup::dsl::known_token_lower_bound
+                                                    .eq(
+                                                        api_key_quota_rollup::dsl::known_token_lower_bound
+                                                            + excluded(
+                                                                api_key_quota_rollup::dsl::known_token_lower_bound,
+                                                            ),
+                                                    ),
+                                                api_key_quota_rollup::dsl::token_usage_gap_count
+                                                    .eq(
+                                                        api_key_quota_rollup::dsl::token_usage_gap_count
+                                                            + excluded(
+                                                                api_key_quota_rollup::dsl::token_usage_gap_count,
+                                                            ),
+                                                    ),
+                                            ));
+                                        if diesel_async::RunQueryDsl::execute(query, &mut *conn)
+                                            .await?
+                                            != 1
+                                        {
+                                            return Err(EvidenceTransactionError::Injected);
                                         }
                                     }
-                                }
-                            }
-                            Err(error) => return Err(classify_transaction_error(error, backend)),
-                        };
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterQuotaRollupInsert,
+                                    )?;
 
-                        if failpoint == PersistEnvelopeFailpoint::AfterCommitAmbiguous {
-                            return Err(EvidencePersistenceError::Transient {
-                                category: EvidenceErrorCategory::OperationDeadline,
-                            });
-                        }
-                        Ok(outcome)
+                                    if !artifacts.is_empty() {
+                                        let rows = artifacts
+                                            .iter()
+                                            .map(NewRequestArtifactRowDb::to_db)
+                                            .collect::<Vec<_>>();
+                                        if insert_rows!(
+                                            &mut *conn,
+                                            request_artifact::table,
+                                            &rows
+                                        ) != rows.len()
+                                        {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterArtifactInsert,
+                                    )?;
+
+                                    Ok(PersistOutcome::Inserted {
+                                        request_record_id: record_id,
+                                        credit_account: committed_credit_account,
+                                    })
+                                })
+                                .await;
+
+                            match transaction_result {
+                                Ok(outcome) => {
+                                    Ok(PersistenceAttemptOutcome::Committed(outcome))
+                                }
+                                Err(error) if is_unique_violation(&error) => {
+                                    Ok(PersistenceAttemptOutcome::UniqueCollision)
+                                }
+                                Err(error) => Err(classify_transaction_error(error, backend)),
+                            }
                         }
                     )
                 })
             })
             .await;
 
-        match result {
-            Ok(outcome) => Ok(outcome),
+        match attempt {
+            Ok(PersistenceAttemptOutcome::Committed(outcome))
+                if failpoint == PersistEnvelopeFailpoint::AfterCommitAmbiguous
+                    && matches!(outcome, PersistOutcome::Inserted { .. }) =>
+            {
+                match Self::resolve_existing_envelope(
+                    database,
+                    request_id.as_str(),
+                    schema_version,
+                    &expected_content_sha256,
+                )
+                .await
+                {
+                    Ok(Some(outcome)) => Ok(outcome),
+                    Ok(None) | Err(_) => Err(EvidencePersistenceError::Transient {
+                        category: EvidenceErrorCategory::OperationDeadline,
+                    }),
+                }
+            }
+            Ok(PersistenceAttemptOutcome::Committed(outcome)) => Ok(outcome),
+            Ok(PersistenceAttemptOutcome::UniqueCollision) => Self::resolve_existing_envelope(
+                database,
+                request_id.as_str(),
+                schema_version,
+                &expected_content_sha256,
+            )
+            .await?
+            .ok_or_else(|| permanent(EvidenceErrorCategory::Constraint)),
             Err(error) if error.may_have_committed() => {
                 match Self::resolve_existing_envelope(
                     database,
-                    &request_id,
+                    request_id.as_str(),
                     schema_version,
-                    &content_sha256,
-                    diagnostic_event_count,
-                    artifact_count,
-                    usage_fact_present,
-                    cost_fact_present,
-                    credit_settlement_present,
-                    credit_transaction_count,
+                    &expected_content_sha256,
                 )
                 .await
                 {
@@ -1173,91 +991,28 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         request_id: &str,
         schema_version: i32,
-        content_sha256: &str,
-        diagnostic_event_count: i32,
-        artifact_count: i32,
-        usage_fact_present: bool,
-        cost_fact_present: bool,
-        credit_settlement_present: bool,
-        credit_transaction_count: i32,
+        content_sha256: &[u8],
     ) -> Result<Option<PersistOutcome>, EvidencePersistenceError> {
         let request_id = request_id.to_string();
-        let content_sha256 = content_sha256.to_string();
+        let content_sha256 = content_sha256.to_vec();
         let backend = database.backend();
         database
             .run_domain_error(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel::OptionalExtension;
-
-                        let query = request_evidence_envelope_receipt::table
-                            .filter(
-                                request_evidence_envelope_receipt::dsl::request_id.eq(&request_id),
-                            )
-                            .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
-                        let receipt = diesel_async::RunQueryDsl::first::<
-                            RequestEvidenceEnvelopeReceiptRowDb,
-                        >(query, &mut **conn)
-                        .await
-                        .optional()
-                        .map_err(|error| classify_diesel_error(error, backend))?
-                        .map(|row| row.from_db());
-                        if let Some(receipt) = receipt {
-                            return Ok(Some(outcome_for_receipt(
-                                &receipt,
+                    async_db_execute!(
+                        connection as conn,
+                        models(envelope_postgres_model, envelope_sqlite_model),
+                        {
+                            use diesel::OptionalExtension;
+                            load_existing_envelope!(
+                                conn,
+                                &request_id,
                                 schema_version,
-                                &content_sha256,
-                                diagnostic_event_count,
-                                artifact_count,
-                                usage_fact_present,
-                                cost_fact_present,
-                                credit_settlement_present,
-                                credit_transaction_count,
-                            )));
+                                content_sha256.as_slice()
+                            )
+                            .map_err(|error| classify_transaction_error(error, backend))
                         }
-
-                        let query = request_record::table
-                            .filter(request_record::dsl::request_id.eq(&request_id))
-                            .select(request_record::dsl::record_id);
-                        let existing_record_id =
-                            diesel_async::RunQueryDsl::first::<i64>(query, &mut **conn)
-                                .await
-                                .optional()
-                                .map_err(|error| classify_diesel_error(error, backend))?;
-                        let Some(existing_request_record_id) = existing_record_id else {
-                            return Ok(None);
-                        };
-
-                        let query = request_evidence_envelope_receipt::table
-                            .filter(
-                                request_evidence_envelope_receipt::dsl::request_id.eq(&request_id),
-                            )
-                            .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
-                        let committed_receipt = diesel_async::RunQueryDsl::first::<
-                            RequestEvidenceEnvelopeReceiptRowDb,
-                        >(query, &mut **conn)
-                        .await
-                        .optional()
-                        .map_err(|error| classify_diesel_error(error, backend))?
-                        .map(|row| row.from_db());
-                        Ok(Some(match committed_receipt {
-                            Some(receipt) => outcome_for_receipt(
-                                &receipt,
-                                schema_version,
-                                &content_sha256,
-                                diagnostic_event_count,
-                                artifact_count,
-                                usage_fact_present,
-                                cost_fact_present,
-                                credit_settlement_present,
-                                credit_transaction_count,
-                            ),
-                            None => PersistOutcome::Conflict {
-                                existing_request_record_id,
-                                conflict_kind: EvidenceConflictKind::RecordWithoutReceipt,
-                            },
-                        }))
-                    })
+                    )
                 })
             })
             .await

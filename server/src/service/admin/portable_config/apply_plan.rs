@@ -1,35 +1,41 @@
-//! Target-identity Apply Graph construction.
-//!
-//! This is the only boundary that turns a database-independent V1 plan into
-//! persistence inputs.  It allocates fresh target IDs, re-encrypts secrets
-//! with target domains, and applies the import-time key policy.  It has no
-//! transaction or HTTP behavior; the database repository consumes the graph
-//! in the following task.
+//! Build a fresh-ID terminal persistence graph from the common V2 import plan.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use cyder_database::portable_config::{
     CONFIGURATION_REGISTRY_TABLES, ConfigurationEligibilitySnapshot, PortableConfigApplyApiKey,
     PortableConfigApplyCreditAccount, PortableConfigApplyGraph, PortableConfigApplyLogicalModel,
-    PortableConfigApplyModelBinding, PortableConfigApplyPatchRule, PortableConfigApplyPatchVariant,
-    PortableConfigApplyPhysicalModel, PortableConfigApplyPriceBand, PortableConfigApplyPriceItem,
-    PortableConfigApplyPromotion, PortableConfigApplyProvider,
+    PortableConfigApplyPatchVariant, PortableConfigApplyPhysicalModel,
+    PortableConfigApplyPricingAdjustment, PortableConfigApplyProvider,
     PortableConfigApplyProviderCredential, PortableConfigApplyRateCard,
-    PortableConfigApplyRateVersion, PortableConfigApplySource, PortableConfigApplySourceSelection,
-    PortableConfigApplyTimeWindow,
+    PortableConfigApplyRateVersion, PortableConfigApplySource, PortableConfigApplySourceBinding,
 };
 use cyder_domain::{
     api_key::hash_api_key,
+    cost::rate_card::{
+        ChargeTrigger, DaySelectorV1, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
+        ScheduleWindowV1, ScheduledPricingV1, ValidatedPricingPayloadV1,
+    },
     credit::AccountCurrency,
+    enums::{ModelKind, RequestPatchOperation, RequestPatchPlacement},
     id::IdGenerator,
-    portable_config::{SafeInsertSummary, SafeModuleSummary, v1::*},
+    portable_config::{
+        CurrentImportPlanSource, SafeInsertSummary, V2AccountCurrency, V2ChargeTrigger,
+        V2DaySelector, V2DownstreamCredential, V2Manifest, V2ModelKind, V2PriceBand, V2PriceItem,
+        V2PriceProfile, V2PricingPayload, V2RequestPatchOperation, V2RequestPatchPlacement,
+        V2ScheduleWindow, V2ScheduledPricing, V2UsageMeter,
+    },
+    request_patch::{RequestPatchRuleInput, RequestPatchRulesPayload},
+    usage::UsageMeter,
 };
 use thiserror::Error;
 
-use crate::service::secret_encryption::{SecretDomain, SecretEncryptionService, SensitiveSecret};
+use crate::service::{
+    admin::provider::secret_mask_parts,
+    secret_encryption::{SecretDomain, SecretEncryptionService, SensitiveSecret},
+};
 
 use super::{PortableConfigPlan, PortableConfigPlannerError};
-use crate::service::admin::provider::secret_mask_parts;
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum PortableConfigApplyPlanError {
@@ -53,7 +59,6 @@ impl From<PortableConfigPlannerError> for PortableConfigApplyPlanError {
     }
 }
 
-/// Build a target-only graph from a fully deep-parsed plan.
 pub(crate) fn build_apply_graph(
     plan: PortableConfigPlan,
     target: &ConfigurationEligibilitySnapshot,
@@ -61,7 +66,7 @@ pub(crate) fn build_apply_graph(
     id_generator: &IdGenerator,
     apply_now: i64,
 ) -> Result<PortableConfigApplyGraph, PortableConfigApplyPlanError> {
-    if apply_now < 0 {
+    if !valid_timestamp(apply_now) {
         return Err(PortableConfigApplyPlanError::InvalidApplyTime);
     }
     if !target.is_clean() {
@@ -69,437 +74,121 @@ pub(crate) fn build_apply_graph(
     }
 
     let package_digest = plan.package_digest().to_string();
+    let source_resource_schema_version = match plan.source() {
+        CurrentImportPlanSource::V1 => 1,
+        CurrentImportPlanSource::V2 => 2,
+    };
     let source_module_summary = plan.safe_projection().modules.clone();
+    let skipped_expired = plan.safe_projection().key_plan.skipped_expired;
     let manifest = plan.into_manifest();
     let manifest_id = manifest.manifest_id.clone();
     let exported_at = manifest.exported_at;
-    let modules = manifest.modules;
 
-    let mut allocated_ids = BTreeSet::new();
-    let mut provider_ids = BTreeMap::<String, i64>::new();
-    let mut credential_ids = BTreeMap::<String, i64>::new();
-    let mut source_ids = BTreeMap::<String, i64>::new();
-    let mut model_ids = BTreeMap::<String, i64>::new();
-    let mut logical_model_ids = BTreeMap::<String, i64>::new();
-    let mut patch_variant_ids = BTreeMap::<String, i64>::new();
-    let mut rate_card_ids = BTreeMap::<String, i64>::new();
-    let mut rate_version_ids = BTreeMap::<String, i64>::new();
+    let mut ids = FreshIds::new(id_generator);
+    let mut provider_ids = BTreeMap::new();
+    let mut provider_version_ids = BTreeMap::new();
+    let mut source_ids = BTreeMap::new();
+    let mut source_version_ids = BTreeMap::new();
+    let mut model_ids = BTreeMap::new();
+    let mut model_version_ids = BTreeMap::new();
+    let mut rate_card_ids = BTreeMap::new();
 
-    let mut providers = Vec::new();
-    let mut provider_credentials = Vec::new();
-    let mut sources = Vec::new();
-    for provider in modules.provider_connectivity.providers {
-        let provider_id = fresh_id(id_generator, &mut allocated_ids)?;
-        insert_ref(&mut provider_ids, provider.provider_ref, provider_id)?;
-        providers.push(PortableConfigApplyProvider {
-            id: provider_id,
-            provider_key: provider.provider_key,
-            name: provider.name,
-            is_enabled: provider.is_enabled,
-            provider_api_key_mode: provider_api_key_mode(provider.provider_api_key_mode)
-                .to_string(),
-            created_at: apply_now,
-            updated_at: apply_now,
-        });
-
-        for credential in provider.credentials {
-            let credential_id = fresh_id(id_generator, &mut allocated_ids)?;
-            insert_ref(
-                &mut credential_ids,
-                credential.credential_ref,
-                credential_id,
-            )?;
-            let secret = SensitiveSecret::new(credential.secret.into_inner());
-            let encrypted = secret_encryption
-                .encrypt_current(SecretDomain::ProviderApiKey(credential_id), &secret)
-                .map_err(|_| PortableConfigApplyPlanError::SecretUnavailable)?;
-            let hmac = secret_encryption
-                .provider_secret_fingerprint(provider_id, &secret)
-                .map_err(|_| PortableConfigApplyPlanError::SecretUnavailable)?;
-            let (key_prefix, key_last4) = secret_mask_parts(secret.expose());
-            provider_credentials.push(PortableConfigApplyProviderCredential {
-                id: credential_id,
-                provider_id,
-                description: credential.description,
-                key_prefix,
-                key_last4,
-                encrypted_secret: encrypted.to_stored_envelope(),
-                secret_hmac: hmac.as_str().to_string(),
-                is_enabled: credential.is_enabled,
-                created_at: apply_now,
-                updated_at: apply_now,
-            });
-        }
-
-        for source in provider.sources {
-            let source_id = fresh_id(id_generator, &mut allocated_ids)?;
-            insert_ref(&mut source_ids, source.source_ref, source_id)?;
-            let credential_id = source
-                .credential_ref
-                .as_deref()
-                .map(|reference| lookup(&credential_ids, reference))
-                .transpose()?;
-            sources.push(PortableConfigApplySource {
-                id: source_id,
-                provider_id,
-                profile_type: upstream_profile_type(source.profile_type).to_string(),
-                reported_cost_profile: reported_cost_profile(source.reported_cost_profile)
-                    .to_string(),
-                base_url: source.base_url,
-                use_proxy: source.use_proxy,
-                chat_completions_enabled: source.chat_completions_enabled,
-                chat_completions_path_override: source.chat_completions_path_override,
-                embeddings_enabled: source.embeddings_enabled,
-                embeddings_path_override: source.embeddings_path_override,
-                rerank_enabled: source.rerank_enabled,
-                rerank_path_override: source.rerank_path_override,
-                is_enabled: source.is_enabled,
-                is_default: source.is_default,
-                created_at: apply_now,
-                updated_at: apply_now,
-                credential_id,
-            });
-        }
-    }
-
-    let mut physical_models = Vec::new();
-    for model in &modules.physical_model.physical_models {
-        let model_id = fresh_id(id_generator, &mut allocated_ids)?;
-        insert_ref(&mut model_ids, model.model_ref.clone(), model_id)?;
-        physical_models.push(PortableConfigApplyPhysicalModel {
-            id: model_id,
-            provider_id: lookup(&provider_ids, &model.provider_ref)?,
-            model_name: model.model_name.clone(),
-            real_model_name: model.real_model_name.clone(),
-            model_kind: model_kind(model.model_kind).to_string(),
-            source_selection_mode: source_selection_mode(model.source_selection_mode).to_string(),
-            billing_mode: billing_mode(model.billing_mode).to_string(),
-            is_enabled: model.is_enabled,
-            is_direct_access_enabled: model.is_direct_access_enabled,
-            created_at: apply_now,
-            updated_at: apply_now,
-        });
-    }
-
-    let mut source_selections = Vec::new();
-    for model in &modules.physical_model.physical_models {
-        let model_id = lookup(&model_ids, &model.model_ref)?;
-        for selection in &model.source_selections {
-            source_selections.push(PortableConfigApplySourceSelection {
-                model_id,
-                source_id: lookup(&source_ids, &selection.source_ref)?,
-                is_default: selection.is_default,
-                created_at: apply_now,
-                updated_at: apply_now,
-            });
-        }
-    }
-
-    let mut logical_models = Vec::new();
-    for logical in modules.logical_model.logical_models {
-        let logical_id = fresh_id(id_generator, &mut allocated_ids)?;
+    for provider in &manifest.modules.provider_connectivity.providers {
+        insert_ref(&mut provider_ids, &provider.provider_ref, ids.next()?)?;
         insert_ref(
-            &mut logical_model_ids,
-            logical.logical_model_ref,
-            logical_id,
+            &mut provider_version_ids,
+            &provider.provider_ref,
+            ids.next()?,
         )?;
-        logical_models.push(PortableConfigApplyLogicalModel {
-            id: logical_id,
-            name: logical.name,
-            description: logical.description,
-            model_kind: model_kind(logical.model_kind).to_string(),
-            target_model_id: lookup(&model_ids, &logical.target_model_ref)?,
-            is_enabled: logical.is_enabled,
-            revision: 0,
-            created_at: apply_now,
-            updated_at: apply_now,
-        });
-    }
-
-    let mut patch_variants = Vec::new();
-    let mut patch_rules = Vec::new();
-    for variant in modules.request_patch.variants {
-        let variant_id = fresh_id(id_generator, &mut allocated_ids)?;
-        insert_ref(&mut patch_variant_ids, variant.variant_ref, variant_id)?;
-        patch_variants.push(PortableConfigApplyPatchVariant {
-            id: variant_id,
-            source_id: lookup(&source_ids, &variant.source_ref)?,
-            model_id: variant
-                .model_ref
-                .as_deref()
-                .map(|reference| lookup(&model_ids, reference))
-                .transpose()?,
-            suffix: variant.suffix,
-            is_enabled: variant.is_enabled,
-            expose_in_models: variant.expose_in_models,
-            created_at: apply_now,
-            updated_at: apply_now,
-        });
-        for rule in variant.rules {
-            patch_rules.push(PortableConfigApplyPatchRule {
-                id: fresh_id(id_generator, &mut allocated_ids)?,
-                variant_id,
-                placement: patch_placement(rule.placement).to_string(),
-                target: rule.target,
-                operation: patch_operation(rule.operation).to_string(),
-                value_json: match (rule.operation, rule.value_json) {
-                    (V1RequestPatchOperation::Set, Some(Some(value))) => Some(
-                        serde_json::to_string(&value)
-                            .map_err(|_| PortableConfigApplyPlanError::JsonInvalid)?,
-                    ),
-                    (V1RequestPatchOperation::Set, Some(None)) => Some("null".to_string()),
-                    (V1RequestPatchOperation::Remove, Some(None)) => None,
-                    _ => return Err(PortableConfigApplyPlanError::GraphInvalid),
-                },
-                description: rule.description,
-                created_at: apply_now,
-                updated_at: apply_now,
-            });
+        for source in &provider.sources {
+            insert_ref(&mut source_ids, &source.source_ref, ids.next()?)?;
+            insert_ref(&mut source_version_ids, &source.source_ref, ids.next()?)?;
         }
     }
-
-    let mut rate_cards = Vec::new();
-    let mut rate_versions = Vec::new();
-    let mut price_bands = Vec::new();
-    let mut price_items = Vec::new();
-    let mut time_windows = Vec::new();
-    for card in modules.cost_configuration.rate_cards {
-        let rate_card_id = fresh_id(id_generator, &mut allocated_ids)?;
-        insert_ref(&mut rate_card_ids, card.rate_card_ref, rate_card_id)?;
-        rate_cards.push(PortableConfigApplyRateCard {
-            id: rate_card_id,
-            name: card.name,
-            name_key: card.name_key,
-            description: card.description,
-            model_kind: model_kind(card.model_kind).to_string(),
-            currency_code: card.currency_code,
-            state: rate_card_state(card.state).to_string(),
-            revision: 0,
-            created_at: apply_now,
-            updated_at: apply_now,
-        });
-        for version in card.versions {
-            let version_id = fresh_id(id_generator, &mut allocated_ids)?;
-            insert_ref(&mut rate_version_ids, version.version_ref, version_id)?;
-            rate_versions.push(PortableConfigApplyRateVersion {
-                id: version_id,
-                rate_card_id,
-                version_number: version.version_number,
-                state: rate_version_state(version.state).to_string(),
-                revision: 0,
-                effective_from: version.effective_from,
-                created_at: apply_now,
-                updated_at: apply_now,
-            });
-            let mut bands = Vec::new();
-            if let Some(base) = version.base {
-                bands.push(base);
-            }
-            bands.extend(version.tiers);
-            for band in bands {
-                let band_id = fresh_id(id_generator, &mut allocated_ids)?;
-                price_bands.push(PortableConfigApplyPriceBand {
-                    id: band_id,
-                    version_id,
-                    min_total_input_tokens: band.min_total_input_tokens,
-                    created_at: apply_now,
-                    updated_at: apply_now,
-                });
-                for item in band.items {
-                    // The current rate-card persistence invariant only permits
-                    // a charge trigger for request.count.  V1 keeps the field
-                    // on every price item for wire stability, so the adapter
-                    // maps the non-request form to the current token-meter
-                    // semantics instead of sending an impossible row to SQL.
-                    let charge_trigger = (item.meter == "request.count")
-                        .then_some(item.charge_trigger)
-                        .flatten();
-                    price_items.push(PortableConfigApplyPriceItem {
-                        id: fresh_id(id_generator, &mut allocated_ids)?,
-                        price_band_id: band_id,
-                        meter: item.meter,
-                        amount_picos: item.amount_picos,
-                        pricing_quantity: item.pricing_quantity,
-                        charge_trigger,
-                        created_at: apply_now,
-                        updated_at: apply_now,
-                    });
-                }
-            }
-            for window in version.time_windows {
-                time_windows.push(PortableConfigApplyTimeWindow {
-                    id: fresh_id(id_generator, &mut allocated_ids)?,
-                    version_id,
-                    weekday: window.weekday,
-                    start_minute: window.start_minute,
-                    end_minute: window.end_minute,
-                    multiplier_ppm: window.multiplier_ppm,
-                    created_at: apply_now,
-                    updated_at: apply_now,
-                });
-            }
-        }
+    for card in &manifest.modules.cost_configuration.rate_cards {
+        insert_ref(&mut rate_card_ids, &card.rate_card_ref, ids.next()?)?;
+    }
+    for model in &manifest.modules.physical_model.physical_models {
+        insert_ref(&mut model_ids, &model.model_ref, ids.next()?)?;
+        insert_ref(&mut model_version_ids, &model.model_ref, ids.next()?)?;
     }
 
-    let model_bindings = modules
-        .cost_configuration
-        .model_bindings
-        .into_iter()
-        .map(|binding| {
-            Ok(PortableConfigApplyModelBinding {
-                model_id: lookup(&model_ids, &binding.model_ref)?,
-                rate_card_id: lookup(&rate_card_ids, &binding.rate_card_ref)?,
-                revision: 0,
-                created_at: apply_now,
-                updated_at: apply_now,
-            })
-        })
-        .collect::<Result<Vec<_>, PortableConfigApplyPlanError>>()?;
+    let providers = build_providers(
+        &manifest,
+        &provider_ids,
+        &provider_version_ids,
+        &source_ids,
+        apply_now,
+    )?;
+    let (sources, provider_credentials) = build_provider_children(
+        &manifest,
+        &provider_ids,
+        &source_ids,
+        &source_version_ids,
+        &mut ids,
+        secret_encryption,
+        apply_now,
+    )?;
+    let (rate_cards, rate_versions) =
+        build_rate_cards(&manifest, &rate_card_ids, &mut ids, apply_now)?;
+    let (physical_models, source_bindings) = build_physical_models(
+        &manifest,
+        &provider_ids,
+        &source_ids,
+        &model_ids,
+        &model_version_ids,
+        &rate_card_ids,
+        apply_now,
+    )?;
+    let logical_models = build_logical_models(&manifest, &model_ids, &mut ids, apply_now)?;
+    let patch_variants =
+        build_patch_variants(&manifest, &source_ids, &model_ids, &mut ids, apply_now)?;
+    let pricing_adjustments =
+        build_pricing_adjustments(&manifest, &model_ids, &mut ids, apply_now)?;
+    let (api_keys, skipped_existing) =
+        build_api_keys(&manifest, target, &mut ids, secret_encryption, apply_now)?;
 
-    let promotions = modules
-        .cost_configuration
-        .promotions
-        .into_iter()
-        .map(|promotion| {
-            let (provider_id, model_id) = match promotion.scope {
-                V1PromotionScope::Provider => {
-                    (Some(lookup(&provider_ids, &promotion.target_ref)?), None)
-                }
-                V1PromotionScope::Model => (None, Some(lookup(&model_ids, &promotion.target_ref)?)),
-            };
-            Ok(PortableConfigApplyPromotion {
-                id: fresh_id(id_generator, &mut allocated_ids)?,
-                name: promotion.name,
-                description: promotion.description,
-                scope: promotion_scope(promotion.scope).to_string(),
-                provider_id,
-                model_id,
-                multiplier_ppm: promotion.multiplier_ppm,
-                starts_at: promotion.starts_at,
-                ends_at: promotion.ends_at,
-                revision: 0,
-                cancelled_at: promotion.cancelled_at,
-                terminated_at: promotion.terminated_at,
-                created_at: apply_now,
-                updated_at: apply_now,
-            })
-        })
-        .collect::<Result<Vec<_>, PortableConfigApplyPlanError>>()?;
-
-    let mut api_keys = Vec::new();
-    let mut skipped_existing = 0_u64;
-    let mut skipped_expired = 0_u64;
-    for key in modules.downstream_api_key.api_keys {
-        if key
-            .expires_at
-            .is_some_and(|expires_at| expires_at <= apply_now)
-        {
-            skipped_expired = skipped_expired
-                .checked_add(1)
-                .ok_or(PortableConfigApplyPlanError::GraphInvalid)?;
-            continue;
-        }
-
-        let digest = match &key.credential {
-            V1SecretCredential::PlaintextSecret { secret } => hash_api_key(secret.as_str()),
-            V1SecretCredential::Sha256VerifierV1 { digest_hex, .. } => {
-                digest_hex.as_str().to_string()
-            }
-        };
-        if target.key_verifiers.contains(&digest) {
-            skipped_existing = skipped_existing
-                .checked_add(1)
-                .ok_or(PortableConfigApplyPlanError::GraphInvalid)?;
-            continue;
-        }
-
-        let key_id = fresh_id(id_generator, &mut allocated_ids)?;
-        let (key_prefix, key_last4, secret, can_reveal) = match key.credential {
-            V1SecretCredential::PlaintextSecret { secret } => {
-                let plaintext = SensitiveSecret::new(secret.into_inner());
-                let (key_prefix, key_last4) = secret_mask_parts(plaintext.expose());
-                let encrypted = secret_encryption
-                    .encrypt_current(SecretDomain::DownstreamApiKey(key_id), &plaintext)
-                    .map_err(|_| PortableConfigApplyPlanError::SecretUnavailable)?;
-                (
-                    key_prefix,
-                    key_last4,
-                    Some(encrypted.to_stored_envelope()),
-                    true,
-                )
-            }
-            V1SecretCredential::Sha256VerifierV1 {
-                key_prefix,
-                key_last4,
-                ..
-            } => (key_prefix, key_last4, None, false),
-        };
-        let credit_account_id = fresh_id(id_generator, &mut allocated_ids)?;
-        let currency = account_currency(key.account_currency);
-        api_keys.push(PortableConfigApplyApiKey {
-            id: key_id,
-            api_key_hash: digest,
-            key_prefix,
-            key_last4,
-            name: key.name,
-            description: key.description,
-            expires_at: key.expires_at,
-            secret,
-            can_reveal,
-            created_at: apply_now,
-            updated_at: apply_now,
-            credit_account: PortableConfigApplyCreditAccount {
-                id: credit_account_id,
-                api_key_id: key_id,
-                currency,
-                revision: 0,
-                created_at: apply_now,
-                updated_at: apply_now,
-            },
-        });
-    }
-
+    let pricing_counts = embedded_pricing_counts(&manifest);
+    let patch_rule_count = patch_variants.iter().map(|row| row.rule_count).sum();
     let counts = SafeInsertSummary {
         providers: count(providers.len())?,
         sources: count(sources.len())?,
         provider_credentials: count(provider_credentials.len())?,
         physical_models: count(physical_models.len())?,
-        source_selections: count(source_selections.len())?,
+        source_bindings: count(source_bindings.len())?,
         logical_models: count(logical_models.len())?,
         patch_variants: count(patch_variants.len())?,
-        patch_rules: count(patch_rules.len())?,
+        patch_rules: patch_rule_count,
         rate_cards: count(rate_cards.len())?,
         rate_versions: count(rate_versions.len())?,
-        price_bands: count(price_bands.len())?,
-        price_items: count(price_items.len())?,
-        time_windows: count(time_windows.len())?,
-        model_bindings: count(model_bindings.len())?,
-        promotions: count(promotions.len())?,
+        price_bands: pricing_counts.0,
+        price_items: pricing_counts.1,
+        time_windows: pricing_counts.2,
+        model_rate_card_bindings: physical_models
+            .iter()
+            .filter(|model| model.current_rate_card_id.is_some())
+            .count() as u64,
+        pricing_adjustments: count(pricing_adjustments.len())?,
         api_keys: count(api_keys.len())?,
         skipped_existing,
         skipped_expired,
     };
-
     let graph = PortableConfigApplyGraph {
         manifest_id,
         package_digest,
+        source_resource_schema_version,
         exported_at,
         apply_now,
         providers,
         provider_credentials,
         sources,
         physical_models,
-        source_selections,
+        source_bindings,
         logical_models,
         patch_variants,
-        patch_rules,
         rate_cards,
         rate_versions,
-        price_bands,
-        price_items,
-        time_windows,
-        model_bindings,
-        promotions,
+        pricing_adjustments,
         api_keys,
         target_configuration_tables: target
             .tables
@@ -514,10 +203,389 @@ pub(crate) fn build_apply_graph(
     Ok(graph)
 }
 
+fn build_providers(
+    manifest: &V2Manifest,
+    provider_ids: &BTreeMap<String, i64>,
+    provider_version_ids: &BTreeMap<String, i64>,
+    source_ids: &BTreeMap<String, i64>,
+    now: i64,
+) -> Result<Vec<PortableConfigApplyProvider>, PortableConfigApplyPlanError> {
+    manifest
+        .modules
+        .provider_connectivity
+        .providers
+        .iter()
+        .map(|provider| {
+            Ok(PortableConfigApplyProvider {
+                id: lookup(provider_ids, &provider.provider_ref)?,
+                version_id: lookup(provider_version_ids, &provider.provider_ref)?,
+                provider_key: provider.provider_key.clone(),
+                name: provider.name.clone(),
+                is_enabled: provider.is_enabled,
+                credential_selection_mode: enum_name(&provider.credential_selection_mode)?,
+                default_source_id: provider
+                    .default_source_ref
+                    .as_deref()
+                    .map(|reference| lookup(source_ids, reference))
+                    .transpose()?,
+                created_at: now,
+            })
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_provider_children(
+    manifest: &V2Manifest,
+    provider_ids: &BTreeMap<String, i64>,
+    source_ids: &BTreeMap<String, i64>,
+    source_version_ids: &BTreeMap<String, i64>,
+    ids: &mut FreshIds<'_>,
+    encryption: &SecretEncryptionService,
+    now: i64,
+) -> Result<
+    (
+        Vec<PortableConfigApplySource>,
+        Vec<PortableConfigApplyProviderCredential>,
+    ),
+    PortableConfigApplyPlanError,
+> {
+    let mut sources = Vec::new();
+    let mut credentials = Vec::new();
+    for provider in &manifest.modules.provider_connectivity.providers {
+        let provider_id = lookup(provider_ids, &provider.provider_ref)?;
+        for source in &provider.sources {
+            sources.push(PortableConfigApplySource {
+                id: lookup(source_ids, &source.source_ref)?,
+                provider_id,
+                version_id: lookup(source_version_ids, &source.source_ref)?,
+                wire_family: enum_name(&source.wire_family)?,
+                profile_type: enum_name(&source.profile_type)?,
+                reported_cost_profile: enum_name(&source.reported_cost_profile)?,
+                base_url: source.base_url.clone(),
+                use_proxy: source.use_proxy,
+                chat_completions_enabled: source.chat_completions_enabled,
+                chat_completions_path_override: source.chat_completions_path_override.clone(),
+                embeddings_enabled: source.embeddings_enabled,
+                embeddings_path_override: source.embeddings_path_override.clone(),
+                rerank_enabled: source.rerank_enabled,
+                rerank_path_override: source.rerank_path_override.clone(),
+                is_enabled: source.is_enabled,
+                created_at: now,
+            });
+        }
+        for credential in &provider.credentials {
+            let id = ids.next()?;
+            let plaintext = SensitiveSecret::new(credential.secret.as_str().to_string());
+            let encrypted = encryption
+                .encrypt_current(SecretDomain::ProviderApiKey(id), &plaintext)
+                .map_err(|_| PortableConfigApplyPlanError::SecretUnavailable)?;
+            let hmac = encryption
+                .provider_secret_fingerprint(provider_id, &plaintext)
+                .map_err(|_| PortableConfigApplyPlanError::SecretUnavailable)?;
+            let (key_prefix, key_last4) = secret_mask_parts(plaintext.expose());
+            credentials.push(PortableConfigApplyProviderCredential {
+                id,
+                provider_id,
+                description: credential.description.clone(),
+                key_prefix,
+                key_last4,
+                encrypted_secret: encrypted.to_stored_envelope(),
+                secret_hmac: hmac.as_str().to_string(),
+                is_enabled: credential.is_enabled,
+                created_at: now,
+            });
+        }
+    }
+    Ok((sources, credentials))
+}
+
+fn build_rate_cards(
+    manifest: &V2Manifest,
+    rate_card_ids: &BTreeMap<String, i64>,
+    ids: &mut FreshIds<'_>,
+    now: i64,
+) -> Result<
+    (
+        Vec<PortableConfigApplyRateCard>,
+        Vec<PortableConfigApplyRateVersion>,
+    ),
+    PortableConfigApplyPlanError,
+> {
+    let mut cards = Vec::new();
+    let mut versions = Vec::new();
+    for card in &manifest.modules.cost_configuration.rate_cards {
+        let card_id = lookup(rate_card_ids, &card.rate_card_ref)?;
+        let model_kind = map_model_kind(card.model_kind);
+        cards.push(PortableConfigApplyRateCard {
+            id: card_id,
+            name_key: card.name_key.clone(),
+            name: card.name.clone(),
+            description: card.description.clone(),
+            model_kind: enum_name(&card.model_kind)?,
+            currency_code: enum_name(&card.currency_code)?,
+            archived_at: card.archived.then_some(now),
+            created_at: now,
+        });
+        for (index, version) in card.versions.iter().enumerate() {
+            let current = map_pricing_payload(&version.pricing);
+            let current = ValidatedPricingPayloadV1::try_new(model_kind, current)
+                .map_err(|_| PortableConfigApplyPlanError::GraphInvalid)?;
+            versions.push(PortableConfigApplyRateVersion {
+                id: ids.next()?,
+                rate_card_id: card_id,
+                version_no: i64::try_from(index + 1)
+                    .map_err(|_| PortableConfigApplyPlanError::GraphInvalid)?,
+                effective_from: version.effective_from,
+                pricing_schema_version: 1,
+                pricing_payload: current.canonical().to_string(),
+                payload_hash: *current.digest().as_bytes(),
+                created_at: now.min(version.effective_from),
+            });
+        }
+    }
+    Ok((cards, versions))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_physical_models(
+    manifest: &V2Manifest,
+    provider_ids: &BTreeMap<String, i64>,
+    source_ids: &BTreeMap<String, i64>,
+    model_ids: &BTreeMap<String, i64>,
+    model_version_ids: &BTreeMap<String, i64>,
+    rate_card_ids: &BTreeMap<String, i64>,
+    now: i64,
+) -> Result<
+    (
+        Vec<PortableConfigApplyPhysicalModel>,
+        Vec<PortableConfigApplySourceBinding>,
+    ),
+    PortableConfigApplyPlanError,
+> {
+    let mut models = Vec::new();
+    let mut bindings = Vec::new();
+    for model in &manifest.modules.physical_model.physical_models {
+        let provider_id = lookup(provider_ids, &model.provider_ref)?;
+        let version_id = lookup(model_version_ids, &model.model_ref)?;
+        models.push(PortableConfigApplyPhysicalModel {
+            id: lookup(model_ids, &model.model_ref)?,
+            provider_id,
+            version_id,
+            public_name: model.public_name.clone(),
+            upstream_model_name: model.upstream_model_name.clone(),
+            model_kind: enum_name(&model.model_kind)?,
+            source_selection_mode: enum_name(&model.source_selection_mode)?,
+            billing_mode: enum_name(&model.billing_mode)?,
+            current_rate_card_id: model
+                .current_rate_card_ref
+                .as_deref()
+                .map(|reference| lookup(rate_card_ids, reference))
+                .transpose()?,
+            is_enabled: model.is_enabled,
+            direct_access_enabled: model.direct_access_enabled,
+            created_at: now,
+        });
+        for binding in &model.source_bindings {
+            bindings.push(PortableConfigApplySourceBinding {
+                model_version_id: version_id,
+                provider_id,
+                source_id: lookup(source_ids, &binding.source_ref)?,
+                is_default: binding.is_default,
+            });
+        }
+    }
+    Ok((models, bindings))
+}
+
+fn build_logical_models(
+    manifest: &V2Manifest,
+    model_ids: &BTreeMap<String, i64>,
+    ids: &mut FreshIds<'_>,
+    now: i64,
+) -> Result<Vec<PortableConfigApplyLogicalModel>, PortableConfigApplyPlanError> {
+    manifest
+        .modules
+        .logical_model
+        .logical_models
+        .iter()
+        .map(|logical| {
+            Ok(PortableConfigApplyLogicalModel {
+                id: ids.next()?,
+                version_id: ids.next()?,
+                public_name: logical.public_name.clone(),
+                description: logical.description.clone(),
+                model_kind: enum_name(&logical.model_kind)?,
+                target_model_id: lookup(model_ids, &logical.target_model_ref)?,
+                is_enabled: logical.is_enabled,
+                created_at: now,
+            })
+        })
+        .collect()
+}
+
+fn build_patch_variants(
+    manifest: &V2Manifest,
+    source_ids: &BTreeMap<String, i64>,
+    model_ids: &BTreeMap<String, i64>,
+    ids: &mut FreshIds<'_>,
+    now: i64,
+) -> Result<Vec<PortableConfigApplyPatchVariant>, PortableConfigApplyPlanError> {
+    manifest
+        .modules
+        .request_patch
+        .variants
+        .iter()
+        .map(|variant| {
+            let inputs = variant
+                .rules
+                .iter()
+                .map(|rule| {
+                    Ok(RequestPatchRuleInput {
+                        placement: match rule.placement {
+                            V2RequestPatchPlacement::Header => RequestPatchPlacement::Header,
+                            V2RequestPatchPlacement::Query => RequestPatchPlacement::Query,
+                            V2RequestPatchPlacement::Body => RequestPatchPlacement::Body,
+                        },
+                        target: rule.target.clone(),
+                        operation: match rule.operation {
+                            V2RequestPatchOperation::Set => RequestPatchOperation::Set,
+                            V2RequestPatchOperation::Remove => RequestPatchOperation::Remove,
+                        },
+                        value_json: match &rule.value_json {
+                            None => None,
+                            Some(None) => Some(None),
+                            Some(Some(value)) => Some(Some(
+                                value
+                                    .to_value()
+                                    .map_err(|_| PortableConfigApplyPlanError::JsonInvalid)?,
+                            )),
+                        },
+                        description: rule.description.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>, PortableConfigApplyPlanError>>()?;
+            let payload = RequestPatchRulesPayload::from_inputs(&inputs)
+                .map_err(|_| PortableConfigApplyPlanError::GraphInvalid)?;
+            Ok(PortableConfigApplyPatchVariant {
+                id: ids.next()?,
+                version_id: ids.next()?,
+                source_id: lookup(source_ids, &variant.source_ref)?,
+                model_id: variant
+                    .model_ref
+                    .as_deref()
+                    .map(|reference| lookup(model_ids, reference))
+                    .transpose()?,
+                suffix: variant.suffix.clone(),
+                is_enabled: variant.is_enabled,
+                expose_in_models: variant.expose_in_models,
+                rules_schema_version: 1,
+                rules_payload: payload.canonical().to_string(),
+                payload_hash: *payload.digest().as_bytes(),
+                rule_count: payload.rules().len() as u64,
+                created_at: now,
+            })
+        })
+        .collect()
+}
+
+fn build_pricing_adjustments(
+    manifest: &V2Manifest,
+    model_ids: &BTreeMap<String, i64>,
+    ids: &mut FreshIds<'_>,
+    now: i64,
+) -> Result<Vec<PortableConfigApplyPricingAdjustment>, PortableConfigApplyPlanError> {
+    manifest
+        .modules
+        .cost_configuration
+        .pricing_adjustments
+        .iter()
+        .map(|adjustment| {
+            Ok(PortableConfigApplyPricingAdjustment {
+                id: ids.next()?,
+                model_id: lookup(model_ids, &adjustment.model_ref)?,
+                name: adjustment.name.clone(),
+                description: adjustment.description.clone(),
+                factor_ppm: adjustment.factor_ppm,
+                starts_at: adjustment.starts_at,
+                ends_at: adjustment.ends_at,
+                stopped_at: adjustment.stopped_at,
+                created_at: now.min(adjustment.starts_at),
+            })
+        })
+        .collect()
+}
+
+fn build_api_keys(
+    manifest: &V2Manifest,
+    target: &ConfigurationEligibilitySnapshot,
+    ids: &mut FreshIds<'_>,
+    encryption: &SecretEncryptionService,
+    now: i64,
+) -> Result<(Vec<PortableConfigApplyApiKey>, u64), PortableConfigApplyPlanError> {
+    let mut keys = Vec::new();
+    let mut skipped_existing = 0_u64;
+    for key in &manifest.modules.downstream_api_key.api_keys {
+        let digest = match &key.credential {
+            V2DownstreamCredential::PlaintextSecret { secret } => hash_api_key(secret.as_str()),
+            V2DownstreamCredential::Sha256VerifierV1 { digest_hex, .. } => {
+                digest_hex.as_str().to_string()
+            }
+        };
+        if target.key_verifiers.contains(&digest) {
+            skipped_existing = skipped_existing
+                .checked_add(1)
+                .ok_or(PortableConfigApplyPlanError::GraphInvalid)?;
+            continue;
+        }
+        let id = ids.next()?;
+        let version_id = ids.next()?;
+        let credential_id = ids.next()?;
+        let (key_prefix, key_last4, secret) = match &key.credential {
+            V2DownstreamCredential::PlaintextSecret { secret } => {
+                let plaintext = SensitiveSecret::new(secret.as_str().to_string());
+                let (prefix, last4) = secret_mask_parts(plaintext.expose());
+                let encrypted = encryption
+                    .encrypt_current(SecretDomain::DownstreamApiKey(id), &plaintext)
+                    .map_err(|_| PortableConfigApplyPlanError::SecretUnavailable)?;
+                (prefix, last4, Some(encrypted.to_stored_envelope()))
+            }
+            V2DownstreamCredential::Sha256VerifierV1 {
+                key_prefix,
+                key_last4,
+                ..
+            } => (key_prefix.clone(), key_last4.clone(), None),
+        };
+        keys.push(PortableConfigApplyApiKey {
+            id,
+            version_id,
+            credential_id,
+            api_key_hash: digest,
+            key_prefix,
+            key_last4,
+            name: key.name.clone(),
+            description: key.description.clone(),
+            expires_at: key.expires_at,
+            secret,
+            created_at: now,
+            credit_account: PortableConfigApplyCreditAccount {
+                id: ids.next()?,
+                api_key_id: id,
+                currency: match key.account_currency {
+                    V2AccountCurrency::Cny => AccountCurrency::Cny,
+                    V2AccountCurrency::Usd => AccountCurrency::Usd,
+                },
+                created_at: now,
+            },
+        });
+    }
+    Ok((keys, skipped_existing))
+}
+
 fn validate_graph(graph: &PortableConfigApplyGraph) -> Result<(), PortableConfigApplyPlanError> {
-    if !valid_timestamp(graph.apply_now)
-        || !valid_timestamp(graph.exported_at)
-        || graph.package_digest.len() != 64
+    if !valid_timestamp(graph.exported_at)
+        || graph.apply_now < graph.exported_at
+        || !matches!(graph.source_resource_schema_version, 1 | 2)
         || !is_lower_hex_64(&graph.package_digest)
         || graph.target_configuration_tables.len() != CONFIGURATION_REGISTRY_TABLES.len()
         || graph
@@ -525,599 +593,426 @@ fn validate_graph(graph: &PortableConfigApplyGraph) -> Result<(), PortableConfig
             .iter()
             .zip(CONFIGURATION_REGISTRY_TABLES)
             .any(|((table, count), expected)| table != expected || *count != 0)
-    {
-        return Err(PortableConfigApplyPlanError::GraphInvalid);
-    }
-    let mut ids = BTreeSet::new();
-    for id in graph
-        .providers
-        .iter()
-        .map(|row| row.id)
-        .chain(graph.provider_credentials.iter().map(|row| row.id))
-        .chain(graph.sources.iter().map(|row| row.id))
-        .chain(graph.physical_models.iter().map(|row| row.id))
-        .chain(graph.logical_models.iter().map(|row| row.id))
-        .chain(graph.patch_variants.iter().map(|row| row.id))
-        .chain(graph.patch_rules.iter().map(|row| row.id))
-        .chain(graph.rate_cards.iter().map(|row| row.id))
-        .chain(graph.rate_versions.iter().map(|row| row.id))
-        .chain(graph.price_bands.iter().map(|row| row.id))
-        .chain(graph.price_items.iter().map(|row| row.id))
-        .chain(graph.time_windows.iter().map(|row| row.id))
-        .chain(graph.promotions.iter().map(|row| row.id))
-        .chain(graph.api_keys.iter().map(|row| row.id))
-        .chain(graph.api_keys.iter().map(|row| row.credit_account.id))
-    {
-        if id <= 0 || !ids.insert(id) {
-            return Err(PortableConfigApplyPlanError::GraphInvalid);
-        }
-    }
-
-    let providers = graph
-        .providers
-        .iter()
-        .map(|row| row.id)
-        .collect::<BTreeSet<_>>();
-    let credentials = graph
-        .provider_credentials
-        .iter()
-        .map(|row| (row.id, row.provider_id))
-        .collect::<BTreeMap<_, _>>();
-    let sources = graph
-        .sources
-        .iter()
-        .map(|row| (row.id, row.provider_id))
-        .collect::<BTreeMap<_, _>>();
-    let models = graph
-        .physical_models
-        .iter()
-        .map(|row| (row.id, row.provider_id))
-        .collect::<BTreeMap<_, _>>();
-    let variants = graph
-        .patch_variants
-        .iter()
-        .map(|row| (row.id, row.source_id))
-        .collect::<BTreeMap<_, _>>();
-    let cards = graph
-        .rate_cards
-        .iter()
-        .map(|row| row.id)
-        .collect::<BTreeSet<_>>();
-    let versions = graph
-        .rate_versions
-        .iter()
-        .map(|row| (row.id, row.rate_card_id))
-        .collect::<BTreeMap<_, _>>();
-    let bands = graph
-        .price_bands
-        .iter()
-        .map(|row| (row.id, row.version_id))
-        .collect::<BTreeMap<_, _>>();
-    let api_keys = graph
-        .api_keys
-        .iter()
-        .map(|row| row.id)
-        .collect::<BTreeSet<_>>();
-
-    let expected_counts = SafeInsertSummary {
-        providers: count(graph.providers.len())?,
-        sources: count(graph.sources.len())?,
-        provider_credentials: count(graph.provider_credentials.len())?,
-        physical_models: count(graph.physical_models.len())?,
-        source_selections: count(graph.source_selections.len())?,
-        logical_models: count(graph.logical_models.len())?,
-        patch_variants: count(graph.patch_variants.len())?,
-        patch_rules: count(graph.patch_rules.len())?,
-        rate_cards: count(graph.rate_cards.len())?,
-        rate_versions: count(graph.rate_versions.len())?,
-        price_bands: count(graph.price_bands.len())?,
-        price_items: count(graph.price_items.len())?,
-        time_windows: count(graph.time_windows.len())?,
-        model_bindings: count(graph.model_bindings.len())?,
-        promotions: count(graph.promotions.len())?,
-        api_keys: count(graph.api_keys.len())?,
-        skipped_existing: graph.counts.skipped_existing,
-        skipped_expired: graph.counts.skipped_expired,
-    };
-    let expected_module_summary = SafeModuleSummary {
-        providers: count(graph.providers.len())?,
-        sources: count(graph.sources.len())?,
-        provider_credentials: count(graph.provider_credentials.len())?,
-        physical_models: count(graph.physical_models.len())?,
-        source_selections: count(graph.source_selections.len())?,
-        logical_models: count(graph.logical_models.len())?,
-        patch_variants: count(graph.patch_variants.len())?,
-        patch_rules: count(graph.patch_rules.len())?,
-        rate_cards: count(graph.rate_cards.len())?,
-        rate_versions: count(graph.rate_versions.len())?,
-        price_bands: count(graph.price_bands.len())?,
-        price_items: count(graph.price_items.len())?,
-        time_windows: count(graph.time_windows.len())?,
-        model_bindings: count(graph.model_bindings.len())?,
-        promotions: count(graph.promotions.len())?,
-        api_keys: graph.source_module_summary.api_keys,
-    };
-    if graph.counts != expected_counts
-        || graph.source_module_summary != expected_module_summary
         || graph
             .counts
             .api_keys
             .checked_add(graph.counts.skipped_existing)
-            .and_then(|value| value.checked_add(graph.counts.skipped_expired))
+            .and_then(|count| count.checked_add(graph.counts.skipped_expired))
             != Some(graph.source_module_summary.api_keys)
     {
         return Err(PortableConfigApplyPlanError::GraphInvalid);
     }
-
-    if graph
+    let mut all_ids = BTreeSet::new();
+    for id in graph
         .providers
         .iter()
-        .any(|row| !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now))
-        || graph.provider_credentials.iter().any(|row| {
-            !providers.contains(&row.provider_id)
-                || row.encrypted_secret.ciphertext().is_empty()
-                || row.encrypted_secret.nonce().is_empty()
-                || row.encrypted_secret.format_version() != 1
-                || row.encrypted_secret.key_fingerprint().len() != 64
-                || !is_lower_hex_64(row.encrypted_secret.key_fingerprint())
-                || !is_lower_hex_64(&row.secret_hmac)
-                || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-        })
-        || graph.sources.iter().any(|row| {
-            !providers.contains(&row.provider_id)
-                || row.credential_id.is_some_and(|credential_id| {
-                    credentials.get(&credential_id) != Some(&row.provider_id)
-                })
-                || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-        })
-        || graph.physical_models.iter().any(|row| {
-            models.get(&row.id) != Some(&row.provider_id)
-                || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-        })
+        .flat_map(|row| [row.id, row.version_id])
+        .chain(graph.provider_credentials.iter().map(|row| row.id))
+        .chain(
+            graph
+                .sources
+                .iter()
+                .flat_map(|row| [row.id, row.version_id]),
+        )
+        .chain(
+            graph
+                .physical_models
+                .iter()
+                .flat_map(|row| [row.id, row.version_id]),
+        )
+        .chain(
+            graph
+                .logical_models
+                .iter()
+                .flat_map(|row| [row.id, row.version_id]),
+        )
+        .chain(
+            graph
+                .patch_variants
+                .iter()
+                .flat_map(|row| [row.id, row.version_id]),
+        )
+        .chain(graph.rate_cards.iter().map(|row| row.id))
+        .chain(graph.rate_versions.iter().map(|row| row.id))
+        .chain(graph.pricing_adjustments.iter().map(|row| row.id))
+        .chain(graph.api_keys.iter().flat_map(|row| {
+            [
+                row.id,
+                row.version_id,
+                row.credential_id,
+                row.credit_account.id,
+            ]
+        }))
     {
-        return Err(PortableConfigApplyPlanError::GraphInvalid);
+        if id <= 0 || !all_ids.insert(id) {
+            return Err(PortableConfigApplyPlanError::GraphInvalid);
+        }
     }
-    let mut source_selection_keys = BTreeSet::new();
-    if graph.source_selections.iter().any(|row| {
-        !models.contains_key(&row.model_id)
-            || !sources.contains_key(&row.source_id)
-            || !source_selection_keys.insert((row.model_id, row.source_id))
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) || graph.logical_models.iter().any(|row| {
-        !models.contains_key(&row.target_model_id)
-            || row.revision != 0
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) || graph.patch_variants.iter().any(|row| {
-        !sources.contains_key(&row.source_id)
-            || row
-                .model_id
-                .is_some_and(|model_id| !models.contains_key(&model_id))
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) || graph.patch_rules.iter().any(|row| {
-        !variants.contains_key(&row.variant_id)
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) {
-        return Err(PortableConfigApplyPlanError::GraphInvalid);
-    }
-    if graph.rate_cards.iter().any(|row| {
-        row.revision != 0 || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) || graph.rate_versions.iter().any(|row| {
-        versions.get(&row.id) != Some(&row.rate_card_id)
-            || row.revision != 0
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) || graph.price_bands.iter().any(|row| {
-        bands.get(&row.id) != Some(&row.version_id)
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) || graph.price_items.iter().any(|row| {
-        !bands.contains_key(&row.price_band_id)
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) || graph.time_windows.iter().any(|row| {
-        !versions.contains_key(&row.version_id)
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-    }) || {
-        let mut binding_keys = BTreeSet::new();
-        graph.model_bindings.iter().any(|row| {
-            !models.contains_key(&row.model_id)
-                || !cards.contains(&row.rate_card_id)
-                || row.revision != 0
-                || !binding_keys.insert((row.model_id, row.rate_card_id))
-                || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-        })
-    } || graph.promotions.iter().any(|row| {
-        (row.scope != "PROVIDER" && row.scope != "MODEL")
-            || (row.scope == "PROVIDER" && (row.provider_id.is_none() || row.model_id.is_some()))
-            || (row.scope == "MODEL" && (row.model_id.is_none() || row.provider_id.is_some()))
-            || row
-                .provider_id
-                .is_some_and(|provider_id| !providers.contains(&provider_id))
-            || row
-                .model_id
-                .is_some_and(|model_id| !models.contains_key(&model_id))
-            || row.revision != 0
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-            || !valid_timestamp(row.starts_at)
-            || row.ends_at.is_some_and(|value| !valid_timestamp(value))
-            || row
-                .cancelled_at
-                .is_some_and(|value| !valid_timestamp(value))
-            || row
-                .terminated_at
-                .is_some_and(|value| !valid_timestamp(value))
-    }) {
-        return Err(PortableConfigApplyPlanError::GraphInvalid);
-    }
-    if graph.api_keys.iter().any(|row| {
-        row.credit_account.api_key_id != row.id
-            || !api_keys.contains(&row.id)
-            || row.credit_account.revision != 0
-            || !fresh_timestamps(row.created_at, row.updated_at, graph.apply_now)
-            || !fresh_timestamps(
-                row.credit_account.created_at,
-                row.credit_account.updated_at,
-                graph.apply_now,
-            )
+    if graph.provider_credentials.iter().any(|row| {
+        row.encrypted_secret.nonce().len() != 24
+            || row.encrypted_secret.format_version() != 1
+            || !is_lower_hex_64(row.encrypted_secret.key_fingerprint())
+            || !is_lower_hex_64(&row.secret_hmac)
+    }) || graph.api_keys.iter().any(|row| {
+        !is_lower_hex_64(&row.api_key_hash)
+            || row.credit_account.api_key_id != row.id
             || row
                 .expires_at
                 .is_some_and(|expires_at| expires_at <= graph.apply_now)
-            || row
-                .expires_at
-                .is_some_and(|expires_at| !valid_timestamp(expires_at))
-            || (row.can_reveal != row.secret.is_some())
-            || row
-                .secret
-                .as_ref()
-                .is_some_and(|secret| !valid_encrypted_secret(secret))
-            || !is_lower_hex_64(&row.api_key_hash)
+            || row.secret.as_ref().is_some_and(|secret| {
+                secret.nonce().len() != 24
+                    || secret.format_version() != 1
+                    || !is_lower_hex_64(secret.key_fingerprint())
+            })
     }) {
         return Err(PortableConfigApplyPlanError::GraphInvalid);
     }
     Ok(())
 }
 
-fn valid_timestamp(value: i64) -> bool {
-    value >= 0 && chrono::DateTime::<chrono::Utc>::from_timestamp_millis(value).is_some()
-}
-
-fn fresh_timestamps(created_at: i64, updated_at: i64, apply_now: i64) -> bool {
-    created_at == apply_now && updated_at == apply_now
-}
-
-fn is_lower_hex_64(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
-fn valid_encrypted_secret(secret: &cyder_database::StoredSecretEnvelope) -> bool {
-    !secret.ciphertext().is_empty()
-        && !secret.nonce().is_empty()
-        && secret.format_version() == 1
-        && is_lower_hex_64(secret.key_fingerprint())
-}
-
-fn fresh_id(
-    generator: &IdGenerator,
-    allocated_ids: &mut BTreeSet<i64>,
-) -> Result<i64, PortableConfigApplyPlanError> {
-    let id = generator.generate_id();
-    if id <= 0 || !allocated_ids.insert(id) {
-        return Err(PortableConfigApplyPlanError::IdAllocation);
+fn map_pricing_payload(pricing: &V2PricingPayload) -> PricingPayloadV1 {
+    PricingPayloadV1 {
+        standard: pricing.standard.as_ref().map(map_price_profile),
+        scheduled: pricing.scheduled.as_ref().map(map_scheduled_pricing),
     }
-    Ok(id)
+}
+
+fn map_scheduled_pricing(pricing: &V2ScheduledPricing) -> ScheduledPricingV1 {
+    ScheduledPricingV1 {
+        default_profile: map_price_profile(&pricing.default_profile),
+        alternate_profile: map_price_profile(&pricing.alternate_profile),
+        timezone: pricing.timezone.clone(),
+        windows: pricing.windows.iter().map(map_schedule_window).collect(),
+    }
+}
+
+fn map_price_profile(profile: &V2PriceProfile) -> PriceProfileV1 {
+    PriceProfileV1 {
+        base: map_price_band(&profile.base),
+        tiers: profile.tiers.iter().map(map_price_band).collect(),
+    }
+}
+
+fn map_price_band(band: &V2PriceBand) -> PriceBandV1 {
+    PriceBandV1 {
+        min_total_input_tokens: band.min_total_input_tokens,
+        items: band.items.iter().map(map_price_item).collect(),
+    }
+}
+
+fn map_price_item(item: &V2PriceItem) -> PriceItemV1 {
+    PriceItemV1 {
+        meter: match item.meter {
+            V2UsageMeter::TokenUncachedInput => UsageMeter::TokenUncachedInput,
+            V2UsageMeter::TokenCacheWrite => UsageMeter::TokenCacheWrite,
+            V2UsageMeter::TokenCacheRead => UsageMeter::TokenCacheRead,
+            V2UsageMeter::TokenOutput => UsageMeter::TokenOutput,
+            V2UsageMeter::RequestCount => UsageMeter::RequestCount,
+            V2UsageMeter::ImageInputCount => UsageMeter::ImageInputCount,
+            V2UsageMeter::ImageOutputCount => UsageMeter::ImageOutputCount,
+        },
+        amount_picos: item.amount_picos,
+        pricing_quantity: item.pricing_quantity,
+        charge_trigger: item.charge_trigger.map(|trigger| match trigger {
+            V2ChargeTrigger::UpstreamSuccess => ChargeTrigger::UpstreamSuccess,
+            V2ChargeTrigger::UpstreamDispatched => ChargeTrigger::UpstreamDispatched,
+        }),
+    }
+}
+
+fn map_schedule_window(window: &V2ScheduleWindow) -> ScheduleWindowV1 {
+    ScheduleWindowV1 {
+        day_selector: match &window.day_selector {
+            V2DaySelector::EveryDay => DaySelectorV1::EveryDay,
+            V2DaySelector::Weekdays => DaySelectorV1::Weekdays,
+            V2DaySelector::Weekends => DaySelectorV1::Weekends,
+            V2DaySelector::ExplicitDays { weekdays } => DaySelectorV1::ExplicitDays {
+                weekdays: weekdays.clone(),
+            },
+        },
+        start_minute: window.start_minute,
+        end_minute: window.end_minute,
+    }
+}
+
+fn embedded_pricing_counts(manifest: &V2Manifest) -> (u64, u64, u64) {
+    let mut bands = 0;
+    let mut items = 0;
+    let mut windows = 0;
+    for card in &manifest.modules.cost_configuration.rate_cards {
+        for version in &card.versions {
+            for profile in
+                version
+                    .pricing
+                    .standard
+                    .iter()
+                    .chain(version.pricing.scheduled.iter().flat_map(|scheduled| {
+                        [&scheduled.default_profile, &scheduled.alternate_profile]
+                    }))
+            {
+                bands += 1 + profile.tiers.len() as u64;
+                items += profile.base.items.len() as u64
+                    + profile
+                        .tiers
+                        .iter()
+                        .map(|tier| tier.items.len() as u64)
+                        .sum::<u64>();
+            }
+            windows += version
+                .pricing
+                .scheduled
+                .as_ref()
+                .map_or(0, |scheduled| scheduled.windows.len() as u64);
+        }
+    }
+    (bands, items, windows)
+}
+
+fn map_model_kind(value: V2ModelKind) -> ModelKind {
+    match value {
+        V2ModelKind::Chat => ModelKind::Chat,
+        V2ModelKind::Embedding => ModelKind::Embedding,
+        V2ModelKind::Rerank => ModelKind::Rerank,
+    }
+}
+
+fn enum_name(value: &impl serde::Serialize) -> Result<String, PortableConfigApplyPlanError> {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .ok_or(PortableConfigApplyPlanError::GraphInvalid)
+}
+
+struct FreshIds<'a> {
+    generator: &'a IdGenerator,
+    allocated: BTreeSet<i64>,
+}
+
+impl<'a> FreshIds<'a> {
+    fn new(generator: &'a IdGenerator) -> Self {
+        Self {
+            generator,
+            allocated: BTreeSet::new(),
+        }
+    }
+
+    fn next(&mut self) -> Result<i64, PortableConfigApplyPlanError> {
+        let id = self.generator.generate_id();
+        if id <= 0 || !self.allocated.insert(id) {
+            return Err(PortableConfigApplyPlanError::IdAllocation);
+        }
+        Ok(id)
+    }
 }
 
 fn insert_ref(
-    map: &mut BTreeMap<String, i64>,
-    reference: String,
+    values: &mut BTreeMap<String, i64>,
+    reference: &str,
     id: i64,
 ) -> Result<(), PortableConfigApplyPlanError> {
-    if map.insert(reference, id).is_some() {
-        return Err(PortableConfigApplyPlanError::GraphInvalid);
+    if values.insert(reference.to_string(), id).is_some() {
+        Err(PortableConfigApplyPlanError::GraphInvalid)
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 fn lookup(
-    map: &BTreeMap<String, i64>,
+    values: &BTreeMap<String, i64>,
     reference: &str,
 ) -> Result<i64, PortableConfigApplyPlanError> {
-    map.get(reference)
+    values
+        .get(reference)
         .copied()
         .ok_or(PortableConfigApplyPlanError::GraphInvalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use cyder_database::portable_config::{
+        CONFIGURATION_REGISTRY_TABLES, ConfigurationEligibilitySnapshot, ConfigurationTableCount,
+    };
+    use cyder_domain::{
+        id::IdGenerator,
+        portable_config::{CurrentImportPlanSource, V2DownstreamCredential, V2Manifest},
+    };
+
+    use crate::{
+        config::SecretEncryptionConfig,
+        service::{
+            admin::portable_config::{
+                PortableConfigDecoded, PortableConfigManifest, PortableConfigPlanner,
+            },
+            secret_encryption::{EncryptedSecret, SecretDomain, SecretEncryptionService},
+        },
+    };
+
+    use super::build_apply_graph;
+
+    const NOW: i64 = 1_700_000_000_000;
+
+    fn encryption() -> SecretEncryptionService {
+        let config: SecretEncryptionConfig = serde_yaml::from_str(
+            "downstream_mode: recoverable\nencryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
+        )
+        .unwrap();
+        SecretEncryptionService::from_config(&config)
+    }
+
+    fn eligibility() -> ConfigurationEligibilitySnapshot {
+        ConfigurationEligibilitySnapshot {
+            tables: CONFIGURATION_REGISTRY_TABLES
+                .iter()
+                .map(|table| ConfigurationTableCount {
+                    table: (*table).to_string(),
+                    count: 0,
+                })
+                .collect(),
+            key_verifiers: BTreeSet::new(),
+        }
+    }
+
+    fn v2_plan() -> (
+        crate::service::admin::portable_config::PortableConfigPlan,
+        V2Manifest,
+    ) {
+        let manifest: V2Manifest = serde_json::from_str(include_str!(
+            "../../../../../crates/domain/src/portable_config/v2/fixtures/r9_9_v2_manifest.json"
+        ))
+        .unwrap();
+        let plan = PortableConfigPlanner::plan_at(
+            PortableConfigDecoded {
+                manifest: PortableConfigManifest::V2(manifest.clone()),
+                package_digest: "11".repeat(32),
+                transport_digest: [0x22; 32],
+            },
+            NOW,
+        )
+        .unwrap();
+        (plan, manifest)
+    }
+
+    #[test]
+    fn v2_graph_allocates_fresh_owned_ids_and_rebinds_secret_aad_and_hmac() {
+        let (plan, manifest) = v2_plan();
+        assert_eq!(plan.source(), CurrentImportPlanSource::V2);
+        let encryption = encryption();
+        let graph = build_apply_graph(plan, &eligibility(), &encryption, &IdGenerator::new(1), NOW)
+            .unwrap();
+
+        let provider = &graph.providers[0];
+        let provider_credential = &graph.provider_credentials[0];
+        assert_eq!(provider_credential.provider_id, provider.id);
+        let encrypted =
+            EncryptedSecret::from_stored_envelope(provider_credential.encrypted_secret.clone())
+                .unwrap();
+        let plaintext = encryption
+            .decrypt_current(
+                SecretDomain::ProviderApiKey(provider_credential.id),
+                &encrypted,
+            )
+            .unwrap();
+        assert_eq!(
+            plaintext.expose(),
+            manifest.modules.provider_connectivity.providers[0].credentials[0]
+                .secret
+                .as_str()
+        );
+        assert_eq!(
+            encryption
+                .provider_secret_fingerprint(provider.id, &plaintext)
+                .unwrap()
+                .as_str(),
+            provider_credential.secret_hmac
+        );
+        assert!(
+            encryption
+                .decrypt_current(SecretDomain::ProviderApiKey(provider.id), &encrypted)
+                .is_err()
+        );
+
+        let key = &graph.api_keys[0];
+        assert_eq!(key.credit_account.api_key_id, key.id);
+        assert!(key.secret.is_none());
+        let V2DownstreamCredential::Sha256VerifierV1 { digest_hex, .. } =
+            &manifest.modules.downstream_api_key.api_keys[0].credential
+        else {
+            panic!("V2 fixture should exercise verifier-only downstream recovery");
+        };
+        assert_eq!(
+            key.api_key_hash,
+            digest_hex.as_str(),
+            "verifier-only recovery must retain the authentication digest"
+        );
+        assert_eq!(
+            graph
+                .rate_versions
+                .iter()
+                .map(|version| version.effective_from)
+                .collect::<Vec<_>>(),
+            manifest.modules.cost_configuration.rate_cards[0]
+                .versions
+                .iter()
+                .map(|version| version.effective_from)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            graph.pricing_adjustments[0].starts_at,
+            manifest.modules.cost_configuration.pricing_adjustments[0].starts_at
+        );
+        assert_eq!(
+            graph.pricing_adjustments[0].ends_at,
+            manifest.modules.cost_configuration.pricing_adjustments[0].ends_at
+        );
+    }
+
+    #[test]
+    fn frozen_v1_reader_uses_the_same_terminal_graph_and_discards_old_cost() {
+        let manifest = serde_json::from_str(include_str!(
+            "../../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
+        ))
+        .unwrap();
+        let plan = PortableConfigPlanner::plan_at(
+            PortableConfigDecoded {
+                manifest: PortableConfigManifest::V1(manifest),
+                package_digest: "33".repeat(32),
+                transport_digest: [0x44; 32],
+            },
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(plan.source(), CurrentImportPlanSource::V1);
+        let graph = build_apply_graph(
+            plan,
+            &eligibility(),
+            &encryption(),
+            &IdGenerator::new(2),
+            NOW,
+        )
+        .unwrap();
+
+        assert_eq!(graph.source_resource_schema_version, 1);
+        assert!(graph.rate_cards.is_empty());
+        assert!(graph.rate_versions.is_empty());
+        assert!(graph.pricing_adjustments.is_empty());
+        assert_eq!(graph.physical_models[0].current_rate_card_id, None);
+        assert_eq!(graph.patch_variants.len(), 1);
+    }
 }
 
 fn count(value: usize) -> Result<u64, PortableConfigApplyPlanError> {
     u64::try_from(value).map_err(|_| PortableConfigApplyPlanError::GraphInvalid)
 }
 
-fn provider_api_key_mode(value: V1ProviderApiKeyMode) -> &'static str {
-    match value {
-        V1ProviderApiKeyMode::Queue => "QUEUE",
-        V1ProviderApiKeyMode::Random => "RANDOM",
-    }
+fn valid_timestamp(value: i64) -> bool {
+    value >= 0 && chrono::DateTime::<chrono::Utc>::from_timestamp_millis(value).is_some()
 }
 
-fn upstream_profile_type(value: V1UpstreamProfileType) -> &'static str {
-    match value {
-        V1UpstreamProfileType::Openai => "OPENAI",
-        V1UpstreamProfileType::OpenaiCompatible => "OPENAI_COMPATIBLE",
-        V1UpstreamProfileType::Gemini => "GEMINI",
-        V1UpstreamProfileType::Vertex => "VERTEX",
-        V1UpstreamProfileType::Anthropic => "ANTHROPIC",
-        V1UpstreamProfileType::Responses => "RESPONSES",
-        V1UpstreamProfileType::GeminiOpenai => "GEMINI_OPENAI",
-    }
-}
-
-fn reported_cost_profile(value: V1ReportedCostProfile) -> &'static str {
-    match value {
-        V1ReportedCostProfile::None => "NONE",
-        V1ReportedCostProfile::OpenrouterUsageCostUsd => "OPENROUTER_USAGE_COST_USD",
-    }
-}
-
-fn model_kind(value: V1ModelKind) -> &'static str {
-    match value {
-        V1ModelKind::Chat => "CHAT",
-        V1ModelKind::Embedding => "EMBEDDING",
-        V1ModelKind::Rerank => "RERANK",
-    }
-}
-
-fn source_selection_mode(value: V1SourceSelectionMode) -> &'static str {
-    match value {
-        V1SourceSelectionMode::InheritAll => "INHERIT_ALL",
-        V1SourceSelectionMode::Explicit => "EXPLICIT",
-    }
-}
-
-fn billing_mode(value: V1BillingMode) -> &'static str {
-    match value {
-        V1BillingMode::Free => "FREE",
-        V1BillingMode::Metered => "METERED",
-    }
-}
-
-fn patch_placement(value: V1RequestPatchPlacement) -> &'static str {
-    match value {
-        V1RequestPatchPlacement::Header => "HEADER",
-        V1RequestPatchPlacement::Query => "QUERY",
-        V1RequestPatchPlacement::Body => "BODY",
-    }
-}
-
-fn patch_operation(value: V1RequestPatchOperation) -> &'static str {
-    match value {
-        V1RequestPatchOperation::Set => "SET",
-        V1RequestPatchOperation::Remove => "REMOVE",
-    }
-}
-
-fn rate_card_state(value: V1RateCardState) -> &'static str {
-    match value {
-        V1RateCardState::Active => "ACTIVE",
-        V1RateCardState::Archived => "ARCHIVED",
-    }
-}
-
-fn rate_version_state(value: V1RateVersionState) -> &'static str {
-    match value {
-        V1RateVersionState::Draft => "DRAFT",
-        V1RateVersionState::Published => "PUBLISHED",
-        V1RateVersionState::Cancelled => "CANCELLED",
-    }
-}
-
-fn promotion_scope(value: V1PromotionScope) -> &'static str {
-    match value {
-        V1PromotionScope::Provider => "PROVIDER",
-        V1PromotionScope::Model => "MODEL",
-    }
-}
-
-fn account_currency(value: V1AccountCurrency) -> AccountCurrency {
-    match value {
-        V1AccountCurrency::Cny => AccountCurrency::Cny,
-        V1AccountCurrency::Usd => AccountCurrency::Usd,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use cyder_domain::{id::IdGenerator, portable_config::v1::V1Manifest};
-
-    use crate::service::{
-        admin::portable_config::{PortableConfigCrypto, PortableConfigPlanner},
-        secret_encryption::SecretEncryptionService,
-    };
-
-    use super::*;
-
-    const PASSPHRASE: &str = "correct horse battery staple";
-    const APPLY_NOW: i64 = 1_700_000_005_000;
-    const TEST_SECRET_ENCRYPTION_KEY: &str =
-        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-
-    fn fixture_manifest() -> V1Manifest {
-        serde_json::from_str(include_str!(
-            "../../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
-        ))
-        .expect("portable config manifest fixture should parse")
-    }
-
-    fn fixture_package() -> Vec<u8> {
-        include_str!("fixtures/r9_4_v1_package.hex")
-            .trim()
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
-    }
-
-    async fn fixture_plan() -> PortableConfigPlan {
-        PortableConfigPlanner::decrypt_and_plan(
-            &PortableConfigCrypto::new(),
-            PASSPHRASE,
-            &fixture_package(),
-        )
-        .await
-        .expect("fixture should produce a portable config plan")
-    }
-
-    fn clean_target() -> ConfigurationEligibilitySnapshot {
-        ConfigurationEligibilitySnapshot {
-            tables: cyder_database::portable_config::CONFIGURATION_REGISTRY_TABLES
-                .iter()
-                .map(
-                    |table| cyder_database::portable_config::ConfigurationTableCount {
-                        table: (*table).to_string(),
-                        count: 0,
-                    },
-                )
-                .collect(),
-            key_verifiers: BTreeSet::new(),
-        }
-    }
-
-    fn secret_encryption() -> SecretEncryptionService {
-        let config: crate::config::SecretEncryptionConfig = serde_yaml::from_str(&format!(
-            "downstream_mode: recoverable\nencryption_key: '{TEST_SECRET_ENCRYPTION_KEY}'\n"
-        ))
-        .expect("test secret encryption config should parse");
-        SecretEncryptionService::from_config(&config)
-    }
-
-    #[tokio::test]
-    async fn apply_graph_allocates_fresh_ids_and_rebuilds_credentials_and_credit() {
-        let graph = build_apply_graph(
-            fixture_plan().await,
-            &clean_target(),
-            &secret_encryption(),
-            &IdGenerator::new(17),
-            APPLY_NOW,
-        )
-        .expect("fixture should build an apply graph");
-        assert_eq!(graph.counts.providers, 1);
-        assert_eq!(graph.counts.api_keys, 2);
-        assert_eq!(graph.counts.skipped_existing, 0);
-        assert_eq!(graph.counts.skipped_expired, 0);
-        assert!(
-            graph.providers.iter().all(
-                |provider| provider.created_at == APPLY_NOW && provider.updated_at == APPLY_NOW
-            )
-        );
-        assert!(
-            graph
-                .logical_models
-                .iter()
-                .all(|model| model.revision == 0 && model.created_at == APPLY_NOW)
-        );
-        assert!(
-            graph
-                .api_keys
-                .iter()
-                .any(|key| key.can_reveal && key.secret.is_some())
-        );
-        assert!(
-            graph
-                .api_keys
-                .iter()
-                .any(|key| !key.can_reveal && key.secret.is_none())
-        );
-        assert!(graph.api_keys.iter().all(|key| {
-            key.credit_account.currency == AccountCurrency::Cny
-                || key.credit_account.currency == AccountCurrency::Usd
-        }));
-        assert!(graph.api_keys.iter().all(|key| {
-            key.expires_at
-                .is_none_or(|expires_at| expires_at > APPLY_NOW)
-        }));
-        assert_ne!(graph.providers[0].id, 1);
-        let debug = format!("{:?}", graph.provider_credentials);
-        assert!(!debug.contains("provider-secret"));
-        assert!(!debug.contains("cyder-plain-fixture"));
-    }
-
-    #[tokio::test]
-    async fn apply_graph_self_check_rejects_count_time_and_target_snapshot_tampering() {
-        let graph = build_apply_graph(
-            fixture_plan().await,
-            &clean_target(),
-            &secret_encryption(),
-            &IdGenerator::new(20),
-            APPLY_NOW,
-        )
-        .expect("fixture should build an apply graph");
-
-        let mut invalid = graph.clone();
-        invalid.counts.providers -= 1;
-        assert_eq!(
-            validate_graph(&invalid),
-            Err(PortableConfigApplyPlanError::GraphInvalid)
-        );
-
-        let mut invalid = graph.clone();
-        invalid.providers[0].created_at += 1;
-        assert_eq!(
-            validate_graph(&invalid),
-            Err(PortableConfigApplyPlanError::GraphInvalid)
-        );
-
-        let mut invalid = graph;
-        invalid.target_configuration_tables[0].1 = 1;
-        assert_eq!(
-            validate_graph(&invalid),
-            Err(PortableConfigApplyPlanError::GraphInvalid)
-        );
-    }
-
-    #[tokio::test]
-    async fn apply_graph_skips_existing_and_apply_time_expired_keys_without_allocating_them() {
-        let plan = fixture_plan().await;
-        let plain_digest = hash_api_key("cyder-plain-fixture");
-        let mut target = clean_target();
-        target.key_verifiers.insert(plain_digest);
-        let graph = build_apply_graph(
-            plan,
-            &target,
-            &secret_encryption(),
-            &IdGenerator::new(18),
-            1_700_000_100_000,
-        )
-        .expect("key filtering should still produce a valid graph");
-        assert_eq!(graph.counts.api_keys, 0);
-        assert_eq!(graph.counts.skipped_existing, 1);
-        assert_eq!(graph.counts.skipped_expired, 1);
-        assert!(graph.api_keys.is_empty());
-    }
-
-    #[tokio::test]
-    async fn apply_graph_rejects_nonempty_target_before_allocating_or_encrypting() {
-        let mut target = clean_target();
-        target.tables[0].count = 1;
-        assert!(matches!(
-            build_apply_graph(
-                fixture_plan().await,
-                &target,
-                &secret_encryption(),
-                &IdGenerator::new(19),
-                APPLY_NOW,
-            ),
-            Err(PortableConfigApplyPlanError::TargetChanged)
-        ));
-    }
-
-    #[test]
-    fn fixture_manifest_is_not_part_of_target_identity_graph() {
-        let manifest = fixture_manifest();
-        assert_eq!(
-            manifest.modules.provider_connectivity.providers[0].provider_ref,
-            "provider:00000001"
-        );
-        assert_eq!(
-            manifest.modules.physical_model.physical_models[0].model_ref,
-            "physical_model:00000001"
-        );
-    }
+fn is_lower_hex_64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }

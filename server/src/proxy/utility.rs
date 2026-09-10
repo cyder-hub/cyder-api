@@ -593,6 +593,7 @@ mod tests {
     fn utility_source(profile_type: UpstreamProfileType) -> CacheUpstreamSource {
         CacheUpstreamSource {
             id: 1,
+            version_id: 10,
             profile_type,
             reported_cost_profile: ReportedCostProfile::None,
             base_url: "https://example.test".to_string(),

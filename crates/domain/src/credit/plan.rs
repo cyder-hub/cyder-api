@@ -9,6 +9,8 @@ use super::{
     next_cycle,
 };
 
+pub const CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION: u16 = 1;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreditReplenishmentPlanPayload {
@@ -21,6 +23,7 @@ pub struct CreditReplenishmentPlanPayload {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedCreditReplenishmentPlan {
+    pub schema_version: u16,
     pub mode: CreditReplenishmentMode,
     pub interval: CreditReplenishmentInterval,
     pub timezone: String,
@@ -86,6 +89,7 @@ impl CreditReplenishmentPlanPayload {
         )?;
         let next = next_cycle(&cycle_containing(self.interval, timezone, instant)?)?;
         Ok(ValidatedCreditReplenishmentPlan {
+            schema_version: CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION,
             mode: self.mode,
             interval: self.interval,
             timezone: timezone.name().to_string(),
@@ -135,5 +139,37 @@ mod tests {
             invalid.validate_at(1_777_000_000_000, chrono_tz::UTC),
             Err(CreditReplenishmentPlanValidationError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn plan_payload_preserves_manager_micros_as_integer_picos() {
+        let fixed = CreditReplenishmentPlanPayload {
+            mode: CreditReplenishmentMode::FixedGrant,
+            interval: CreditReplenishmentInterval::Weekly,
+            grant_amount_micros: Some(7),
+            cap_amount_micros: Some(19),
+            target_amount_micros: None,
+        }
+        .validate_at(1_777_000_000_000, chrono_tz::Asia::Shanghai)
+        .unwrap();
+        assert_eq!(
+            fixed.schema_version,
+            CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION
+        );
+        assert_eq!(fixed.amount_picos, 7_000_000);
+        assert_eq!(fixed.cap_amount_picos, Some(19_000_000));
+        assert_eq!(fixed.timezone, "Asia/Shanghai");
+
+        let top_up = CreditReplenishmentPlanPayload {
+            mode: CreditReplenishmentMode::TopUpTo,
+            interval: CreditReplenishmentInterval::Monthly,
+            grant_amount_micros: None,
+            cap_amount_micros: None,
+            target_amount_micros: Some(23),
+        }
+        .validate_at(1_777_000_000_000, chrono_tz::UTC)
+        .unwrap();
+        assert_eq!(top_up.amount_picos, 23_000_000);
+        assert_eq!(top_up.cap_amount_picos, None);
     }
 }

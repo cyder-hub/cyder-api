@@ -22,9 +22,9 @@ use cyder_database::model_source_binding::{
     ModelSourceBindingRepository, ModelSourceConfigMutationError,
 };
 use cyder_database::provider::{
-    BootstrapProviderInput, BootstrapProviderResult, NewProvider, NewProviderApiKey,
-    ProviderApiKeyRepository, SourceCreationError, SourceDeletionError,
-    UpdateProviderApiKeyMetadata, UpdateProviderData,
+    BootstrapProviderInput, BootstrapProviderResult, NewProviderApiKey, ProviderApiKeyRepository,
+    ProviderVersionedRepository, ProviderVersionedRepositoryError, SourceCreationError,
+    SourceDeletionError, UpdateProviderApiKeyMetadata,
 };
 use cyder_database::provider::{NewUpstreamSource, UpdateUpstreamSourceData};
 use cyder_database::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepository};
@@ -34,7 +34,9 @@ use cyder_domain::enums::{
 use cyder_domain::logical_model::{LogicalPublicNameImpactFingerprint, LogicalPublicNameImpactV1};
 use cyder_domain::model::Model;
 use cyder_domain::provider::{
-    ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
+    ProviderAggregate, ProviderCatalogAggregate, ProviderCredentialSummary, ProviderRoot,
+    ProviderSummaryItem, ProviderVersion, ProviderVersionDraft, SourceAggregate, SourceRoot,
+    SourceVersion, SourceVersionDraft, UpstreamSource, wire_family,
 };
 
 use super::event::{AdminMutationEvent, AdminMutationEventField};
@@ -117,9 +119,11 @@ pub struct ProviderUpsertInput {
 
 #[derive(Debug, Clone)]
 pub struct ProviderUpdateInput {
+    pub expected_revision: i64,
     pub name: String,
     pub is_enabled: Option<bool>,
     pub provider_api_key_mode: Option<ProviderApiKeyMode>,
+    pub default_source_id: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +144,7 @@ pub struct UpstreamSourceCreateInput {
 
 #[derive(Debug, Clone)]
 pub struct UpstreamSourceUpdateInput {
+    pub expected_revision: i64,
     pub reported_cost_profile: Option<ReportedCostProfile>,
     pub base_url: Option<Option<String>>,
     pub use_proxy: Option<bool>,
@@ -150,7 +155,6 @@ pub struct UpstreamSourceUpdateInput {
     pub rerank_enabled: Option<bool>,
     pub rerank_path_override: Option<Option<String>>,
     pub is_enabled: Option<bool>,
-    pub is_default: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -196,26 +200,21 @@ fn remove_simulated_source_bindings(snapshots: &mut HashMap<i64, CacheModel>, so
 }
 
 #[derive(Clone)]
-pub struct CreateProviderApiKeyInput {
+pub struct CreateProviderCredentialInput {
     pub api_key: String,
     pub description: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-pub struct UpdateProviderApiKeyInput {
+pub struct UpdateProviderCredentialInput {
     pub description: Option<String>,
     pub is_enabled: bool,
 }
 
-#[derive(Clone)]
-pub struct ReplaceProviderApiKeyInput {
-    pub api_key: String,
-}
-
 #[derive(Serialize)]
-pub struct ProviderApiKeyReveal {
+pub struct ProviderCredentialReveal {
     #[serde(flatten)]
-    pub summary: ProviderApiKeySummary,
+    pub summary: ProviderCredentialSummary,
     pub api_key: String,
 }
 
@@ -447,7 +446,7 @@ fn normalize_source_update(
                 .unwrap_or_else(|| before.rerank_path_override.clone())
         },
         is_enabled: input.is_enabled.unwrap_or(before.is_enabled),
-        is_default: input.is_default.unwrap_or(before.is_default),
+        is_default: before.is_default,
     };
     validate_reported_cost_profile(merged.profile_type, merged.reported_cost_profile)?;
     let operations = normalize_source_operations(&merged)?;
@@ -486,7 +485,7 @@ fn normalize_source_update(
             .rerank_path_override
             .map(|_| operations.rerank_path_override),
         is_enabled: input.is_enabled,
-        is_default: input.is_default,
+        is_default: None,
         updated_at: Utc::now().timestamp_millis(),
     })
 }
@@ -525,34 +524,87 @@ impl ProviderAdminService {
     ) -> Result<ProviderAggregate, ProviderAdminError> {
         let current_time = Utc::now().timestamp_millis();
         let provider_id = crate::service::id_generator::generate_id();
-        let new_provider_data = NewProvider {
-            id: provider_id,
-            provider_key: input.key,
-            name: input.name,
-            is_enabled: input.is_enabled.unwrap_or(true),
-            created_at: current_time,
-            updated_at: current_time,
-            provider_api_key_mode: input
-                .provider_api_key_mode
-                .unwrap_or(ProviderApiKeyMode::Queue),
-        };
-        let new_source_data = input
+        let provider_version_id = crate::service::id_generator::generate_id();
+        let source = input
             .initial_source
             .map(|source| new_upstream_source(provider_id, source, current_time))
             .transpose()?;
+        let default_source_id = source
+            .as_ref()
+            .filter(|source| source.is_default)
+            .map(|source| source.id);
+        let sources = source
+            .map(|source| {
+                let source_version_id = crate::service::id_generator::generate_id();
+                SourceAggregate {
+                    root: SourceRoot {
+                        id: source.id,
+                        provider_id,
+                        current_version_id: source_version_id,
+                        wire_family: wire_family(source.profile_type),
+                        profile_type: source.profile_type,
+                        revision: 0,
+                        deleted_at: None,
+                        created_at: current_time,
+                        updated_at: current_time,
+                    },
+                    current: SourceVersion {
+                        id: source_version_id,
+                        source_id: source.id,
+                        version_no: 1,
+                        is_enabled: source.is_enabled,
+                        reported_cost_profile: source.reported_cost_profile,
+                        base_url: source.base_url,
+                        use_proxy: source.use_proxy,
+                        chat_completions_enabled: source.chat_completions_enabled,
+                        chat_completions_path_override: source.chat_completions_path_override,
+                        embeddings_enabled: source.embeddings_enabled,
+                        embeddings_path_override: source.embeddings_path_override,
+                        rerank_enabled: source.rerank_enabled,
+                        rerank_path_override: source.rerank_path_override,
+                        created_at: current_time,
+                    },
+                }
+            })
+            .into_iter()
+            .collect();
+        let aggregate = ProviderCatalogAggregate {
+            root: ProviderRoot {
+                id: provider_id,
+                current_version_id: provider_version_id,
+                provider_key: input.key,
+                current_name: input.name.clone(),
+                revision: 0,
+                deleted_at: None,
+                created_at: current_time,
+                updated_at: current_time,
+            },
+            current: ProviderVersion {
+                id: provider_version_id,
+                provider_id,
+                version_no: 1,
+                name: input.name,
+                is_enabled: input.is_enabled.unwrap_or(true),
+                credential_selection_mode: input
+                    .provider_api_key_mode
+                    .unwrap_or(ProviderApiKeyMode::Queue),
+                default_source_id,
+                created_at: current_time,
+            },
+            sources,
+        };
         let database = self.mutation_runner.database();
         let created_provider = self
             .run_catalog_write(
                 AdminModelsCatalogWriter::Provider { provider_id },
                 async move {
-                    Ok(
-                        cyder_database::provider::ProviderRepository::create_optional(
-                            &database,
-                            &new_provider_data,
-                            new_source_data.as_ref(),
-                        )
-                        .await?,
-                    )
+                    ProviderVersionedRepository::create(&database, aggregate)
+                        .await
+                        .map_err(map_versioned_provider_error)?;
+                    ProviderVersionedRepository::get(&database, provider_id)
+                        .await
+                        .map(project_provider_catalog)
+                        .map_err(map_versioned_provider_error)
                 },
                 |_| true,
                 move |_| {
@@ -582,23 +634,37 @@ impl ProviderAdminService {
         id: i64,
         input: ProviderUpdateInput,
     ) -> Result<ProviderAggregate, ProviderAdminError> {
-        let update_data = UpdateProviderData {
-            provider_key: None,
-            name: Some(input.name),
-            is_enabled: input.is_enabled,
-            provider_api_key_mode: input.provider_api_key_mode,
-        };
         let database = self.mutation_runner.database();
         let updated_provider = self
             .run_catalog_write(
                 AdminModelsCatalogWriter::Provider { provider_id: id },
                 async move {
-                    Ok(cyder_database::provider::ProviderRepository::update(
+                    let before = ProviderVersionedRepository::get(&database, id)
+                        .await
+                        .map_err(map_versioned_provider_error)?;
+                    ProviderVersionedRepository::update_provider(
                         &database,
                         id,
-                        &update_data,
+                        input.expected_revision,
+                        crate::service::id_generator::generate_id(),
+                        Utc::now().timestamp_millis(),
+                        ProviderVersionDraft {
+                            name: input.name,
+                            is_enabled: input.is_enabled.unwrap_or(before.current.is_enabled),
+                            credential_selection_mode: input
+                                .provider_api_key_mode
+                                .unwrap_or(before.current.credential_selection_mode),
+                            default_source_id: input
+                                .default_source_id
+                                .unwrap_or(before.current.default_source_id),
+                        },
                     )
-                    .await?)
+                    .await
+                    .map_err(map_versioned_provider_error)?;
+                    ProviderVersionedRepository::get(&database, id)
+                        .await
+                        .map(project_provider_catalog)
+                        .map_err(map_versioned_provider_error)
                 },
                 |_| true,
                 move |_| {
@@ -626,18 +692,67 @@ impl ProviderAdminService {
         provider_id: i64,
         input: UpstreamSourceCreateInput,
     ) -> Result<UpstreamSource, ProviderAdminError> {
+        if input.is_default {
+            return Err(ProviderAdminError::InvalidInput(Some(
+                "create the Source first, then update Provider default_source_id with CAS"
+                    .to_string(),
+            )));
+        }
         let now = Utc::now().timestamp_millis();
         let new_source = new_upstream_source(provider_id, input, now)?;
+        let new_source_id = new_source.id;
+        let source_version_id = crate::service::id_generator::generate_id();
+        let source_aggregate = SourceAggregate {
+            root: SourceRoot {
+                id: new_source_id,
+                provider_id,
+                current_version_id: source_version_id,
+                wire_family: wire_family(new_source.profile_type),
+                profile_type: new_source.profile_type,
+                revision: 0,
+                deleted_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+            current: SourceVersion {
+                id: source_version_id,
+                source_id: new_source_id,
+                version_no: 1,
+                is_enabled: new_source.is_enabled,
+                reported_cost_profile: new_source.reported_cost_profile,
+                base_url: new_source.base_url,
+                use_proxy: new_source.use_proxy,
+                chat_completions_enabled: new_source.chat_completions_enabled,
+                chat_completions_path_override: new_source.chat_completions_path_override,
+                embeddings_enabled: new_source.embeddings_enabled,
+                embeddings_path_override: new_source.embeddings_path_override,
+                rerank_enabled: new_source.rerank_enabled,
+                rerank_path_override: new_source.rerank_path_override,
+                created_at: now,
+            },
+        };
         let database = self.mutation_runner.database();
         let source = self
             .run_catalog_write(
                 AdminModelsCatalogWriter::Source { provider_id },
                 async move {
-                    Ok(cyder_database::provider::UpstreamSourceRepository::create(
-                        &database,
-                        &new_source,
-                    )
-                    .await?)
+                    ProviderVersionedRepository::create_source(&database, source_aggregate)
+                        .await
+                        .map_err(map_versioned_provider_error)?;
+                    ProviderVersionedRepository::get(&database, provider_id)
+                        .await
+                        .map_err(map_versioned_provider_error)
+                        .and_then(|aggregate| {
+                            project_provider_catalog(aggregate)
+                                .upstream_sources
+                                .into_iter()
+                                .find(|source| source.id == new_source_id)
+                                .ok_or_else(|| {
+                                    ProviderAdminError::NotFound(Some(
+                                        "created Source was not visible after commit".to_string(),
+                                    ))
+                                })
+                        })
                 },
                 |_| true,
                 |source| {
@@ -671,26 +786,74 @@ impl ProviderAdminService {
             .run_catalog_write(
                 AdminModelsCatalogWriter::Source { provider_id },
                 async move {
-                    let before = cyder_database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
-                        &database,
-                        source_id,
-                        provider_id,
-                    )
-                    .await?;
+                    let aggregate = ProviderVersionedRepository::get(&database, provider_id)
+                        .await
+                        .map_err(map_versioned_provider_error)?;
+                    let before = project_provider_catalog(aggregate)
+                        .upstream_sources
+                        .into_iter()
+                        .find(|source| source.id == source_id)
+                        .ok_or_else(|| {
+                            ProviderAdminError::NotFound(Some(format!(
+                                "Source {source_id} does not belong to Provider {provider_id}"
+                            )))
+                        })?;
                     if input.is_enabled == Some(true) && !before.is_enabled {
                         RequestPatchVariantRepository::validate_source_reactivation(
                             &database, source_id,
                         )
                         .await?;
                     }
+                    let expected_revision = input.expected_revision;
                     let update = normalize_source_update(&before, input)?;
-                    Ok(cyder_database::provider::UpstreamSourceRepository::update(
+                    ProviderVersionedRepository::update_source(
                         &database,
-                        source_id,
                         provider_id,
-                        &update,
+                        source_id,
+                        expected_revision,
+                        crate::service::id_generator::generate_id(),
+                        update.updated_at,
+                        SourceVersionDraft {
+                            is_enabled: update.is_enabled.unwrap_or(before.is_enabled),
+                            reported_cost_profile: update
+                                .reported_cost_profile
+                                .unwrap_or(before.reported_cost_profile),
+                            base_url: update.base_url.unwrap_or(before.base_url),
+                            use_proxy: update.use_proxy.unwrap_or(before.use_proxy),
+                            chat_completions_enabled: update
+                                .chat_completions_enabled
+                                .or(before.chat_completions_enabled),
+                            chat_completions_path_override: update
+                                .chat_completions_path_override
+                                .unwrap_or(before.chat_completions_path_override),
+                            embeddings_enabled: update
+                                .embeddings_enabled
+                                .or(before.embeddings_enabled),
+                            embeddings_path_override: update
+                                .embeddings_path_override
+                                .unwrap_or(before.embeddings_path_override),
+                            rerank_enabled: update.rerank_enabled.or(before.rerank_enabled),
+                            rerank_path_override: update
+                                .rerank_path_override
+                                .unwrap_or(before.rerank_path_override),
+                        },
                     )
-                    .await?)
+                    .await
+                    .map_err(map_versioned_provider_error)?;
+                    ProviderVersionedRepository::get(&database, provider_id)
+                        .await
+                        .map_err(map_versioned_provider_error)
+                        .and_then(|aggregate| {
+                            project_provider_catalog(aggregate)
+                                .upstream_sources
+                                .into_iter()
+                                .find(|source| source.id == source_id)
+                                .ok_or_else(|| {
+                                    ProviderAdminError::NotFound(Some(format!(
+                                        "Source {source_id} disappeared after update"
+                                    )))
+                                })
+                        })
                 },
                 |_| true,
                 move |_| {
@@ -828,7 +991,10 @@ impl ProviderAdminService {
         .filter(|variant| variant.variant.source_id == source_id)
         .collect::<Vec<_>>();
         let snapshots = load_cache_model_snapshots(&database, &models).await?;
-        let cache_provider = CacheProvider::from(provider.clone());
+        let provider_catalog = ProviderVersionedRepository::get(&database, provider_id)
+            .await
+            .map_err(|error| ProviderAdminError::Invariant(Some(error.to_string())))?;
+        let cache_provider = CacheProvider::from(&provider_catalog);
         let mut simulated_sources = cache_provider.upstream_sources.clone();
         let mut simulated_snapshots = snapshots.clone();
         match action {
@@ -951,11 +1117,11 @@ impl ProviderAdminService {
         })
     }
 
-    pub async fn create_provider_api_key(
+    pub async fn create_provider_credential(
         &self,
         provider_id: i64,
-        input: CreateProviderApiKeyInput,
-    ) -> Result<ProviderApiKeySummary, ProviderAdminError> {
+        input: CreateProviderCredentialInput,
+    ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let _provider =
             cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
@@ -989,19 +1155,19 @@ impl ProviderAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
                 provider_id,
             }),
-            AdminMutationEffect::event(provider_api_key_mutation_event("create", &created_key)),
+            AdminMutationEffect::event(provider_credential_mutation_event("create", &created_key)),
         ])
         .await?;
 
         Ok(created_key)
     }
 
-    pub async fn update_provider_api_key(
+    pub async fn update_provider_credential(
         &self,
         provider_id: i64,
         key_id: i64,
-        input: UpdateProviderApiKeyInput,
-    ) -> Result<ProviderApiKeySummary, ProviderAdminError> {
+        input: UpdateProviderCredentialInput,
+    ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
         let key_to_update = self
             .validate_provider_key_membership(provider_id, key_id)
             .await?;
@@ -1019,7 +1185,7 @@ impl ProviderAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
                 provider_id,
             }),
-            AdminMutationEffect::event(provider_api_key_mutation_event("update", &updated_key)),
+            AdminMutationEffect::event(provider_credential_mutation_event("update", &updated_key)),
         ])
         .await?;
 
@@ -1029,7 +1195,7 @@ impl ProviderAdminService {
         Ok(updated_key)
     }
 
-    pub async fn delete_provider_api_key(
+    pub async fn delete_provider_credential(
         &self,
         provider_id: i64,
         key_id: i64,
@@ -1045,7 +1211,10 @@ impl ProviderAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
                 provider_id,
             }),
-            AdminMutationEffect::event(provider_api_key_mutation_event("delete", &key_to_delete)),
+            AdminMutationEffect::event(provider_credential_mutation_event(
+                "delete",
+                &key_to_delete,
+            )),
         ])
         .await?;
 
@@ -1072,82 +1241,39 @@ impl ProviderAdminService {
             .map_err(|_| ProviderAdminError::CredentialUnavailable)
     }
 
-    pub async fn list_provider_api_keys(
+    pub async fn list_provider_credentials(
         &self,
         provider_id: i64,
-    ) -> Result<Vec<ProviderApiKeySummary>, ProviderAdminError> {
+    ) -> Result<Vec<ProviderCredentialSummary>, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let _provider =
             cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         Ok(ProviderApiKeyRepository::list_summaries_by_provider_id(&database, provider_id).await?)
     }
 
-    pub async fn get_provider_api_key(
+    pub async fn get_provider_credential(
         &self,
         provider_id: i64,
         key_id: i64,
-    ) -> Result<ProviderApiKeySummary, ProviderAdminError> {
+    ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
         self.validate_provider_key_membership(provider_id, key_id)
             .await
     }
 
-    pub async fn replace_provider_api_key(
+    pub async fn reveal_provider_credential(
         &self,
         provider_id: i64,
         key_id: i64,
-        input: ReplaceProviderApiKeyInput,
-    ) -> Result<ProviderApiKeySummary, ProviderAdminError> {
-        let database = self.mutation_runner.database();
-        let _provider =
-            cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
-        let _existing = self
-            .validate_provider_key_membership(provider_id, key_id)
-            .await?;
-        let secret = validate_provider_secret(input.api_key)?;
-        let (key_prefix, key_last4) = secret_mask_parts(secret.expose());
-        let encrypted = self
-            .secret_encryption
-            .encrypt_current(SecretDomain::ProviderApiKey(key_id), &secret)
-            .map_err(|_| ProviderAdminError::CredentialUnavailable)?;
-        let hmac = self
-            .secret_encryption
-            .provider_secret_fingerprint(provider_id, &secret)
-            .map_err(|_| ProviderAdminError::CredentialUnavailable)?;
-        let updated = ProviderApiKeyRepository::replace_secret(
-            &database,
-            provider_id,
-            key_id,
-            key_prefix,
-            key_last4,
-            &encrypted.to_stored_envelope(),
-            hmac.as_str(),
-        )
-        .await?;
-        invalidate_vertex_token(key_id);
-        self.run_provider_key_post_commit(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
-                provider_id,
-            }),
-            AdminMutationEffect::event(provider_api_key_mutation_event("replace", &updated)),
-        ])
-        .await?;
-        Ok(updated)
-    }
-
-    pub async fn reveal_provider_api_key(
-        &self,
-        provider_id: i64,
-        key_id: i64,
-    ) -> Result<ProviderApiKeyReveal, ProviderAdminError> {
+    ) -> Result<ProviderCredentialReveal, ProviderAdminError> {
         let summary = self
             .validate_provider_key_membership(provider_id, key_id)
             .await?;
         let secret = self.decrypt_provider_api_key(provider_id, key_id).await?;
         self.run_post_commit_effects(vec![AdminMutationEffect::event(
-            provider_api_key_mutation_event("reveal", &summary),
+            provider_credential_mutation_event("reveal", &summary),
         )])
         .await;
-        Ok(ProviderApiKeyReveal {
+        Ok(ProviderCredentialReveal {
             summary,
             api_key: secret.to_unprotected_string(),
         })
@@ -1333,7 +1459,7 @@ impl ProviderAdminService {
         &self,
         provider_id: i64,
         key_id: i64,
-    ) -> Result<ProviderApiKeySummary, ProviderAdminError> {
+    ) -> Result<ProviderCredentialSummary, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let _provider =
             cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
@@ -1398,6 +1524,60 @@ impl ProviderAdminService {
     }
 }
 
+fn map_versioned_provider_error(error: ProviderVersionedRepositoryError) -> ProviderAdminError {
+    match error {
+        ProviderVersionedRepositoryError::Persistence(error) => {
+            ProviderAdminError::Persistence(error)
+        }
+        ProviderVersionedRepositoryError::RevisionConflict
+        | ProviderVersionedRepositoryError::Contract(
+            cyder_domain::provider::ProviderContractError::RevisionConflict,
+        ) => ProviderAdminError::InvalidInput(Some("Provider revision conflict".to_string())),
+        other => ProviderAdminError::Invariant(Some(other.to_string())),
+    }
+}
+
+fn project_provider_catalog(aggregate: ProviderCatalogAggregate) -> ProviderAggregate {
+    let default_source_id = aggregate.current.default_source_id;
+    ProviderAggregate {
+        provider: cyder_domain::provider::Provider {
+            id: aggregate.root.id,
+            revision: aggregate.root.revision,
+            provider_key: aggregate.root.provider_key,
+            name: aggregate.current.name,
+            is_enabled: aggregate.current.is_enabled,
+            deleted_at: aggregate.root.deleted_at,
+            created_at: aggregate.root.created_at,
+            updated_at: aggregate.root.updated_at,
+            provider_api_key_mode: aggregate.current.credential_selection_mode,
+        },
+        upstream_sources: aggregate
+            .sources
+            .into_iter()
+            .map(|source| UpstreamSource {
+                id: source.root.id,
+                revision: source.root.revision,
+                provider_id: source.root.provider_id,
+                profile_type: source.root.profile_type,
+                reported_cost_profile: source.current.reported_cost_profile,
+                base_url: source.current.base_url,
+                use_proxy: source.current.use_proxy,
+                chat_completions_enabled: source.current.chat_completions_enabled,
+                chat_completions_path_override: source.current.chat_completions_path_override,
+                embeddings_enabled: source.current.embeddings_enabled,
+                embeddings_path_override: source.current.embeddings_path_override,
+                rerank_enabled: source.current.rerank_enabled,
+                rerank_path_override: source.current.rerank_path_override,
+                is_enabled: source.current.is_enabled,
+                is_default: default_source_id == Some(source.root.id),
+                deleted_at: source.root.deleted_at,
+                created_at: source.root.created_at,
+                updated_at: source.root.updated_at,
+            })
+            .collect(),
+    }
+}
+
 fn provider_mutation_event(
     action: &'static str,
     provider: &ProviderAggregate,
@@ -1429,7 +1609,7 @@ fn provider_bootstrap_mutation_event(
         AdminMutationEventField::new("provider_id", created.provider.id),
         AdminMutationEventField::new("is_enabled", created.provider.is_enabled),
         AdminMutationEventField::new("source_count", created.provider.upstream_sources.len()),
-        AdminMutationEventField::new("provider_api_key_id", created.created_key.id),
+        AdminMutationEventField::new("provider_credential_id", created.created_key.id),
         AdminMutationEventField::new("model_id", created.created_model.id),
         AdminMutationEventField::new("check_performed", check_success.is_some()),
     ];
@@ -1467,17 +1647,16 @@ fn source_mutation_event(action: &'static str, source: &UpstreamSource) -> Admin
     )
 }
 
-fn provider_api_key_mutation_event(
+fn provider_credential_mutation_event(
     action: &'static str,
-    key: &ProviderApiKeySummary,
+    key: &ProviderCredentialSummary,
 ) -> AdminMutationEvent {
     let event_name = match action {
-        "create" => "manager.provider_api_key_created",
-        "update" => "manager.provider_api_key_updated",
-        "delete" => "manager.provider_api_key_deleted",
-        "replace" => "manager.provider_api_key_replaced",
-        "reveal" => "manager.provider_api_key_revealed",
-        _ => unreachable!("unsupported provider api key event action: {action}"),
+        "create" => "manager.provider_credential_created",
+        "update" => "manager.provider_credential_updated",
+        "delete" => "manager.provider_credential_deleted",
+        "reveal" => "manager.provider_credential_revealed",
+        _ => unreachable!("unsupported Provider Credential event action: {action}"),
     };
 
     AdminMutationEvent::with_fields(
@@ -1485,7 +1664,7 @@ fn provider_api_key_mutation_event(
         [
             AdminMutationEventField::new("action", action),
             AdminMutationEventField::new("provider_id", key.provider_id),
-            AdminMutationEventField::new("provider_api_key_id", key.id),
+            AdminMutationEventField::new("provider_credential_id", key.id),
             AdminMutationEventField::new("is_enabled", key.is_enabled),
         ],
     )

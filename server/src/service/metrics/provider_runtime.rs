@@ -10,14 +10,14 @@ use crate::service::runtime::RuntimeStateBackendOperatorStatus;
 use cyder_database::metrics::{
     MetricRequestWindowAggregate, MetricUsageAggregate, list_http_status_rollup_minutes,
 };
-use cyder_database::provider::ProviderApiKeyRepository;
+use cyder_database::provider::ProviderApiKeyRepository as ProviderCredentialRepository;
 use cyder_database::provider_runtime::{
     ProviderRuntimeAggregate, ProviderRuntimeStatusCodeCount,
     get_provider_runtime_aggregates_in_range,
 };
 use cyder_domain::enums::UpstreamProfileType;
 
-use super::service::MetricsService;
+use super::{service::MetricsService, types::MetricsScopeType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProviderRuntimeWindow {
@@ -153,7 +153,7 @@ pub struct ProviderRuntimeItem {
     pub source_is_enabled: bool,
     pub source_is_default: bool,
     pub enabled_model_count: i64,
-    pub enabled_provider_key_count: i64,
+    pub enabled_provider_credential_count: i64,
     pub runtime_level: ProviderRuntimeLevel,
     pub runtime_state_backend_degraded: bool,
     pub runtime_state_backend_error: Option<String>,
@@ -270,7 +270,12 @@ impl MetricsService {
             })
             .collect::<HashMap<_, _>>();
         let request_aggregates = self
-            .query_request_window_metrics(start_time_ms, end_time_ms, Some("source"), None)
+            .query_request_window_metrics(
+                start_time_ms,
+                end_time_ms,
+                Some(MetricsScopeType::Source.as_str()),
+                None,
+            )
             .await?;
         let request_by_scope = request_aggregates
             .into_iter()
@@ -287,7 +292,7 @@ impl MetricsService {
             self.database(),
             start_time_ms,
             end_time_ms,
-            "source",
+            MetricsScopeType::Source.as_str(),
             None,
         )
         .await?
@@ -346,7 +351,7 @@ impl MetricsService {
                 success_count: request.map_or(0, |item| item.success_count),
                 error_count: request.map_or(0, |item| item.error_count + item.cancelled_count),
                 usage: match request {
-                    Some(item) => item.usage_aggregate()?,
+                    Some(item) => item.usage.clone(),
                     None => MetricUsageAggregate::default(),
                 },
                 avg_time_to_first_response_body_ms: provider_runtime_time_to_first_response_body(
@@ -415,8 +420,8 @@ impl MetricsService {
             providers.retain(|provider| provider.is_enabled);
         }
         let models = cyder_database::model::ModelRepository::list_all(self.database()).await?;
-        let provider_api_keys =
-            ProviderApiKeyRepository::list_all_summaries(self.database()).await?;
+        let provider_credentials =
+            ProviderCredentialRepository::list_all_summaries(self.database()).await?;
 
         let start_time_ms = evaluated_at - window.duration_ms();
         let runtime_aggregates = self
@@ -437,13 +442,13 @@ impl MetricsService {
                 .or_insert(0) += 1;
         }
 
-        let mut enabled_provider_key_count_by_provider: HashMap<i64, i64> = HashMap::new();
-        for key in provider_api_keys {
-            if !key.is_enabled {
+        let mut enabled_provider_credential_count_by_provider: HashMap<i64, i64> = HashMap::new();
+        for credential in provider_credentials {
+            if !credential.is_enabled {
                 continue;
             }
-            *enabled_provider_key_count_by_provider
-                .entry(key.provider_id)
+            *enabled_provider_credential_count_by_provider
+                .entry(credential.provider_id)
                 .or_insert(0) += 1;
         }
 
@@ -501,10 +506,11 @@ impl MetricsService {
                         .get(&provider_id)
                         .copied()
                         .unwrap_or(0),
-                    enabled_provider_key_count: enabled_provider_key_count_by_provider
-                        .get(&provider_id)
-                        .copied()
-                        .unwrap_or(0),
+                    enabled_provider_credential_count:
+                        enabled_provider_credential_count_by_provider
+                            .get(&provider_id)
+                            .copied()
+                            .unwrap_or(0),
                     runtime_level,
                     runtime_state_backend_degraded: false,
                     runtime_state_backend_error: None,

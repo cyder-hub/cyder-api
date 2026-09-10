@@ -6,8 +6,9 @@ use serde::Serialize;
 
 use cyder_domain::{
     enums::{DownstreamProtocol, UpstreamProtocol},
-    request_evidence::{TransformAction, TransformFailureOrigin, TransformReasonCode},
-    transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
+    request_evidence::{
+        TransformAction, TransformFailureOrigin, TransformProjectionOutcome, TransformReasonCode,
+    },
 };
 
 use crate::{
@@ -18,14 +19,12 @@ use crate::{
     },
 };
 
-use super::classification::{outcome_severity_case, request_outcome_severity_expression};
-
 pub const TRANSFORM_DIAGNOSTICS_GLOBAL_DATA_QUERY_COUNT: usize = 2;
 pub const TRANSFORM_DIAGNOSTICS_SOURCE_DATA_QUERY_COUNT: usize = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TransformOutcomeBucket {
-    pub outcome: TransformDiagnosticOutcome,
+    pub outcome: TransformProjectionOutcome,
     pub request_count: i64,
 }
 
@@ -33,7 +32,7 @@ pub struct TransformOutcomeBucket {
 pub struct TransformIssueAggregate {
     pub downstream_protocol: DownstreamProtocol,
     pub upstream_protocol: Option<UpstreamProtocol>,
-    pub outcome: TransformIssueOutcome,
+    pub outcome: TransformProjectionOutcome,
     pub action: TransformAction,
     pub reason_code: TransformReasonCode,
     pub failure_origin: Option<TransformFailureOrigin>,
@@ -58,8 +57,7 @@ pub struct TransformSourceDiagnosticsSignal {
     pub classified_request_count: i64,
     pub not_reached_request_count: i64,
     pub attention_request_count: i64,
-    pub evidence_incomplete_request_count: i64,
-    pub highest_attention_outcome: Option<TransformDiagnosticOutcome>,
+    pub highest_attention_outcome: Option<TransformProjectionOutcome>,
     pub highest_attention_request_count: i64,
 }
 
@@ -79,18 +77,6 @@ struct GlobalSummaryRow {
     severity_1_count: i64,
     #[diesel(sql_type = BigInt)]
     severity_2_count: i64,
-    #[diesel(sql_type = BigInt)]
-    severity_3_count: i64,
-    #[diesel(sql_type = BigInt)]
-    severity_4_count: i64,
-    #[diesel(sql_type = BigInt)]
-    severity_5_count: i64,
-    #[diesel(sql_type = BigInt)]
-    severity_6_count: i64,
-    #[diesel(sql_type = BigInt)]
-    severity_7_count: i64,
-    #[diesel(sql_type = BigInt)]
-    severity_8_count: i64,
 }
 
 #[derive(QueryableByName)]
@@ -125,8 +111,6 @@ struct SourceSignalRow {
     not_reached_request_count: i64,
     #[diesel(sql_type = BigInt)]
     attention_request_count: i64,
-    #[diesel(sql_type = BigInt)]
-    evidence_incomplete_request_count: i64,
     #[diesel(sql_type = Nullable<BigInt>)]
     highest_attention_severity: Option<i64>,
     #[diesel(sql_type = BigInt)]
@@ -157,17 +141,11 @@ fn checked_non_negative(value: i64, field: &str) -> DbResult<i64> {
     Ok(value)
 }
 
-fn outcome_from_severity(severity: i64) -> DbResult<TransformDiagnosticOutcome> {
+fn outcome_from_severity(severity: i64) -> DbResult<TransformProjectionOutcome> {
     match severity {
-        0 => Ok(TransformDiagnosticOutcome::NotRequired),
-        1 => Ok(TransformDiagnosticOutcome::Passthrough),
-        2 => Ok(TransformDiagnosticOutcome::Lossless),
-        3 => Ok(TransformDiagnosticOutcome::ControlledLossMinor),
-        4 => Ok(TransformDiagnosticOutcome::ObservationDegraded),
-        5 => Ok(TransformDiagnosticOutcome::EvidenceIncomplete),
-        6 => Ok(TransformDiagnosticOutcome::ControlledLossMajor),
-        7 => Ok(TransformDiagnosticOutcome::ExplicitReject),
-        8 => Ok(TransformDiagnosticOutcome::FatalError),
+        0 => Ok(TransformProjectionOutcome::Exact),
+        1 => Ok(TransformProjectionOutcome::Lossy),
+        2 => Ok(TransformProjectionOutcome::Failed),
         _ => Err(integrity("invalid Transform diagnostics severity")),
     }
 }
@@ -203,8 +181,18 @@ where
         .map_err(|_| integrity(format!("invalid Transform diagnostics {field}")))
 }
 
+fn parse_projected_outcome(value: &str) -> DbResult<TransformProjectionOutcome> {
+    match value {
+        "EXACT" => Ok(TransformProjectionOutcome::Exact),
+        "LOSSY" => Ok(TransformProjectionOutcome::Lossy),
+        "FAILED" => Ok(TransformProjectionOutcome::Failed),
+        _ => Err(integrity(
+            "invalid Transform diagnostics projected Issue outcome",
+        )),
+    }
+}
+
 fn classified_cte(window_start: i64, window_end: i64, source_only: bool) -> String {
-    let severity = request_outcome_severity_expression("r84_record");
     let source_predicate = if source_only {
         " AND r84_record.source_id IS NOT NULL"
     } else {
@@ -214,17 +202,25 @@ fn classified_cte(window_start: i64, window_end: i64, source_only: bool) -> Stri
         "r84_classified AS MATERIALIZED (
             SELECT r84_record.record_id,
                    r84_record.source_id,
-                   {severity} AS severity
+                   MAX(CASE r84_segment.highest_outcome
+                           WHEN 'EXACT' THEN 0
+                           WHEN 'LOSSY' THEN 1
+                           WHEN 'FAILED' THEN 2
+                           ELSE NULL
+                       END) AS severity
               FROM request_record AS r84_record
+              LEFT JOIN request_transform_segment_projection AS r84_segment
+                ON r84_segment.request_record_id = r84_record.record_id
              WHERE r84_record.received_at >= {window_start}
                AND r84_record.received_at < {window_end}{source_predicate}
+             GROUP BY r84_record.record_id, r84_record.source_id
         )"
     )
 }
 
 pub(crate) fn global_summary_sql(window_start: i64, window_end: i64) -> String {
     let classified = classified_cte(window_start, window_end, false);
-    let severity_counts = (0..=8)
+    let severity_counts = (0..=2)
         .map(|severity| {
             format!(
                 "COALESCE(SUM(CASE WHEN severity = {severity} THEN 1 ELSE 0 END), 0) AS severity_{severity}_count"
@@ -239,7 +235,7 @@ pub(crate) fn global_summary_sql(window_start: i64, window_end: i64) -> String {
                     AS classified_request_count,
                 COALESCE(SUM(CASE WHEN severity IS NULL THEN 1 ELSE 0 END), 0)
                     AS not_reached_request_count,
-                COALESCE(SUM(CASE WHEN severity BETWEEN 3 AND 8 THEN 1 ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN severity BETWEEN 1 AND 2 THEN 1 ELSE 0 END), 0)
                     AS attention_request_count,
                 {severity_counts}
            FROM r84_classified"
@@ -247,7 +243,6 @@ pub(crate) fn global_summary_sql(window_start: i64, window_end: i64) -> String {
 }
 
 pub(crate) fn top_issues_sql(window_start: i64, window_end: i64) -> String {
-    let severity = outcome_severity_case("r84_issue.outcome");
     format!(
         "SELECT CAST(r84_record.downstream_protocol AS TEXT) AS downstream_protocol,
                 CAST(r84_record.upstream_protocol AS TEXT) AS upstream_protocol,
@@ -258,11 +253,8 @@ pub(crate) fn top_issues_sql(window_start: i64, window_end: i64) -> String {
                 COUNT(DISTINCT r84_record.record_id) AS affected_request_count,
                 CAST(SUM(r84_issue.occurrence_count) AS BIGINT) AS occurrence_count
            FROM request_record AS r84_record
-           JOIN request_diagnostic_event AS r84_issue_event
-             ON r84_issue_event.request_record_id = r84_record.record_id
-            AND r84_issue_event.kind = 'TRANSFORM_ISSUE_GROUPED'
-           JOIN request_diagnostic_transform_issue AS r84_issue
-             ON r84_issue.event_id = r84_issue_event.event_id
+           JOIN request_transform_issue_projection AS r84_issue
+             ON r84_issue.request_record_id = r84_record.record_id
           WHERE r84_record.received_at >= {window_start}
             AND r84_record.received_at < {window_end}
           GROUP BY r84_record.downstream_protocol,
@@ -272,7 +264,11 @@ pub(crate) fn top_issues_sql(window_start: i64, window_end: i64) -> String {
                    r84_issue.reason_code,
                    r84_issue.failure_origin
           ORDER BY affected_request_count DESC,
-                   {severity} DESC,
+                   CASE r84_issue.outcome
+                       WHEN 'FAILED' THEN 2
+                       WHEN 'LOSSY' THEN 1
+                       ELSE 0
+                   END DESC,
                    CAST(r84_record.downstream_protocol AS TEXT) ASC,
                    CASE WHEN r84_record.upstream_protocol IS NULL THEN 1 ELSE 0 END ASC,
                    CAST(r84_record.upstream_protocol AS TEXT) ASC,
@@ -295,12 +291,10 @@ pub(crate) fn source_signals_sql(window_start: i64, window_end: i64) -> String {
                        AS classified_request_count,
                    COALESCE(SUM(CASE WHEN severity IS NULL THEN 1 ELSE 0 END), 0)
                        AS not_reached_request_count,
-                   COALESCE(SUM(CASE WHEN severity BETWEEN 3 AND 8 THEN 1 ELSE 0 END), 0)
+                   COALESCE(SUM(CASE WHEN severity BETWEEN 1 AND 2 THEN 1 ELSE 0 END), 0)
                        AS attention_request_count,
-                   COALESCE(SUM(CASE WHEN severity = 5 THEN 1 ELSE 0 END), 0)
-                       AS evidence_incomplete_request_count,
                    CAST(MAX(
-                       CASE WHEN severity BETWEEN 3 AND 8 THEN severity ELSE NULL END
+                       CASE WHEN severity BETWEEN 1 AND 2 THEN severity ELSE NULL END
                    ) AS BIGINT) AS highest_attention_severity
               FROM r84_classified
              GROUP BY source_id
@@ -310,7 +304,6 @@ pub(crate) fn source_signals_sql(window_start: i64, window_end: i64) -> String {
                 r84_summary.classified_request_count,
                 r84_summary.not_reached_request_count,
                 r84_summary.attention_request_count,
-                r84_summary.evidence_incomplete_request_count,
                 r84_summary.highest_attention_severity,
                 COALESCE(SUM(
                     CASE WHEN r84_classified.severity = r84_summary.highest_attention_severity
@@ -324,7 +317,6 @@ pub(crate) fn source_signals_sql(window_start: i64, window_end: i64) -> String {
                    r84_summary.classified_request_count,
                    r84_summary.not_reached_request_count,
                    r84_summary.attention_request_count,
-                   r84_summary.evidence_incomplete_request_count,
                    r84_summary.highest_attention_severity
           ORDER BY r84_summary.source_id ASC"
     )
@@ -347,12 +339,6 @@ impl GlobalSummaryRow {
             self.severity_0_count,
             self.severity_1_count,
             self.severity_2_count,
-            self.severity_3_count,
-            self.severity_4_count,
-            self.severity_5_count,
-            self.severity_6_count,
-            self.severity_7_count,
-            self.severity_8_count,
         ];
         for (severity, count) in counts.into_iter().enumerate() {
             checked_non_negative(count, &format!("severity {severity} count"))?;
@@ -361,7 +347,7 @@ impl GlobalSummaryRow {
             sum.checked_add(count)
                 .ok_or_else(|| integrity("Transform diagnostics bucket count overflow"))
         })?;
-        let attention_from_buckets = counts[3..=8].iter().try_fold(0_i64, |sum, count| {
+        let attention_from_buckets = counts[1..=2].iter().try_fold(0_i64, |sum, count| {
             sum.checked_add(*count)
                 .ok_or_else(|| integrity("Transform diagnostics attention count overflow"))
         })?;
@@ -376,7 +362,7 @@ impl GlobalSummaryRow {
                 "inconsistent Transform diagnostics global counts",
             ));
         }
-        let outcomes = TransformDiagnosticOutcome::ALL
+        let outcomes = TransformProjectionOutcome::ALL
             .into_iter()
             .map(|outcome| TransformOutcomeBucket {
                 outcome,
@@ -403,7 +389,7 @@ impl IssueAggregateRow {
                 .as_deref()
                 .map(parse_upstream_protocol)
                 .transpose()?,
-            outcome: parse_enum(&self.outcome, "Issue outcome")?,
+            outcome: parse_projected_outcome(&self.outcome)?,
             action: parse_enum(&self.action, "Issue action")?,
             reason_code: parse_enum(&self.reason_code, "Issue reason code")?,
             failure_origin: self
@@ -439,10 +425,6 @@ impl SourceSignalRow {
             self.attention_request_count,
             "source attention request count",
         )?;
-        let evidence_incomplete_request_count = checked_non_negative(
-            self.evidence_incomplete_request_count,
-            "source evidence-incomplete request count",
-        )?;
         let highest_attention_request_count = checked_non_negative(
             self.highest_attention_request_count,
             "source highest-attention request count",
@@ -452,7 +434,6 @@ impl SourceSignalRow {
             .ok_or_else(|| integrity("Transform diagnostics source scope count overflow"))?
             != scope_request_count
             || attention_request_count > classified_request_count
-            || evidence_incomplete_request_count > attention_request_count
         {
             return Err(integrity(
                 "inconsistent Transform diagnostics source counts",
@@ -476,7 +457,6 @@ impl SourceSignalRow {
             classified_request_count,
             not_reached_request_count,
             attention_request_count,
-            evidence_incomplete_request_count,
             highest_attention_outcome,
             highest_attention_request_count,
         })
@@ -577,11 +557,14 @@ mod tests {
             global.matches("FROM request_record AS r84_record").count(),
             1
         );
-        assert!(global.contains("SELECT MAX(r84_outcomes.severity)"));
+        assert!(global.contains("request_transform_segment_projection"));
+        assert!(!global.contains("request_diagnostic_event"));
 
         let issues = top_issues_sql(100, 200);
         assert!(issues.contains("COUNT(DISTINCT r84_record.record_id)"));
         assert!(issues.contains("SUM(r84_issue.occurrence_count)"));
+        assert!(issues.contains("request_transform_issue_projection"));
+        assert!(!issues.contains("request_diagnostic_transform_issue"));
         assert!(issues.contains("LIMIT 10"));
         assert!(
             issues.contains("CASE WHEN r84_record.upstream_protocol IS NULL THEN 1 ELSE 0 END")
@@ -600,7 +583,7 @@ mod tests {
     #[test]
     fn transform_diagnostics_checked_mapping_rejects_invalid_counts_and_severity() {
         assert!(outcome_from_severity(-1).is_err());
-        assert!(outcome_from_severity(9).is_err());
+        assert!(outcome_from_severity(3).is_err());
         assert!(validate_window(-1, 1).is_err());
         assert!(validate_window(1, 1).is_err());
         assert!(validate_window(2, 1).is_err());

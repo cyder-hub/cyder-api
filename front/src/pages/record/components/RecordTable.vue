@@ -234,7 +234,7 @@ const identityDetail = (record: RequestRecordListItem) => {
   const identity = requestIdentity(record);
   const suffix = identity.suffix ? ` · +${identity.suffix}` : "";
   const logical = identity.logicalModel
-    ? ` · #${identity.logicalModel.id} · v${identity.logicalModel.revision}`
+    ? ` · #${identity.logicalModel.id} · v${identity.logicalModel.version_no}`
     : "";
   return `${identity.variant}${suffix}${logical}`;
 };
@@ -246,7 +246,7 @@ const identityBadgeClass = (state: RequestIdentityState) => {
 };
 const target = (record: RequestRecordListItem) =>
   record.target
-    ? `${record.target.model.name} · ${record.target.provider.name}`
+    ? `${record.target.model.public_name} · ${record.target.provider.name}`
     : t("recordPage.value.notFormed");
 const source = (record: RequestRecordListItem) =>
   record.target?.source

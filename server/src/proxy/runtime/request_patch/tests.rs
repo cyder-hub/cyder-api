@@ -15,11 +15,12 @@ fn runtime_rule(
         value_json: value_json.map(str::to_string),
         source: RequestPatchSource::Variant {
             variant_id: 1,
+            version_id: 11,
             origin: RequestPatchVariantOrigin::SourceBase,
         },
-        source_rule_id: Some(1),
+        source_rule_ordinal: Some(1),
         source_origin: Some(RequestPatchVariantOrigin::SourceBase),
-        overridden_rule_ids: Vec::new(),
+        overridden_rules: Vec::new(),
         overridden_sources: Vec::new(),
         description: None,
     }

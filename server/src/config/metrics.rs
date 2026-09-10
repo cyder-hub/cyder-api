@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub const METRICS_ROLLUP_BUCKET_SECONDS: u64 = 60;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MetricsConfig {
     #[serde(default = "default_metrics_enabled")]
@@ -43,12 +45,23 @@ impl Default for MetricsConfig {
     }
 }
 
+impl MetricsConfig {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.rollup_bucket_seconds != METRICS_ROLLUP_BUCKET_SECONDS {
+            return Err(format!(
+                "metrics.rollup_bucket_seconds must be {METRICS_ROLLUP_BUCKET_SECONDS}"
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn default_metrics_enabled() -> bool {
     true
 }
 
 fn default_metrics_rollup_bucket_seconds() -> u64 {
-    60
+    METRICS_ROLLUP_BUCKET_SECONDS
 }
 
 fn default_metrics_ingest_batch_size() -> usize {

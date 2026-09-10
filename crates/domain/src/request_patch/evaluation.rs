@@ -46,7 +46,8 @@ fn stable_rule_order(
         .cmp(&placement_rank(right.placement))
         .then_with(|| normalized_target(left).cmp(&normalized_target(right)))
         .then_with(|| left.created_at.cmp(&right.created_at))
-        .then_with(|| left.id.cmp(&right.id))
+        .then_with(|| left.version_id.cmp(&right.version_id))
+        .then_with(|| left.ordinal.cmp(&right.ordinal))
 }
 
 fn stable_candidate_order(
@@ -58,7 +59,8 @@ fn stable_candidate_order(
         .then_with(|| normalized_target(left.0).cmp(&normalized_target(right.0)))
         .then_with(|| left.2.cmp(&right.2))
         .then_with(|| left.0.created_at.cmp(&right.0.created_at))
-        .then_with(|| left.0.id.cmp(&right.0.id))
+        .then_with(|| left.0.version_id.cmp(&right.0.version_id))
+        .then_with(|| left.0.ordinal.cmp(&right.0.ordinal))
 }
 
 fn stable_effective_order(
@@ -68,13 +70,15 @@ fn stable_effective_order(
     placement_rank(left.placement)
         .cmp(&placement_rank(right.placement))
         .then_with(|| left.target.cmp(&right.target))
-        .then_with(|| left.source_rule_id.cmp(&right.source_rule_id))
+        .then_with(|| left.source_version_id.cmp(&right.source_version_id))
+        .then_with(|| left.source_rule_ordinal.cmp(&right.source_rule_ordinal))
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct RequestPatchLayerState {
     pub origin: RequestPatchVariantOrigin,
     pub variant_id: Option<i64>,
+    pub version_id: Option<i64>,
     pub enabled: bool,
     pub rule_count: usize,
     pub expose_in_models: bool,
@@ -146,6 +150,7 @@ fn layer_state(layer: &SelectedLayer<'_>) -> RequestPatchLayerState {
     RequestPatchLayerState {
         origin: layer.origin.clone(),
         variant_id: layer.variant.map(|variant| variant.id),
+        version_id: layer.variant.map(|variant| variant.version_id),
         enabled: layer.variant.is_some_and(|variant| variant.enabled),
         rule_count: layer.variant.map_or(0, |variant| variant.rules.len()),
         expose_in_models: layer
@@ -164,9 +169,11 @@ fn add_conflict(
 ) {
     conflicts.push(RequestPatchConflict {
         lower_priority_variant_id: lower.0.variant_id,
-        lower_priority_rule_id: lower.0.id,
+        lower_priority_version_id: lower.0.version_id,
+        lower_priority_rule_ordinal: lower.0.ordinal,
         higher_priority_variant_id: higher.0.variant_id,
-        higher_priority_rule_id: higher.0.id,
+        higher_priority_version_id: higher.0.version_id,
+        higher_priority_rule_ordinal: higher.0.ordinal,
         lower_priority_origin: lower.1.clone(),
         higher_priority_origin: higher.1.clone(),
         placement: RequestPatchPlacement::Body,
@@ -307,9 +314,14 @@ pub fn evaluate_request_patch_variants(
     candidates.sort_by(stable_candidate_order);
 
     let mut winners: Vec<(&CatalogRequestPatchRule, RequestPatchVariantOrigin, usize)> = Vec::new();
-    let mut overridden_by: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
-    let mut conflict_ids: std::collections::BTreeMap<i64, Vec<i64>> =
-        std::collections::BTreeMap::new();
+    let mut overridden_by: std::collections::BTreeMap<
+        RequestPatchRuleIdentity,
+        RequestPatchRuleIdentity,
+    > = std::collections::BTreeMap::new();
+    let mut conflict_ids: std::collections::BTreeMap<
+        RequestPatchRuleIdentity,
+        Vec<RequestPatchRuleIdentity>,
+    > = std::collections::BTreeMap::new();
     let mut conflicts = Vec::new();
 
     for candidate in candidates {
@@ -328,14 +340,24 @@ pub fn evaluate_request_patch_variants(
                 let target_relation = body_target_relation(&lower.0.target, &higher.0.target)
                     .expect("conflicting BODY targets must have a typed relation");
                 add_conflict(&mut conflicts, lower, higher, target_relation);
+                let existing_identity = RequestPatchRuleIdentity {
+                    variant_id: existing.0.variant_id,
+                    version_id: existing.0.version_id,
+                    rule_ordinal: existing.0.ordinal,
+                };
+                let candidate_identity = RequestPatchRuleIdentity {
+                    variant_id: candidate.0.variant_id,
+                    version_id: candidate.0.version_id,
+                    rule_ordinal: candidate.0.ordinal,
+                };
                 conflict_ids
-                    .entry(existing.0.id)
+                    .entry(existing_identity)
                     .or_default()
-                    .push(candidate.0.id);
+                    .push(candidate_identity);
                 conflict_ids
-                    .entry(candidate.0.id)
+                    .entry(candidate_identity)
                     .or_default()
-                    .push(existing.0.id);
+                    .push(existing_identity);
                 retained.push(existing);
                 continue;
             }
@@ -343,7 +365,18 @@ pub fn evaluate_request_patch_variants(
             if existing.0.placement == candidate.0.placement
                 && normalized_target(existing.0) == normalized_target(candidate.0)
             {
-                overridden_by.insert(existing.0.id, candidate.0.id);
+                overridden_by.insert(
+                    RequestPatchRuleIdentity {
+                        variant_id: existing.0.variant_id,
+                        version_id: existing.0.version_id,
+                        rule_ordinal: existing.0.ordinal,
+                    },
+                    RequestPatchRuleIdentity {
+                        variant_id: candidate.0.variant_id,
+                        version_id: candidate.0.version_id,
+                        rule_ordinal: candidate.0.ordinal,
+                    },
+                );
                 continue;
             }
             retained.push(existing);
@@ -364,12 +397,20 @@ pub fn evaluate_request_patch_variants(
                     .cmp(&right.lower_priority_variant_id)
             })
             .then_with(|| {
-                left.lower_priority_rule_id
-                    .cmp(&right.lower_priority_rule_id)
+                left.lower_priority_version_id
+                    .cmp(&right.lower_priority_version_id)
             })
             .then_with(|| {
-                left.higher_priority_rule_id
-                    .cmp(&right.higher_priority_rule_id)
+                left.lower_priority_rule_ordinal
+                    .cmp(&right.lower_priority_rule_ordinal)
+            })
+            .then_with(|| {
+                left.higher_priority_version_id
+                    .cmp(&right.higher_priority_version_id)
+            })
+            .then_with(|| {
+                left.higher_priority_rule_ordinal
+                    .cmp(&right.higher_priority_rule_ordinal)
             })
     });
 
@@ -381,11 +422,20 @@ pub fn evaluate_request_patch_variants(
             operation: rule.operation,
             value_json: rule.value_json.clone(),
             source_variant_id: rule.variant_id,
-            source_rule_id: rule.id,
+            source_version_id: rule.version_id,
+            source_rule_ordinal: rule.ordinal,
             source_origin: origin.clone(),
-            overridden_rule_ids: overridden_by
+            overridden_rules: overridden_by
                 .iter()
-                .filter_map(|(lower, higher)| (*higher == rule.id).then_some(*lower))
+                .filter_map(|(lower, higher)| {
+                    (*higher
+                        == RequestPatchRuleIdentity {
+                            variant_id: rule.variant_id,
+                            version_id: rule.version_id,
+                            rule_ordinal: rule.ordinal,
+                        })
+                    .then_some(*lower)
+                })
                 .collect(),
             description: rule.description.clone(),
         })
@@ -409,34 +459,40 @@ pub fn evaluate_request_patch_variants(
         let selected_layer = selected_layers
             .iter()
             .find(|layer| layer.origin == origin && layer.variant.is_some());
-        let conflict_with_rule_ids = conflict_ids.get(&rule.id).cloned().unwrap_or_default();
-        let (status, effective_rule_id, message) =
-            if selected_layer.is_some_and(|layer| !layer.active) {
-                let layer = selected_layer.expect("selected layer should exist");
-                (layer.status.clone(), None, layer.reason.clone())
-            } else if !conflict_with_rule_ids.is_empty() {
-                (
-                    RequestPatchExplainStatus::Conflicted,
-                    None,
-                    Some("BODY target has an ancestor/descendant conflict".to_string()),
-                )
-            } else if let Some(effective_rule_id) = overridden_by.get(&rule.id) {
-                (
-                    RequestPatchExplainStatus::Overridden,
-                    Some(*effective_rule_id),
-                    Some(format!(
-                        "overridden by higher-priority Rule {effective_rule_id}"
-                    )),
-                )
-            } else {
-                (RequestPatchExplainStatus::Effective, Some(rule.id), None)
-            };
+        let identity = RequestPatchRuleIdentity {
+            variant_id: rule.variant_id,
+            version_id: rule.version_id,
+            rule_ordinal: rule.ordinal,
+        };
+        let conflict_with_rules = conflict_ids.get(&identity).cloned().unwrap_or_default();
+        let (status, effective_rule, message) = if selected_layer.is_some_and(|layer| !layer.active)
+        {
+            let layer = selected_layer.expect("selected layer should exist");
+            (layer.status.clone(), None, layer.reason.clone())
+        } else if !conflict_with_rules.is_empty() {
+            (
+                RequestPatchExplainStatus::Conflicted,
+                None,
+                Some("BODY target has an ancestor/descendant conflict".to_string()),
+            )
+        } else if let Some(effective_rule) = overridden_by.get(&identity) {
+            (
+                RequestPatchExplainStatus::Overridden,
+                Some(*effective_rule),
+                Some(format!(
+                    "overridden by higher-priority Rule {}:{}",
+                    effective_rule.version_id, effective_rule.rule_ordinal
+                )),
+            )
+        } else {
+            (RequestPatchExplainStatus::Effective, Some(identity), None)
+        };
         explain.push(RequestPatchExplainEntry {
             rule: rule.clone(),
             origin,
             status,
-            effective_rule_id,
-            conflict_with_rule_ids,
+            effective_rule,
+            conflict_with_rules,
             message,
         });
     }
@@ -453,18 +509,23 @@ pub fn evaluate_request_patch_variants(
             layer.reason = Some("enabled Variant has no Rules".to_string());
             continue;
         }
-        let has_conflicted_rule = variant
-            .rules
-            .iter()
-            .any(|rule| conflict_ids.contains_key(&rule.id));
+        let has_conflicted_rule = variant.rules.iter().any(|rule| {
+            conflict_ids.contains_key(&RequestPatchRuleIdentity {
+                variant_id: rule.variant_id,
+                version_id: rule.version_id,
+                rule_ordinal: rule.ordinal,
+            })
+        });
         if has_conflicted_rule {
             layer.status = RequestPatchExplainStatus::Conflicted;
             layer.reason = Some("one or more Rules have a BODY ancestor conflict".to_string());
-        } else if variant
-            .rules
-            .iter()
-            .all(|rule| overridden_by.contains_key(&rule.id))
-        {
+        } else if variant.rules.iter().all(|rule| {
+            overridden_by.contains_key(&RequestPatchRuleIdentity {
+                variant_id: rule.variant_id,
+                version_id: rule.version_id,
+                rule_ordinal: rule.ordinal,
+            })
+        }) {
             layer.status = RequestPatchExplainStatus::Overridden;
             layer.reason = Some("all Rules are overridden by a higher-priority layer".to_string());
         }

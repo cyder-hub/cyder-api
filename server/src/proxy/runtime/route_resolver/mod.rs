@@ -61,6 +61,7 @@ pub(crate) struct ExecutionTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LogicalExecutionIdentity {
     pub id: i64,
+    pub version_id: i64,
     pub name: String,
     pub revision: i64,
 }
@@ -433,11 +434,13 @@ fn record_resolved_target(evidence: &RequestEvidenceHandle, resolved: &ResolvedC
     if !evidence.record_target_identity(
         ProviderSnapshot {
             id: resolved.provider.id,
+            version_id: resolved.provider.version_id,
             provider_key: resolved.provider.provider_key.clone(),
             name: resolved.provider.name.clone(),
         },
         ModelSnapshot {
             id: resolved.model.id,
+            version_id: resolved.model.version_id,
             name: resolved.model.model_name.clone(),
             real_model_name: real_model_name.to_string(),
             model_kind: resolved.model.model_kind,
@@ -520,11 +523,12 @@ fn record_source_selected(
     }
     if !evidence.record_source(SourceSnapshot {
         id: selection.source.id,
+        version_id: selection.source.version_id,
         profile_type: selection.source.profile_type,
         base_url: source_base_url,
         upstream_protocol: determine_upstream_protocol(&selection.source),
         selection_reason: selection.reason,
-        provider_key: None,
+        provider_credential: None,
     }) {
         crate::warn_event!(
             "persistence.request_record_fact_not_recorded",
@@ -580,7 +584,7 @@ fn availability_invariant_error(
     crate::error_event!(
         "proxy.logical_model_availability_invariant_failed",
         logical_model_id = logical_model.id,
-        logical_model_revision = logical_model.revision,
+        logical_model_version_no = logical_model.revision,
         invariant = error.to_string(),
     );
     ExecutionPlanBuildError::TargetInvariant(
@@ -754,6 +758,7 @@ fn resolved_logical_catalog_model(
         requested_patch_suffix: evaluation.public_name.suffix.clone(),
         logical_model: Some(LogicalExecutionIdentity {
             id: evaluation.logical_model.id,
+            version_id: evaluation.logical_model.version_id,
             name: evaluation.logical_model.name.clone(),
             revision: evaluation.logical_model.revision,
         }),
@@ -837,6 +842,7 @@ pub(crate) async fn build_execution_plan(
     }
     let logical_snapshot = LogicalModelSnapshot::try_new(
         logical_model.id,
+        logical_model.version_id,
         logical_model.name.clone(),
         logical_model.revision,
     )

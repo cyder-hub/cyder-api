@@ -77,8 +77,8 @@ export function buildEmptyDashboard(): DashboardResponse {
       enabled_provider_count: 0,
       model_count: 0,
       enabled_model_count: 0,
-      provider_key_count: 0,
-      enabled_provider_key_count: 0,
+      provider_credential_count: 0,
+      enabled_provider_credential_count: 0,
       api_key_count: 0,
       enabled_api_key_count: 0,
     },
@@ -483,11 +483,11 @@ export function useDashboardData(options: UseDashboardDataOptions) {
       description: t("dashboard.resources.enabledTotal"),
     },
     {
-      key: "provider_keys",
-      label: t("dashboard.resources.providerKeys"),
+      key: "provider_credentials",
+      label: t("dashboard.resources.providerCredentials"),
       value: `${formatCount(
-        resourcesSection.value.overview.enabled_provider_key_count,
-      )} / ${formatCount(resourcesSection.value.overview.provider_key_count)}`,
+        resourcesSection.value.overview.enabled_provider_credential_count,
+      )} / ${formatCount(resourcesSection.value.overview.provider_credential_count)}`,
       description: t("dashboard.resources.enabledTotal"),
     },
     {

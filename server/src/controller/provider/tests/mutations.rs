@@ -82,8 +82,8 @@ async fn gemini_bootstrap_save_and_test_uses_validated_native_probe_without_prox
                                 "is_enabled":true,
                                 "is_default":true
                             },
-                            "api_key":secret,
-                            "model_name":"gemini-bootstrap-model",
+                            "credential_secret": secret,
+                            "public_name":"gemini-bootstrap-model",
                             "model_kind":"CHAT",
                             "billing_mode":"METERED",
                             "key":"gemini-bootstrap-provider",
@@ -149,7 +149,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
                     "endpoint": "https://api.example.com/v1",
                     "use_proxy": false,
                     "provider_type": "OPENAI",
-                    "provider_api_key_mode": "QUEUE"
+                    "credential_selection_mode": "QUEUE"
                 }),
             ),
         )
@@ -176,7 +176,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
                         "use_proxy": false,
                         "profile_type": "OPENAI"
                     },
-                    "provider_api_key_mode": "QUEUE"
+                    "credential_selection_mode": "QUEUE"
                 }),
             ),
         )
@@ -221,7 +221,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
             &app_state,
             json_request(
                 Method::POST,
-                &format!("/provider/{provider_id}/provider_keys"),
+                &format!("/provider/{provider_id}/credentials"),
                 json!({
                     "api_key": "sk-http-provider",
                     "description": "primary"
@@ -250,46 +250,52 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
         cache_vertex_token_for_test(key_id, "stale-oauth-token");
         assert!(vertex_token_is_cached_for_test(key_id));
 
-        let update_key_response = send(
+        let rotate_key_response = send(
             &app_state,
             json_request(
                 Method::POST,
-                &format!("/provider/{provider_id}/provider_keys/{key_id}/replace"),
+                &format!("/provider/{provider_id}/credentials"),
                 json!({
-                    "api_key": "sk-http-provider-updated"
+                    "api_key": "sk-http-provider-updated",
+                    "description": "rotated"
                 }),
             ),
         )
         .await;
-        assert_eq!(update_key_response.status(), StatusCode::OK);
-        let update_key_body = response_json(update_key_response).await;
-        assert_eq!(update_key_body["data"]["description"], "primary");
-        assert_eq!(update_key_body["data"]["is_enabled"], true);
-        assert!(update_key_body["data"].get("api_key").is_none());
-        assert!(!vertex_token_is_cached_for_test(key_id));
-        let provider_keys_after_replace = app_state
+        assert_eq!(rotate_key_response.status(), StatusCode::OK);
+        let rotate_key_body = response_json(rotate_key_response).await;
+        let rotated_key_id = rotate_key_body["data"]["id"]
+            .as_i64()
+            .expect("rotated credential id should be returned");
+        assert_ne!(rotated_key_id, key_id);
+        assert_eq!(rotate_key_body["data"]["description"], "rotated");
+        assert_eq!(rotate_key_body["data"]["is_enabled"], true);
+        assert!(rotate_key_body["data"].get("api_key").is_none());
+        assert!(vertex_token_is_cached_for_test(key_id));
+        let provider_keys_after_rotation = app_state
             .catalog()
             .get_provider_api_keys(provider_id)
             .await
-            .expect("provider key cache should refresh after replace");
-        assert_ne!(
-            provider_keys_after_replace[0].secret_ciphertext,
-            provider_keys_cached[0].secret_ciphertext
-        );
-        let replaced_plaintext = app_state
+            .expect("provider credential cache should refresh after rotation");
+        assert_eq!(provider_keys_after_rotation.len(), 2);
+        let rotated_key = provider_keys_after_rotation
+            .iter()
+            .find(|credential| credential.id == rotated_key_id)
+            .expect("new credential identity should be cached");
+        let rotated_plaintext = app_state
             .secret_encryption()
             .decrypt_current(
-                SecretDomain::ProviderApiKey(key_id),
-                &provider_keys_after_replace[0]
+                SecretDomain::ProviderApiKey(rotated_key_id),
+                &rotated_key
                     .encrypted_secret()
-                    .expect("refreshed encrypted secret should be valid"),
+                    .expect("rotated encrypted secret should be valid"),
             )
-            .expect("refreshed secret should decrypt");
-        assert_eq!(replaced_plaintext.expose(), "sk-http-provider-updated");
+            .expect("rotated secret should decrypt");
+        assert_eq!(rotated_plaintext.expose(), "sk-http-provider-updated");
 
         let mut reveal_request = empty_request(
             Method::POST,
-            &format!("/provider/{provider_id}/provider_keys/{key_id}/reveal"),
+            &format!("/provider/{provider_id}/credentials/{rotated_key_id}/reveal"),
         );
         reveal_request.extensions_mut().insert(auth_context);
         reveal_request.extensions_mut().insert(ClientIdentity {
@@ -307,7 +313,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
             &app_state,
             empty_request(
                 Method::GET,
-                &format!("/provider/{provider_id}/provider_keys/{key_id}/reveal"),
+                &format!("/provider/{provider_id}/credentials/{rotated_key_id}/reveal"),
             ),
         )
         .await;
@@ -317,9 +323,9 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
             &app_state,
             json_request(
                 Method::PUT,
-                &format!("/provider/{provider_id}/provider_keys/{key_id}"),
+                &format!("/provider/{provider_id}/credentials/{key_id}"),
                 json!({
-                    "description": "rotated",
+                    "description": "retired",
                     "is_enabled": false
                 }),
             ),
@@ -327,7 +333,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
         .await;
         assert_eq!(update_key_response.status(), StatusCode::OK);
         let update_key_body = response_json(update_key_response).await;
-        assert_eq!(update_key_body["data"]["description"], "rotated");
+        assert_eq!(update_key_body["data"]["description"], "retired");
         assert_eq!(update_key_body["data"]["is_enabled"], false);
 
         let updated_key =
@@ -341,7 +347,8 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
             .get_provider_api_keys(provider_id)
             .await
             .expect("provider key cache should reload");
-        assert!(provider_keys_after_update.is_empty());
+        assert_eq!(provider_keys_after_update.len(), 1);
+        assert_eq!(provider_keys_after_update[0].id, rotated_key_id);
 
         let legacy_response = send(
             &app_state,
@@ -357,7 +364,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
             &app_state,
             empty_request(
                 Method::DELETE,
-                &format!("/provider/{provider_id}/provider_keys/{key_id}"),
+                &format!("/provider/{provider_id}/credentials/{key_id}"),
             ),
         )
         .await;

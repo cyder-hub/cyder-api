@@ -32,7 +32,7 @@ wire contract.
 ## Configure a new Source
 
 Use the Provider management page and complete every item below. The ordinary
-Provider credential contract still applies: save a non-empty Provider Key.
+Provider Credential contract still applies: save a non-empty credential.
 For a local Ollama deployment, `ollama-local` is a suitable placeholder. Cyder
 sends it as `Authorization: Bearer ollama-local`; the local server may ignore
 the value, but Cyder does not support an empty credential.
@@ -54,8 +54,10 @@ the value, but Cyder does not support an empty credential.
    `embeddings`.
 6. Leave Rerank disabled for this recipe. Do not map a native Ollama endpoint
    to the Rerank operation.
-7. Create or replace the ordinary Provider Key with a non-empty value such as
-   `ollama-local`. Do not add a no-credential flag or special key type.
+7. Create a new ordinary Provider Credential with a non-empty value such as
+   `ollama-local`. Rotation creates a new credential identity; disable or
+   delete the old credential after switching. Do not add a no-credential flag
+   or special credential type.
 8. Configure each Model explicitly:
    - `model_name` is the logical name callers send to Cyder;
    - `real_model_name` is the exact Ollama model name/tag sent upstream, such
@@ -99,14 +101,14 @@ It retains exactly the other business domains covered by the migration:
 - Models, including their current selection mode even when a deleted Source
   leaves an `EXPLICIT` model with no bindings;
 - non-Ollama Sources;
-- downstream API Keys and their daily/monthly governance rollups; and
+- downstream API Keys and their governance state; and
 - Manager identity and session data.
 
 The migration does not rewrite a base URL, create a new Source, choose a
 default, repair a model binding, or translate a Request Patch. A Provider can
 legitimately remain with zero Sources, and an `EXPLICIT` Model can legitimately
 remain with zero bindings, but neither state can execute a request. Rebuild
-the missing Source, Provider Key, default, binding, and Patch configuration
+the missing Source, Provider Credential, default, binding, and Patch configuration
 explicitly, then run Provider Check before serving traffic.
 
 ## Manual Cyder smoke
@@ -146,7 +148,7 @@ curl -sS "$CYDER_URL/ai/openai/v1/embeddings" \
 In the Manager Record view, confirm the request reached the configured
 Source, the source profile is `OPENAI_COMPATIBLE`, the upstream protocol is
 `OPENAI`, the model snapshot uses the configured real model name, and the
-placeholder Provider Key is not present in ordinary logs or diagnostics. The
+placeholder Provider Credential is not present in ordinary logs or diagnostics. The
 expected upstream paths are `/v1/chat/completions` and `/v1/embeddings`, not a
 native `/api/*` path.
 
@@ -162,9 +164,10 @@ native `/api/*` path.
   is not configured as `EMBEDDING`, or the model Source binding was not
   rebuilt. Enable the operation and inspect Source selection before checking
   the upstream service.
-- A credential failure means the Provider Key is missing, empty, disabled, or
-  unavailable to the runtime. Replace it with a non-empty ordinary key and
-  rerun Provider Check.
+- A credential failure means the Provider Credential is missing, empty,
+  disabled, or unavailable to the runtime. Create a non-empty credential,
+  disable/delete the unusable identity as appropriate, and rerun Provider
+  Check.
 - A request to `/ai/ollama/*`, `/api/chat`, `/api/embed`, `/api/generate`, or
   `/api/tags` is outside the current Cyder contract. Use the OpenAI downstream
   route and the OpenAI-compatible Source instead.

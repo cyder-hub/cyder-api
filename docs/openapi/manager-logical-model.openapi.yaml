@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Logical Model Living Contract
-  version: 1.0.0-pre.8
+  version: 1.0.0-pre.9
   description: Single-target Logical Model management, zero-side-effect Availability explain, public-name Registry governance, explicit rename Preview/Apply, target switching, and lifecycle deletion contract for the single-manager gateway control plane.
 servers:
   - url: /
@@ -470,12 +470,12 @@ components:
     AvailabilityTargetModel:
       type: object
       additionalProperties: false
-      required: [id, provider_id, name, real_model_name, model_kind, is_enabled, direct_access_enabled]
+      required: [id, provider_id, public_name, upstream_model_name, model_kind, is_enabled, direct_access_enabled]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
         provider_id: { type: integer, format: int64, minimum: 1 }
-        name: { type: string }
-        real_model_name: { type: [string, "null"] }
+        public_name: { type: string }
+        upstream_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         is_enabled: { type: boolean }
         direct_access_enabled: { type: boolean }
@@ -799,12 +799,12 @@ components:
     LogicalTargetModel:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, is_enabled, provider]
+      required: [id, provider_id, public_name, upstream_model_name, model_kind, is_enabled, provider]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
-        model_name: { type: string }
-        real_model_name: { type: [string, "null"] }
+        public_name: { type: string }
+        upstream_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         is_enabled: { type: boolean }
         provider: { $ref: "#/components/schemas/LogicalTargetProvider" }
@@ -910,7 +910,7 @@ components:
       additionalProperties: false
       required: [kind, id, owner_id, related_id, revision, is_enabled, updated_at, deleted_at]
       properties:
-        kind: { type: string, enum: [PROVIDER_SOURCE, PROVIDER_API_KEY, REQUEST_PATCH_VARIANT, REQUEST_PATCH_RULE, MODEL_RATE_CARD_BINDING] }
+        kind: { type: string, enum: [PROVIDER_SOURCE, PROVIDER_CREDENTIAL, REQUEST_PATCH_VARIANT, REQUEST_PATCH_RULE, MODEL_RATE_CARD_REFERENCE] }
         id: { type: integer, format: int64, minimum: 1 }
         owner_id: { type: integer, format: int64, minimum: 1 }
         related_id: { type: [integer, "null"], format: int64 }

@@ -55,6 +55,7 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
     .await
     .unwrap();
     let account_id = created.detail.credit_account.id;
+    let now = chrono::Utc::now().timestamp_millis();
 
     let first = CreditReplenishmentRepository::replace(
         database.runtime().as_ref(),
@@ -62,12 +63,13 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
         0,
         fixed(),
         chrono_tz::Asia::Shanghai,
-        1_777_000_000_000,
+        now,
     )
     .await
     .unwrap();
     assert_eq!(first.revision, 1);
-    assert_eq!(first.current_version.version, 1);
+    assert_eq!(first.latest_version.version_no, 1);
+    assert_eq!(first.latest_version.schema_version, 1);
     assert!(first.enabled);
     assert!(matches!(
         CreditReplenishmentRepository::replace(
@@ -76,7 +78,7 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
             0,
             fixed(),
             chrono_tz::Asia::Shanghai,
-            1_777_000_000_001,
+            now + 1,
         )
         .await,
         Err(CreditReplenishmentRepositoryError::RevisionConflict {
@@ -85,17 +87,13 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
         })
     ));
 
-    let disabled = CreditReplenishmentRepository::disable(
-        database.runtime().as_ref(),
-        account_id,
-        1,
-        1_777_000_000_002,
-    )
-    .await
-    .unwrap();
+    let disabled =
+        CreditReplenishmentRepository::disable(database.runtime().as_ref(), account_id, 1, now + 2)
+            .await
+            .unwrap();
     assert_eq!(disabled.revision, 2);
     assert!(!disabled.enabled);
-    assert_eq!(disabled.current_version.version, 1);
+    assert_eq!(disabled.latest_version.version_no, 1);
 
     let top_up = CreditReplenishmentPlanPayload {
         mode: CreditReplenishmentMode::TopUpTo,
@@ -110,13 +108,25 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
         2,
         top_up,
         chrono_tz::UTC,
-        1_777_000_000_003,
+        now + 3,
     )
     .await
     .unwrap();
     assert_eq!(reenabled.revision, 3);
-    assert_eq!(reenabled.current_version.version, 2);
+    assert_eq!(reenabled.latest_version.version_no, 2);
     assert!(reenabled.enabled);
+
+    CreditAccountRepository::close(database.runtime().as_ref(), account_id, now + 4)
+        .await
+        .unwrap();
+    let closed_plan =
+        CreditReplenishmentRepository::load_by_account(database.runtime().as_ref(), account_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(closed_plan.revision, 4);
+    assert!(!closed_plan.enabled);
+    assert_eq!(closed_plan.next_scheduled_at, None);
 }
 
 #[tokio::test]
@@ -410,12 +420,12 @@ async fn sqlite_timezone_change_waits_for_old_missed_cycles_then_versions_future
         panic!("future timezone version should append")
     };
     assert_eq!(transitioned.revision, 2);
-    assert_eq!(transitioned.current_version.version, 2);
-    assert_eq!(transitioned.current_version.timezone, "Asia/Shanghai");
-    assert!(transitioned.current_version.effective_from > catch_up_at);
+    assert_eq!(transitioned.latest_version.version_no, 2);
+    assert_eq!(transitioned.latest_version.timezone, "Asia/Shanghai");
+    assert!(transitioned.latest_version.effective_from > catch_up_at);
     assert_eq!(
         transitioned.next_scheduled_at,
-        Some(transitioned.current_version.effective_from)
+        Some(transitioned.latest_version.effective_from)
     );
 }
 
@@ -464,9 +474,9 @@ async fn sqlite_plan_update_preserves_due_old_version_and_applies_new_terms_only
     .await
     .unwrap();
     assert_eq!(updated.next_scheduled_at, first.next_scheduled_at);
-    assert_eq!(updated.current_version.version, 2);
+    assert_eq!(updated.latest_version.version_no, 2);
     assert_eq!(
-        updated.current_version.effective_from,
+        updated.latest_version.effective_from,
         Utc.with_ymd_and_hms(2030, 8, 23, 0, 0, 0)
             .unwrap()
             .timestamp_millis()
@@ -484,11 +494,11 @@ async fn sqlite_plan_update_preserves_due_old_version_and_applies_new_terms_only
         else {
             panic!("old cycle should catch up")
         };
-        assert_eq!(cycle.plan_version, 1);
+        assert_eq!(cycle.plan_version_no, 1);
         assert_eq!(cycle.local_cycle_key, format!("DAILY:2030-08-{day}"));
         assert_eq!(cycle.granted_amount_picos, 10_000_000);
     }
-    let future_at = updated.current_version.effective_from;
+    let future_at = updated.latest_version.effective_from;
     let ExecuteCreditReplenishmentCycleOutcome::Applied { cycle, .. } =
         CreditReplenishmentRepository::execute_due_cycle(
             database.runtime().as_ref(),
@@ -500,86 +510,76 @@ async fn sqlite_plan_update_preserves_due_old_version_and_applies_new_terms_only
     else {
         panic!("new plan version should apply at its future boundary")
     };
-    assert_eq!(cycle.plan_version, 2);
+    assert_eq!(cycle.plan_version_no, 2);
     assert_eq!(cycle.granted_amount_picos, 30_000_000);
     assert_eq!(cycle.balance_after_picos, 50_000_000);
 }
 
 #[tokio::test]
-async fn sqlite_due_plan_scan_is_stable_keyset_bounded_to_one_hundred() {
+async fn sqlite_due_plan_scan_uses_full_keyset_when_timestamps_match() {
     let database = TestDatabase::new_sqlite_default("r76-credit-plan-keyset.sqlite").await;
-    let mut sql = String::new();
-    for ordinal in 1_i64..=101 {
-        let api_key_id = 10_000 + ordinal;
-        let account_id = 20_000 + ordinal;
-        let plan_id = 30_000 + ordinal;
-        let version_id = 40_000 + ordinal;
-        sql.push_str(&format!(
-            "INSERT INTO api_key (
-                    id, api_key_hash, key_prefix, key_last4, name, default_action,
-                    is_enabled, created_at, updated_at
-                 ) VALUES (
-                    {api_key_id}, 'due-hash-{ordinal}', 'cyde', 'last',
-                    'due-key-{ordinal}', 'ALLOW', TRUE, 1, 1
-                 );
-                 INSERT INTO credit_account (
-                    id, api_key_id, currency, status, revision, created_at, updated_at
-                 ) VALUES ({account_id}, {api_key_id}, 'CNY', 'OPEN', 0, 1, 1);
-                 INSERT INTO credit_replenishment_plan (
-                    id, credit_account_id, revision, enabled, next_scheduled_at,
-                    created_at, updated_at
-                 ) VALUES ({plan_id}, {account_id}, 1, TRUE, 100, 1, 1);
-                 INSERT INTO credit_replenishment_plan_version (
-                    id, plan_id, version, mode, amount_picos, cap_amount_picos,
-                    interval_kind, timezone, effective_from, created_at
-                 ) VALUES (
-                    {version_id}, {plan_id}, 1, 'FIXED_GRANT', 1, 1,
-                    'DAILY', 'UTC', 1, 1
-                 );"
-        ));
+    let created_at = Utc
+        .with_ymd_and_hms(2030, 8, 20, 12, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let mut due_at = None;
+    for ordinal in 1..=3 {
+        let mut payload = key_payload();
+        payload.name = format!("credit-plan-keyset-{ordinal}");
+        let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
+            database.runtime().as_ref(),
+            &payload,
+        )
+        .await
+        .unwrap();
+        let plan = CreditReplenishmentRepository::replace(
+            database.runtime().as_ref(),
+            created.detail.credit_account.id,
+            0,
+            fixed(),
+            chrono_tz::UTC,
+            created_at,
+        )
+        .await
+        .unwrap();
+        due_at = Some(plan.next_scheduled_at.unwrap());
     }
-    database.execute_unbounded_fixture_batch(sql).await;
-
-    let started = std::time::Instant::now();
+    let due_at = due_at.unwrap();
     let first =
-        CreditReplenishmentRepository::list_due(database.runtime().as_ref(), 100, None, 100)
+        CreditReplenishmentRepository::list_due(database.runtime().as_ref(), due_at, None, 2)
             .await
             .unwrap();
-    assert_eq!(first.len(), 100);
+    assert_eq!(first.len(), 2);
+    assert!(first.iter().all(|plan| plan.next_scheduled_at == due_at));
     assert!(first.windows(2).all(|pair| pair[0].id < pair[1].id));
-    eprintln!(
-        "R7.6 performance: fixture=100 missed replenishment cycles scan; elapsed_ms={}; query_count={}; peak_rss_kib={}",
-        started.elapsed().as_millis(),
-        CREDIT_REPLENISHMENT_DUE_SCAN_QUERY_COUNT,
-        crate::test_support::process_peak_resident_kib().unwrap_or(0),
-    );
+    let last = first.last().unwrap();
     let second = CreditReplenishmentRepository::list_due(
         database.runtime().as_ref(),
-        100,
-        Some(first.last().unwrap().id),
-        100,
+        due_at,
+        Some(CreditReplenishmentDueCursor {
+            next_scheduled_at: last.next_scheduled_at,
+            id: last.id,
+        }),
+        2,
     )
     .await
     .unwrap();
     assert_eq!(second.len(), 1);
-    assert!(second[0].id > first.last().unwrap().id);
+    assert_eq!(second[0].next_scheduled_at, due_at);
+    assert!(second[0].id > last.id);
     assert!(matches!(
-        CreditReplenishmentRepository::list_due(database.runtime().as_ref(), 100, None, 101,).await,
+        CreditReplenishmentRepository::list_due(database.runtime().as_ref(), due_at, None, 101,)
+            .await,
         Err(CreditReplenishmentRepositoryError::Validation(_))
     ));
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 database; executed by Task 21"]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres17_replenishment_cycle_matches_sqlite_atomic_contract() {
-    let database_url = std::env::var("CYDER_R76_POSTGRES_MIGRATION_TEST_URL").expect(
-        "CYDER_R76_POSTGRES_MIGRATION_TEST_URL must target the dedicated PG17 test database",
-    );
-    TestDatabase::reset_dedicated_postgres17_schema(
-        &database_url,
-        "cyder_r76_migration_test",
-        "postgres",
-    );
+    let database_url = std::env::var("CYDER_TEST_POSTGRES_URL")
+        .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PostgreSQL 17 test database");
+    TestDatabase::reset_dedicated_postgres17_schema(&database_url, "cyder_schema_test", "postgres");
     let database = TestDatabase::new_postgres(&database_url).await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),

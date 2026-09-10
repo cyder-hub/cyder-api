@@ -41,13 +41,12 @@ const {
   handleNavigateToProviders,
 } = useModelEdit();
 
-const openPromotions = () => {
+const openPricingAdjustments = () => {
   if (!editingData.value?.id) return;
   void router.push({
-    name: "Promotion",
+    name: "PricingAdjustment",
     query: {
-      scope: "MODEL",
-      target_id: String(editingData.value.id),
+      model_id: String(editingData.value.id),
       page: "1",
       page_size: "20",
     },
@@ -73,9 +72,9 @@ const openRateCardSetup = () => {
     <div class="app-page-shell app-page-shell--narrow">
       <PageHeader :title="t('modelEditPage.title')" actions-class="sm:flex-col">
         <template #actions>
-          <Button v-if="editingData?.id" variant="outline" @click="openPromotions">
+          <Button v-if="editingData?.id" variant="outline" @click="openPricingAdjustments">
             <BadgePercent class="h-4 w-4" />
-            {{ t("modelEditPage.buttonViewPromotions") }}
+            {{ t("modelEditPage.buttonViewPricingAdjustments") }}
           </Button>
           <Button variant="outline" @click="handleNavigateToModels">
             {{ t("modelEditPage.buttonBackToModels") }}
@@ -180,7 +179,7 @@ const openRateCardSetup = () => {
         <ModelRateCardPanel
           id="model-rate-card-panel"
           :model-id="editingData.id"
-          :model-name="editingData.model_name"
+          :model-revision="editingData.revision"
           :model-kind="editingData.model_kind"
           :billing-mode="editingData.billing_mode"
           :rate-card="modelDetail.rate_card"

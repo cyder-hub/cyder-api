@@ -8,13 +8,20 @@ use {
     crate::service::app_state::create_test_app_state,
     cyder_database::{
         TestDatabase,
+        credit_account::{CreateCreditAccountInput, CreditAccountRepository},
         fx_rate::FxManualObservationInput,
-        provider::{NewProvider, NewUpstreamSource},
+        model::{ModelVersionedRepository, ModelVersionedWriter},
+        rate_card::RateCardV1Writer,
     },
-    cyder_domain::enums::{ModelKind, ProviderApiKeyMode, UpstreamProfileType},
+    cyder_domain::enums::ModelKind,
     cyder_domain::{
-        cost::rate_card::CurrencyCode,
+        cost::rate_card::{
+            CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
+            RateCardRootV1, RateCardVersionPlanV1, RateCardVersionV1, ValidatedPricingPayloadV1,
+        },
+        credit::AccountCurrency,
         fx::{FxRatePair, FxRatio},
+        usage::UsageMeter,
     },
 };
 
@@ -34,143 +41,119 @@ async fn seeded_app(
 ) -> (Arc<AppState>, BillingDispatchTarget, i64) {
     let database = TestDatabase::new_sqlite_default(name).await;
     let runtime = database.runtime();
-    let provider_id = 71_001;
-    let source_id = 71_002;
-    cyder_database::provider::ProviderRepository::create(
-        &runtime,
-        &NewProvider {
-            id: provider_id,
-            provider_key: "billing-preflight-provider".to_string(),
-            name: "Billing Preflight Provider".to_string(),
-            is_enabled: true,
-            created_at: 1,
-            updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id: source_id,
-            provider_id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://api.example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
-        },
-    )
-    .await
-    .unwrap();
-    let model = cyder_database::model::ModelRepository::create(
-        &runtime,
-        provider_id,
-        "billing-preflight-model",
-        None,
-        ModelKind::Chat,
-        options.billing_mode,
-        true,
-    )
-    .await
-    .unwrap();
+    database.seed_terminal_evidence_identity_fixture().await;
+    let provider_id = 201;
+    let source_id = 401;
+    let model_id = 301;
     let card_id = 72_001;
     if options.binding || options.version {
-        let version_sql = options
-            .version
-            .then(|| {
-                format!(
-                    "INSERT INTO rate_card_version (
-                        id, rate_card_id, version_number, state, revision, effective_from,
-                        created_at, updated_at
-                     ) VALUES (72101, {card_id}, 1, 'PUBLISHED', 1, 100, 1, 1);
-                     INSERT INTO rate_card_price_band (
-                        id, version_id, min_total_input_tokens, created_at, updated_at
-                     ) VALUES (72102, 72101, 0, 1, 1);
-                     INSERT INTO rate_card_price_item (
-                        id, price_band_id, meter, amount_picos, pricing_quantity,
-                        charge_trigger, created_at, updated_at
-                     ) VALUES (72103, 72102, 'token.uncached_input', 0, 1000, NULL, 1, 1);"
-                )
-            })
-            .unwrap_or_default();
-        let binding_sql = options
-            .binding
-            .then(|| {
-                format!(
-                    "INSERT INTO model_rate_card_binding (
-                    model_id, rate_card_id, revision, created_at, updated_at
-                 ) VALUES ({}, {card_id}, 1, 1, 1);",
-                    model.id,
-                )
-            })
-            .unwrap_or_default();
-        database
-            .execute_sqlite_batch(format!(
-                "INSERT INTO rate_card (
-                        id, name, name_key, description, model_kind, currency_code,
-                        state, revision, created_at, updated_at
-                     ) VALUES (
-                        {card_id}, 'Billing preflight', 'billing preflight', NULL, 'CHAT', '{}',
-                        'ACTIVE', 0, 1, 1
-                     );
-                     {version_sql}
-                     {binding_sql}",
-                options.rate_currency,
-            ))
-            .await
-            .unwrap();
-    }
-    let api_key_id = 73_001;
-    if let Some((currency, available)) = options.account {
-        let account_id = 73_101;
-        let (transaction_sql, revision, last_transaction) = if available == 0 {
-            (String::new(), 0, "NULL".to_string())
-        } else if available > 0 {
-            (
-                format!(
-                    "INSERT INTO credit_transaction (
-                            id, credit_account_id, kind, amount_picos, created_at
-                         ) VALUES (73102, {account_id}, 'OPENING_GRANT', {available}, 1);"
-                ),
-                1,
-                "73102".to_string(),
+        RateCardV1Writer::create_root(
+            &runtime,
+            RateCardRootV1 {
+                id: card_id,
+                name_key: "billing preflight".into(),
+                name: "Billing preflight".into(),
+                description: None,
+                model_kind: ModelKind::Chat,
+                currency_code: CurrencyCode::parse(options.rate_currency).unwrap(),
+                archived_at: None,
+                revision: 0,
+                created_at: 1,
+                updated_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        if options.version {
+            let pricing = ValidatedPricingPayloadV1::try_new(
+                ModelKind::Chat,
+                PricingPayloadV1 {
+                    standard: Some(PriceProfileV1 {
+                        base: PriceBandV1 {
+                            min_total_input_tokens: 0,
+                            items: vec![PriceItemV1 {
+                                meter: UsageMeter::TokenUncachedInput,
+                                amount_picos: 0,
+                                pricing_quantity: 1_000,
+                                charge_trigger: None,
+                            }],
+                        },
+                        tiers: Vec::new(),
+                    }),
+                    scheduled: None,
+                },
             )
-        } else {
-            (
-                    format!(
-                        "INSERT INTO credit_transaction (
-                            id, credit_account_id, kind, amount_picos, operation_id, reason, created_at
-                         ) VALUES (
-                            73102, {account_id}, 'MANUAL_DEDUCT', {available},
-                            '00000000-0000-4000-8000-000000000001', 'negative test balance', 1
-                         );"
-                    ),
-                    1,
-                    "73102".to_string(),
-                )
-        };
-        database
-            .execute_sqlite_batch(format!(
-                "INSERT INTO api_key (
-                        id, api_key_hash, key_prefix, key_last4, name,
-                        created_at, updated_at
-                     ) VALUES (
-                        {api_key_id}, 'hash', 'sk-test', 'test', 'billing test key', 1, 1
-                     );
-                     INSERT INTO credit_account (
-                        id, api_key_id, currency, status, revision, created_at, updated_at
-                     ) VALUES ({account_id}, {api_key_id}, '{currency}', 'OPEN', 0, 1, 1);
-                     {transaction_sql}
-                     INSERT INTO credit_balance_projection (
-                        credit_account_id, revision, available_amount_picos,
-                        consumed_amount_picos, unknown_exposure_count,
-                        last_transaction_id, updated_at
-                     ) VALUES (
-                        {account_id}, {revision}, {available}, 0, 0, {last_transaction}, 1
-                     );"
-            ))
+            .unwrap();
+            RateCardV1Writer::create_version(
+                &runtime,
+                card_id,
+                RateCardVersionPlanV1::Create {
+                    expected_revision: 0,
+                    new_revision: 1,
+                    version: RateCardVersionV1 {
+                        id: 72_101,
+                        rate_card_id: card_id,
+                        version_no: 1,
+                        effective_from: 100,
+                        pricing_schema_version: 1,
+                        pricing_payload: pricing.canonical().into(),
+                        payload_hash: pricing.digest(),
+                        cancelled_at: None,
+                        cancellation_reason: None,
+                        created_at: 100,
+                    },
+                },
+            )
             .await
             .unwrap();
+        }
+    }
+    let model = ModelVersionedRepository::get(&runtime, model_id)
+        .await
+        .unwrap();
+    let governance = model
+        .plan_governance_update(
+            model.root.revision,
+            options.billing_mode,
+            options.binding.then_some(card_id),
+        )
+        .unwrap();
+    ModelVersionedWriter::commit_governance(
+        &runtime,
+        model_id,
+        governance,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    let model_revision = ModelVersionedRepository::get(&runtime, model_id)
+        .await
+        .unwrap()
+        .root
+        .revision;
+    let api_key_id = 101;
+    if let Some((currency, available)) = options.account {
+        assert!(
+            available >= 0,
+            "terminal CreditAccount balances cannot be negative"
+        );
+        let account_id = 73_101;
+        CreditAccountRepository::create(
+            &runtime,
+            CreateCreditAccountInput {
+                account_id,
+                api_key_id,
+                currency: match currency {
+                    "CNY" => AccountCurrency::Cny,
+                    "USD" => AccountCurrency::Usd,
+                    _ => panic!("unsupported test account currency"),
+                },
+                opening_amount_picos: available,
+                created_at: 1,
+            },
+        )
+        .await
+        .unwrap();
     }
     if let Some((base, quote)) = options.fx_pair {
         let input = FxManualObservationInput::try_new(
@@ -196,12 +179,12 @@ async fn seeded_app(
         billing_mode: options.billing_mode,
         rating: RatingDispatchTarget {
             provider_id,
-            model_id: model.id,
+            model_id,
             model_kind: ModelKind::Chat,
             upstream_source_id: source_id,
             rate_card_binding: options.binding.then_some(CacheModelRateCardBinding {
                 rate_card_id: card_id,
-                revision: 1,
+                revision: model_revision,
             }),
         },
     };
@@ -241,7 +224,7 @@ fn controlled_failure_registry_is_stable_and_unique() {
         BillingPreflightFailureKind::RateCardUnavailable,
         BillingPreflightFailureKind::InvalidRateCardSnapshot,
         BillingPreflightFailureKind::ModelKindMismatch,
-        BillingPreflightFailureKind::PromotionUnavailable,
+        BillingPreflightFailureKind::PricingAdjustmentUnavailable,
         BillingPreflightFailureKind::InvalidRatingContext,
         BillingPreflightFailureKind::GlobalFxMissing,
         BillingPreflightFailureKind::FxPairMissing,
@@ -512,18 +495,6 @@ async fn metered_configuration_fx_and_balance_gaps_fail_closed() {
                 rate_currency: "USD",
                 fx_pair: Some(("USD", "CNY")),
                 account: Some(("CNY", 0)),
-            },
-            BillingPreflightFailureKind::CreditBalanceExhausted,
-        ),
-        (
-            "billing-preflight-negative.sqlite",
-            SeedOptions {
-                billing_mode: BillingMode::Metered,
-                binding: true,
-                version: true,
-                rate_currency: "USD",
-                fx_pair: Some(("USD", "CNY")),
-                account: Some(("CNY", -1)),
             },
             BillingPreflightFailureKind::CreditBalanceExhausted,
         ),

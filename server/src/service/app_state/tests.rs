@@ -490,6 +490,7 @@ async fn manager_session_cleanup_tick_removes_expired_rows_and_survives_storage_
 #[tokio::test]
 async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_last() {
     let database = TestDatabase::new_sqlite_default("app-state-persistence-shutdown.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let database_url = database.database_url().to_string();
     let app_state = super::create_test_app_state(database).await;
     let request_id = "76f60000-0000-4000-8000-000000000016";
@@ -705,7 +706,6 @@ async fn app_state_registers_exactly_one_cancellable_fx_worker() {
         &app_state.database(),
         0,
         false,
-        cyder_domain::enums::FxRateProvider::Ecb,
         1,
     )
     .await

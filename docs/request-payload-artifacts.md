@@ -16,7 +16,7 @@ Artifact failure is evidence degradation, not an execution dependency. Admission
 Captured bodies can contain prompts, tool arguments, embedded media, application secrets, generated content, and complete Provider error details. Cyder preserves those application bytes without field deletion, reserialization, or sanitization.
 
 - Artifact gzip is compression, not encryption or sanitization. Protect the Local root or S3 bucket, backups, and Manager Session as sensitive data.
-- Body bytes exist only in the selected object backend. They are not stored in RequestRecord, DiagnosticEvent, receipt, metrics, ordinary logs, browser storage, or Pinia.
+- Body bytes exist only in the selected object backend. They are not stored in RequestRecord, Request Diagnostic, receipt, metrics, ordinary logs, browser storage, or Pinia.
 - The relational database stores closed typed metadata, including logical `objects/v1/...` identity, sizes, hashes, and `LOCAL | S3`; it never stores a Local absolute path or physical S3 endpoint, bucket, prefix, credential, upload ID, or fully joined key.
 - Authentication headers, cookies, query parameters, original URLs, downstream API keys, Provider credentials, and upstream response headers are outside all four capture points.
 - Ordinary logs may retain backend, operation, low-cardinality error class, status, attempt, and retryability. They must not contain Body bytes or hashes, Artifact hashes, request IDs from the Artifact runtime, object locators, credentials, or full SDK errors.
@@ -144,7 +144,7 @@ Authenticated `GET /ai/manager/api/request-artifacts/runtime` returns exactly sc
 R4.8 is a direct startup cutover, not migration or replication. Before changing Local↔S3, Local root, or any S3 endpoint/bucket/prefix:
 
 1. Stop the single Cyder instance and take the required database/object backup.
-2. Ensure all request-derived evidence is empty: RequestRecords, their Artifact/diagnostic/receipt rows, and derived request/rollup state. The R4.8 schema migration performs this destructive clearing for the initial upgrade; there is no runtime auto-clear command.
+2. Ensure all request-derived evidence is empty: RequestRecords, their Artifact/diagnostic rows, and derived request/rollup state. There is no runtime auto-clear command; use an operator-owned empty target or separately verified backup/reset procedure before changing the backend.
 3. Change the base YAML and restart. Startup rejects any Artifact row whose stored backend differs from the selected backend.
 
 The switch does not copy, adopt, or delete physical objects. Local→S3 leaves old Local files; S3→Local or S3 location changes leave old S3 objects. Cleanup, retention, migration, and manual deletion remain separately designed future work. Do not point the new backend at those old objects and assume they have been adopted.

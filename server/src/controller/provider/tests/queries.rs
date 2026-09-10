@@ -65,7 +65,7 @@ async fn provider_http_write_rejects_query_endpoint_before_persistence() {
                         "use_proxy": false,
                         "profile_type": "OPENAI"
                     },
-                    "provider_api_key_mode": "QUEUE"
+                    "credential_selection_mode": "QUEUE"
                 }),
             ),
         )
@@ -167,7 +167,7 @@ async fn provider_model_details_expose_server_owned_billing_readiness() {
 }
 
 #[tokio::test]
-async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
+async fn r99_terminal_manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
     use axum::response::IntoResponse;
 
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
@@ -175,33 +175,23 @@ async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_an
     ))
     .expect("manager Provider OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.7"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.8"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
     );
 
     let expected_operations = [
-        ("/ai/manager/api/provider/{id}/provider_keys", "get"),
-        ("/ai/manager/api/provider/{id}/provider_keys", "post"),
+        ("/ai/manager/api/provider/{id}/credentials", "get"),
+        ("/ai/manager/api/provider/{id}/credentials", "post"),
+        ("/ai/manager/api/provider/{id}/credentials/{key_id}", "get"),
+        ("/ai/manager/api/provider/{id}/credentials/{key_id}", "put"),
         (
-            "/ai/manager/api/provider/{id}/provider_keys/{key_id}",
-            "get",
-        ),
-        (
-            "/ai/manager/api/provider/{id}/provider_keys/{key_id}",
-            "put",
-        ),
-        (
-            "/ai/manager/api/provider/{id}/provider_keys/{key_id}",
+            "/ai/manager/api/provider/{id}/credentials/{key_id}",
             "delete",
         ),
         (
-            "/ai/manager/api/provider/{id}/provider_keys/{key_id}/replace",
-            "post",
-        ),
-        (
-            "/ai/manager/api/provider/{id}/provider_keys/{key_id}/reveal",
+            "/ai/manager/api/provider/{id}/credentials/{key_id}/reveal",
             "post",
         ),
     ];
@@ -384,7 +374,7 @@ async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_an
         model_update["required"]
             .as_sequence()
             .unwrap()
-            .contains(&serde_yaml::Value::from("is_direct_access_enabled"))
+            .contains(&serde_yaml::Value::from("direct_access_enabled"))
     );
 
     let aggregate_properties = document["components"]["schemas"]["ProviderAggregate"]["properties"]
@@ -645,10 +635,10 @@ async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_an
         let properties = document["components"]["schemas"][schema]["properties"]
             .as_mapping()
             .expect("Source evidence properties should exist");
-        for field in ["source_id", "profile_type", "provider_api_key_id"] {
+        for field in ["source_id", "profile_type", "provider_credential_id"] {
             assert!(properties.contains_key(serde_yaml::Value::from(field)));
         }
-        let key_id = &properties["provider_api_key_id"];
+        let key_id = &properties["provider_credential_id"];
         assert_eq!(
             key_id["type"].as_sequence(),
             Some(&vec![
@@ -660,7 +650,7 @@ async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_an
     }
 
     let reveal =
-        &document["paths"]["/ai/manager/api/provider/{id}/provider_keys/{key_id}/reveal"]["post"];
+        &document["paths"]["/ai/manager/api/provider/{id}/credentials/{key_id}/reveal"]["post"];
     assert!(
         reveal["parameters"].is_null(),
         "provider reveal must use the session grant instead of a TOTP header"
@@ -681,8 +671,7 @@ async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_an
         );
     }
     for (path, method) in expected_operations.into_iter().filter(|(path, method)| {
-        !(*path == "/ai/manager/api/provider/{id}/provider_keys/{key_id}/reveal"
-            && *method == "post")
+        !(*path == "/ai/manager/api/provider/{id}/credentials/{key_id}/reveal" && *method == "post")
     }) {
         assert!(
             document["paths"][path][method]["parameters"].is_null(),
@@ -695,6 +684,14 @@ async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_an
         "legacy singular collection must not be documented"
     );
     assert!(
+        document["paths"]["/ai/manager/api/provider/{id}/provider_keys"].is_null(),
+        "retired provider_keys collection must not be documented"
+    );
+    assert!(
+        document["paths"]["/ai/manager/api/provider/{id}/credentials/{key_id}/replace"].is_null(),
+        "Provider Credential secret replacement must not be documented"
+    );
+    assert!(
         document["paths"]["/ai/manager/api/provider/{id}/check"].is_null(),
         "legacy provider check route must not be documented"
     );
@@ -703,21 +700,22 @@ async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_an
         "legacy provider discovery route must not be documented"
     );
     assert!(
-        document["paths"]["/ai/manager/api/provider/{id}/provider_keys/{key_id}/reveal"]["get"]
+        document["paths"]["/ai/manager/api/provider/{id}/credentials/{key_id}/reveal"]["get"]
             .is_null(),
         "GET Reveal must not be documented"
     );
     assert!(
             document["paths"]
-                ["/ai/manager/api/provider/{id}/provider_keys/{key_id}/reveal"]["post"]
+                ["/ai/manager/api/provider/{id}/credentials/{key_id}/reveal"]["post"]
                 ["requestBody"]
                 .is_null(),
             "POST Reveal must have no body"
         );
 
-    let summary_properties = document["components"]["schemas"]["ProviderKeySummary"]["properties"]
-        .as_mapping()
-        .expect("summary properties should exist");
+    let summary_properties =
+        document["components"]["schemas"]["ProviderCredentialSummary"]["properties"]
+            .as_mapping()
+            .expect("summary properties should exist");
     for forbidden in [
         "api_key",
         "secret_ciphertext",
@@ -730,7 +728,7 @@ async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_an
         assert!(!summary_properties.contains_key(serde_yaml::Value::from(forbidden)));
     }
     let update_properties =
-        document["components"]["schemas"]["ProviderKeyMetadataUpdate"]["properties"]
+        document["components"]["schemas"]["ProviderCredentialMetadataUpdate"]["properties"]
             .as_mapping()
             .expect("metadata update properties should exist");
     assert_eq!(update_properties.len(), 2);

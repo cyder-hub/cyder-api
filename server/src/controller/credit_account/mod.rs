@@ -21,7 +21,7 @@ use {
     crate::utils::HttpResult,
     cyder_domain::credit::{
         AccountCurrency, CreditAdjustmentOperation, CreditReplenishmentPlanPayload,
-        ManagerAmountMicros,
+        ManagerAmountMicros, parse_credit_operation_id,
     },
     cyder_domain::enums::{CreditReplenishmentInterval, CreditReplenishmentMode},
 };
@@ -275,14 +275,11 @@ async fn disable_replenishment_plan(
 }
 
 fn parse_operation_id(value: &str) -> Result<Uuid, CreditAccountHttpError> {
-    let operation_id = Uuid::parse_str(value)
-        .map_err(|_| CreditAccountHttpError::validation("operation_id must be a canonical UUID"))?;
-    if operation_id.hyphenated().to_string() != value {
-        return Err(CreditAccountHttpError::validation(
-            "operation_id must be a canonical lowercase UUID",
-        ));
-    }
-    Ok(operation_id)
+    parse_credit_operation_id(value).map_err(|_| {
+        CreditAccountHttpError::validation(
+            "operation_id must be a canonical lowercase hyphenated UUID",
+        )
+    })
 }
 
 fn parse_transaction_query(

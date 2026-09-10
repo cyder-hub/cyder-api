@@ -250,13 +250,11 @@ async fn disabled_sources_are_allowed_but_deleted_sources_are_not() {
             PersistenceError::ParamInvalid(_)
         ))
     ));
-    assert!(
-        ModelSourceBindingRepository::list_all_by_model_id(runtime.as_ref(), model.id)
-            .await
-            .expect("deleted Source bindings should load")
-            .is_empty(),
-        "Source deletion must remove every binding to the deleted Source"
-    );
+    let retained = ModelSourceBindingRepository::list_all_by_model_id(runtime.as_ref(), model.id)
+        .await
+        .expect("current immutable Model version bindings should load");
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].source_id, 7201);
 }
 
 #[tokio::test]
@@ -512,7 +510,7 @@ async fn r53_source_config_and_source_delete_share_registry_preview_apply_contra
     );
     database
         .execute_unbounded_fixture_batch(format!(
-            "UPDATE model_source_binding SET updated_at=updated_at+1 WHERE model_id={};",
+            "UPDATE model SET updated_at=updated_at+1 WHERE id={};",
             other_model.id
         ))
         .await;

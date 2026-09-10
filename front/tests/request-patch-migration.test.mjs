@@ -50,10 +50,18 @@ test("Source and Model Request Patch services expose aggregate lists and governe
   assert.equal(serviceSource.includes("reasoning_config"), false);
   assert.equal(serviceSource.includes("/provider/\${providerId}/request_patch"), false);
   assert.match(typesSource, /source_id: number;/);
+  assert.match(typesSource, /current_version_id: number;/);
+  assert.match(typesSource, /current_suffix: string \| null;/);
+  assert.match(typesSource, /revision: number;/);
+  assert.match(typesSource, /version_id: number;/);
+  assert.match(typesSource, /ordinal: number;/);
+  assert.match(typesSource, /expected_revision: number;/);
+  assert.doesNotMatch(typesSource, /source_rule_id: number|effective_rule_id: number/);
   assert.match(typesSource, /export interface RequestPatchVariantInput/);
   assert.match(typesSource, /"CREATE" \| "REPLACE" \| "DELETE"/);
   assert.equal(typesSource.includes("RequestPatchScopeKind"), false);
   assert.match(managerSource, /RequestPatchVariantEditor/);
+  assert.match(managerSource, /expected_revision: editingVariant\.value\.variant\.revision/);
   assert.match(modelPanelSource, /addModelSuffix/);
   assert.match(modelPanelSource, /:require-suffix="editingRequiresSuffix"/);
   assert.match(modelPanelSource, /:on-delete="requestDelete"/);

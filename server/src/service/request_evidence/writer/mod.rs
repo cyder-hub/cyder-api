@@ -110,6 +110,7 @@ impl EvidenceWriter {
         Self::with_dependencies(database, config, persister, sleeper, None, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_config_and_sink(
         database: Arc<DatabaseRuntime>,
         config: EvidenceWriterConfig,
@@ -552,6 +553,7 @@ impl EvidenceWriter {
         Some(report)
     }
 
+    #[cfg(test)]
     pub(crate) async fn close_and_drain(&self) -> super::EvidenceDrainReport {
         self.close_and_drain_until(tokio::time::Instant::now() + self.drain_overdue_after)
             .await

@@ -1,8 +1,10 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::Utc;
 use cyder_domain::{
     enums::ModelKind,
     logical_model::{
-        LogicalModel, LogicalModelTargetSwitchPlan, LogicalModelValidationError,
+        CreateLogicalModelInput, LogicalModel, LogicalModelValidationError,
         LogicalPublicNameImpactOperation, LogicalPublicNameImpactRoot,
         LogicalPublicNameImpactRootKind, LogicalPublicNameRegistry,
         lifecycle::{
@@ -23,7 +25,6 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    db_object_no_default,
     error::PersistenceError,
     logical_public_name::{
         LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError,
@@ -31,255 +32,146 @@ use crate::{
         validate_final_state, validate_projected_final_state,
     },
     runtime::{DatabaseRuntime, DatabaseWorkload},
+    schema::db_enum::{DbAction, DbBillingMode, DbModelKind, DbRuleScope},
 };
 
-db_object_no_default! {
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = provider)]
-    pub struct LifecycleProviderRow {
-        pub(crate) id: i64,
-        pub(crate) provider_key: String,
-        pub(crate) name: String,
-        pub(crate) is_enabled: bool,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = model)]
-    pub struct LifecycleModelRow {
-        pub(crate) id: i64,
-        pub(crate) provider_id: i64,
-        pub(crate) model_name: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbModelKind)]
-        pub(crate) model_kind: ModelKind,
-        pub(crate) is_enabled: bool,
-        pub(crate) is_direct_access_enabled: bool,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) created_at: i64,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Insertable, Debug, Clone)]
-    #[diesel(table_name = logical_model)]
-    pub struct LifecycleLogicalModelRow {
-        pub(crate) id: i64,
-        pub(crate) name: String,
-        pub(crate) description: Option<String>,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbModelKind)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbModelKind)]
-        pub(crate) model_kind: ModelKind,
-        pub(crate) target_model_id: i64,
-        pub(crate) is_enabled: bool,
-        pub(crate) revision: i64,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) created_at: i64,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = api_key)]
-    pub struct LifecycleApiKeyRow {
-        pub(crate) id: i64,
-        pub(crate) name: String,
-        pub(crate) is_enabled: bool,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = api_key_acl_rule)]
-    pub struct LifecycleAclRuleRow {
-        pub(crate) id: i64,
-        pub(crate) api_key_id: i64,
-        pub(crate) logical_model_id: Option<i64>,
-        pub(crate) is_enabled: bool,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = upstream_source)]
-    pub struct LifecycleSourceRow {
-        pub(crate) id: i64,
-        pub(crate) provider_id: i64,
-        pub(crate) is_enabled: bool,
-        pub(crate) is_default: bool,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = provider_api_key)]
-    pub struct LifecycleProviderApiKeyRow {
-        pub(crate) id: i64,
-        pub(crate) provider_id: i64,
-        pub(crate) is_enabled: bool,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = request_patch_variant)]
-    pub struct LifecyclePatchVariantRow {
-        pub(crate) id: i64,
-        pub(crate) source_id: i64,
-        pub(crate) model_id: Option<i64>,
-        pub(crate) enabled: bool,
-        pub(crate) expose_in_models: bool,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = request_patch_rule)]
-    pub struct LifecyclePatchRuleRow {
-        pub(crate) id: i64,
-        pub(crate) variant_id: i64,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) updated_at: i64,
-    }
-
-    #[derive(Queryable, Selectable, Debug, Clone)]
-    #[diesel(table_name = model_rate_card_binding)]
-    pub struct LifecycleRateCardBindingRow {
-        pub(crate) model_id: i64,
-        pub(crate) rate_card_id: i64,
-        pub(crate) revision: i64,
-        pub(crate) updated_at: i64,
-    }
+#[derive(Queryable, Debug, Clone)]
+struct ProviderRow {
+    id: i64,
+    provider_key: String,
+    name: String,
+    is_enabled: bool,
+    deleted_at: Option<i64>,
+    updated_at: i64,
+    default_source_id: Option<i64>,
 }
 
-impl From<LifecycleProviderRow> for LifecycleProviderState {
-    fn from(value: LifecycleProviderRow) -> Self {
-        Self {
-            id: value.id,
-            provider_key: value.provider_key,
-            provider_name: value.name,
-            is_enabled: value.is_enabled,
-            updated_at: value.updated_at,
-            deleted_at: value.deleted_at,
-        }
-    }
+#[derive(Queryable, Debug, Clone)]
+struct ModelRow {
+    id: i64,
+    provider_id: i64,
+    current_version_id: i64,
+    model_name: String,
+    upstream_model_name: String,
+    model_kind: DbModelKind,
+    source_selection_mode: String,
+    billing_mode: DbBillingMode,
+    current_rate_card_id: Option<i64>,
+    revision: i64,
+    is_enabled: bool,
+    direct_access_enabled: bool,
+    deleted_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
 }
 
-impl From<LifecycleModelRow> for LifecyclePhysicalModelState {
-    fn from(value: LifecycleModelRow) -> Self {
-        Self {
-            id: value.id,
-            provider_id: value.provider_id,
-            model_name: value.model_name,
-            model_kind: value.model_kind,
-            is_enabled: value.is_enabled,
-            is_direct_access_enabled: value.is_direct_access_enabled,
-            updated_at: value.updated_at,
-            deleted_at: value.deleted_at,
-        }
-    }
+#[derive(Queryable, Debug, Clone)]
+struct LogicalRow {
+    id: i64,
+    current_version_id: i64,
+    version_no: i64,
+    name: String,
+    description: Option<String>,
+    model_kind: DbModelKind,
+    target_model_id: i64,
+    is_enabled: bool,
+    revision: i64,
+    deleted_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
 }
 
-impl From<LifecycleLogicalModelRow> for LifecycleLogicalModelState {
-    fn from(value: LifecycleLogicalModelRow) -> Self {
-        Self {
-            id: value.id,
-            name: value.name,
-            model_kind: value.model_kind,
-            target_model_id: value.target_model_id,
-            is_enabled: value.is_enabled,
-            revision: value.revision,
-            updated_at: value.updated_at,
-            deleted_at: value.deleted_at,
-        }
-    }
+#[derive(Queryable, Debug, Clone)]
+struct ApiKeyRow {
+    id: i64,
+    current_version_id: i64,
+    name: String,
+    is_enabled: bool,
+    revision: i64,
+    deleted_at: Option<i64>,
+    updated_at: i64,
 }
 
-impl From<LifecycleLogicalModelRow> for LogicalModel {
-    fn from(value: LifecycleLogicalModelRow) -> Self {
-        Self {
-            id: value.id,
-            name: value.name,
-            description: value.description,
-            model_kind: value.model_kind,
-            target_model_id: value.target_model_id,
-            is_enabled: value.is_enabled,
-            revision: value.revision,
-            deleted_at: value.deleted_at,
-            created_at: value.created_at,
-            updated_at: value.updated_at,
-        }
-    }
+#[derive(Queryable, Debug, Clone)]
+struct AclRow {
+    api_key_id: i64,
+    logical_model_id: Option<i64>,
+    is_enabled: bool,
 }
 
-impl From<&LifecycleLogicalModelRow> for LogicalModel {
-    fn from(value: &LifecycleLogicalModelRow) -> Self {
-        value.clone().into()
-    }
+#[derive(Queryable, Debug, Clone)]
+struct SourceRow {
+    id: i64,
+    provider_id: i64,
+    is_enabled: bool,
+    deleted_at: Option<i64>,
+    updated_at: i64,
 }
 
-impl From<&LogicalModel> for LifecycleLogicalModelRow {
-    fn from(value: &LogicalModel) -> Self {
-        Self {
-            id: value.id,
-            name: value.name.clone(),
-            description: value.description.clone(),
-            model_kind: value.model_kind,
-            target_model_id: value.target_model_id,
-            is_enabled: value.is_enabled,
-            revision: value.revision,
-            deleted_at: value.deleted_at,
-            created_at: value.created_at,
-            updated_at: value.updated_at,
-        }
-    }
+#[derive(Queryable, Debug, Clone)]
+struct ProviderCredentialRow {
+    id: i64,
+    provider_id: i64,
+    is_enabled: bool,
+    deleted_at: Option<i64>,
+    updated_at: i64,
 }
 
-impl From<LifecycleApiKeyRow> for LifecycleApiKeyState {
-    fn from(value: LifecycleApiKeyRow) -> Self {
-        Self {
-            id: value.id,
-            name: value.name,
-            is_enabled: value.is_enabled,
-            updated_at: value.updated_at,
-            deleted_at: value.deleted_at,
-        }
-    }
+#[derive(Queryable, Debug, Clone)]
+struct PatchRow {
+    id: i64,
+    source_id: i64,
+    model_id: Option<i64>,
+    is_enabled: bool,
+    revision: i64,
+    deleted_at: Option<i64>,
+    updated_at: i64,
 }
 
-impl TryFrom<LifecycleAclRuleRow> for LifecycleAclRuleState {
-    type Error = LifecycleRepositoryError;
-
-    fn try_from(value: LifecycleAclRuleRow) -> Result<Self, Self::Error> {
-        Ok(Self {
-            id: value.id,
-            api_key_id: value.api_key_id,
-            logical_model_id: value.logical_model_id.ok_or_else(|| {
-                LifecycleRepositoryError::Invariant {
-                    reason: format!(
-                        "Logical lifecycle ACL rule {} has no logical_model_id",
-                        value.id
-                    ),
-                }
-            })?,
-            is_enabled: value.is_enabled,
-            updated_at: value.updated_at,
-            deleted_at: value.deleted_at,
-        })
-    }
+#[derive(Debug, Clone)]
+struct CurrentState {
+    providers: Vec<ProviderRow>,
+    models: Vec<ModelRow>,
+    logical_models: Vec<LogicalRow>,
+    api_keys: Vec<ApiKeyRow>,
+    acl_rules: Vec<AclRow>,
+    sources: Vec<SourceRow>,
+    provider_credentials: Vec<ProviderCredentialRow>,
+    patches: Vec<PatchRow>,
 }
 
-impl LifecycleModelRow {
+impl ModelRow {
     fn as_model(&self) -> Model {
         Model {
             id: self.id,
             provider_id: self.provider_id,
+            current_version_id: self.current_version_id,
+            revision: self.revision,
             model_name: self.model_name.clone(),
-            real_model_name: None,
-            model_kind: self.model_kind,
-            source_selection_mode: String::new(),
-            billing_mode: cyder_domain::enums::BillingMode::Free,
+            real_model_name: Some(self.upstream_model_name.clone()),
+            model_kind: self.model_kind.clone().into(),
+            source_selection_mode: self.source_selection_mode.clone(),
+            billing_mode: self.billing_mode.clone().into(),
             deleted_at: self.deleted_at,
             is_enabled: self.is_enabled,
-            is_direct_access_enabled: self.is_direct_access_enabled,
+            is_direct_access_enabled: self.direct_access_enabled,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+impl LogicalRow {
+    fn as_logical_model(&self) -> LogicalModel {
+        LogicalModel {
+            id: self.id,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            model_kind: self.model_kind.clone().into(),
+            target_model_id: self.target_model_id,
+            is_enabled: self.is_enabled,
+            revision: self.revision,
+            deleted_at: self.deleted_at,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -377,19 +269,19 @@ fn db_error(operation: &'static str, source: diesel::result::Error) -> Lifecycle
     LifecycleRepositoryError::Database { operation, source }
 }
 
-fn map_logical_validation(
-    logical_model_id: i64,
-    error: LogicalModelValidationError,
+fn root_error(
+    operation: LifecycleOperation,
+    kind: LifecycleRootKind,
+    id: i64,
+    conflict: bool,
 ) -> LifecycleRepositoryError {
-    match error {
-        LogicalModelValidationError::RevisionConflict { expected, actual } => {
-            LifecycleRepositoryError::RevisionConflict {
-                logical_model_id,
-                expected,
-                actual,
-            }
+    if conflict {
+        LifecycleRepositoryError::LifecycleStateConflict {
+            operation,
+            root: LifecycleRoot { kind, id },
         }
-        other => LifecycleRepositoryError::LogicalValidation(other),
+    } else {
+        LifecycleRepositoryError::NotFound { kind, id }
     }
 }
 
@@ -413,22 +305,6 @@ fn ensure_preview_matches(
     Ok(())
 }
 
-fn missing_root_or_conflict(
-    kind: LifecycleRootKind,
-    id: i64,
-    operation: LifecycleOperation,
-    conflict_on_missing: bool,
-) -> LifecycleRepositoryError {
-    if conflict_on_missing {
-        LifecycleRepositoryError::LifecycleStateConflict {
-            operation,
-            root: LifecycleRoot { kind, id },
-        }
-    } else {
-        LifecycleRepositoryError::NotFound { kind, id }
-    }
-}
-
 fn lifecycle_receipt(
     operation: LifecycleOperation,
     root: LifecycleRoot,
@@ -436,49 +312,28 @@ fn lifecycle_receipt(
     resulting_logical_revision: Option<i64>,
     committed_at: i64,
 ) -> Result<LifecycleApplyReceipt, LifecycleRepositoryError> {
-    LifecycleApplyReceipt::try_new(LifecycleApplyReceipt {
+    Ok(LifecycleApplyReceipt::try_new(LifecycleApplyReceipt {
         operation,
         root,
-        affected_provider_ids: projection
-            .providers()
-            .iter()
-            .map(|value| value.id)
-            .collect(),
+        affected_provider_ids: projection.providers().iter().map(|row| row.id).collect(),
         affected_model_ids: projection
             .physical_models()
             .iter()
-            .map(|value| value.id)
+            .map(|row| row.id)
             .collect(),
         affected_logical_model_ids: projection
             .logical_models()
             .iter()
-            .map(|value| value.id)
+            .map(|row| row.id)
             .collect(),
-        affected_acl_rule_ids: projection
-            .acl_rules()
-            .iter()
-            .map(|value| value.id)
-            .collect(),
-        affected_api_key_ids: projection.api_keys().iter().map(|value| value.id).collect(),
+        affected_acl_rule_ids: projection.acl_rules().iter().map(|row| row.id).collect(),
+        affected_api_key_ids: projection.api_keys().iter().map(|row| row.id).collect(),
         resulting_logical_revision,
         committed_at,
-    })
-    .map_err(Into::into)
+    })?)
 }
 
-fn ensure_logical_revisions_can_advance(
-    projection: &LifecycleStateProjectionV2,
-) -> Result<(), LifecycleRepositoryError> {
-    for logical in projection.logical_models() {
-        logical
-            .revision
-            .checked_add(1)
-            .ok_or(LogicalModelValidationError::RevisionOverflow)?;
-    }
-    Ok(())
-}
-
-fn logical_public_name_mutation_root(logical_model_id: i64) -> LogicalPublicNameImpactRoot {
+fn public_name_root(logical_model_id: i64) -> LogicalPublicNameImpactRoot {
     LogicalPublicNameImpactRoot {
         kind: LogicalPublicNameImpactRootKind::LogicalModel,
         id: logical_model_id,
@@ -488,10 +343,10 @@ fn logical_public_name_mutation_root(logical_model_id: i64) -> LogicalPublicName
     }
 }
 
-fn build_lifecycle_public_name_impact(
+fn build_public_name_impact(
     operation: LifecycleOperation,
     root: &LifecycleRoot,
-    target_transition: Option<&LifecycleTargetTransition>,
+    transition: Option<&LifecycleTargetTransition>,
     before: &LogicalPublicNameDatabaseSnapshot,
 ) -> Result<cyder_domain::logical_model::LogicalPublicNameImpactV1, LifecycleRepositoryError> {
     let impact_operation = match operation {
@@ -501,35 +356,28 @@ fn build_lifecycle_public_name_impact(
         LifecycleOperation::DeleteProvider => LogicalPublicNameImpactOperation::ProviderDelete,
         LifecycleOperation::QuickPublish => {
             return Err(LifecycleRepositoryError::Invariant {
-                reason: "QuickPublish create/no-op does not use a destructive lifecycle impact"
-                    .to_string(),
+                reason: "QuickPublish does not use a destructive impact".to_string(),
             });
         }
     };
-    let impact_root_kind = match root.kind {
+    let kind = match root.kind {
         LifecycleRootKind::LogicalModel => LogicalPublicNameImpactRootKind::LogicalModel,
         LifecycleRootKind::Model => LogicalPublicNameImpactRootKind::Model,
         LifecycleRootKind::Provider => LogicalPublicNameImpactRootKind::Provider,
     };
-
     let mut after = before.clone();
     match operation {
         LifecycleOperation::TargetSwitch => {
-            let transition =
-                target_transition.ok_or_else(|| LifecycleRepositoryError::Invariant {
-                    reason: "target switch public-name impact is missing its transition"
-                        .to_string(),
-                })?;
+            let transition = transition.ok_or_else(|| LifecycleRepositoryError::Invariant {
+                reason: "target transition is missing".to_string(),
+            })?;
             let logical = after
                 .state
                 .logical_models
                 .iter_mut()
-                .find(|logical| logical.logical_model_id == transition.logical_model_id)
+                .find(|row| row.logical_model_id == transition.logical_model_id)
                 .ok_or_else(|| LifecycleRepositoryError::Invariant {
-                    reason: format!(
-                        "target switch public-name state is missing Logical Model {}",
-                        transition.logical_model_id
-                    ),
+                    reason: "target transition Logical Model is missing".to_string(),
                 })?;
             logical.target_model_id = transition.requested_target_model_id;
         }
@@ -538,7 +386,7 @@ fn build_lifecycle_public_name_impact(
                 .state
                 .logical_models
                 .iter_mut()
-                .find(|logical| logical.logical_model_id == root.id)
+                .find(|row| row.logical_model_id == root.id)
             {
                 logical.deleted = true;
             }
@@ -555,9 +403,9 @@ fn build_lifecycle_public_name_impact(
                 .state
                 .target_models
                 .iter()
-                .filter(|model| model.provider_id == root.id)
-                .map(|model| model.model_id)
-                .collect::<std::collections::BTreeSet<_>>();
+                .filter(|row| row.provider_id == root.id)
+                .map(|row| row.model_id)
+                .collect::<BTreeSet<_>>();
             for logical in &mut after.state.logical_models {
                 if model_ids.contains(&logical.target_model_id) {
                     logical.deleted = true;
@@ -569,806 +417,420 @@ fn build_lifecycle_public_name_impact(
                 }
             }
         }
-        LifecycleOperation::QuickPublish => unreachable!("handled above"),
+        LifecycleOperation::QuickPublish => unreachable!(),
     }
     after.registry = LogicalPublicNameRegistry::build(&after.state);
 
-    let mut affected_logical_model_ids = std::collections::BTreeSet::new();
-    if root.kind == LifecycleRootKind::LogicalModel {
-        affected_logical_model_ids.insert(root.id);
-    }
     let before_families = before
         .registry
         .families
         .iter()
         .map(|family| (family.logical_model_id, family))
-        .collect::<std::collections::BTreeMap<_, _>>();
+        .collect::<BTreeMap<_, _>>();
     let after_families = after
         .registry
         .families
         .iter()
         .map(|family| (family.logical_model_id, family))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    for logical_model_id in before_families
+        .collect::<BTreeMap<_, _>>();
+    let mut logical_ids = BTreeSet::new();
+    if root.kind == LifecycleRootKind::LogicalModel {
+        logical_ids.insert(root.id);
+    }
+    for id in before_families
         .keys()
         .chain(after_families.keys())
         .copied()
-        .collect::<std::collections::BTreeSet<_>>()
+        .collect::<BTreeSet<_>>()
     {
-        if before_families.get(&logical_model_id) != after_families.get(&logical_model_id) {
-            affected_logical_model_ids.insert(logical_model_id);
+        if before_families.get(&id) != after_families.get(&id) {
+            logical_ids.insert(id);
         }
     }
-    let mut affected_source_ids = std::collections::BTreeSet::new();
-    let mut affected_variant_ids = std::collections::BTreeSet::new();
+    let mut source_ids = BTreeSet::new();
+    let mut variant_ids = BTreeSet::new();
     for family in before
         .registry
         .families
         .iter()
         .chain(after.registry.families.iter())
-        .filter(|family| affected_logical_model_ids.contains(&family.logical_model_id))
+        .filter(|family| logical_ids.contains(&family.logical_model_id))
     {
-        affected_source_ids.extend(family.declared_source_ids.iter().copied());
-        for provenance in family
-            .entries
-            .iter()
-            .flat_map(|entry| entry.provenance.iter())
-        {
-            affected_source_ids.insert(provenance.source_id);
-            affected_variant_ids.insert(provenance.variant_id);
+        source_ids.extend(family.declared_source_ids.iter().copied());
+        for provenance in family.entries.iter().flat_map(|entry| &entry.provenance) {
+            source_ids.insert(provenance.source_id);
+            variant_ids.insert(provenance.variant_id);
         }
     }
-
     before
         .build_impact(
             impact_operation,
             LogicalPublicNameImpactRoot {
-                kind: impact_root_kind,
+                kind,
                 id: root.id,
-                affected_logical_model_ids: affected_logical_model_ids.into_iter().collect(),
-                affected_source_ids: affected_source_ids.into_iter().collect(),
-                affected_variant_ids: affected_variant_ids.into_iter().collect(),
+                affected_logical_model_ids: logical_ids.into_iter().collect(),
+                affected_source_ids: source_ids.into_iter().collect(),
+                affected_variant_ids: variant_ids.into_iter().collect(),
             },
             &after,
         )
         .map_err(|error| LifecycleRepositoryError::Invariant {
-            reason: format!("failed to build Lifecycle V2 public-name impact: {error}"),
+            reason: format!("failed to build lifecycle public-name impact: {error}"),
         })
 }
 
 fn build_preview(
+    state: &CurrentState,
+    public_names: &LogicalPublicNameDatabaseSnapshot,
     operation: LifecycleOperation,
     root: LifecycleRoot,
-    target_transition: Option<LifecycleTargetTransition>,
-    providers: Vec<LifecycleProviderRow>,
-    models: Vec<LifecycleModelRow>,
-    logical_models: Vec<LifecycleLogicalModelRow>,
-    api_keys: Vec<LifecycleApiKeyRow>,
-    acl_rules: Vec<LifecycleAclRuleRow>,
-    dependents: Vec<LifecycleDependentState>,
-    public_name_impact: cyder_domain::logical_model::LogicalPublicNameImpactV1,
+    transition: Option<LifecycleTargetTransition>,
+    conflict_on_missing: bool,
 ) -> Result<LifecyclePreview, LifecycleRepositoryError> {
+    let (provider_ids, model_ids, logical_ids): (BTreeSet<i64>, BTreeSet<i64>, BTreeSet<i64>) =
+        match operation {
+            LifecycleOperation::TargetSwitch => {
+                let transition =
+                    transition
+                        .as_ref()
+                        .ok_or_else(|| LifecycleRepositoryError::Invariant {
+                            reason: "target transition is missing".to_string(),
+                        })?;
+                let logical = state
+                    .logical_models
+                    .iter()
+                    .find(|row| row.id == root.id)
+                    .ok_or_else(|| {
+                        root_error(operation, root.kind, root.id, conflict_on_missing)
+                    })?;
+                if logical.revision != transition.expected_revision {
+                    if conflict_on_missing {
+                        return Err(root_error(operation, root.kind, root.id, true));
+                    }
+                    return Err(LifecycleRepositoryError::RevisionConflict {
+                        logical_model_id: root.id,
+                        expected: transition.expected_revision,
+                        actual: logical.revision,
+                    });
+                }
+                if logical.target_model_id != transition.current_target_model_id {
+                    return Err(root_error(
+                        operation,
+                        root.kind,
+                        root.id,
+                        conflict_on_missing,
+                    ));
+                }
+                let requested = state
+                    .models
+                    .iter()
+                    .find(|row| row.id == transition.requested_target_model_id)
+                    .ok_or_else(|| {
+                        root_error(
+                            operation,
+                            LifecycleRootKind::Model,
+                            transition.requested_target_model_id,
+                            conflict_on_missing,
+                        )
+                    })?;
+                let current = state
+                    .models
+                    .iter()
+                    .find(|row| row.id == logical.target_model_id)
+                    .ok_or_else(|| LifecycleRepositoryError::Invariant {
+                        reason: "Logical Model current target is missing".to_string(),
+                    })?;
+                let logical_kind: ModelKind = logical.model_kind.clone().into();
+                let requested_kind: ModelKind = requested.model_kind.clone().into();
+                if logical_kind != requested_kind {
+                    return Err(LogicalModelValidationError::TargetModelKindMismatch.into());
+                }
+                (
+                    [current.provider_id, requested.provider_id]
+                        .into_iter()
+                        .collect(),
+                    [current.id, requested.id].into_iter().collect(),
+                    [logical.id].into_iter().collect(),
+                )
+            }
+            LifecycleOperation::DeleteLogicalModel => {
+                let logical = state
+                    .logical_models
+                    .iter()
+                    .find(|row| row.id == root.id)
+                    .ok_or_else(|| {
+                        root_error(operation, root.kind, root.id, conflict_on_missing)
+                    })?;
+                let model = state
+                    .models
+                    .iter()
+                    .find(|row| row.id == logical.target_model_id)
+                    .ok_or_else(|| LifecycleRepositoryError::Invariant {
+                        reason: "Logical Model current target is missing".to_string(),
+                    })?;
+                (
+                    [model.provider_id].into_iter().collect(),
+                    [model.id].into_iter().collect(),
+                    [logical.id].into_iter().collect(),
+                )
+            }
+            LifecycleOperation::DeleteModel => {
+                let model = state
+                    .models
+                    .iter()
+                    .find(|row| row.id == root.id)
+                    .ok_or_else(|| {
+                        root_error(operation, root.kind, root.id, conflict_on_missing)
+                    })?;
+                (
+                    [model.provider_id].into_iter().collect(),
+                    [model.id].into_iter().collect(),
+                    state
+                        .logical_models
+                        .iter()
+                        .filter(|row| row.target_model_id == model.id)
+                        .map(|row| row.id)
+                        .collect(),
+                )
+            }
+            LifecycleOperation::DeleteProvider => {
+                state
+                    .providers
+                    .iter()
+                    .find(|row| row.id == root.id)
+                    .ok_or_else(|| {
+                        root_error(operation, root.kind, root.id, conflict_on_missing)
+                    })?;
+                let models = state
+                    .models
+                    .iter()
+                    .filter(|row| row.provider_id == root.id)
+                    .map(|row| row.id)
+                    .collect::<BTreeSet<_>>();
+                (
+                    [root.id].into_iter().collect(),
+                    models.clone(),
+                    state
+                        .logical_models
+                        .iter()
+                        .filter(|row| models.contains(&row.target_model_id))
+                        .map(|row| row.id)
+                        .collect(),
+                )
+            }
+            LifecycleOperation::QuickPublish => {
+                return Err(LifecycleRepositoryError::Invariant {
+                    reason: "QuickPublish has no destructive preview".to_string(),
+                });
+            }
+        };
+
+    let providers = state
+        .providers
+        .iter()
+        .filter(|row| provider_ids.contains(&row.id))
+        .map(|row| LifecycleProviderState {
+            id: row.id,
+            provider_key: row.provider_key.clone(),
+            provider_name: row.name.clone(),
+            is_enabled: row.is_enabled,
+            updated_at: row.updated_at,
+            deleted_at: row.deleted_at,
+        })
+        .collect::<Vec<_>>();
+    if providers.len() != provider_ids.len() {
+        return Err(root_error(
+            operation,
+            root.kind,
+            root.id,
+            conflict_on_missing,
+        ));
+    }
+    let models = state
+        .models
+        .iter()
+        .filter(|row| model_ids.contains(&row.id))
+        .map(|row| LifecyclePhysicalModelState {
+            id: row.id,
+            provider_id: row.provider_id,
+            model_name: row.model_name.clone(),
+            model_kind: row.model_kind.clone().into(),
+            is_enabled: row.is_enabled,
+            is_direct_access_enabled: row.direct_access_enabled,
+            updated_at: row.updated_at,
+            deleted_at: row.deleted_at,
+        })
+        .collect::<Vec<_>>();
+    let logical_models = state
+        .logical_models
+        .iter()
+        .filter(|row| logical_ids.contains(&row.id))
+        .map(|row| LifecycleLogicalModelState {
+            id: row.id,
+            name: row.name.clone(),
+            model_kind: row.model_kind.clone().into(),
+            target_model_id: row.target_model_id,
+            is_enabled: row.is_enabled,
+            revision: row.revision,
+            updated_at: row.updated_at,
+            deleted_at: row.deleted_at,
+        })
+        .collect::<Vec<_>>();
+    let selected_acl = state
+        .acl_rules
+        .iter()
+        .filter(|row| {
+            row.logical_model_id
+                .is_some_and(|logical_id| logical_ids.contains(&logical_id))
+        })
+        .collect::<Vec<_>>();
+    let api_key_ids = selected_acl
+        .iter()
+        .map(|row| row.api_key_id)
+        .collect::<BTreeSet<_>>();
+    let api_keys = state
+        .api_keys
+        .iter()
+        .filter(|row| api_key_ids.contains(&row.id))
+        .map(|row| LifecycleApiKeyState {
+            id: row.id,
+            name: row.name.clone(),
+            is_enabled: row.is_enabled,
+            updated_at: row.updated_at,
+            deleted_at: row.deleted_at,
+        })
+        .collect::<Vec<_>>();
+    let acl_rules = selected_acl
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            Ok(LifecycleAclRuleState {
+                id: i64::try_from(index)
+                    .ok()
+                    .and_then(|value| value.checked_add(1))
+                    .ok_or_else(|| LifecycleRepositoryError::Invariant {
+                        reason: "too many lifecycle ACL rules".to_string(),
+                    })?,
+                api_key_id: row.api_key_id,
+                logical_model_id: row.logical_model_id.ok_or_else(|| {
+                    LifecycleRepositoryError::Invariant {
+                        reason: "logical ACL rule has no target".to_string(),
+                    }
+                })?,
+                is_enabled: row.is_enabled,
+                updated_at: state
+                    .api_keys
+                    .iter()
+                    .find(|key| key.id == row.api_key_id)
+                    .map(|key| key.updated_at)
+                    .ok_or_else(|| LifecycleRepositoryError::Invariant {
+                        reason: "logical ACL references a missing API Key".to_string(),
+                    })?,
+                deleted_at: None,
+            })
+        })
+        .collect::<Result<Vec<_>, LifecycleRepositoryError>>()?;
+
+    let mut dependents = Vec::new();
+    for model in state
+        .models
+        .iter()
+        .filter(|row| model_ids.contains(&row.id))
+    {
+        if let Some(rate_card_id) = model.current_rate_card_id {
+            dependents.push(LifecycleDependentState {
+                kind: LifecycleDependentKind::ModelRateCardReference,
+                id: model.id,
+                owner_id: model.id,
+                related_id: Some(rate_card_id),
+                revision: Some(model.revision),
+                is_enabled: None,
+                updated_at: model.updated_at,
+                deleted_at: None,
+            });
+        }
+    }
+    if operation == LifecycleOperation::DeleteProvider {
+        let source_ids = state
+            .sources
+            .iter()
+            .filter(|row| row.provider_id == root.id)
+            .map(|row| row.id)
+            .collect::<BTreeSet<_>>();
+        let default_source_id = state
+            .providers
+            .iter()
+            .find(|row| row.id == root.id)
+            .and_then(|row| row.default_source_id);
+        dependents.extend(
+            state
+                .sources
+                .iter()
+                .filter(|row| row.provider_id == root.id)
+                .map(|row| LifecycleDependentState {
+                    kind: LifecycleDependentKind::ProviderSource,
+                    id: row.id,
+                    owner_id: row.provider_id,
+                    related_id: None,
+                    revision: Some(i64::from(default_source_id == Some(row.id))),
+                    is_enabled: Some(row.is_enabled),
+                    updated_at: row.updated_at,
+                    deleted_at: row.deleted_at,
+                }),
+        );
+        dependents.extend(
+            state
+                .provider_credentials
+                .iter()
+                .filter(|row| row.provider_id == root.id)
+                .map(|row| LifecycleDependentState {
+                    kind: LifecycleDependentKind::ProviderCredential,
+                    id: row.id,
+                    owner_id: row.provider_id,
+                    related_id: None,
+                    revision: None,
+                    is_enabled: Some(row.is_enabled),
+                    updated_at: row.updated_at,
+                    deleted_at: row.deleted_at,
+                }),
+        );
+        dependents.extend(
+            state
+                .patches
+                .iter()
+                .filter(|row| source_ids.contains(&row.source_id))
+                .map(|row| LifecycleDependentState {
+                    kind: LifecycleDependentKind::RequestPatchVariant,
+                    id: row.id,
+                    owner_id: row.source_id,
+                    related_id: row.model_id,
+                    revision: Some(row.revision),
+                    is_enabled: Some(row.is_enabled),
+                    updated_at: row.updated_at,
+                    deleted_at: row.deleted_at,
+                }),
+        );
+    }
+    let impact = build_public_name_impact(operation, &root, transition.as_ref(), public_names)?;
     LifecyclePreview::try_new(LifecycleStateProjectionV2Input {
         operation,
         root,
-        target_transition,
-        providers: providers.into_iter().map(Into::into).collect(),
-        physical_models: models.into_iter().map(Into::into).collect(),
-        logical_models: logical_models.into_iter().map(Into::into).collect(),
-        api_keys: api_keys.into_iter().map(Into::into).collect(),
-        acl_rules: acl_rules
-            .into_iter()
-            .map(TryInto::try_into)
-            .collect::<Result<Vec<_>, _>>()?,
+        target_transition: transition,
+        providers,
+        physical_models: models,
+        logical_models,
+        api_keys,
+        acl_rules,
         dependents,
-        public_name_impact,
+        public_name_impact: impact,
     })
 }
 
-fn dependent_states(
-    sources: Vec<LifecycleSourceRow>,
-    provider_keys: Vec<LifecycleProviderApiKeyRow>,
-    variants: Vec<LifecyclePatchVariantRow>,
-    rules: Vec<LifecyclePatchRuleRow>,
-    bindings: Vec<LifecycleRateCardBindingRow>,
-) -> Vec<LifecycleDependentState> {
-    let mut result = Vec::with_capacity(
-        sources.len() + provider_keys.len() + variants.len() + rules.len() + bindings.len(),
-    );
-    result.extend(sources.into_iter().map(|value| LifecycleDependentState {
-        kind: LifecycleDependentKind::ProviderSource,
-        id: value.id,
-        owner_id: value.provider_id,
-        related_id: None,
-        revision: Some(i64::from(value.is_default)),
-        is_enabled: Some(value.is_enabled),
-        updated_at: value.updated_at,
-        deleted_at: value.deleted_at,
-    }));
-    result.extend(
-        provider_keys
-            .into_iter()
-            .map(|value| LifecycleDependentState {
-                kind: LifecycleDependentKind::ProviderApiKey,
-                id: value.id,
-                owner_id: value.provider_id,
-                related_id: None,
-                revision: None,
-                is_enabled: Some(value.is_enabled),
-                updated_at: value.updated_at,
-                deleted_at: value.deleted_at,
-            }),
-    );
-    result.extend(variants.into_iter().map(|value| LifecycleDependentState {
-        kind: LifecycleDependentKind::RequestPatchVariant,
-        id: value.id,
-        owner_id: value.source_id,
-        related_id: value.model_id,
-        revision: Some(i64::from(value.expose_in_models)),
-        is_enabled: Some(value.enabled),
-        updated_at: value.updated_at,
-        deleted_at: value.deleted_at,
-    }));
-    result.extend(rules.into_iter().map(|value| LifecycleDependentState {
-        kind: LifecycleDependentKind::RequestPatchRule,
-        id: value.id,
-        owner_id: value.variant_id,
-        related_id: None,
-        revision: None,
-        is_enabled: None,
-        updated_at: value.updated_at,
-        deleted_at: value.deleted_at,
-    }));
-    result.extend(bindings.into_iter().map(|value| LifecycleDependentState {
-        kind: LifecycleDependentKind::ModelRateCardBinding,
-        id: value.model_id,
-        owner_id: value.model_id,
-        related_id: Some(value.rate_card_id),
-        revision: Some(value.revision),
-        is_enabled: None,
-        updated_at: value.updated_at,
-        deleted_at: None,
-    }));
-    result
-}
-
-macro_rules! load_acl_and_api_keys {
-    ($conn:ident, $logical_ids:expr) => {{
-        let logical_ids = $logical_ids;
-        let acl_rows = if logical_ids.is_empty() {
-            Vec::new()
-        } else {
-            lifecycle_load_locked!(
-                api_key_acl_rule::table
-                    .filter(api_key_acl_rule::dsl::logical_model_id.eq_any(&logical_ids))
-                    .filter(api_key_acl_rule::dsl::deleted_at.is_null())
-                    .order(api_key_acl_rule::dsl::id.asc())
-                    .select(LifecycleAclRuleRowDb::as_select()),
-                LifecycleAclRuleRowDb,
-                "lock lifecycle Logical ACL rules"
-            )
-            .into_iter()
-            .map(LifecycleAclRuleRowDb::from_db)
-            .collect::<Vec<_>>()
-        };
-        let mut api_key_ids = acl_rows
-            .iter()
-            .map(|value| value.api_key_id)
-            .collect::<Vec<_>>();
-        api_key_ids.sort_unstable();
-        api_key_ids.dedup();
-        let api_key_rows = if api_key_ids.is_empty() {
-            Vec::new()
-        } else {
-            lifecycle_load_locked!(
-                api_key::table
-                    .filter(api_key::dsl::id.eq_any(&api_key_ids))
-                    .order(api_key::dsl::id.asc())
-                    .select(LifecycleApiKeyRowDb::as_select()),
-                LifecycleApiKeyRowDb,
-                "lock lifecycle API keys"
-            )
-            .into_iter()
-            .map(LifecycleApiKeyRowDb::from_db)
-            .collect::<Vec<_>>()
-        };
-        if api_key_rows.len() != api_key_ids.len() {
-            return Err(LifecycleRepositoryError::Invariant {
-                reason: "Logical ACL references a missing API key".to_string(),
-            });
-        }
-        (acl_rows, api_key_rows)
-    }};
-}
-
-macro_rules! load_target_switch_snapshot {
-    (
-        $conn:ident,
-        $logical_model_id:expr,
-        $target_model_id:expr,
-        $expected_revision:expr,
-        $conflict_on_stale:expr
-    ) => {{
-        let operation = LifecycleOperation::TargetSwitch;
-        let root = LifecycleRoot {
-            kind: LifecycleRootKind::LogicalModel,
-            id: $logical_model_id,
-        };
-        let logical_hint = diesel_async::RunQueryDsl::first::<LifecycleLogicalModelRowDb>(
-            logical_model::table
-                .filter(logical_model::dsl::id.eq($logical_model_id))
-                .filter(logical_model::dsl::deleted_at.is_null())
-                .select(LifecycleLogicalModelRowDb::as_select()),
-            &mut *$conn,
-        )
-        .await
-        .optional()
-        .map_err(|source| db_error("load target switch Logical Model hint", source))?
-        .map(LifecycleLogicalModelRowDb::from_db)
-        .ok_or_else(|| {
-            missing_root_or_conflict(
-                LifecycleRootKind::LogicalModel,
-                $logical_model_id,
-                operation,
-                $conflict_on_stale,
-            )
-        })?;
-        let mut target_ids = vec![logical_hint.target_model_id, $target_model_id];
-        target_ids.sort_unstable();
-        target_ids.dedup();
-        let model_hints = diesel_async::RunQueryDsl::load::<LifecycleModelRowDb>(
-            model::table
-                .filter(model::dsl::id.eq_any(&target_ids))
-                .filter(model::dsl::deleted_at.is_null())
-                .select(LifecycleModelRowDb::as_select()),
-            &mut *$conn,
-        )
-        .await
-        .map_err(|source| db_error("load target switch Model hints", source))?
-        .into_iter()
-        .map(LifecycleModelRowDb::from_db)
-        .collect::<Vec<_>>();
-        if !model_hints.iter().any(|value| value.id == $target_model_id) {
-            return Err(missing_root_or_conflict(
-                LifecycleRootKind::Model,
-                $target_model_id,
-                operation,
-                $conflict_on_stale,
-            ));
-        }
-        if !model_hints
-            .iter()
-            .any(|value| value.id == logical_hint.target_model_id)
-        {
-            return Err(LifecycleRepositoryError::Invariant {
-                reason: format!(
-                    "Logical Model {} current target {} is missing or deleted",
-                    $logical_model_id, logical_hint.target_model_id
-                ),
-            });
-        }
-        let mut provider_ids = model_hints
-            .iter()
-            .map(|value| value.provider_id)
-            .collect::<Vec<_>>();
-        provider_ids.sort_unstable();
-        provider_ids.dedup();
-        let provider_rows = lifecycle_load_locked!(
-            provider::table
-                .filter(provider::dsl::id.eq_any(&provider_ids))
-                .filter(provider::dsl::deleted_at.is_null())
-                .order(provider::dsl::id.asc())
-                .select(LifecycleProviderRowDb::as_select()),
-            LifecycleProviderRowDb,
-            "lock target switch Providers"
-        )
-        .into_iter()
-        .map(LifecycleProviderRowDb::from_db)
-        .collect::<Vec<_>>();
-        if provider_rows.len() != provider_ids.len() {
-            return Err(missing_root_or_conflict(
-                LifecycleRootKind::Model,
-                $target_model_id,
-                operation,
-                $conflict_on_stale,
-            ));
-        }
-        let model_rows = lifecycle_load_locked!(
-            model::table
-                .filter(model::dsl::id.eq_any(&target_ids))
-                .filter(model::dsl::deleted_at.is_null())
-                .order(model::dsl::id.asc())
-                .select(LifecycleModelRowDb::as_select()),
-            LifecycleModelRowDb,
-            "lock target switch Models"
-        )
-        .into_iter()
-        .map(LifecycleModelRowDb::from_db)
-        .collect::<Vec<_>>();
-        let logical_rows = lifecycle_load_locked!(
-            logical_model::table
-                .filter(logical_model::dsl::id.eq($logical_model_id))
-                .filter(logical_model::dsl::deleted_at.is_null())
-                .select(LifecycleLogicalModelRowDb::as_select()),
-            LifecycleLogicalModelRowDb,
-            "lock target switch Logical Model"
-        )
-        .into_iter()
-        .map(LifecycleLogicalModelRowDb::from_db)
-        .collect::<Vec<_>>();
-        let logical_row = logical_rows.first().cloned().ok_or_else(|| {
-            missing_root_or_conflict(
-                LifecycleRootKind::LogicalModel,
-                $logical_model_id,
-                operation,
-                $conflict_on_stale,
-            )
-        })?;
-        if logical_row.revision != $expected_revision {
-            if $conflict_on_stale {
-                return Err(LifecycleRepositoryError::LifecycleStateConflict { operation, root });
-            }
-            return Err(LifecycleRepositoryError::RevisionConflict {
-                logical_model_id: $logical_model_id,
-                expected: $expected_revision,
-                actual: logical_row.revision,
-            });
-        }
-        if !model_rows
-            .iter()
-            .any(|value| value.id == logical_row.target_model_id)
-        {
-            if $conflict_on_stale {
-                return Err(LifecycleRepositoryError::LifecycleStateConflict { operation, root });
-            }
-            return Err(LifecycleRepositoryError::Invariant {
-                reason: "Logical Model target changed while building preview".to_string(),
-            });
-        }
-        let requested_model = model_rows
-            .iter()
-            .find(|value| value.id == $target_model_id)
-            .cloned()
-            .ok_or_else(|| {
-                missing_root_or_conflict(
-                    LifecycleRootKind::Model,
-                    $target_model_id,
-                    operation,
-                    $conflict_on_stale,
-                )
-            })?;
-        if requested_model.model_kind != logical_row.model_kind {
-            return Err(LifecycleRepositoryError::LogicalValidation(
-                LogicalModelValidationError::TargetModelKindMismatch,
-            ));
-        }
-        let (acl_rows, api_key_rows) = load_acl_and_api_keys!($conn, vec![$logical_model_id]);
-        let transition = LifecycleTargetTransition {
-            logical_model_id: $logical_model_id,
-            current_target_model_id: logical_row.target_model_id,
-            requested_target_model_id: $target_model_id,
-            expected_revision: logical_row.revision,
-        };
-        let public_name_before =
-            load_logical_public_name_snapshot_async!(&mut *$conn, lifecycle_load_locked);
-        let public_name_impact = build_lifecycle_public_name_impact(
-            operation,
-            &root,
-            Some(&transition),
-            &public_name_before,
-        )?;
-        let preview = build_preview(
-            operation,
-            root,
-            Some(transition),
-            provider_rows,
-            model_rows.clone(),
-            logical_rows,
-            api_key_rows,
-            acl_rows,
-            Vec::new(),
-            public_name_impact,
-        )?;
-        (preview, logical_row, requested_model)
-    }};
-}
-
-macro_rules! load_logical_delete_snapshot {
-    ($conn:ident, $logical_model_id:expr, $conflict_on_missing:expr) => {{
-        let operation = LifecycleOperation::DeleteLogicalModel;
-        let root = LifecycleRoot {
-            kind: LifecycleRootKind::LogicalModel,
-            id: $logical_model_id,
-        };
-        let logical_hint = diesel_async::RunQueryDsl::first::<LifecycleLogicalModelRowDb>(
-            logical_model::table
-                .filter(logical_model::dsl::id.eq($logical_model_id))
-                .filter(logical_model::dsl::deleted_at.is_null())
-                .select(LifecycleLogicalModelRowDb::as_select()),
-            &mut *$conn,
-        )
-        .await
-        .optional()
-        .map_err(|source| db_error("load Logical deletion hint", source))?
-        .map(LifecycleLogicalModelRowDb::from_db)
-        .ok_or_else(|| {
-            missing_root_or_conflict(
-                LifecycleRootKind::LogicalModel,
-                $logical_model_id,
-                operation,
-                $conflict_on_missing,
-            )
-        })?;
-        let model_hint = diesel_async::RunQueryDsl::first::<LifecycleModelRowDb>(
-            model::table
-                .filter(model::dsl::id.eq(logical_hint.target_model_id))
-                .filter(model::dsl::deleted_at.is_null())
-                .select(LifecycleModelRowDb::as_select()),
-            &mut *$conn,
-        )
-        .await
-        .optional()
-        .map_err(|source| db_error("load Logical deletion Model hint", source))?
-        .map(LifecycleModelRowDb::from_db)
-        .ok_or_else(|| LifecycleRepositoryError::Invariant {
-            reason: format!(
-                "Logical Model {} target {} is missing or deleted",
-                $logical_model_id, logical_hint.target_model_id
-            ),
-        })?;
-        let provider_rows = lifecycle_load_locked!(
-            provider::table
-                .filter(provider::dsl::id.eq(model_hint.provider_id))
-                .filter(provider::dsl::deleted_at.is_null())
-                .select(LifecycleProviderRowDb::as_select()),
-            LifecycleProviderRowDb,
-            "lock Logical deletion Provider"
-        )
-        .into_iter()
-        .map(LifecycleProviderRowDb::from_db)
-        .collect::<Vec<_>>();
-        if provider_rows.len() != 1 {
-            return Err(LifecycleRepositoryError::Invariant {
-                reason: format!(
-                    "Logical Model {} target Provider {} is missing or deleted",
-                    $logical_model_id, model_hint.provider_id
-                ),
-            });
-        }
-        let model_rows = lifecycle_load_locked!(
-            model::table
-                .filter(model::dsl::id.eq(logical_hint.target_model_id))
-                .filter(model::dsl::deleted_at.is_null())
-                .select(LifecycleModelRowDb::as_select()),
-            LifecycleModelRowDb,
-            "lock Logical deletion Model"
-        )
-        .into_iter()
-        .map(LifecycleModelRowDb::from_db)
-        .collect::<Vec<_>>();
-        let logical_rows = lifecycle_load_locked!(
-            logical_model::table
-                .filter(logical_model::dsl::id.eq($logical_model_id))
-                .filter(logical_model::dsl::deleted_at.is_null())
-                .select(LifecycleLogicalModelRowDb::as_select()),
-            LifecycleLogicalModelRowDb,
-            "lock Logical deletion root"
-        )
-        .into_iter()
-        .map(LifecycleLogicalModelRowDb::from_db)
-        .collect::<Vec<_>>();
-        if logical_rows.len() != 1
-            || model_rows.len() != 1
-            || logical_rows[0].target_model_id != model_rows[0].id
-        {
-            if $conflict_on_missing {
-                return Err(LifecycleRepositoryError::LifecycleStateConflict { operation, root });
-            }
-            return Err(LifecycleRepositoryError::Invariant {
-                reason: "Logical deletion target changed while building preview".to_string(),
-            });
-        }
-        let (acl_rows, api_key_rows) = load_acl_and_api_keys!($conn, vec![$logical_model_id]);
-        let public_name_before =
-            load_logical_public_name_snapshot_async!(&mut *$conn, lifecycle_load_locked);
-        let public_name_impact =
-            build_lifecycle_public_name_impact(operation, &root, None, &public_name_before)?;
-        build_preview(
-            operation,
-            root,
-            None,
-            provider_rows,
-            model_rows,
-            logical_rows,
-            api_key_rows,
-            acl_rows,
-            Vec::new(),
-            public_name_impact,
-        )?
-    }};
-}
-
-macro_rules! load_model_delete_snapshot {
-    ($conn:ident, $model_id:expr, $conflict_on_missing:expr) => {{
-        let operation = LifecycleOperation::DeleteModel;
-        let root = LifecycleRoot {
-            kind: LifecycleRootKind::Model,
-            id: $model_id,
-        };
-        let model_hint = diesel_async::RunQueryDsl::first::<LifecycleModelRowDb>(
-            model::table
-                .filter(model::dsl::id.eq($model_id))
-                .filter(model::dsl::deleted_at.is_null())
-                .select(LifecycleModelRowDb::as_select()),
-            &mut *$conn,
-        )
-        .await
-        .optional()
-        .map_err(|source| db_error("load Model deletion hint", source))?
-        .map(LifecycleModelRowDb::from_db)
-        .ok_or_else(|| {
-            missing_root_or_conflict(
-                LifecycleRootKind::Model,
-                $model_id,
-                operation,
-                $conflict_on_missing,
-            )
-        })?;
-        let provider_rows = lifecycle_load_locked!(
-            provider::table
-                .filter(provider::dsl::id.eq(model_hint.provider_id))
-                .filter(provider::dsl::deleted_at.is_null())
-                .select(LifecycleProviderRowDb::as_select()),
-            LifecycleProviderRowDb,
-            "lock Model deletion Provider"
-        )
-        .into_iter()
-        .map(LifecycleProviderRowDb::from_db)
-        .collect::<Vec<_>>();
-        if provider_rows.len() != 1 {
-            return Err(LifecycleRepositoryError::Invariant {
-                reason: format!(
-                    "Model {} Provider {} is missing or deleted",
-                    $model_id, model_hint.provider_id
-                ),
-            });
-        }
-        let model_rows = lifecycle_load_locked!(
-            model::table
-                .filter(model::dsl::id.eq($model_id))
-                .filter(model::dsl::deleted_at.is_null())
-                .select(LifecycleModelRowDb::as_select()),
-            LifecycleModelRowDb,
-            "lock Model deletion root"
-        )
-        .into_iter()
-        .map(LifecycleModelRowDb::from_db)
-        .collect::<Vec<_>>();
-        if model_rows.len() != 1 {
-            return Err(missing_root_or_conflict(
-                LifecycleRootKind::Model,
-                $model_id,
-                operation,
-                $conflict_on_missing,
-            ));
-        }
-        let logical_rows = lifecycle_load_locked!(
-            logical_model::table
-                .filter(logical_model::dsl::target_model_id.eq($model_id))
-                .filter(logical_model::dsl::deleted_at.is_null())
-                .order(logical_model::dsl::id.asc())
-                .select(LifecycleLogicalModelRowDb::as_select()),
-            LifecycleLogicalModelRowDb,
-            "lock Model deletion Logical Models"
-        )
-        .into_iter()
-        .map(LifecycleLogicalModelRowDb::from_db)
-        .collect::<Vec<_>>();
-        let logical_ids = logical_rows
-            .iter()
-            .map(|value| value.id)
-            .collect::<Vec<_>>();
-        let (acl_rows, api_key_rows) = load_acl_and_api_keys!($conn, logical_ids);
-        let binding_rows = lifecycle_load_locked!(
-            model_rate_card_binding::table
-                .filter(model_rate_card_binding::dsl::model_id.eq($model_id))
-                .select(LifecycleRateCardBindingRowDb::as_select()),
-            LifecycleRateCardBindingRowDb,
-            "lock Model Rate Card binding"
-        )
-        .into_iter()
-        .map(LifecycleRateCardBindingRowDb::from_db)
-        .collect::<Vec<_>>();
-        let public_name_before =
-            load_logical_public_name_snapshot_async!(&mut *$conn, lifecycle_load_locked);
-        let public_name_impact =
-            build_lifecycle_public_name_impact(operation, &root, None, &public_name_before)?;
-        build_preview(
-            operation,
-            root,
-            None,
-            provider_rows,
-            model_rows,
-            logical_rows,
-            api_key_rows,
-            acl_rows,
-            dependent_states(Vec::new(), Vec::new(), Vec::new(), Vec::new(), binding_rows),
-            public_name_impact,
-        )?
-    }};
-}
-
-macro_rules! load_provider_delete_snapshot {
-    ($conn:ident, $provider_id:expr, $conflict_on_missing:expr) => {{
-        let operation = LifecycleOperation::DeleteProvider;
-        let root = LifecycleRoot {
-            kind: LifecycleRootKind::Provider,
-            id: $provider_id,
-        };
-        let provider_rows = lifecycle_load_locked!(
-            provider::table
-                .filter(provider::dsl::id.eq($provider_id))
-                .filter(provider::dsl::deleted_at.is_null())
-                .select(LifecycleProviderRowDb::as_select()),
-            LifecycleProviderRowDb,
-            "lock Provider deletion root"
-        )
-        .into_iter()
-        .map(LifecycleProviderRowDb::from_db)
-        .collect::<Vec<_>>();
-        if provider_rows.len() != 1 {
-            return Err(missing_root_or_conflict(
-                LifecycleRootKind::Provider,
-                $provider_id,
-                operation,
-                $conflict_on_missing,
-            ));
-        }
-        let model_rows = lifecycle_load_locked!(
-            model::table
-                .filter(model::dsl::provider_id.eq($provider_id))
-                .filter(model::dsl::deleted_at.is_null())
-                .order(model::dsl::id.asc())
-                .select(LifecycleModelRowDb::as_select()),
-            LifecycleModelRowDb,
-            "lock Provider deletion Models"
-        )
-        .into_iter()
-        .map(LifecycleModelRowDb::from_db)
-        .collect::<Vec<_>>();
-        let model_ids = model_rows.iter().map(|value| value.id).collect::<Vec<_>>();
-        let logical_rows = if model_ids.is_empty() {
-            Vec::new()
-        } else {
-            lifecycle_load_locked!(
-                logical_model::table
-                    .filter(logical_model::dsl::target_model_id.eq_any(&model_ids))
-                    .filter(logical_model::dsl::deleted_at.is_null())
-                    .order(logical_model::dsl::id.asc())
-                    .select(LifecycleLogicalModelRowDb::as_select()),
-                LifecycleLogicalModelRowDb,
-                "lock Provider deletion Logical Models"
-            )
-            .into_iter()
-            .map(LifecycleLogicalModelRowDb::from_db)
-            .collect::<Vec<_>>()
-        };
-        let logical_ids = logical_rows
-            .iter()
-            .map(|value| value.id)
-            .collect::<Vec<_>>();
-        let (acl_rows, api_key_rows) = load_acl_and_api_keys!($conn, logical_ids);
-        let binding_rows = if model_ids.is_empty() {
-            Vec::new()
-        } else {
-            lifecycle_load_locked!(
-                model_rate_card_binding::table
-                    .filter(model_rate_card_binding::dsl::model_id.eq_any(&model_ids))
-                    .order(model_rate_card_binding::dsl::model_id.asc())
-                    .select(LifecycleRateCardBindingRowDb::as_select()),
-                LifecycleRateCardBindingRowDb,
-                "lock Provider deletion Rate Card bindings"
-            )
-            .into_iter()
-            .map(LifecycleRateCardBindingRowDb::from_db)
-            .collect::<Vec<_>>()
-        };
-        // All Sources participate because an active patch Variant can still refer to a
-        // previously soft-deleted Source owned by this Provider.
-        let source_rows = lifecycle_load_locked!(
-            upstream_source::table
-                .filter(upstream_source::dsl::provider_id.eq($provider_id))
-                .order(upstream_source::dsl::id.asc())
-                .select(LifecycleSourceRowDb::as_select()),
-            LifecycleSourceRowDb,
-            "lock Provider deletion Sources"
-        )
-        .into_iter()
-        .map(LifecycleSourceRowDb::from_db)
-        .collect::<Vec<_>>();
-        let provider_key_rows = lifecycle_load_locked!(
-            provider_api_key::table
-                .filter(provider_api_key::dsl::provider_id.eq($provider_id))
-                .filter(provider_api_key::dsl::deleted_at.is_null())
-                .order(provider_api_key::dsl::id.asc())
-                .select(LifecycleProviderApiKeyRowDb::as_select()),
-            LifecycleProviderApiKeyRowDb,
-            "lock Provider deletion API keys"
-        )
-        .into_iter()
-        .map(LifecycleProviderApiKeyRowDb::from_db)
-        .collect::<Vec<_>>();
-        let source_ids = source_rows.iter().map(|value| value.id).collect::<Vec<_>>();
-        let variant_rows = if source_ids.is_empty() {
-            Vec::new()
-        } else {
-            lifecycle_load_locked!(
-                request_patch_variant::table
-                    .filter(request_patch_variant::dsl::source_id.eq_any(&source_ids))
-                    .filter(request_patch_variant::dsl::deleted_at.is_null())
-                    .order(request_patch_variant::dsl::id.asc())
-                    .select(LifecyclePatchVariantRowDb::as_select()),
-                LifecyclePatchVariantRowDb,
-                "lock Provider deletion Patch Variants"
-            )
-            .into_iter()
-            .map(LifecyclePatchVariantRowDb::from_db)
-            .collect::<Vec<_>>()
-        };
-        let variant_ids = variant_rows
-            .iter()
-            .map(|value| value.id)
-            .collect::<Vec<_>>();
-        let rule_rows = if variant_ids.is_empty() {
-            Vec::new()
-        } else {
-            lifecycle_load_locked!(
-                request_patch_rule::table
-                    .filter(request_patch_rule::dsl::variant_id.eq_any(&variant_ids))
-                    .filter(request_patch_rule::dsl::deleted_at.is_null())
-                    .order(request_patch_rule::dsl::id.asc())
-                    .select(LifecyclePatchRuleRowDb::as_select()),
-                LifecyclePatchRuleRowDb,
-                "lock Provider deletion Patch Rules"
-            )
-            .into_iter()
-            .map(LifecyclePatchRuleRowDb::from_db)
-            .collect::<Vec<_>>()
-        };
-        let public_name_before =
-            load_logical_public_name_snapshot_async!(&mut *$conn, lifecycle_load_locked);
-        let public_name_impact =
-            build_lifecycle_public_name_impact(operation, &root, None, &public_name_before)?;
-        build_preview(
-            operation,
-            root,
-            None,
-            provider_rows,
-            model_rows,
-            logical_rows,
-            api_key_rows,
-            acl_rows,
-            dependent_states(
-                source_rows,
-                provider_key_rows,
-                variant_rows,
-                rule_rows,
-                binding_rows,
-            ),
-            public_name_impact,
-        )?
-    }};
-}
-
 macro_rules! lifecycle_transaction {
-    ($connection:ident as $conn:ident, $block:block) => {{
+    ($connection:ident as $conn:ident, $body:block) => {{
         match $connection {
             crate::runtime::RuntimeConnection::Postgres($conn) => {
-                #[allow(unused_imports)]
-                use self::_postgres_model::*;
-                #[allow(unused_imports)]
                 use crate::_postgres_schema::*;
-                use diesel::prelude::*;
                 use diesel_async::AsyncConnection;
                 $conn
                     .transaction(async move |$conn| {
@@ -1382,16 +844,12 @@ macro_rules! lifecycle_transaction {
                                 .map_err(|source| db_error($operation, source))?
                             }};
                         }
-                        $block
+                        $body
                     })
                     .await
             }
             crate::runtime::RuntimeConnection::Sqlite($conn) => {
-                #[allow(unused_imports)]
-                use self::_sqlite_model::*;
-                #[allow(unused_imports)]
                 use crate::_sqlite_schema::*;
-                use diesel::prelude::*;
                 use diesel_async::AsyncConnection;
                 $conn
                     .transaction(async move |$conn| {
@@ -1411,9 +869,349 @@ macro_rules! lifecycle_transaction {
                         .map_err(|source| {
                             db_error("serialize SQLite lifecycle transaction", source)
                         })?;
-                        $block
+                        $body
                     })
                     .await
+            }
+        }
+    }};
+}
+
+macro_rules! load_current_state {
+    ($conn:ident) => {{
+        let providers = lifecycle_load_locked!(
+            provider::table
+                .inner_join(
+                    provider_version::table
+                        .on(provider_version::dsl::id.eq(provider::dsl::current_version_id),)
+                )
+                .filter(provider::dsl::deleted_at.is_null())
+                .order(provider::dsl::id.asc())
+                .select((
+                    provider::dsl::id,
+                    provider::dsl::provider_key,
+                    provider_version::dsl::name,
+                    provider_version::dsl::is_enabled,
+                    provider::dsl::deleted_at,
+                    provider::dsl::updated_at,
+                    provider_version::dsl::default_source_id,
+                )),
+            ProviderRow,
+            "load lifecycle Providers"
+        );
+        let models = lifecycle_load_locked!(
+            model::table
+                .inner_join(
+                    model_version::table
+                        .on(model_version::dsl::id.eq(model::dsl::current_version_id)),
+                )
+                .filter(model::dsl::deleted_at.is_null())
+                .order(model::dsl::id.asc())
+                .select((
+                    model::dsl::id,
+                    model::dsl::provider_id,
+                    model::dsl::current_version_id,
+                    model_version::dsl::public_name,
+                    model_version::dsl::upstream_model_name,
+                    model::dsl::model_kind,
+                    model_version::dsl::source_selection_mode,
+                    model::dsl::billing_mode,
+                    model::dsl::current_rate_card_id,
+                    model::dsl::revision,
+                    model_version::dsl::is_enabled,
+                    model_version::dsl::direct_access_enabled,
+                    model::dsl::deleted_at,
+                    model::dsl::created_at,
+                    model::dsl::updated_at,
+                )),
+            ModelRow,
+            "load lifecycle Models"
+        );
+        let logical_models =
+            lifecycle_load_locked!(
+                logical_model::table
+                    .inner_join(logical_model_version::table.on(
+                        logical_model_version::dsl::id.eq(logical_model::dsl::current_version_id),
+                    ))
+                    .filter(logical_model::dsl::deleted_at.is_null())
+                    .order(logical_model::dsl::id.asc())
+                    .select((
+                        logical_model::dsl::id,
+                        logical_model::dsl::current_version_id,
+                        logical_model_version::dsl::version_no,
+                        logical_model_version::dsl::public_name,
+                        logical_model::dsl::description,
+                        logical_model::dsl::model_kind,
+                        logical_model_version::dsl::target_model_id,
+                        logical_model_version::dsl::is_enabled,
+                        logical_model::dsl::revision,
+                        logical_model::dsl::deleted_at,
+                        logical_model::dsl::created_at,
+                        logical_model::dsl::updated_at,
+                    )),
+                LogicalRow,
+                "load lifecycle Logical Models"
+            );
+        let api_keys = lifecycle_load_locked!(
+            api_key::table
+                .inner_join(
+                    api_key_version::table
+                        .on(api_key_version::dsl::id.eq(api_key::dsl::current_version_id)),
+                )
+                .filter(api_key::dsl::deleted_at.is_null())
+                .order(api_key::dsl::id.asc())
+                .select((
+                    api_key::dsl::id,
+                    api_key::dsl::current_version_id,
+                    api_key_version::dsl::name,
+                    api_key_version::dsl::is_enabled,
+                    api_key::dsl::revision,
+                    api_key::dsl::deleted_at,
+                    api_key::dsl::updated_at,
+                )),
+            ApiKeyRow,
+            "load lifecycle API Keys"
+        );
+        let acl_rules = lifecycle_load_locked!(
+            api_key::table
+                .inner_join(
+                    api_key_version::table
+                        .on(api_key_version::dsl::id.eq(api_key::dsl::current_version_id)),
+                )
+                .inner_join(api_key_version_acl_rule::table.on(
+                    api_key_version_acl_rule::dsl::api_key_version_id.eq(api_key_version::dsl::id),
+                ))
+                .filter(api_key::dsl::deleted_at.is_null())
+                .filter(api_key_version_acl_rule::dsl::logical_model_id.is_not_null())
+                .order((
+                    api_key::dsl::id.asc(),
+                    api_key_version_acl_rule::dsl::rule_order.asc(),
+                ))
+                .select((
+                    api_key::dsl::id,
+                    api_key_version_acl_rule::dsl::logical_model_id,
+                    api_key_version_acl_rule::dsl::is_enabled,
+                )),
+            AclRow,
+            "load lifecycle ACL rules"
+        );
+        let sources = lifecycle_load_locked!(
+            upstream_source::table
+                .inner_join(upstream_source_version::table.on(
+                    upstream_source_version::dsl::id.eq(upstream_source::dsl::current_version_id),
+                ))
+                .filter(upstream_source::dsl::deleted_at.is_null())
+                .order(upstream_source::dsl::id.asc())
+                .select((
+                    upstream_source::dsl::id,
+                    upstream_source::dsl::provider_id,
+                    upstream_source_version::dsl::is_enabled,
+                    upstream_source::dsl::deleted_at,
+                    upstream_source::dsl::updated_at,
+                )),
+            SourceRow,
+            "load lifecycle Sources"
+        );
+        let provider_credentials = lifecycle_load_locked!(
+            provider_credential::table
+                .filter(provider_credential::dsl::deleted_at.is_null())
+                .order(provider_credential::dsl::id.asc())
+                .select((
+                    provider_credential::dsl::id,
+                    provider_credential::dsl::provider_id,
+                    provider_credential::dsl::is_enabled,
+                    provider_credential::dsl::deleted_at,
+                    provider_credential::dsl::updated_at,
+                )),
+            ProviderCredentialRow,
+            "load lifecycle Provider Credentials"
+        );
+        let patches = lifecycle_load_locked!(
+            request_patch_variant::table
+                .inner_join(
+                    request_patch_variant_version::table.on(request_patch_variant_version::dsl::id
+                        .eq(request_patch_variant::dsl::current_version_id),)
+                )
+                .filter(request_patch_variant::dsl::deleted_at.is_null())
+                .order(request_patch_variant::dsl::id.asc())
+                .select((
+                    request_patch_variant::dsl::id,
+                    request_patch_variant::dsl::source_id,
+                    request_patch_variant::dsl::model_id,
+                    request_patch_variant_version::dsl::is_enabled,
+                    request_patch_variant::dsl::revision,
+                    request_patch_variant::dsl::deleted_at,
+                    request_patch_variant::dsl::updated_at,
+                )),
+            PatchRow,
+            "load lifecycle Request Patch Variants"
+        );
+        CurrentState {
+            providers,
+            models,
+            logical_models,
+            api_keys,
+            acl_rules,
+            sources,
+            provider_credentials,
+            patches,
+        }
+    }};
+}
+
+macro_rules! append_disabled_acl_versions {
+    ($conn:ident, $state:expr, $logical_ids:expr, $id_generator:expr, $now:expr) => {{
+        let logical_ids = $logical_ids;
+        for key in &$state.api_keys {
+            let current_rules = diesel_async::RunQueryDsl::load::<(
+                i32,
+                bool,
+                DbAction,
+                DbRuleScope,
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+                Option<String>,
+            )>(
+                api_key_version_acl_rule::table
+                    .filter(
+                        api_key_version_acl_rule::dsl::api_key_version_id
+                            .eq(key.current_version_id),
+                    )
+                    .order(api_key_version_acl_rule::dsl::rule_order.asc())
+                    .select((
+                        api_key_version_acl_rule::dsl::rule_order,
+                        api_key_version_acl_rule::dsl::is_enabled,
+                        api_key_version_acl_rule::dsl::effect,
+                        api_key_version_acl_rule::dsl::target_kind,
+                        api_key_version_acl_rule::dsl::provider_id,
+                        api_key_version_acl_rule::dsl::model_id,
+                        api_key_version_acl_rule::dsl::logical_model_id,
+                        api_key_version_acl_rule::dsl::note,
+                    )),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|source| db_error("load lifecycle API Key ACL", source))?;
+            if !current_rules.iter().any(|row| {
+                row.1
+                    && row
+                        .6
+                        .is_some_and(|logical_id| logical_ids.contains(&logical_id))
+            }) {
+                continue;
+            }
+            let current = diesel_async::RunQueryDsl::first::<(
+                i64,
+                String,
+                bool,
+                Option<i64>,
+                DbAction,
+                Option<i32>,
+                Option<i32>,
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+            )>(
+                api_key_version::table
+                    .filter(api_key_version::dsl::id.eq(key.current_version_id))
+                    .select((
+                        api_key_version::dsl::version_no,
+                        api_key_version::dsl::name,
+                        api_key_version::dsl::is_enabled,
+                        api_key_version::dsl::expires_at,
+                        api_key_version::dsl::default_action,
+                        api_key_version::dsl::rate_limit_rpm,
+                        api_key_version::dsl::max_concurrent_requests,
+                        api_key_version::dsl::quota_daily_requests,
+                        api_key_version::dsl::quota_daily_tokens,
+                        api_key_version::dsl::quota_monthly_tokens,
+                    )),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|source| db_error("load lifecycle API Key policy", source))?;
+            let version_no =
+                current
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| LifecycleRepositoryError::Invariant {
+                        reason: "API Key policy version overflow".to_string(),
+                    })?;
+            let revision =
+                key.revision
+                    .checked_add(1)
+                    .ok_or_else(|| LifecycleRepositoryError::Invariant {
+                        reason: "API Key revision overflow".to_string(),
+                    })?;
+            let version_id = $id_generator.generate_id();
+            diesel_async::RunQueryDsl::execute(
+                diesel::insert_into(api_key_version::table).values((
+                    api_key_version::dsl::id.eq(version_id),
+                    api_key_version::dsl::api_key_id.eq(key.id),
+                    api_key_version::dsl::version_no.eq(version_no),
+                    api_key_version::dsl::name.eq(&current.1),
+                    api_key_version::dsl::is_enabled.eq(current.2),
+                    api_key_version::dsl::expires_at.eq(current.3),
+                    api_key_version::dsl::default_action.eq(current.4),
+                    api_key_version::dsl::rate_limit_rpm.eq(current.5),
+                    api_key_version::dsl::max_concurrent_requests.eq(current.6),
+                    api_key_version::dsl::quota_daily_requests.eq(current.7),
+                    api_key_version::dsl::quota_daily_tokens.eq(current.8),
+                    api_key_version::dsl::quota_monthly_tokens.eq(current.9),
+                    api_key_version::dsl::created_at.eq($now),
+                )),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|source| db_error("append lifecycle API Key policy", source))?;
+            for (order, enabled, effect, scope, provider_id, model_id, logical_id, note) in
+                current_rules
+            {
+                diesel_async::RunQueryDsl::execute(
+                    diesel::insert_into(api_key_version_acl_rule::table).values((
+                        api_key_version_acl_rule::dsl::api_key_version_id.eq(version_id),
+                        api_key_version_acl_rule::dsl::rule_order.eq(order),
+                        api_key_version_acl_rule::dsl::is_enabled
+                            .eq(enabled && !logical_id.is_some_and(|id| logical_ids.contains(&id))),
+                        api_key_version_acl_rule::dsl::effect.eq(effect),
+                        api_key_version_acl_rule::dsl::target_kind.eq(scope),
+                        api_key_version_acl_rule::dsl::provider_id.eq(provider_id),
+                        api_key_version_acl_rule::dsl::model_id.eq(model_id),
+                        api_key_version_acl_rule::dsl::logical_model_id.eq(logical_id),
+                        api_key_version_acl_rule::dsl::note.eq(note),
+                    )),
+                    &mut *$conn,
+                )
+                .await
+                .map_err(|source| db_error("copy lifecycle API Key ACL", source))?;
+            }
+            let affected = diesel_async::RunQueryDsl::execute(
+                diesel::update(
+                    api_key::table
+                        .filter(api_key::dsl::id.eq(key.id))
+                        .filter(api_key::dsl::current_version_id.eq(key.current_version_id))
+                        .filter(api_key::dsl::revision.eq(key.revision))
+                        .filter(api_key::dsl::deleted_at.is_null()),
+                )
+                .set((
+                    api_key::dsl::current_version_id.eq(version_id),
+                    api_key::dsl::current_name.eq(&current.1),
+                    api_key::dsl::revision.eq(revision),
+                    api_key::dsl::updated_at.eq($now),
+                )),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|source| db_error("switch lifecycle API Key policy", source))?;
+            if affected != 1 {
+                return Err(LifecycleRepositoryError::LifecycleStateConflict {
+                    operation: LifecycleOperation::DeleteLogicalModel,
+                    root: LifecycleRoot {
+                        kind: LifecycleRootKind::LogicalModel,
+                        id: *logical_ids.iter().next().unwrap_or(&key.id),
+                    },
+                });
             }
         }
     }};
@@ -1451,80 +1249,31 @@ impl LogicalModelLifecycleRepository {
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     lifecycle_transaction!(connection as conn, {
-                        let operation = LifecycleOperation::QuickPublish;
-                        let public_name_before = load_logical_public_name_snapshot_async!(
+                        let state = load_current_state!(conn);
+                        let before = load_logical_public_name_snapshot_async!(
                             &mut *conn,
                             lifecycle_load_locked
                         );
-                        let target_hint = diesel_async::RunQueryDsl::first::<LifecycleModelRowDb>(
-                            model::table
-                                .filter(model::dsl::id.eq(target_model_id))
-                                .filter(model::dsl::deleted_at.is_null())
-                                .select(LifecycleModelRowDb::as_select()),
-                            &mut *conn,
-                        )
-                        .await
-                        .optional()
-                        .map_err(|source| db_error("load quick-publish Model hint", source))?
-                        .map(LifecycleModelRowDb::from_db)
-                        .ok_or_else(|| {
-                            missing_root_or_conflict(
-                                LifecycleRootKind::Model,
-                                target_model_id,
-                                operation,
-                                false,
-                            )
-                        })?;
-                        let provider_rows = lifecycle_load_locked!(
-                            provider::table
-                                .filter(provider::dsl::id.eq(target_hint.provider_id))
-                                .filter(provider::dsl::deleted_at.is_null())
-                                .select(LifecycleProviderRowDb::as_select()),
-                            LifecycleProviderRowDb,
-                            "lock quick-publish Provider"
-                        );
-                        if provider_rows.len() != 1 {
-                            return Err(LifecycleRepositoryError::NotFound {
+                        let target = state
+                            .models
+                            .iter()
+                            .find(|row| row.id == target_model_id)
+                            .ok_or(LifecycleRepositoryError::NotFound {
                                 kind: LifecycleRootKind::Model,
                                 id: target_model_id,
-                            });
-                        }
-                        let target_rows = lifecycle_load_locked!(
-                            model::table
-                                .filter(model::dsl::id.eq(target_model_id))
-                                .filter(model::dsl::deleted_at.is_null())
-                                .select(LifecycleModelRowDb::as_select()),
-                            LifecycleModelRowDb,
-                            "lock quick-publish Model"
-                        )
-                        .into_iter()
-                        .map(LifecycleModelRowDb::from_db)
-                        .collect::<Vec<_>>();
-                        let target_row = target_rows.first().cloned().ok_or(
-                            LifecycleRepositoryError::NotFound {
-                                kind: LifecycleRootKind::Model,
-                                id: target_model_id,
-                            },
-                        )?;
-                        let target = target_row.as_model();
+                            })?
+                            .as_model();
                         let name = normalize_logical_model_name(
                             requested_name
                                 .clone()
                                 .unwrap_or_else(|| target.model_name.clone()),
                         )?;
-                        let existing_rows = lifecycle_load_locked!(
-                            logical_model::table
-                                .filter(logical_model::dsl::name.eq(&name))
-                                .filter(logical_model::dsl::deleted_at.is_null())
-                                .select(LifecycleLogicalModelRowDb::as_select()),
-                            LifecycleLogicalModelRowDb,
-                            "lock quick-publish existing Logical Model"
-                        )
-                        .into_iter()
-                        .map(LifecycleLogicalModelRowDb::from_db)
-                        .collect::<Vec<_>>();
-                        if let Some(existing_row) = existing_rows.first() {
-                            let existing = LogicalModel::from(existing_row);
+                        if let Some(existing) = state
+                            .logical_models
+                            .iter()
+                            .find(|row| row.name == name)
+                            .map(LogicalRow::as_logical_model)
+                        {
                             return match plan_quick_publish(Some(name), &target, Some(&existing))? {
                                 QuickPublishPlan::Unchanged { .. } => {
                                     Ok(QuickPublishRepositoryOutcome::Unchanged {
@@ -1532,16 +1281,29 @@ impl LogicalModelLifecycleRepository {
                                     })
                                 }
                                 QuickPublishPlan::SwitchRequiresConfirmation {
+                                    current_target_model_id,
+                                    requested_target_model_id,
                                     expected_revision,
                                     ..
                                 } => {
-                                    let (preview, _, _) = load_target_switch_snapshot!(
-                                        conn,
-                                        existing.id,
-                                        target_model_id,
+                                    let root = LifecycleRoot {
+                                        kind: LifecycleRootKind::LogicalModel,
+                                        id: existing.id,
+                                    };
+                                    let transition = LifecycleTargetTransition {
+                                        logical_model_id: existing.id,
+                                        current_target_model_id,
+                                        requested_target_model_id,
                                         expected_revision,
-                                        false
-                                    );
+                                    };
+                                    let preview = build_preview(
+                                        &state,
+                                        &before,
+                                        LifecycleOperation::TargetSwitch,
+                                        root,
+                                        Some(transition),
+                                        false,
+                                    )?;
                                     Ok(QuickPublishRepositoryOutcome::SwitchRequiresConfirmation {
                                         logical_model: existing,
                                         preview,
@@ -1549,20 +1311,18 @@ impl LogicalModelLifecycleRepository {
                                 }
                                 QuickPublishPlan::Create { .. } => {
                                     Err(LifecycleRepositoryError::Invariant {
-                                        reason: "quick-publish existing name planned a create"
+                                        reason: "existing quick-publish name planned creation"
                                             .to_string(),
                                     })
                                 }
                             };
                         }
-
-                        ensure_public_name_available(&public_name_before, &name, None)?;
-
+                        ensure_public_name_available(&before, &name, None)?;
                         let now =
                             forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
-                        let logical_model = LogicalModel::try_create(
+                        let logical = LogicalModel::try_create(
                             logical_model_id,
-                            cyder_domain::logical_model::CreateLogicalModelInput {
+                            CreateLogicalModelInput {
                                 name: name.clone(),
                                 description: None,
                                 target_model_id,
@@ -1571,10 +1331,20 @@ impl LogicalModelLifecycleRepository {
                             &target,
                             now,
                         )?;
-                        let row = LifecycleLogicalModelRow::from(&logical_model);
                         let inserted = diesel_async::RunQueryDsl::execute(
                             diesel::insert_into(logical_model::table)
-                                .values(LifecycleLogicalModelRowDb::to_db(&row))
+                                .values((
+                                    logical_model::dsl::id.eq(logical.id),
+                                    logical_model::dsl::current_version_id.eq(logical.id),
+                                    logical_model::dsl::current_public_name.eq(&logical.name),
+                                    logical_model::dsl::model_kind
+                                        .eq(DbModelKind::from(logical.model_kind.clone())),
+                                    logical_model::dsl::description.eq(&logical.description),
+                                    logical_model::dsl::revision.eq(logical.revision),
+                                    logical_model::dsl::deleted_at.eq(logical.deleted_at),
+                                    logical_model::dsl::created_at.eq(logical.created_at),
+                                    logical_model::dsl::updated_at.eq(logical.updated_at),
+                                ))
                                 .on_conflict_do_nothing(),
                             &mut *conn,
                         )
@@ -1582,67 +1352,31 @@ impl LogicalModelLifecycleRepository {
                         .map_err(|source| {
                             db_error("create quick-published Logical Model", source)
                         })?;
-                        if inserted == 1 {
-                            let public_name_after = load_logical_public_name_snapshot_async!(
-                                &mut *conn,
-                                lifecycle_load_locked
-                            );
-                            validate_final_state(
-                                &logical_public_name_mutation_root(logical_model_id),
-                                &public_name_before,
-                                &public_name_after,
-                            )?;
-                            return Ok(QuickPublishRepositoryOutcome::Created { logical_model });
+                        if inserted != 1 {
+                            return Err(LifecycleRepositoryError::NameConflict { name });
                         }
-
-                        let winner_rows = lifecycle_load_locked!(
-                            logical_model::table
-                                .filter(logical_model::dsl::name.eq(&name))
-                                .filter(logical_model::dsl::deleted_at.is_null())
-                                .select(LifecycleLogicalModelRowDb::as_select()),
-                            LifecycleLogicalModelRowDb,
-                            "lock quick-publish concurrent winner"
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(logical_model_version::table).values((
+                                logical_model_version::dsl::id.eq(logical.id),
+                                logical_model_version::dsl::logical_model_id.eq(logical.id),
+                                logical_model_version::dsl::version_no.eq(1_i64),
+                                logical_model_version::dsl::public_name.eq(&logical.name),
+                                logical_model_version::dsl::target_model_id.eq(target_model_id),
+                                logical_model_version::dsl::is_enabled.eq(true),
+                                logical_model_version::dsl::created_at.eq(now),
+                            )),
+                            &mut *conn,
                         )
-                        .into_iter()
-                        .map(LifecycleLogicalModelRowDb::from_db)
-                        .collect::<Vec<_>>();
-                        let winner =
-                            winner_rows.first().map(LogicalModel::from).ok_or_else(|| {
-                                LifecycleRepositoryError::Invariant {
-                                reason:
-                                    "quick-publish insert conflicted without an active name winner"
-                                        .to_string(),
-                            }
-                            })?;
-                        match plan_quick_publish(Some(name), &target, Some(&winner))? {
-                            QuickPublishPlan::Unchanged { .. } => {
-                                Ok(QuickPublishRepositoryOutcome::Unchanged {
-                                    logical_model: winner,
-                                })
-                            }
-                            QuickPublishPlan::SwitchRequiresConfirmation {
-                                expected_revision,
-                                ..
-                            } => {
-                                let (preview, _, _) = load_target_switch_snapshot!(
-                                    conn,
-                                    winner.id,
-                                    target_model_id,
-                                    expected_revision,
-                                    false
-                                );
-                                Ok(QuickPublishRepositoryOutcome::SwitchRequiresConfirmation {
-                                    logical_model: winner,
-                                    preview,
-                                })
-                            }
-                            QuickPublishPlan::Create { .. } => {
-                                Err(LifecycleRepositoryError::Invariant {
-                                    reason: "quick-publish conflict winner planned a create"
-                                        .to_string(),
-                                })
-                            }
-                        }
+                        .await
+                        .map_err(|source| db_error("create quick-published Version", source))?;
+                        let after = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
+                        validate_final_state(&public_name_root(logical.id), &before, &after)?;
+                        Ok(QuickPublishRepositoryOutcome::Created {
+                            logical_model: logical,
+                        })
                     })
                 })
             })
@@ -1686,23 +1420,45 @@ impl LogicalModelLifecycleRepository {
         logical_model_id: i64,
         target_model_id: i64,
         expected_revision: i64,
-        conflict_on_stale: bool,
+        conflict: bool,
     ) -> Result<LifecyclePreview, LifecycleRepositoryError> {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     lifecycle_transaction!(connection as conn, {
-                        let (preview, logical_row, requested_model) = load_target_switch_snapshot!(
-                            conn,
-                            logical_model_id,
-                            target_model_id,
-                            expected_revision,
-                            conflict_on_stale
+                        let state = load_current_state!(conn);
+                        let logical = state
+                            .logical_models
+                            .iter()
+                            .find(|row| row.id == logical_model_id)
+                            .ok_or_else(|| {
+                                root_error(
+                                    LifecycleOperation::TargetSwitch,
+                                    LifecycleRootKind::LogicalModel,
+                                    logical_model_id,
+                                    conflict,
+                                )
+                            })?;
+                        let before = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
                         );
-                        LogicalModel::from(&logical_row)
-                            .plan_target_switch(&requested_model.as_model(), expected_revision)
-                            .map_err(|error| map_logical_validation(logical_model_id, error))?;
-                        Ok(preview)
+                        build_preview(
+                            &state,
+                            &before,
+                            LifecycleOperation::TargetSwitch,
+                            LifecycleRoot {
+                                kind: LifecycleRootKind::LogicalModel,
+                                id: logical_model_id,
+                            },
+                            Some(LifecycleTargetTransition {
+                                logical_model_id,
+                                current_target_model_id: logical.target_model_id,
+                                requested_target_model_id: target_model_id,
+                                expected_revision,
+                            }),
+                            conflict,
+                        )
                     })
                 })
             })
@@ -1760,90 +1516,136 @@ impl LogicalModelLifecycleRepository {
         state_fingerprint: LifecycleStateFingerprint,
         forced_now: Option<i64>,
     ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
+        let new_version_id = database.id_generator().generate_id();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     lifecycle_transaction!(connection as conn, {
-                        let (preview, logical_row, requested_model) = load_target_switch_snapshot!(
-                            conn,
-                            logical_model_id,
-                            target_model_id,
-                            expected_revision,
-                            true
-                        );
-                        ensure_preview_matches(&preview, contract_version, state_fingerprint)?;
-                        let current = LogicalModel::from(&logical_row);
-                        let plan = current
-                            .plan_target_switch(&requested_model.as_model(), expected_revision)
-                            .map_err(|error| map_logical_validation(logical_model_id, error))?;
-                        let now =
-                            forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
-                        let (changed, resulting_revision, logical_model) = match plan {
-                            LogicalModelTargetSwitchPlan::Unchanged => {
-                                (false, current.revision, current)
-                            }
-                            LogicalModelTargetSwitchPlan::Changed {
-                                target_model_id,
-                                next_revision,
-                            } => {
-                                let affected = diesel_async::RunQueryDsl::execute(
-                                    diesel::update(
-                                        logical_model::table
-                                            .filter(logical_model::dsl::id.eq(logical_model_id))
-                                            .filter(
-                                                logical_model::dsl::revision.eq(expected_revision),
-                                            )
-                                            .filter(logical_model::dsl::deleted_at.is_null()),
-                                    )
-                                    .set((
-                                        logical_model::dsl::target_model_id.eq(target_model_id),
-                                        logical_model::dsl::revision.eq(next_revision),
-                                        logical_model::dsl::updated_at.eq(now),
-                                    )),
-                                    &mut *conn,
+                        let state = load_current_state!(conn);
+                        let logical = state
+                            .logical_models
+                            .iter()
+                            .find(|row| row.id == logical_model_id)
+                            .ok_or_else(|| {
+                                root_error(
+                                    LifecycleOperation::TargetSwitch,
+                                    LifecycleRootKind::LogicalModel,
+                                    logical_model_id,
+                                    true,
                                 )
-                                .await
-                                .map_err(|source| {
-                                    db_error("apply Logical target switch", source)
-                                })?;
-                                if affected != 1 {
-                                    return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                        operation: LifecycleOperation::TargetSwitch,
-                                        root: LifecycleRoot {
-                                            kind: LifecycleRootKind::LogicalModel,
-                                            id: logical_model_id,
-                                        },
-                                    });
-                                }
-                                let mut changed_model = current;
-                                changed_model.target_model_id = target_model_id;
-                                changed_model.revision = next_revision;
-                                changed_model.updated_at = now;
-                                (true, next_revision, changed_model)
-                            }
-                        };
-                        let public_name_after = load_logical_public_name_snapshot_async!(
+                            })?
+                            .clone();
+                        let before = load_logical_public_name_snapshot_async!(
                             &mut *conn,
                             lifecycle_load_locked
                         );
-                        validate_projected_final_state(
-                            preview.projection.public_name_impact(),
-                            &public_name_after,
-                        )?;
-                        let receipt = lifecycle_receipt(
+                        let preview = build_preview(
+                            &state,
+                            &before,
                             LifecycleOperation::TargetSwitch,
                             LifecycleRoot {
                                 kind: LifecycleRootKind::LogicalModel,
                                 id: logical_model_id,
                             },
+                            Some(LifecycleTargetTransition {
+                                logical_model_id,
+                                current_target_model_id: logical.target_model_id,
+                                requested_target_model_id: target_model_id,
+                                expected_revision,
+                            }),
+                            true,
+                        )?;
+                        ensure_preview_matches(&preview, contract_version, state_fingerprint)?;
+                        let now =
+                            forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
+                        if logical.target_model_id == target_model_id {
+                            let receipt = lifecycle_receipt(
+                                LifecycleOperation::TargetSwitch,
+                                preview.projection.root().clone(),
+                                &preview.projection,
+                                Some(logical.revision),
+                                now,
+                            )?;
+                            return Ok(LifecycleApplyResult {
+                                receipt,
+                                changed: false,
+                                logical_model: Some(logical.as_logical_model()),
+                            });
+                        }
+                        let new_revision = logical
+                            .revision
+                            .checked_add(1)
+                            .ok_or(LogicalModelValidationError::RevisionOverflow)?;
+                        let version_no = logical
+                            .version_no
+                            .checked_add(1)
+                            .ok_or(LogicalModelValidationError::RevisionOverflow)?;
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(logical_model_version::table).values((
+                                logical_model_version::dsl::id.eq(new_version_id),
+                                logical_model_version::dsl::logical_model_id.eq(logical_model_id),
+                                logical_model_version::dsl::version_no.eq(version_no),
+                                logical_model_version::dsl::public_name.eq(&logical.name),
+                                logical_model_version::dsl::target_model_id.eq(target_model_id),
+                                logical_model_version::dsl::is_enabled.eq(logical.is_enabled),
+                                logical_model_version::dsl::created_at.eq(now),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("append target-switch Version", source))?;
+                        let affected = diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                logical_model::table
+                                    .filter(logical_model::dsl::id.eq(logical_model_id))
+                                    .filter(logical_model::dsl::revision.eq(expected_revision))
+                                    .filter(
+                                        logical_model::dsl::current_version_id
+                                            .eq(logical.current_version_id),
+                                    )
+                                    .filter(logical_model::dsl::deleted_at.is_null()),
+                            )
+                            .set((
+                                logical_model::dsl::current_version_id.eq(new_version_id),
+                                logical_model::dsl::current_public_name.eq(&logical.name),
+                                logical_model::dsl::revision.eq(new_revision),
+                                logical_model::dsl::updated_at.eq(now),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("commit target switch", source))?;
+                        if affected != 1 {
+                            return Err(root_error(
+                                LifecycleOperation::TargetSwitch,
+                                LifecycleRootKind::LogicalModel,
+                                logical_model_id,
+                                true,
+                            ));
+                        }
+                        let after = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
+                        validate_projected_final_state(
+                            preview.projection.public_name_impact(),
+                            &after,
+                        )?;
+                        let mut result = logical.as_logical_model();
+                        result.target_model_id = target_model_id;
+                        result.revision = new_revision;
+                        result.updated_at = now;
+                        let receipt = lifecycle_receipt(
+                            LifecycleOperation::TargetSwitch,
+                            preview.projection.root().clone(),
                             &preview.projection,
-                            Some(resulting_revision),
+                            Some(new_revision),
                             now,
                         )?;
                         Ok(LifecycleApplyResult {
                             receipt,
-                            changed,
-                            logical_model: Some(logical_model),
+                            changed: true,
+                            logical_model: Some(result),
                         })
                     })
                 })
@@ -1855,41 +1657,50 @@ impl LogicalModelLifecycleRepository {
         database: &DatabaseRuntime,
         logical_model_id: i64,
     ) -> Result<LifecyclePreview, LifecycleRepositoryError> {
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    lifecycle_transaction!(connection as conn, {
-                        Ok(load_logical_delete_snapshot!(conn, logical_model_id, false))
-                    })
-                })
-            })
-            .await
+        Self::preview_delete(database, LifecycleRootKind::LogicalModel, logical_model_id).await
     }
 
     pub async fn preview_delete_model(
         database: &DatabaseRuntime,
         model_id: i64,
     ) -> Result<LifecyclePreview, LifecycleRepositoryError> {
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    lifecycle_transaction!(connection as conn, {
-                        Ok(load_model_delete_snapshot!(conn, model_id, false))
-                    })
-                })
-            })
-            .await
+        Self::preview_delete(database, LifecycleRootKind::Model, model_id).await
     }
 
     pub async fn preview_delete_provider(
         database: &DatabaseRuntime,
         provider_id: i64,
     ) -> Result<LifecyclePreview, LifecycleRepositoryError> {
+        Self::preview_delete(database, LifecycleRootKind::Provider, provider_id).await
+    }
+
+    async fn preview_delete(
+        database: &DatabaseRuntime,
+        kind: LifecycleRootKind,
+        id: i64,
+    ) -> Result<LifecyclePreview, LifecycleRepositoryError> {
+        let operation = match kind {
+            LifecycleRootKind::LogicalModel => LifecycleOperation::DeleteLogicalModel,
+            LifecycleRootKind::Model => LifecycleOperation::DeleteModel,
+            LifecycleRootKind::Provider => LifecycleOperation::DeleteProvider,
+        };
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     lifecycle_transaction!(connection as conn, {
-                        Ok(load_provider_delete_snapshot!(conn, provider_id, false))
+                        let state = load_current_state!(conn);
+                        let before = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
+                        build_preview(
+                            &state,
+                            &before,
+                            operation,
+                            LifecycleRoot { kind, id },
+                            None,
+                            false,
+                        )
                     })
                 })
             })
@@ -1902,142 +1713,15 @@ impl LogicalModelLifecycleRepository {
         contract_version: u16,
         state_fingerprint: LifecycleStateFingerprint,
     ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
-        Self::apply_delete_logical_model_with_time(
+        Self::apply_delete_with_time(
             database,
+            LifecycleRootKind::LogicalModel,
             logical_model_id,
             contract_version,
             state_fingerprint,
             None,
         )
         .await
-    }
-
-    #[cfg(test)]
-    async fn apply_delete_logical_model_at(
-        database: &DatabaseRuntime,
-        logical_model_id: i64,
-        contract_version: u16,
-        state_fingerprint: LifecycleStateFingerprint,
-        now: i64,
-    ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
-        Self::apply_delete_logical_model_with_time(
-            database,
-            logical_model_id,
-            contract_version,
-            state_fingerprint,
-            Some(now),
-        )
-        .await
-    }
-
-    async fn apply_delete_logical_model_with_time(
-        database: &DatabaseRuntime,
-        logical_model_id: i64,
-        contract_version: u16,
-        state_fingerprint: LifecycleStateFingerprint,
-        forced_now: Option<i64>,
-    ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    lifecycle_transaction!(connection as conn, {
-                        let preview = load_logical_delete_snapshot!(conn, logical_model_id, true);
-                        ensure_preview_matches(&preview, contract_version, state_fingerprint)?;
-                        ensure_logical_revisions_can_advance(&preview.projection)?;
-                        let now =
-                            forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
-                        let logical = &preview.projection.logical_models()[0];
-                        let next_revision = logical
-                            .revision
-                            .checked_add(1)
-                            .ok_or(LogicalModelValidationError::RevisionOverflow)?;
-                        let affected = diesel_async::RunQueryDsl::execute(
-                            diesel::update(
-                                logical_model::table
-                                    .filter(logical_model::dsl::id.eq(logical_model_id))
-                                    .filter(logical_model::dsl::revision.eq(logical.revision))
-                                    .filter(logical_model::dsl::deleted_at.is_null()),
-                            )
-                            .set((
-                                logical_model::dsl::deleted_at.eq(Some(now)),
-                                logical_model::dsl::is_enabled.eq(false),
-                                logical_model::dsl::revision.eq(next_revision),
-                                logical_model::dsl::updated_at.eq(now),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(|source| {
-                            db_error("delete Logical Model lifecycle root", source)
-                        })?;
-                        if affected != 1 {
-                            return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                operation: LifecycleOperation::DeleteLogicalModel,
-                                root: LifecycleRoot {
-                                    kind: LifecycleRootKind::LogicalModel,
-                                    id: logical_model_id,
-                                },
-                            });
-                        }
-                        let acl_ids = preview
-                            .projection
-                            .acl_rules()
-                            .iter()
-                            .map(|value| value.id)
-                            .collect::<Vec<_>>();
-                        if !acl_ids.is_empty() {
-                            let acl_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    api_key_acl_rule::table
-                                        .filter(api_key_acl_rule::dsl::id.eq_any(&acl_ids))
-                                        .filter(api_key_acl_rule::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    api_key_acl_rule::dsl::deleted_at.eq(Some(now)),
-                                    api_key_acl_rule::dsl::is_enabled.eq(false),
-                                    api_key_acl_rule::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("delete Logical Model ACL rules", source))?;
-                            if acl_affected != acl_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteLogicalModel,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::LogicalModel,
-                                        id: logical_model_id,
-                                    },
-                                });
-                            }
-                        }
-                        let public_name_after = load_logical_public_name_snapshot_async!(
-                            &mut *conn,
-                            lifecycle_load_locked
-                        );
-                        validate_projected_final_state(
-                            preview.projection.public_name_impact(),
-                            &public_name_after,
-                        )?;
-                        let receipt = lifecycle_receipt(
-                            LifecycleOperation::DeleteLogicalModel,
-                            LifecycleRoot {
-                                kind: LifecycleRootKind::LogicalModel,
-                                id: logical_model_id,
-                            },
-                            &preview.projection,
-                            Some(next_revision),
-                            now,
-                        )?;
-                        Ok(LifecycleApplyResult {
-                            receipt,
-                            changed: true,
-                            logical_model: None,
-                        })
-                    })
-                })
-            })
-            .await
     }
 
     pub async fn apply_delete_model(
@@ -2046,194 +1730,15 @@ impl LogicalModelLifecycleRepository {
         contract_version: u16,
         state_fingerprint: LifecycleStateFingerprint,
     ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
-        Self::apply_delete_model_with_time(
+        Self::apply_delete_with_time(
             database,
+            LifecycleRootKind::Model,
             model_id,
             contract_version,
             state_fingerprint,
             None,
         )
         .await
-    }
-
-    #[cfg(test)]
-    async fn apply_delete_model_at(
-        database: &DatabaseRuntime,
-        model_id: i64,
-        contract_version: u16,
-        state_fingerprint: LifecycleStateFingerprint,
-        now: i64,
-    ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
-        Self::apply_delete_model_with_time(
-            database,
-            model_id,
-            contract_version,
-            state_fingerprint,
-            Some(now),
-        )
-        .await
-    }
-
-    async fn apply_delete_model_with_time(
-        database: &DatabaseRuntime,
-        model_id: i64,
-        contract_version: u16,
-        state_fingerprint: LifecycleStateFingerprint,
-        forced_now: Option<i64>,
-    ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    lifecycle_transaction!(connection as conn, {
-                        let preview = load_model_delete_snapshot!(conn, model_id, true);
-                        ensure_preview_matches(&preview, contract_version, state_fingerprint)?;
-                        ensure_logical_revisions_can_advance(&preview.projection)?;
-                        let now =
-                            forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
-                        let model_affected = diesel_async::RunQueryDsl::execute(
-                            diesel::update(
-                                model::table
-                                    .filter(model::dsl::id.eq(model_id))
-                                    .filter(model::dsl::deleted_at.is_null()),
-                            )
-                            .set((
-                                model::dsl::deleted_at.eq(Some(now)),
-                                model::dsl::is_enabled.eq(false),
-                                model::dsl::is_direct_access_enabled.eq(false),
-                                model::dsl::updated_at.eq(now),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(|source| db_error("delete Model lifecycle root", source))?;
-                        if model_affected != 1 {
-                            return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                operation: LifecycleOperation::DeleteModel,
-                                root: LifecycleRoot {
-                                    kind: LifecycleRootKind::Model,
-                                    id: model_id,
-                                },
-                            });
-                        }
-                        let logical_ids = preview
-                            .projection
-                            .logical_models()
-                            .iter()
-                            .map(|value| value.id)
-                            .collect::<Vec<_>>();
-                        if !logical_ids.is_empty() {
-                            let logical_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    logical_model::table
-                                        .filter(logical_model::dsl::id.eq_any(&logical_ids))
-                                        .filter(logical_model::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    logical_model::dsl::deleted_at.eq(Some(now)),
-                                    logical_model::dsl::is_enabled.eq(false),
-                                    logical_model::dsl::revision
-                                        .eq(logical_model::dsl::revision + 1_i64),
-                                    logical_model::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("delete Model Logical Models", source))?;
-                            if logical_affected != logical_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteModel,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Model,
-                                        id: model_id,
-                                    },
-                                });
-                            }
-                        }
-                        let acl_ids = preview
-                            .projection
-                            .acl_rules()
-                            .iter()
-                            .map(|value| value.id)
-                            .collect::<Vec<_>>();
-                        if !acl_ids.is_empty() {
-                            let acl_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    api_key_acl_rule::table
-                                        .filter(api_key_acl_rule::dsl::id.eq_any(&acl_ids))
-                                        .filter(api_key_acl_rule::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    api_key_acl_rule::dsl::deleted_at.eq(Some(now)),
-                                    api_key_acl_rule::dsl::is_enabled.eq(false),
-                                    api_key_acl_rule::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("delete Model Logical ACLs", source))?;
-                            if acl_affected != acl_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteModel,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Model,
-                                        id: model_id,
-                                    },
-                                });
-                            }
-                        }
-                        let binding_affected = diesel_async::RunQueryDsl::execute(
-                            diesel::delete(
-                                model_rate_card_binding::table
-                                    .filter(model_rate_card_binding::dsl::model_id.eq(model_id)),
-                            ),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(|source| db_error("delete Model Rate Card binding", source))?;
-                        let expected_bindings = preview
-                            .projection
-                            .dependents()
-                            .iter()
-                            .filter(|value| {
-                                value.kind == LifecycleDependentKind::ModelRateCardBinding
-                            })
-                            .count();
-                        if binding_affected != expected_bindings {
-                            return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                operation: LifecycleOperation::DeleteModel,
-                                root: LifecycleRoot {
-                                    kind: LifecycleRootKind::Model,
-                                    id: model_id,
-                                },
-                            });
-                        }
-                        let public_name_after = load_logical_public_name_snapshot_async!(
-                            &mut *conn,
-                            lifecycle_load_locked
-                        );
-                        validate_projected_final_state(
-                            preview.projection.public_name_impact(),
-                            &public_name_after,
-                        )?;
-                        let receipt = lifecycle_receipt(
-                            LifecycleOperation::DeleteModel,
-                            LifecycleRoot {
-                                kind: LifecycleRootKind::Model,
-                                id: model_id,
-                            },
-                            &preview.projection,
-                            None,
-                            now,
-                        )?;
-                        Ok(LifecycleApplyResult {
-                            receipt,
-                            changed: true,
-                            logical_model: None,
-                        })
-                    })
-                })
-            })
-            .await
     }
 
     pub async fn apply_delete_provider(
@@ -2242,8 +1747,9 @@ impl LogicalModelLifecycleRepository {
         contract_version: u16,
         state_fingerprint: LifecycleStateFingerprint,
     ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
-        Self::apply_delete_provider_with_time(
+        Self::apply_delete_with_time(
             database,
+            LifecycleRootKind::Provider,
             provider_id,
             contract_version,
             state_fingerprint,
@@ -2252,105 +1758,61 @@ impl LogicalModelLifecycleRepository {
         .await
     }
 
-    #[cfg(test)]
-    async fn apply_delete_provider_at(
+    async fn apply_delete_with_time(
         database: &DatabaseRuntime,
-        provider_id: i64,
-        contract_version: u16,
-        state_fingerprint: LifecycleStateFingerprint,
-        now: i64,
-    ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
-        Self::apply_delete_provider_with_time(
-            database,
-            provider_id,
-            contract_version,
-            state_fingerprint,
-            Some(now),
-        )
-        .await
-    }
-
-    async fn apply_delete_provider_with_time(
-        database: &DatabaseRuntime,
-        provider_id: i64,
+        kind: LifecycleRootKind,
+        id: i64,
         contract_version: u16,
         state_fingerprint: LifecycleStateFingerprint,
         forced_now: Option<i64>,
     ) -> Result<LifecycleApplyResult, LifecycleRepositoryError> {
+        let operation = match kind {
+            LifecycleRootKind::LogicalModel => LifecycleOperation::DeleteLogicalModel,
+            LifecycleRootKind::Model => LifecycleOperation::DeleteModel,
+            LifecycleRootKind::Provider => LifecycleOperation::DeleteProvider,
+        };
+        let id_generator = database.id_generator().clone();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     lifecycle_transaction!(connection as conn, {
-                        let preview = load_provider_delete_snapshot!(conn, provider_id, true);
+                        let state = load_current_state!(conn);
+                        let before = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
+                        let preview = build_preview(
+                            &state,
+                            &before,
+                            operation,
+                            LifecycleRoot { kind, id },
+                            None,
+                            true,
+                        )?;
                         ensure_preview_matches(&preview, contract_version, state_fingerprint)?;
-                        ensure_logical_revisions_can_advance(&preview.projection)?;
+                        for logical in preview.projection.logical_models() {
+                            logical
+                                .revision
+                                .checked_add(1)
+                                .ok_or(LogicalModelValidationError::RevisionOverflow)?;
+                        }
                         let now =
                             forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
-                        let provider_affected = diesel_async::RunQueryDsl::execute(
-                            diesel::update(
-                                provider::table
-                                    .filter(provider::dsl::id.eq(provider_id))
-                                    .filter(provider::dsl::deleted_at.is_null()),
-                            )
-                            .set((
-                                provider::dsl::deleted_at.eq(Some(now)),
-                                provider::dsl::is_enabled.eq(false),
-                                provider::dsl::updated_at.eq(now),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(|source| db_error("delete Provider lifecycle root", source))?;
-                        if provider_affected != 1 {
-                            return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                operation: LifecycleOperation::DeleteProvider,
-                                root: LifecycleRoot {
-                                    kind: LifecycleRootKind::Provider,
-                                    id: provider_id,
-                                },
-                            });
-                        }
-                        let model_ids = preview
-                            .projection
-                            .physical_models()
-                            .iter()
-                            .map(|value| value.id)
-                            .collect::<Vec<_>>();
-                        if !model_ids.is_empty() {
-                            let model_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    model::table
-                                        .filter(model::dsl::id.eq_any(&model_ids))
-                                        .filter(model::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    model::dsl::deleted_at.eq(Some(now)),
-                                    model::dsl::is_enabled.eq(false),
-                                    model::dsl::is_direct_access_enabled.eq(false),
-                                    model::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("delete Provider Models", source))?;
-                            if model_affected != model_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteProvider,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Provider,
-                                        id: provider_id,
-                                    },
-                                });
-                            }
-                        }
                         let logical_ids = preview
                             .projection
                             .logical_models()
                             .iter()
-                            .map(|value| value.id)
+                            .map(|row| row.id)
+                            .collect::<BTreeSet<_>>();
+                        append_disabled_acl_versions!(conn, state, logical_ids, id_generator, now);
+                        let logical_ids = preview
+                            .projection
+                            .logical_models()
+                            .iter()
+                            .map(|row| row.id)
                             .collect::<Vec<_>>();
                         if !logical_ids.is_empty() {
-                            let logical_affected = diesel_async::RunQueryDsl::execute(
+                            let affected = diesel_async::RunQueryDsl::execute(
                                 diesel::update(
                                     logical_model::table
                                         .filter(logical_model::dsl::id.eq_any(&logical_ids))
@@ -2358,7 +1820,6 @@ impl LogicalModelLifecycleRepository {
                                 )
                                 .set((
                                     logical_model::dsl::deleted_at.eq(Some(now)),
-                                    logical_model::dsl::is_enabled.eq(false),
                                     logical_model::dsl::revision
                                         .eq(logical_model::dsl::revision + 1_i64),
                                     logical_model::dsl::updated_at.eq(now),
@@ -2366,222 +1827,150 @@ impl LogicalModelLifecycleRepository {
                                 &mut *conn,
                             )
                             .await
-                            .map_err(|source| db_error("delete Provider Logical Models", source))?;
-                            if logical_affected != logical_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteProvider,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Provider,
-                                        id: provider_id,
-                                    },
-                                });
+                            .map_err(|source| {
+                                db_error("delete lifecycle Logical Models", source)
+                            })?;
+                            if affected != logical_ids.len() {
+                                return Err(root_error(operation, kind, id, true));
                             }
                         }
-                        let acl_ids = preview
-                            .projection
-                            .acl_rules()
-                            .iter()
-                            .map(|value| value.id)
-                            .collect::<Vec<_>>();
-                        if !acl_ids.is_empty() {
-                            let acl_affected = diesel_async::RunQueryDsl::execute(
+                        let model_ids = if kind == LifecycleRootKind::Provider {
+                            preview
+                                .projection
+                                .physical_models()
+                                .iter()
+                                .map(|row| row.id)
+                                .collect::<Vec<_>>()
+                        } else if kind == LifecycleRootKind::Model {
+                            vec![id]
+                        } else {
+                            Vec::new()
+                        };
+                        if !model_ids.is_empty() {
+                            let affected = diesel_async::RunQueryDsl::execute(
                                 diesel::update(
-                                    api_key_acl_rule::table
-                                        .filter(api_key_acl_rule::dsl::id.eq_any(&acl_ids))
-                                        .filter(api_key_acl_rule::dsl::deleted_at.is_null()),
+                                    model::table
+                                        .filter(model::dsl::id.eq_any(&model_ids))
+                                        .filter(model::dsl::deleted_at.is_null()),
                                 )
                                 .set((
-                                    api_key_acl_rule::dsl::deleted_at.eq(Some(now)),
-                                    api_key_acl_rule::dsl::is_enabled.eq(false),
-                                    api_key_acl_rule::dsl::updated_at.eq(now),
+                                    model::dsl::deleted_at.eq(Some(now)),
+                                    model::dsl::revision.eq(model::dsl::revision + 1_i64),
+                                    model::dsl::updated_at.eq(now),
                                 )),
                                 &mut *conn,
                             )
                             .await
-                            .map_err(|source| db_error("delete Provider Logical ACLs", source))?;
-                            if acl_affected != acl_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteProvider,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Provider,
-                                        id: provider_id,
-                                    },
-                                });
+                            .map_err(|source| db_error("delete lifecycle Models", source))?;
+                            if affected != model_ids.len() {
+                                return Err(root_error(operation, kind, id, true));
                             }
                         }
-                        if !model_ids.is_empty() {
-                            let binding_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::delete(model_rate_card_binding::table.filter(
-                                    model_rate_card_binding::dsl::model_id.eq_any(&model_ids),
+                        if kind == LifecycleRootKind::Provider {
+                            let affected = diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    provider::table
+                                        .filter(provider::dsl::id.eq(id))
+                                        .filter(provider::dsl::deleted_at.is_null()),
+                                )
+                                .set((
+                                    provider::dsl::deleted_at.eq(Some(now)),
+                                    provider::dsl::revision.eq(provider::dsl::revision + 1_i64),
+                                    provider::dsl::updated_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|source| db_error("delete lifecycle Provider", source))?;
+                            if affected != 1 {
+                                return Err(root_error(operation, kind, id, true));
+                            }
+                            let source_ids = state
+                                .sources
+                                .iter()
+                                .filter(|row| row.provider_id == id)
+                                .map(|row| row.id)
+                                .collect::<Vec<_>>();
+                            if !source_ids.is_empty() {
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::update(
+                                        upstream_source::table
+                                            .filter(upstream_source::dsl::id.eq_any(&source_ids))
+                                            .filter(upstream_source::dsl::deleted_at.is_null()),
+                                    )
+                                    .set((
+                                        upstream_source::dsl::deleted_at.eq(Some(now)),
+                                        upstream_source::dsl::revision
+                                            .eq(upstream_source::dsl::revision + 1_i64),
+                                        upstream_source::dsl::updated_at.eq(now),
+                                    )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|source| db_error("delete lifecycle Sources", source))?;
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::update(
+                                        request_patch_variant::table
+                                            .filter(
+                                                request_patch_variant::dsl::source_id
+                                                    .eq_any(&source_ids),
+                                            )
+                                            .filter(
+                                                request_patch_variant::dsl::deleted_at.is_null(),
+                                            ),
+                                    )
+                                    .set((
+                                        request_patch_variant::dsl::deleted_at.eq(Some(now)),
+                                        request_patch_variant::dsl::revision
+                                            .eq(request_patch_variant::dsl::revision + 1_i64),
+                                        request_patch_variant::dsl::updated_at.eq(now),
+                                    )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|source| {
+                                    db_error("delete lifecycle Request Patch Variants", source)
+                                })?;
+                            }
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    provider_credential::table
+                                        .filter(provider_credential::dsl::provider_id.eq(id))
+                                        .filter(provider_credential::dsl::deleted_at.is_null()),
+                                )
+                                .set((
+                                    provider_credential::dsl::is_enabled.eq(false),
+                                    provider_credential::dsl::deleted_at.eq(Some(now)),
+                                    provider_credential::dsl::secret_ciphertext
+                                        .eq(Option::<Vec<u8>>::None),
+                                    provider_credential::dsl::secret_nonce
+                                        .eq(Option::<Vec<u8>>::None),
+                                    provider_credential::dsl::secret_format_version
+                                        .eq(Option::<i32>::None),
+                                    provider_credential::dsl::secret_key_fingerprint
+                                        .eq(Option::<String>::None),
+                                    provider_credential::dsl::secret_hmac
+                                        .eq(Option::<String>::None),
+                                    provider_credential::dsl::updated_at.eq(now),
                                 )),
                                 &mut *conn,
                             )
                             .await
                             .map_err(|source| {
-                                db_error("delete Provider Rate Card bindings", source)
+                                db_error("delete lifecycle Provider Credentials", source)
                             })?;
-                            let expected_bindings = preview
-                                .projection
-                                .dependents()
-                                .iter()
-                                .filter(|value| {
-                                    value.kind == LifecycleDependentKind::ModelRateCardBinding
-                                })
-                                .count();
-                            if binding_affected != expected_bindings {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteProvider,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Provider,
-                                        id: provider_id,
-                                    },
-                                });
-                            }
                         }
-                        let active_dependent_ids = |kind: LifecycleDependentKind| -> Vec<i64> {
-                            preview
-                                .projection
-                                .dependents()
-                                .iter()
-                                .filter(|value| value.kind == kind && value.deleted_at.is_none())
-                                .map(|value| value.id)
-                                .collect()
-                        };
-                        let source_ids =
-                            active_dependent_ids(LifecycleDependentKind::ProviderSource);
-                        if !source_ids.is_empty() {
-                            let source_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    upstream_source::table
-                                        .filter(upstream_source::dsl::id.eq_any(&source_ids))
-                                        .filter(upstream_source::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    upstream_source::dsl::deleted_at.eq(Some(now)),
-                                    upstream_source::dsl::is_enabled.eq(false),
-                                    upstream_source::dsl::is_default.eq(false),
-                                    upstream_source::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("delete Provider Sources", source))?;
-                            if source_affected != source_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteProvider,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Provider,
-                                        id: provider_id,
-                                    },
-                                });
-                            }
-                        }
-                        let provider_key_ids =
-                            active_dependent_ids(LifecycleDependentKind::ProviderApiKey);
-                        if !provider_key_ids.is_empty() {
-                            let provider_key_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    provider_api_key::table
-                                        .filter(provider_api_key::dsl::id.eq_any(&provider_key_ids))
-                                        .filter(provider_api_key::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    provider_api_key::dsl::deleted_at.eq(Some(now)),
-                                    provider_api_key::dsl::is_enabled.eq(false),
-                                    provider_api_key::dsl::secret_ciphertext
-                                        .eq(Option::<Vec<u8>>::None),
-                                    provider_api_key::dsl::secret_nonce.eq(Option::<Vec<u8>>::None),
-                                    provider_api_key::dsl::secret_format_version
-                                        .eq(Option::<i32>::None),
-                                    provider_api_key::dsl::secret_key_fingerprint
-                                        .eq(Option::<String>::None),
-                                    provider_api_key::dsl::secret_hmac.eq(Option::<String>::None),
-                                    provider_api_key::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("delete Provider API keys", source))?;
-                            if provider_key_affected != provider_key_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteProvider,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Provider,
-                                        id: provider_id,
-                                    },
-                                });
-                            }
-                        }
-                        let variant_ids =
-                            active_dependent_ids(LifecycleDependentKind::RequestPatchVariant);
-                        if !variant_ids.is_empty() {
-                            let variant_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    request_patch_variant::table
-                                        .filter(request_patch_variant::dsl::id.eq_any(&variant_ids))
-                                        .filter(request_patch_variant::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    request_patch_variant::dsl::deleted_at.eq(Some(now)),
-                                    request_patch_variant::dsl::enabled.eq(false),
-                                    request_patch_variant::dsl::expose_in_models.eq(false),
-                                    request_patch_variant::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("delete Provider Patch Variants", source))?;
-                            if variant_affected != variant_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteProvider,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Provider,
-                                        id: provider_id,
-                                    },
-                                });
-                            }
-                        }
-                        let rule_ids =
-                            active_dependent_ids(LifecycleDependentKind::RequestPatchRule);
-                        if !rule_ids.is_empty() {
-                            let rule_affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    request_patch_rule::table
-                                        .filter(request_patch_rule::dsl::id.eq_any(&rule_ids))
-                                        .filter(request_patch_rule::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    request_patch_rule::dsl::deleted_at.eq(Some(now)),
-                                    request_patch_rule::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("delete Provider Patch Rules", source))?;
-                            if rule_affected != rule_ids.len() {
-                                return Err(LifecycleRepositoryError::LifecycleStateConflict {
-                                    operation: LifecycleOperation::DeleteProvider,
-                                    root: LifecycleRoot {
-                                        kind: LifecycleRootKind::Provider,
-                                        id: provider_id,
-                                    },
-                                });
-                            }
-                        }
-                        let public_name_after = load_logical_public_name_snapshot_async!(
+                        let after = load_logical_public_name_snapshot_async!(
                             &mut *conn,
                             lifecycle_load_locked
                         );
                         validate_projected_final_state(
                             preview.projection.public_name_impact(),
-                            &public_name_after,
+                            &after,
                         )?;
                         let receipt = lifecycle_receipt(
-                            LifecycleOperation::DeleteProvider,
-                            LifecycleRoot {
-                                kind: LifecycleRootKind::Provider,
-                                id: provider_id,
-                            },
+                            operation,
+                            preview.projection.root().clone(),
                             &preview.projection,
                             None,
                             now,

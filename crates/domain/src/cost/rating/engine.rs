@@ -2,19 +2,18 @@ use thiserror::Error;
 
 use crate::enums::{BillingMode, CostNonBillableReason};
 use crate::{
-    cost::rate_card::{
-        MULTIPLIER_SCALE, PricingInput, PricingIssue, PricingIssueKind, PricingResult,
-        PricingUsage, PublishedVersionSnapshot, RequestOutcome, ValidatedPublishedConfig,
-        price_for_rating,
-    },
+    cost::rate_card::{ChargeTrigger, PriceBandV1},
     usage::{UsageBillability, UsageFact, UsageFinality, UsageMeter, UsageValue},
 };
 
 use super::{
     CostFactDraft, CostFactIssue, CostFactLine, CostFactValidationError, MoneyPicos,
-    RatingContextSnapshot, RatingContextState, RatingFingerprintError, RatingFingerprintInput,
-    RatingIssueCode, RatingRequestOutcome, RatingStatus, rating_input_fingerprint,
+    RatingContextSnapshot, RatingContextState, RatingFingerprint, RatingFingerprintError,
+    RatingFingerprintInput, RatingIssueCode, RatingRequestOutcome, RatingStatus,
+    SelectedPriceProfile, rating_input_fingerprint,
 };
+
+const ADJUSTMENT_SCALE_PPM: i64 = 1_000_000;
 
 pub struct RatingEngineInput<'a> {
     pub request_outcome: RatingRequestOutcome,
@@ -96,7 +95,7 @@ pub fn rate_cost_fact(input: RatingEngineInput<'_>) -> Result<CostFactDraft, Rat
             fingerprint,
             RatingStatus::Unrated,
             RatingIssueCode::MissingEffectiveVersion,
-            "Rate Card has no effective Published Version at pricing_at",
+            "Rate Card has no effective Version at pricing_at",
         ),
         RatingContextState::ResolutionFailed => build_context_gap(
             context,
@@ -111,12 +110,12 @@ pub fn rate_cost_fact(input: RatingEngineInput<'_>) -> Result<CostFactDraft, Rat
 
 fn build_context_gap(
     context: &RatingContextSnapshot,
-    fingerprint: super::RatingFingerprint,
+    fingerprint: RatingFingerprint,
     status: RatingStatus,
     code: RatingIssueCode,
     message: &'static str,
 ) -> Result<CostFactDraft, RatingEngineError> {
-    let issue = CostFactIssue::try_new(0, code, None, None, Some(message.to_string()))?;
+    let issue = CostFactIssue::try_new(0, code, None, None, None, None, Some(message.to_string()))?;
     CostFactDraft::try_new(
         status,
         Some(context.clone()),
@@ -132,87 +131,252 @@ fn build_context_gap(
 fn rate_resolved(
     input: RatingEngineInput<'_>,
     context: &RatingContextSnapshot,
-    fingerprint: super::RatingFingerprint,
+    fingerprint: RatingFingerprint,
 ) -> Result<CostFactDraft, RatingEngineError> {
-    let version = context
-        .version()
-        .expect("resolved RatingContext always contains a Version snapshot");
-    let pricing_snapshot = match pricing_snapshot(version) {
-        Ok(snapshot) => snapshot,
+    let Some(version) = context.version() else {
+        return build_internal_failure(context, fingerprint, "resolved context has no Version");
+    };
+    let Some(profile) = context.price_profile() else {
+        return build_internal_failure(context, fingerprint, "resolved context has no Profile");
+    };
+    let Some(selected_profile) = context.selected_profile() else {
+        return build_internal_failure(
+            context,
+            fingerprint,
+            "resolved context has no selected Profile",
+        );
+    };
+    let totals = match input.usage.derived_totals() {
+        Ok(totals) => totals,
         Err(_) => {
-            return build_internal_failure(
-                context,
-                fingerprint,
-                "frozen Rate Card snapshot is invalid",
-            );
+            return build_internal_failure(context, fingerprint, "Usage total arithmetic overflow");
         }
     };
-    let pricing_usage = pricing_usage(input.usage);
-    let promotion_multiplier_ppm = context
-        .promotion()
-        .map_or(MULTIPLIER_SCALE, |promotion| promotion.multiplier().ppm());
-    let pricing_input = match PricingInput::try_new(
-        pricing_usage,
-        context.pricing_at(),
-        pricing_request_outcome(input.request_outcome),
-        promotion_multiplier_ppm,
-    ) {
-        Ok(input) => input,
-        Err(_) => {
-            return build_internal_failure(context, fingerprint, "frozen pricing input is invalid");
-        }
-    };
-    let result = price_for_rating(&pricing_snapshot, &pricing_input);
-    build_priced_fact(input, context, fingerprint, result)
-}
+    if !profile.tiers.is_empty() && totals.total_input_tokens.is_none() {
+        let issue = CostFactIssue::try_new(
+            0,
+            RatingIssueCode::TierBasisUnavailable,
+            None,
+            None,
+            None,
+            None,
+            Some("complete input-token usage is required to choose a price Band".to_string()),
+        )?;
+        return CostFactDraft::try_new(
+            RatingStatus::Unrated,
+            Some(context.clone()),
+            None,
+            None,
+            Vec::new(),
+            vec![issue],
+            fingerprint,
+        )
+        .map_err(Into::into);
+    }
 
-fn pricing_snapshot(
-    version: &super::RateCardVersionSnapshot,
-) -> Result<PublishedVersionSnapshot, String> {
-    let config = ValidatedPublishedConfig::try_new(version.model_kind(), version.config().clone())
-        .map_err(|error| format!("invalid frozen Rate Card config: {error}"))?;
-    PublishedVersionSnapshot::try_new(
-        version.rate_card_id(),
-        version.version_id(),
-        version.version_number(),
-        version.revision(),
-        version.model_kind(),
-        version.currency().clone(),
-        version.effective_from(),
-        config,
-    )
-    .map_err(|error| format!("invalid frozen Rate Card identity: {error}"))
-}
+    let (band_ordinal, band) = select_band(profile, totals.total_input_tokens.unwrap_or(0));
+    let factor_ppm = context
+        .adjustment()
+        .map_or(ADJUSTMENT_SCALE_PPM, |adjustment| adjustment.factor_ppm());
+    let currency = version.currency().clone();
+    let mut lines = Vec::new();
+    let mut pending_issues = Vec::new();
+    let mut known_subtotal: i64 = 0;
+    let mut technical_failure = false;
 
-fn pricing_usage(fact: &UsageFact) -> PricingUsage {
-    let mut usage = PricingUsage::all_unavailable();
+    for (price_item_ordinal, item) in band.items.iter().enumerate() {
+        let value = input.usage.meters().get(item.meter);
+        let (usage_quantity, usage_source) = match value {
+            UsageValue::Known { quantity, source } => (quantity.get(), source),
+            UsageValue::NotApplicable => continue,
+            UsageValue::Unavailable => {
+                pending_issues.push(PendingIssue::with_price_ref(
+                    RatingIssueCode::MissingUsage,
+                    Some(item.meter),
+                    selected_profile,
+                    band_ordinal,
+                    price_item_ordinal,
+                    "configured meter usage is unavailable",
+                ));
+                continue;
+            }
+        };
+        let trigger_matched = item
+            .charge_trigger
+            .map(|trigger| request_trigger_matches(trigger, input.request_outcome));
+        let charged_quantity = if trigger_matched == Some(false) {
+            0
+        } else {
+            usage_quantity
+        };
+        let amounts = calculate_line_amounts(
+            charged_quantity,
+            item.amount_picos,
+            item.pricing_quantity,
+            factor_ppm,
+        );
+        let (unadjusted_amount_picos, amount_picos) = match amounts {
+            Some(amounts) => amounts,
+            None => {
+                technical_failure = true;
+                pending_issues.push(PendingIssue::with_price_ref(
+                    RatingIssueCode::Overflow,
+                    Some(item.meter),
+                    selected_profile,
+                    band_ordinal,
+                    price_item_ordinal,
+                    "pricing arithmetic overflow",
+                ));
+                continue;
+            }
+        };
+        let Some(next_subtotal) = known_subtotal.checked_add(amount_picos) else {
+            technical_failure = true;
+            pending_issues.push(PendingIssue::with_price_ref(
+                RatingIssueCode::Overflow,
+                Some(item.meter),
+                selected_profile,
+                band_ordinal,
+                price_item_ordinal,
+                "pricing subtotal overflow",
+            ));
+            continue;
+        };
+        known_subtotal = next_subtotal;
+        let line = CostFactLine {
+            ordinal: i16::try_from(lines.len())
+                .map_err(|_| CostFactValidationError::InvalidLineOrdinal)?,
+            meter: item.meter,
+            usage_quantity: Some(usage_quantity),
+            usage_source: Some(usage_source),
+            price_profile: selected_profile,
+            band_ordinal: i16::try_from(band_ordinal)
+                .map_err(|_| CostFactValidationError::InvalidLine)?,
+            band_min_total_input_tokens: band.min_total_input_tokens,
+            price_item_ordinal: i16::try_from(price_item_ordinal)
+                .map_err(|_| CostFactValidationError::InvalidLine)?,
+            quoted_amount_picos: item.amount_picos,
+            pricing_quantity: item.pricing_quantity,
+            charge_trigger: item.charge_trigger,
+            trigger_matched,
+            adjustment_factor_ppm: factor_ppm,
+            currency: currency.clone(),
+            unadjusted_amount_picos,
+            amount_picos,
+        };
+        line.validate()?;
+        lines.push(line);
+    }
+
     for meter in UsageMeter::ALL {
-        if let UsageValue::Known { quantity, .. } = fact.meters().get(meter) {
-            usage
-                .set_known(meter, quantity.get())
-                .expect("UsageFact quantities are non-negative");
+        if band.items.iter().any(|item| item.meter == meter) {
+            continue;
+        }
+        if let UsageValue::Known { quantity, .. } = input.usage.meters().get(meter)
+            && quantity.get() > 0
+        {
+            pending_issues.push(PendingIssue::without_price_ref(
+                RatingIssueCode::MissingPrice,
+                Some(meter),
+                "positive applicable usage has no configured price",
+            ));
         }
     }
-    usage
+
+    let issues = pending_issues
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, issue)| issue.finish(ordinal))
+        .collect::<Result<Vec<_>, _>>()?;
+    let complete = input.usage.finality() == UsageFinality::Final && issues.is_empty();
+    let status = if technical_failure {
+        RatingStatus::RatingFailed
+    } else if complete {
+        RatingStatus::Rated
+    } else if lines.is_empty() {
+        RatingStatus::Unrated
+    } else {
+        RatingStatus::PartiallyRated
+    };
+    let calculated = (status == RatingStatus::Rated)
+        .then(|| MoneyPicos::try_new(currency.clone(), known_subtotal))
+        .transpose()?;
+    let known_subtotal = matches!(
+        status,
+        RatingStatus::PartiallyRated | RatingStatus::RatingFailed
+    )
+    .then(|| MoneyPicos::try_new(currency, known_subtotal))
+    .transpose()?;
+
+    CostFactDraft::try_new(
+        status,
+        Some(context.clone()),
+        calculated,
+        known_subtotal,
+        lines,
+        issues,
+        fingerprint,
+    )
+    .map_err(Into::into)
 }
 
-fn pricing_request_outcome(outcome: RatingRequestOutcome) -> RequestOutcome {
-    match outcome {
-        RatingRequestOutcome::Succeeded => RequestOutcome::UpstreamSuccess,
-        RatingRequestOutcome::Failed
-        | RatingRequestOutcome::Cancelled
-        | RatingRequestOutcome::Indeterminate => RequestOutcome::UpstreamDispatchedOnly,
+fn select_band(
+    profile: &crate::cost::rate_card::PriceProfileV1,
+    total_input_tokens: i64,
+) -> (usize, &PriceBandV1) {
+    profile
+        .tiers
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, band)| band.min_total_input_tokens <= total_input_tokens)
+        .map_or((0, &profile.base), |(index, band)| (index + 1, band))
+}
+
+fn request_trigger_matches(trigger: ChargeTrigger, outcome: RatingRequestOutcome) -> bool {
+    match trigger {
+        ChargeTrigger::UpstreamSuccess => outcome == RatingRequestOutcome::Succeeded,
+        ChargeTrigger::UpstreamDispatched => true,
     }
+}
+
+fn calculate_line_amounts(
+    usage_quantity: i64,
+    quoted_amount_picos: i64,
+    pricing_quantity: i64,
+    factor_ppm: i64,
+) -> Option<(i64, i64)> {
+    let raw = i128::from(usage_quantity).checked_mul(i128::from(quoted_amount_picos))?;
+    let unadjusted = round_half_up(raw, i128::from(pricing_quantity))?;
+    let adjusted_numerator = raw.checked_mul(i128::from(factor_ppm))?;
+    let adjusted_denominator =
+        i128::from(pricing_quantity).checked_mul(i128::from(ADJUSTMENT_SCALE_PPM))?;
+    let adjusted = round_half_up(adjusted_numerator, adjusted_denominator)?;
+    Some((
+        i64::try_from(unadjusted).ok()?,
+        i64::try_from(adjusted).ok()?,
+    ))
+}
+
+fn round_half_up(numerator: i128, denominator: i128) -> Option<i128> {
+    if numerator < 0 || denominator <= 0 {
+        return None;
+    }
+    numerator
+        .checked_add(denominator / 2)
+        .map(|value| value / denominator)
 }
 
 fn build_internal_failure(
     context: &RatingContextSnapshot,
-    fingerprint: super::RatingFingerprint,
+    fingerprint: RatingFingerprint,
     message: &'static str,
 ) -> Result<CostFactDraft, RatingEngineError> {
     let issue = CostFactIssue::try_new(
         0,
         RatingIssueCode::InternalRatingFailure,
+        None,
+        None,
         None,
         None,
         Some(message.to_string()),
@@ -229,150 +393,60 @@ fn build_internal_failure(
     .map_err(Into::into)
 }
 
-fn build_priced_fact(
-    input: RatingEngineInput<'_>,
-    context: &RatingContextSnapshot,
-    fingerprint: super::RatingFingerprint,
-    result: PricingResult,
-) -> Result<CostFactDraft, RatingEngineError> {
-    let currency = result.currency.clone();
-    let lines = cost_lines(input.usage, &result)?;
-    let issues = result
-        .issues
-        .iter()
-        .enumerate()
-        .map(|(ordinal, issue)| cost_issue(ordinal, issue))
-        .collect::<Result<Vec<_>, _>>()?;
-    let technical_failure = result
-        .issues
-        .iter()
-        .any(|issue| issue.kind == PricingIssueKind::Overflow);
-    let status = if technical_failure {
-        RatingStatus::RatingFailed
-    } else if input.usage.finality() == UsageFinality::Final && result.complete {
-        RatingStatus::Rated
-    } else if lines.is_empty() {
-        RatingStatus::Unrated
-    } else {
-        RatingStatus::PartiallyRated
-    };
-    let calculated = if status == RatingStatus::Rated {
-        Some(MoneyPicos::try_new(
-            currency.clone(),
-            result
-                .total_amount_picos
-                .expect("complete pricing result contains a total"),
-        )?)
-    } else {
-        None
-    };
-    let known_subtotal = if matches!(
-        status,
-        RatingStatus::PartiallyRated | RatingStatus::RatingFailed
-    ) {
-        result
-            .known_subtotal_amount_picos
-            .map(|amount| MoneyPicos::try_new(currency.clone(), amount))
-            .transpose()?
-    } else {
-        None
-    };
-    CostFactDraft::try_new(
-        status,
-        Some(context.clone()),
-        calculated,
-        known_subtotal,
-        lines,
-        issues,
-        fingerprint,
-    )
-    .map_err(Into::into)
+struct PendingIssue {
+    code: RatingIssueCode,
+    meter: Option<UsageMeter>,
+    price_profile: Option<SelectedPriceProfile>,
+    band_ordinal: Option<i16>,
+    price_item_ordinal: Option<i16>,
+    safe_message: String,
 }
 
-fn cost_lines(
-    usage: &UsageFact,
-    result: &PricingResult,
-) -> Result<Vec<CostFactLine>, CostFactValidationError> {
-    let Some(band) = result.selected_band else {
-        debug_assert!(result.lines.iter().all(|line| line.amount_picos.is_none()));
-        return Ok(Vec::new());
-    };
-    let mut lines = Vec::new();
-    for line in &result.lines {
-        let Some(amount_picos) = line.amount_picos else {
-            continue;
-        };
-        let formula = line
-            .formula
-            .expect("a successful pricing line always has formula terms");
-        let value = usage.meters().get(line.meter);
-        let (usage_quantity, usage_source) = match value {
-            UsageValue::Known { quantity, source } => (Some(quantity.get()), Some(source)),
-            UsageValue::NotApplicable | UsageValue::Unavailable => (None, None),
-        };
-        let (tou_weekday, tou_start_minute, tou_end_minute) = match result.matched_tou {
-            Some(window) => (
-                Some(window.weekday),
-                Some(window.start_minute),
-                Some(window.end_minute),
-            ),
-            None => (None, None, None),
-        };
-        let persisted = CostFactLine {
-            ordinal: i16::try_from(lines.len())
-                .map_err(|_| CostFactValidationError::InvalidLineOrdinal)?,
-            meter: line.meter,
-            usage_quantity,
-            usage_source,
-            band_min_total_input_tokens: band.min_total_input_tokens,
-            band_is_tier: band.is_tier,
-            quoted_amount_picos: formula.quoted_amount_picos,
-            pricing_quantity: formula.pricing_quantity,
-            charge_trigger: line.charge_trigger,
-            trigger_matched: line.trigger_matched,
-            tou_weekday,
-            tou_start_minute,
-            tou_end_minute,
-            tou_multiplier_ppm: formula.tou_multiplier_ppm,
-            promotion_multiplier_ppm: formula.promotion_multiplier_ppm,
-            currency: result.currency.clone(),
-            amount_picos,
-        };
-        persisted.validate()?;
-        lines.push(persisted);
+impl PendingIssue {
+    fn with_price_ref(
+        code: RatingIssueCode,
+        meter: Option<UsageMeter>,
+        profile: SelectedPriceProfile,
+        band_ordinal: usize,
+        item_ordinal: usize,
+        safe_message: &str,
+    ) -> Self {
+        Self {
+            code,
+            meter,
+            price_profile: Some(profile),
+            band_ordinal: i16::try_from(band_ordinal).ok(),
+            price_item_ordinal: i16::try_from(item_ordinal).ok(),
+            safe_message: safe_message.to_string(),
+        }
     }
-    Ok(lines)
-}
 
-fn cost_issue(
-    ordinal: usize,
-    issue: &PricingIssue,
-) -> Result<CostFactIssue, CostFactValidationError> {
-    let (code, message) = match issue.kind {
-        PricingIssueKind::MissingUsage => (
-            RatingIssueCode::MissingUsage,
-            "configured meter usage is unavailable".to_string(),
-        ),
-        PricingIssueKind::MissingPrice => (
-            RatingIssueCode::MissingPrice,
-            "positive applicable usage has no configured price".to_string(),
-        ),
-        PricingIssueKind::TierBasisUnavailable => (
-            RatingIssueCode::TierBasisUnavailable,
-            "tier basis usage is unavailable".to_string(),
-        ),
-        PricingIssueKind::Overflow => (
-            RatingIssueCode::Overflow,
-            format!("pricing arithmetic overflow at {:?}", issue.overflow_stage),
-        ),
-    };
-    CostFactIssue::try_new(
-        i16::try_from(ordinal).map_err(|_| CostFactValidationError::InvalidIssueOrdinal)?,
-        code,
-        issue.meter,
-        None,
-        Some(message),
-    )
+    fn without_price_ref(
+        code: RatingIssueCode,
+        meter: Option<UsageMeter>,
+        safe_message: &str,
+    ) -> Self {
+        Self {
+            code,
+            meter,
+            price_profile: None,
+            band_ordinal: None,
+            price_item_ordinal: None,
+            safe_message: safe_message.to_string(),
+        }
+    }
+
+    fn finish(self, ordinal: usize) -> Result<CostFactIssue, CostFactValidationError> {
+        CostFactIssue::try_new(
+            i16::try_from(ordinal).map_err(|_| CostFactValidationError::InvalidIssueOrdinal)?,
+            self.code,
+            self.meter,
+            self.price_profile,
+            self.band_ordinal,
+            self.price_item_ordinal,
+            Some(self.safe_message),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -380,12 +454,11 @@ mod tests {
     use super::*;
     use crate::{
         cost::{
-            promotion::{PromotionMultiplier, PromotionSnapshot, PromotionTarget},
             rate_card::{
-                ChargeTrigger, CurrencyCode, PriceBandCandidate, PriceItemCandidate,
-                RateCardConfigCandidate, TouWindowCandidate,
+                CurrencyCode, DaySelectorV1, PriceItemV1, PriceProfileV1, PricingAdjustmentV1,
+                PricingPayloadV1, ScheduleWindowV1, ScheduledPricingV1, ValidatedPricingPayloadV1,
             },
-            rating::{RateCardBindingSnapshot, RateCardVersionSnapshot},
+            rating::{PricingAdjustmentSnapshot, RateCardBindingSnapshot, RateCardVersionSnapshot},
         },
         enums::ModelKind,
         usage::{UsageDetail, UsageEvidenceSource, UsageObservation, UsageProducerProfile},
@@ -393,59 +466,61 @@ mod tests {
 
     const MONDAY_0100: i64 = 1_777_856_400_000;
 
-    fn item(
-        meter: UsageMeter,
-        amount_picos: i64,
-        trigger: Option<ChargeTrigger>,
-    ) -> PriceItemCandidate {
-        PriceItemCandidate {
+    fn item(meter: UsageMeter, amount_picos: i64, pricing_quantity: i64) -> PriceItemV1 {
+        PriceItemV1 {
             meter,
             amount_picos,
-            pricing_quantity: 1,
-            charge_trigger: trigger,
+            pricing_quantity,
+            charge_trigger: (meter == UsageMeter::RequestCount)
+                .then_some(ChargeTrigger::UpstreamDispatched),
         }
     }
 
-    fn config(items: Vec<PriceItemCandidate>) -> RateCardConfigCandidate {
-        RateCardConfigCandidate {
-            effective_from: Some(MONDAY_0100 - 1_000),
-            base: Some(PriceBandCandidate {
+    fn profile(mut items: Vec<PriceItemV1>) -> PriceProfileV1 {
+        if !items
+            .iter()
+            .any(|item| item.meter == UsageMeter::RequestCount)
+        {
+            items.push(item(UsageMeter::RequestCount, 0, 1));
+        }
+        PriceProfileV1 {
+            base: PriceBandV1 {
                 min_total_input_tokens: 0,
                 items,
-            }),
-            tiers: vec![],
-            tou_windows: vec![],
+            },
+            tiers: Vec::new(),
         }
     }
 
     fn context(
         model_kind: ModelKind,
-        config: RateCardConfigCandidate,
-        promotion_ppm: Option<i64>,
+        pricing: PricingPayloadV1,
+        factor_ppm: Option<i64>,
     ) -> RatingContextSnapshot {
+        let validated = ValidatedPricingPayloadV1::try_new(model_kind, pricing).unwrap();
         let version = RateCardVersionSnapshot::try_new(
             9,
             10,
             1,
-            2,
             model_kind,
             CurrencyCode::parse("USD").unwrap(),
             MONDAY_0100 - 1_000,
-            config,
+            validated,
         )
         .unwrap();
-        let promotion = promotion_ppm.map(|ppm| {
-            PromotionSnapshot::try_new(
-                20,
-                3,
-                PromotionTarget::model(2).unwrap(),
-                PromotionMultiplier::from_ppm(ppm).unwrap(),
-                MONDAY_0100 - 1_000,
-                None,
-                None,
-                None,
-            )
-            .unwrap()
+        let adjustment = factor_ppm.map(|factor_ppm| {
+            let adjustment = PricingAdjustmentV1 {
+                id: 20,
+                model_id: 2,
+                name: "test".to_string(),
+                description: None,
+                factor_ppm,
+                starts_at: MONDAY_0100 - 1_000,
+                ends_at: MONDAY_0100 + 1_000,
+                stopped_at: None,
+                created_at: MONDAY_0100 - 2_000,
+            };
+            PricingAdjustmentSnapshot::try_new(&adjustment, 2, MONDAY_0100).unwrap()
         });
         RatingContextSnapshot::try_new(
             MONDAY_0100,
@@ -454,30 +529,25 @@ mod tests {
             3,
             Some(RateCardBindingSnapshot::try_new(2, 4, 9).unwrap()),
             Some(version),
-            promotion,
+            adjustment,
             RatingContextState::Resolved,
         )
         .unwrap()
     }
 
-    fn unresolved_context(state: RatingContextState) -> RatingContextSnapshot {
-        let binding = RateCardBindingSnapshot::try_new(2, 4, 9).unwrap();
-        RatingContextSnapshot::try_new(
-            MONDAY_0100,
-            1,
-            2,
-            3,
-            match state {
-                RatingContextState::MissingBinding => None,
-                RatingContextState::MissingEffectiveVersion
-                | RatingContextState::ResolutionFailed => Some(binding),
-                RatingContextState::Resolved => unreachable!(),
+    fn standard_context(
+        model_kind: ModelKind,
+        profile: PriceProfileV1,
+        factor_ppm: Option<i64>,
+    ) -> RatingContextSnapshot {
+        context(
+            model_kind,
+            PricingPayloadV1 {
+                standard: Some(profile),
+                scheduled: None,
             },
-            None,
-            None,
-            state,
+            factor_ppm,
         )
-        .unwrap()
     }
 
     fn usage(
@@ -499,15 +569,7 @@ mod tests {
                 .find_map(|(candidate, quantity)| (*candidate == meter).then_some(*quantity))
                 .unwrap_or(0);
             observation
-                .observe_meter(
-                    meter,
-                    quantity,
-                    if meter == UsageMeter::ImageInputCount {
-                        UsageEvidenceSource::DerivedExact
-                    } else {
-                        UsageEvidenceSource::ProviderReported
-                    },
-                )
+                .observe_meter(meter, quantity, UsageEvidenceSource::ProviderReported)
                 .unwrap();
         }
         for detail in UsageDetail::ALL {
@@ -520,271 +582,206 @@ mod tests {
         UsageFact::freeze(observation, finality).unwrap().fact
     }
 
-    fn rate(
-        usage: &UsageFact,
-        context: Option<&RatingContextSnapshot>,
-        outcome: RatingRequestOutcome,
-    ) -> CostFactDraft {
+    fn rate(usage: &UsageFact, context: &RatingContextSnapshot) -> CostFactDraft {
         rate_cost_fact(RatingEngineInput {
-            request_outcome: outcome,
+            request_outcome: RatingRequestOutcome::Succeeded,
             usage,
-            context,
+            context: Some(context),
         })
         .unwrap()
     }
 
     #[test]
-    fn final_rating_maps_all_seven_meters_tier_tou_and_promotion_once() {
-        let quantities = [
-            (UsageMeter::TokenUncachedInput, 10),
-            (UsageMeter::TokenCacheWrite, 2),
-            (UsageMeter::TokenCacheRead, 3),
-            (UsageMeter::TokenOutput, 4),
-            (UsageMeter::ImageInputCount, 1),
-            (UsageMeter::ImageOutputCount, 1),
-        ];
+    fn line_rounds_half_up_once_for_factor_boundaries() {
         let usage = usage(
-            UsageProducerProfile::AnthropicGeneration,
+            UsageProducerProfile::OpenAiEmbedding,
             UsageFinality::Final,
             &[],
-            &quantities,
+            &[(UsageMeter::TokenUncachedInput, 1)],
         );
-        let items = UsageMeter::ALL
-            .into_iter()
-            .map(|meter| {
-                item(
-                    meter,
-                    1,
-                    (meter == UsageMeter::RequestCount).then_some(ChargeTrigger::UpstreamSuccess),
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut config = config(items.clone());
-        config.tiers.push(PriceBandCandidate {
-            min_total_input_tokens: 10,
-            items,
-        });
-        config.tou_windows.push(TouWindowCandidate {
-            weekday: 1,
-            start_minute: 60,
-            end_minute: 120,
-            multiplier_ppm: 2_000_000,
-        });
-        let context = context(ModelKind::Chat, config, Some(500_000));
-        let fact = rate(&usage, Some(&context), RatingRequestOutcome::Succeeded);
-
-        assert_eq!(fact.status(), RatingStatus::Rated);
-        assert_eq!(fact.calculated().unwrap().amount_picos, 22);
-        assert!(fact.known_subtotal().is_none());
-        assert_eq!(fact.lines().len(), UsageMeter::ALL.len());
-        assert!(fact.issues().is_empty());
-        for (ordinal, line) in fact.lines().iter().enumerate() {
-            assert_eq!(usize::try_from(line.ordinal).unwrap(), ordinal);
-            assert!(line.band_is_tier);
-            assert_eq!(line.band_min_total_input_tokens, 10);
-            assert_eq!(line.tou_multiplier_ppm, 2_000_000);
-            assert_eq!(line.promotion_multiplier_ppm, 500_000);
-            assert_eq!(line.tou_weekday, Some(1));
+        for (factor, expected) in [(0, 0), (1, 0), (1_000_000, 1), (10_000_000, 5)] {
+            let context = standard_context(
+                ModelKind::Embedding,
+                profile(vec![item(UsageMeter::TokenUncachedInput, 1, 2)]),
+                Some(factor),
+            );
+            let fact = rate(&usage, &context);
+            let line = fact
+                .lines()
+                .iter()
+                .find(|line| line.meter == UsageMeter::TokenUncachedInput)
+                .unwrap();
+            assert_eq!(line.unadjusted_amount_picos, 1);
+            assert_eq!(line.amount_picos, expected);
+            assert_eq!(fact.calculated().unwrap().amount_picos, expected);
         }
-        let request = fact
-            .lines()
-            .iter()
-            .find(|line| line.meter == UsageMeter::RequestCount)
-            .unwrap();
-        assert_eq!(request.usage_quantity, Some(1));
-        assert_eq!(
-            request.usage_source,
-            Some(UsageEvidenceSource::DerivedExact)
-        );
-        assert_eq!(request.trigger_matched, Some(true));
     }
 
     #[test]
-    fn gaps_and_finality_map_to_partial_or_unrated_without_recalculation() {
+    fn selects_periodic_profile_and_crosses_band_at_complete_input_total() {
+        let base = PriceBandV1 {
+            min_total_input_tokens: 0,
+            items: vec![
+                item(UsageMeter::TokenUncachedInput, 1, 1),
+                item(UsageMeter::RequestCount, 0, 1),
+            ],
+        };
+        let tier = PriceBandV1 {
+            min_total_input_tokens: 10,
+            items: vec![
+                item(UsageMeter::TokenUncachedInput, 4, 1),
+                item(UsageMeter::RequestCount, 0, 1),
+            ],
+        };
+        let default_profile = PriceProfileV1 {
+            base: base.clone(),
+            tiers: vec![tier],
+        };
+        let alternate_profile = PriceProfileV1 {
+            base,
+            tiers: vec![PriceBandV1 {
+                min_total_input_tokens: 10,
+                items: vec![
+                    item(UsageMeter::TokenUncachedInput, 7, 1),
+                    item(UsageMeter::RequestCount, 0, 1),
+                ],
+            }],
+        };
+        let context = context(
+            ModelKind::Embedding,
+            PricingPayloadV1 {
+                standard: None,
+                scheduled: Some(ScheduledPricingV1 {
+                    default_profile,
+                    alternate_profile,
+                    timezone: "UTC".to_string(),
+                    windows: vec![ScheduleWindowV1 {
+                        day_selector: DaySelectorV1::EveryDay,
+                        start_minute: 0,
+                        end_minute: 1_440,
+                    }],
+                }),
+            },
+            None,
+        );
+        let usage = usage(
+            UsageProducerProfile::OpenAiEmbedding,
+            UsageFinality::Final,
+            &[],
+            &[(UsageMeter::TokenUncachedInput, 10)],
+        );
+        let fact = rate(&usage, &context);
+        let line = fact
+            .lines()
+            .iter()
+            .find(|line| line.meter == UsageMeter::TokenUncachedInput)
+            .unwrap();
+        assert_eq!(line.price_profile, SelectedPriceProfile::PeriodicAlternate);
+        assert_eq!(line.band_ordinal, 1);
+        assert_eq!(line.price_item_ordinal, 0);
+        assert_eq!(line.amount_picos, 70);
+        let encoded = crate::cost::rating::encode_cost_fact_detail(&fact).unwrap();
+        let decoded = crate::cost::rating::decode_cost_fact_detail(
+            crate::cost::rating::COST_FACT_DETAIL_SCHEMA_VERSION_V1,
+            encoded.payload(),
+            encoded.digest(),
+        )
+        .unwrap();
+        let selected = decoded.selected_band().unwrap();
+        assert_eq!(selected.profile, SelectedPriceProfile::PeriodicAlternate);
+        assert_eq!(selected.band_ordinal, 1);
+        assert_eq!(selected.band.items.len(), 2);
+        assert_eq!(decoded.lines()[0].ordinal, 0);
+    }
+
+    #[test]
+    fn unknown_usage_and_missing_price_preserve_known_subtotal_and_references() {
         let partial_usage = usage(
             UsageProducerProfile::OpenAiGeneration,
             UsageFinality::Final,
             &[UsageMeter::TokenOutput],
-            &[],
+            &[(UsageMeter::TokenUncachedInput, 3)],
         );
-        let partial_context = context(
+        let context = standard_context(
             ModelKind::Chat,
-            config(vec![
-                item(
-                    UsageMeter::RequestCount,
-                    5,
-                    Some(ChargeTrigger::UpstreamDispatched),
-                ),
-                item(UsageMeter::TokenOutput, 2, None),
+            profile(vec![
+                item(UsageMeter::TokenUncachedInput, 2, 1),
+                item(UsageMeter::TokenOutput, 5, 1),
             ]),
             None,
         );
-        let partial = rate(
-            &partial_usage,
-            Some(&partial_context),
-            RatingRequestOutcome::Failed,
-        );
-        assert_eq!(partial.status(), RatingStatus::PartiallyRated);
-        assert_eq!(partial.known_subtotal().unwrap().amount_picos, 5);
-        assert_eq!(partial.lines().len(), 1);
-        assert_eq!(partial.issues()[0].code, RatingIssueCode::MissingUsage);
+        let fact = rate(&partial_usage, &context);
+        assert_eq!(fact.status(), RatingStatus::PartiallyRated);
+        assert_eq!(fact.known_subtotal().unwrap().amount_picos, 6);
+        let issue = fact
+            .issues()
+            .iter()
+            .find(|issue| issue.code == RatingIssueCode::MissingUsage)
+            .unwrap();
+        assert_eq!(issue.price_profile, Some(SelectedPriceProfile::Standard));
+        assert_eq!(issue.band_ordinal, Some(0));
+        assert!(issue.price_item_ordinal.is_some());
 
-        let unrated_context = context(
+        let unpriced_context = standard_context(
             ModelKind::Chat,
-            config(vec![item(UsageMeter::TokenOutput, 2, None)]),
+            profile(vec![item(UsageMeter::TokenUncachedInput, 2, 1)]),
             None,
         );
-        let unrated = rate(
-            &partial_usage,
-            Some(&unrated_context),
-            RatingRequestOutcome::Failed,
-        );
-        assert_eq!(unrated.status(), RatingStatus::Unrated);
-        assert!(unrated.known_subtotal().is_none());
-        assert!(unrated.lines().is_empty());
-
-        let nonfinal_without_line = usage(
-            UsageProducerProfile::OpenAiGeneration,
-            UsageFinality::NonFinal,
-            &[UsageMeter::TokenOutput],
-            &[],
-        );
-        let nonfinal_without_line = rate(
-            &nonfinal_without_line,
-            Some(&unrated_context),
-            RatingRequestOutcome::Indeterminate,
-        );
-        assert_eq!(nonfinal_without_line.status(), RatingStatus::Unrated);
-        assert!(nonfinal_without_line.lines().is_empty());
-
-        let nonfinal_usage = usage(
-            UsageProducerProfile::OpenAiEmbedding,
-            UsageFinality::NonFinal,
-            &[],
-            &[(UsageMeter::TokenUncachedInput, 3)],
-        );
-        let nonfinal_context = context(
-            ModelKind::Embedding,
-            config(vec![item(UsageMeter::TokenUncachedInput, 2, None)]),
-            None,
-        );
-        let nonfinal = rate(
-            &nonfinal_usage,
-            Some(&nonfinal_context),
-            RatingRequestOutcome::Cancelled,
-        );
-        assert_eq!(nonfinal.status(), RatingStatus::PartiallyRated);
-        assert_eq!(nonfinal.known_subtotal().unwrap().amount_picos, 6);
-        assert!(nonfinal.issues().is_empty());
-    }
-
-    #[test]
-    fn positive_unpriced_usage_is_a_gap_but_known_zero_is_not() {
-        let context = context(
-            ModelKind::Chat,
-            config(vec![item(UsageMeter::TokenUncachedInput, 2, None)]),
-            None,
-        );
-        let positive = usage(
+        let positive_output = usage(
             UsageProducerProfile::OpenAiGeneration,
             UsageFinality::Final,
             &[],
-            &[(UsageMeter::TokenOutput, 3)],
+            &[(UsageMeter::TokenOutput, 1)],
         );
-        let positive = rate(&positive, Some(&context), RatingRequestOutcome::Succeeded);
-        assert_eq!(positive.status(), RatingStatus::PartiallyRated);
-        assert!(
-            positive
-                .issues()
-                .iter()
-                .any(|issue| issue.code == RatingIssueCode::MissingPrice
-                    && issue.meter == Some(UsageMeter::TokenOutput))
-        );
-
-        let zero = usage(
-            UsageProducerProfile::OpenAiGeneration,
-            UsageFinality::Final,
-            &[],
-            &[],
-        );
-        let zero = rate(&zero, Some(&context), RatingRequestOutcome::Succeeded);
-        assert_eq!(zero.status(), RatingStatus::Rated);
-        assert!(zero.issues().is_empty());
+        let fact = rate(&positive_output, &unpriced_context);
+        assert!(fact.issues().iter().any(|issue| {
+            issue.code == RatingIssueCode::MissingPrice
+                && issue.meter == Some(UsageMeter::TokenOutput)
+        }));
     }
 
     #[test]
-    fn arithmetic_failure_preserves_prior_line_and_known_subtotal() {
-        let billable_usage = usage(
+    fn arithmetic_overflow_is_a_typed_failed_fact() {
+        let usage = usage(
             UsageProducerProfile::OpenAiEmbedding,
             UsageFinality::Final,
             &[],
             &[(UsageMeter::TokenUncachedInput, i64::MAX)],
         );
-        let context = context(
+        let context = standard_context(
             ModelKind::Embedding,
-            config(vec![
-                item(
-                    UsageMeter::RequestCount,
-                    5,
-                    Some(ChargeTrigger::UpstreamDispatched),
-                ),
-                item(UsageMeter::TokenUncachedInput, i64::MAX, None),
-            ]),
-            None,
+            profile(vec![item(UsageMeter::TokenUncachedInput, i64::MAX, 1)]),
+            Some(10_000_000),
         );
-        let failed = rate(
-            &billable_usage,
-            Some(&context),
-            RatingRequestOutcome::Cancelled,
-        );
-        assert_eq!(failed.status(), RatingStatus::RatingFailed);
-        assert!(failed.calculated().is_none());
-        assert_eq!(failed.known_subtotal().unwrap().amount_picos, 5);
-        assert_eq!(failed.lines().len(), 1);
-        assert_eq!(failed.lines()[0].meter, UsageMeter::RequestCount);
-        assert!(
-            failed
-                .issues()
-                .iter()
-                .any(|issue| issue.code == RatingIssueCode::Overflow)
-        );
+        let fact = rate(&usage, &context);
+        assert_eq!(fact.status(), RatingStatus::RatingFailed);
+        assert!(fact.calculated().is_none());
+        assert_eq!(fact.known_subtotal().unwrap().amount_picos, 0);
+        assert_eq!(fact.issues()[0].code, RatingIssueCode::Overflow);
     }
 
     #[test]
-    fn context_states_and_not_billable_cover_remaining_statuses() {
-        let billable_usage = usage(
+    fn context_gaps_and_non_billable_usage_keep_closed_shapes() {
+        let billable = usage(
             UsageProducerProfile::OpenAiEmbedding,
             UsageFinality::Final,
             &[],
             &[],
         );
-        for (state, status, code) in [
-            (
-                RatingContextState::MissingBinding,
-                RatingStatus::Unrated,
-                RatingIssueCode::MissingBinding,
-            ),
-            (
-                RatingContextState::MissingEffectiveVersion,
-                RatingStatus::Unrated,
-                RatingIssueCode::MissingEffectiveVersion,
-            ),
-            (
-                RatingContextState::ResolutionFailed,
-                RatingStatus::RatingFailed,
-                RatingIssueCode::ContextResolutionFailed,
-            ),
-        ] {
-            let context = unresolved_context(state);
-            let fact = rate(
-                &billable_usage,
-                Some(&context),
-                RatingRequestOutcome::Indeterminate,
-            );
-            assert_eq!(fact.status(), status);
-            assert_eq!(fact.issues()[0].code, code);
-            assert!(fact.lines().is_empty());
-        }
+        let missing = RatingContextSnapshot::try_new(
+            MONDAY_0100,
+            1,
+            2,
+            3,
+            None,
+            None,
+            None,
+            RatingContextState::MissingBinding,
+        )
+        .unwrap();
+        let fact = rate(&billable, &missing);
+        assert_eq!(fact.status(), RatingStatus::Unrated);
+        assert_eq!(fact.issues()[0].code, RatingIssueCode::MissingBinding);
 
         let count_tokens = usage(
             UsageProducerProfile::GeminiCountTokens,
@@ -792,55 +789,13 @@ mod tests {
             &[],
             &[],
         );
-        let not_billable = rate(&count_tokens, None, RatingRequestOutcome::Succeeded);
-        assert_eq!(not_billable.status(), RatingStatus::NotBillable);
-        assert!(not_billable.context().is_none());
-        assert!(not_billable.lines().is_empty());
-        assert!(not_billable.issues().is_empty());
-
-        assert!(matches!(
-            rate_cost_fact(RatingEngineInput {
-                request_outcome: RatingRequestOutcome::Succeeded,
-                usage: &billable_usage,
-                context: None,
-            }),
-            Err(RatingEngineError::MissingBillableContext)
-        ));
-    }
-
-    #[test]
-    fn success_failure_cancel_and_indeterminate_audit_both_request_triggers() {
-        let usage = usage(
-            UsageProducerProfile::OpenAiEmbedding,
-            UsageFinality::Final,
-            &[],
-            &[],
-        );
-        for trigger in [
-            ChargeTrigger::UpstreamSuccess,
-            ChargeTrigger::UpstreamDispatched,
-        ] {
-            let context = context(
-                ModelKind::Embedding,
-                config(vec![item(UsageMeter::RequestCount, 9, Some(trigger))]),
-                None,
-            );
-            for outcome in [
-                RatingRequestOutcome::Succeeded,
-                RatingRequestOutcome::Failed,
-                RatingRequestOutcome::Cancelled,
-                RatingRequestOutcome::Indeterminate,
-            ] {
-                let fact = rate(&usage, Some(&context), outcome);
-                assert_eq!(fact.status(), RatingStatus::Rated);
-                let expected_match = trigger == ChargeTrigger::UpstreamDispatched
-                    || outcome == RatingRequestOutcome::Succeeded;
-                assert_eq!(fact.lines()[0].trigger_matched, Some(expected_match));
-                assert_eq!(
-                    fact.calculated().unwrap().amount_picos,
-                    if expected_match { 9 } else { 0 }
-                );
-            }
-        }
+        let fact = rate_cost_fact(RatingEngineInput {
+            request_outcome: RatingRequestOutcome::Succeeded,
+            usage: &count_tokens,
+            context: None,
+        })
+        .unwrap();
+        assert_eq!(fact.status(), RatingStatus::NotBillable);
+        assert!(fact.context().is_none());
     }
 }

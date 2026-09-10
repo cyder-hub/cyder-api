@@ -1569,7 +1569,7 @@ fn generation_model_kind_mismatch_is_rejected_for_all_downstream_protocols_befor
             assert_eq!(record.model_id, Some(router.model_id));
             assert!(record.source_id.is_none());
             assert!(record.provider_key_id.is_none());
-            assert!(record.upstream_request_url.is_none());
+            assert!(record.upstream_request_target.is_none());
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database(),
                 &request_id,
@@ -1587,7 +1587,7 @@ fn generation_model_kind_mismatch_is_rejected_for_all_downstream_protocols_befor
 }
 
 #[test]
-fn direct_execution_legacy_invalid_base_url_fails_before_upstream_access() {
+fn direct_execution_invalid_base_url_is_rejected_by_terminal_catalog() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -1625,20 +1625,19 @@ fn direct_execution_legacy_invalid_base_url_fails_before_upstream_access() {
             serde_json::from_slice(&body).expect("provider configuration response should be json");
         assert_eq!(
             downstream_error_code(&body, fixture.protocol),
-            Some("provider_configuration_error")
+            Some("server_error")
         );
         assert_eq!(
             downstream_error_message(&body),
-            Some("The gateway provider configuration is invalid.")
+            Some("The gateway encountered an internal error.")
         );
         assert!(body.get("upstream_error").is_none());
         assert!(upstream.requests().await.is_empty());
         assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
-        let log = router.wait_for_record(RequestRecordStatus::Error).await;
-        assert_eq!(
-            log.error_code.as_deref(),
-            Some("provider_configuration_error")
-        );
+        let log = router
+            .wait_for_record_without_source(RequestRecordStatus::Error)
+            .await;
+        assert_eq!(log.error_code.as_deref(), Some("server_error"));
         assert_eq!(
             log.error_summary.as_deref(),
             downstream_error_message(&body)
@@ -1673,7 +1672,7 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router.hard_delete_source_unchecked_for_test().await;
+        router.retire_default_source_for_test().await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -1701,7 +1700,7 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
         assert_eq!(record.model_id, Some(router.model_id));
         assert!(record.source_id.is_none());
         assert!(record.provider_key_id.is_none());
-        assert!(record.upstream_request_url.is_none());
+        assert!(record.upstream_request_target.is_none());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database(),
             &request_id,

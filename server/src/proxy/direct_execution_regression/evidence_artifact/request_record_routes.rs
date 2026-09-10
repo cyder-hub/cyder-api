@@ -1,6 +1,142 @@
 use super::*;
 
 #[test]
+fn r99_gateway_closure_inflight_request_keeps_frozen_credentials_after_both_rotations() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let (upstream, reply_gate) = TestUpstream::spawn_gated_json(
+            StatusCode::OK,
+            fixture.non_stream.upstream_response.clone(),
+        )
+        .await;
+        let router = Arc::new(RouterFixture::new(context, &fixture, &upstream.base_url).await);
+        let old_api_key_credential_id = cyder_database::api_key::ApiKeyRepository::get_by_id(
+            &router.app_state.database(),
+            router.downstream_api_key_id,
+        )
+        .await
+        .expect("initial downstream API key should load")
+        .credential_id;
+        let old_provider_credential_id = router.provider_key_id;
+
+        let in_flight_router = Arc::clone(&router);
+        let in_flight_fixture = fixture.clone();
+        let in_flight = tokio::spawn(async move {
+            let response = in_flight_router
+                .send(
+                    &in_flight_fixture,
+                    false,
+                    &in_flight_fixture.request.downstream,
+                )
+                .await;
+            let request_id = canonical_request_id(&response);
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("in-flight response should remain readable after credential rotation");
+            (status, request_id, body)
+        });
+        reply_gate.wait_arrived().await;
+        let captured_before_rotation = upstream.requests().await;
+        assert_eq!(captured_before_rotation.len(), 1);
+        assert_eq!(
+            captured_before_rotation[0]
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer provider-baseline-secret")
+        );
+
+        let rotated_api_key = router
+            .app_state
+            .admin()
+            .api_key
+            .rotate_api_key(router.downstream_api_key_id)
+            .await
+            .expect("downstream API key should rotate while the request is in flight");
+        let new_provider_credential_id = router
+            .replace_provider_secret("provider-rotated-secret")
+            .await;
+        assert_ne!(rotated_api_key.credential_id, old_api_key_credential_id);
+        assert_ne!(new_provider_credential_id, old_provider_credential_id);
+
+        reply_gate.release();
+        let (in_flight_status, in_flight_request_id, in_flight_body) = in_flight.await.unwrap();
+        assert_eq!(in_flight_status, StatusCode::OK);
+        assert!(!in_flight_body.is_empty());
+        router.app_state.flush_request_records().await;
+        let in_flight_record = RequestRecordRepository::get_by_request_id(
+            &router.app_state.database(),
+            &in_flight_request_id,
+        )
+        .await
+        .expect("in-flight request should persist its frozen evidence identity");
+        assert_eq!(in_flight_record.status, RequestRecordStatus::Success);
+        assert_eq!(
+            in_flight_record.api_key.credential_id,
+            old_api_key_credential_id
+        );
+        assert_eq!(
+            in_flight_record.provider_key_id,
+            Some(old_provider_credential_id)
+        );
+
+        let rejected = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+        axum::body::to_bytes(rejected.into_body(), usize::MAX)
+            .await
+            .expect("old downstream key rejection should be readable");
+        assert_eq!(upstream.requests().await.len(), 1);
+
+        let accepted = router
+            .send_with_downstream_key(
+                &fixture,
+                false,
+                &fixture.request.downstream,
+                &rotated_api_key.api_key,
+            )
+            .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let accepted_request_id = canonical_request_id(&accepted);
+        axum::body::to_bytes(accepted.into_body(), usize::MAX)
+            .await
+            .expect("new downstream key response should be readable");
+        router.app_state.flush_request_records().await;
+        let accepted_record = RequestRecordRepository::get_by_request_id(
+            &router.app_state.database(),
+            &accepted_request_id,
+        )
+        .await
+        .expect("new credential request should persist evidence");
+        assert_eq!(accepted_record.status, RequestRecordStatus::Success);
+        assert_eq!(
+            accepted_record.api_key.credential_id,
+            rotated_api_key.credential_id
+        );
+        assert_eq!(
+            accepted_record.provider_key_id,
+            Some(new_provider_credential_id)
+        );
+        let captured_after_rotation = upstream.requests().await;
+        assert_eq!(captured_after_rotation.len(), 2);
+        assert_eq!(
+            captured_after_rotation[1]
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer provider-rotated-secret")
+        );
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
 fn request_record_freezes_provider_key_identity_before_auth_header_materialization_failure() {
     let (name, fixture) = fixtures()
         .into_iter()
@@ -13,7 +149,7 @@ fn request_record_freezes_provider_key_identity_before_auth_header_materializati
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router.replace_provider_secret("valid\ninvalid").await;
+        let runtime_provider_key_id = router.replace_provider_secret("valid\ninvalid").await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -38,11 +174,10 @@ fn request_record_freezes_provider_key_identity_before_auth_header_materializati
         assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.model_id, Some(router.model_id));
         assert_eq!(record.source_id, Some(router.source_id));
-        assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+        assert_eq!(record.provider_key_id, Some(runtime_provider_key_id));
         assert_eq!(record.provider_key_prefix.as_deref(), Some("vali"));
         assert_eq!(record.provider_key_last4.as_deref(), Some("alid"));
-        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
-        assert!(record.upstream_request_url.is_some());
+        assert!(record.upstream_request_target.is_some());
         assert!(record.upstream_http_status.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(upstream.requests().await.is_empty());
@@ -121,8 +256,7 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         assert_eq!(record.provider_key_id, Some(router.provider_key_id));
         assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
         assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
-        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
-        assert!(record.upstream_request_url.is_some());
+        assert!(record.upstream_request_target.is_some());
         assert!(record.upstream_http_status.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(upstream.requests().await.is_empty());
@@ -178,8 +312,7 @@ fn request_record_connect_failure_keeps_preformed_facts_and_nulls_later_facts() 
         assert!(record.model_id.is_some());
         assert!(record.source_id.is_some());
         assert_eq!(record.provider_key_id, Some(router.provider_key_id));
-        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
-        assert!(record.upstream_request_url.is_some());
+        assert!(record.upstream_request_target.is_some());
         assert!(record.upstream_request_sent_after_ms.is_some());
         assert!(record.upstream_response_headers_after_ms.is_none());
         assert!(record.upstream_first_body_chunk_after_ms.is_none());
@@ -385,8 +518,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 );
                 assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
                 assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
-                assert_eq!(record.upstream_method.as_deref(), Some("POST"));
-                assert!(record.upstream_request_url.is_some(), "{cell_name}");
+                assert!(record.upstream_request_target.is_some(), "{cell_name}");
                 assert_eq!(record.upstream_http_status, Some(200), "{cell_name}");
                 assert_eq!(captured_requests.len(), 1, "{cell_name}");
                 assert_eq!(sink.contexts.lock().await.len(), 1, "{cell_name}");
@@ -571,7 +703,7 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 ModelKind::Rerank,
             )
             .await;
-            router
+            let runtime_source_id = router
                 .replace_default_openai_profile_in_place(
                     &upstream.base_url,
                     UpstreamProfileType::OpenaiCompatible,
@@ -616,7 +748,7 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
                 assert_eq!(record.provider_id, Some(router.provider_id));
                 assert_eq!(record.model_id, Some(router.model_id));
-                assert_eq!(record.source_id, Some(router.source_id));
+                assert_eq!(record.source_id, Some(runtime_source_id));
                 assert_eq!(record.provider_key_id, Some(router.provider_key_id));
                 assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Openai));
                 assert_eq!(record.upstream_http_status, Some(200));
@@ -786,13 +918,10 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("Models List response should be readable");
-            router.app_state.flush_request_records().await;
-            let record = RequestRecordRepository::get_by_request_id(
-                &router.app_state.database(),
-                &request_id,
-            )
-            .await
-            .expect("Models List should persist exactly one RequestRecord");
+            let record = router
+                .wait_for_record_without_source(RequestRecordStatus::Success)
+                .await;
+            assert_eq!(record.request_id, request_id, "{path}");
             assert_eq!(record.operation, RequestOperation::ModelsList, "{path}");
             assert_eq!(record.downstream_protocol, protocol, "{path}");
             assert_eq!(
@@ -829,12 +958,10 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             assert!(record.model_kind.is_none(), "{path}");
             assert!(record.source_id.is_none(), "{path}");
             assert!(record.source_profile_type.is_none(), "{path}");
-            assert!(record.source_base_url.is_none(), "{path}");
             assert!(record.upstream_protocol.is_none(), "{path}");
             assert!(record.source_selection_reason.is_none(), "{path}");
             assert!(record.provider_key_id.is_none(), "{path}");
-            assert!(record.upstream_method.is_none(), "{path}");
-            assert!(record.upstream_request_url.is_none(), "{path}");
+            assert!(record.upstream_request_target.is_none(), "{path}");
             assert!(record.upstream_http_status.is_none(), "{path}");
             assert!(
                 cyder_database::usage_fact::UsageFactRepository::load_for_request_record(

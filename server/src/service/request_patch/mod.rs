@@ -24,6 +24,9 @@ pub fn cache_variant_from_preview_input(
     variant_id: Option<i64>,
 ) -> Result<CatalogRequestPatchVariant, RequestPatchCacheError> {
     let id = variant_id.unwrap_or_default();
+    // Preview identities are ephemeral but keep the same composite shape as a
+    // persisted Version. Zero is reserved for the unsaved candidate Version.
+    let version_id = 0;
     let suffix = normalize_suffix(input.suffix.as_deref())?;
     let rules = input
         .rules
@@ -48,8 +51,13 @@ pub fn cache_variant_from_preview_input(
             let target = normalize_target(rule.placement, &rule.target)?;
             validate_reserved_target(rule.placement, &target)?;
             Ok(CatalogRequestPatchRule {
-                id: -(index as i64 + 1),
                 variant_id: id,
+                version_id,
+                ordinal: u16::try_from(index + 1).map_err(|_| {
+                    RequestPatchCacheError::InvalidInput(Some(
+                        "Request Patch preview contains too many rules".to_string(),
+                    ))
+                })?,
                 placement: rule.placement,
                 target,
                 operation: rule.operation,
@@ -63,6 +71,7 @@ pub fn cache_variant_from_preview_input(
 
     Ok(CatalogRequestPatchVariant {
         id,
+        version_id,
         source_id: input.source_id,
         model_id: input.model_id,
         suffix,

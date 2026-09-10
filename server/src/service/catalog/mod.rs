@@ -7,6 +7,6 @@ pub(crate) use service::{
     ModelsCatalogMutationFence,
 };
 pub use service::{
-    CatalogPromotionResolution, CatalogPromotionWinnerScope, CatalogRateCardResolutionError,
-    CatalogService, CatalogSyncError, CatalogSyncStage,
+    CatalogPricingAdjustmentResolution, CatalogRateCardResolutionError, CatalogService,
+    CatalogSyncError, CatalogSyncStage,
 };

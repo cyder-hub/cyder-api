@@ -24,13 +24,12 @@ const signal = (overrides = {}) => ({
   classified_request_count: 0,
   not_reached_request_count: 0,
   attention_request_count: 0,
-  evidence_incomplete_request_count: 0,
   highest_attention_outcome: null,
   highest_attention_request_count: 0,
   ...overrides,
 });
 
-test("Provider presentation distinguishes all five operator states", () => {
+test("Provider presentation distinguishes all four operator states", () => {
   assert.equal(providerTransformDiagnosticsView(signal()).state, "no_traffic");
   assert.equal(
     providerTransformDiagnosticsView(
@@ -50,7 +49,7 @@ test("Provider presentation distinguishes all five operator states", () => {
       scope_request_count: 8,
       classified_request_count: 8,
       attention_request_count: 3,
-      highest_attention_outcome: "CONTROLLED_LOSS_MINOR",
+      highest_attention_outcome: "LOSSY",
       highest_attention_request_count: 2,
     }),
   );
@@ -63,25 +62,13 @@ test("Provider presentation distinguishes all five operator states", () => {
       scope_request_count: 8,
       classified_request_count: 8,
       attention_request_count: 5,
-      highest_attention_outcome: "FATAL_ERROR",
+      highest_attention_outcome: "FAILED",
       highest_attention_request_count: 1,
     }),
   );
-  assert.equal(mixedSevere.outcome, "FATAL_ERROR");
+  assert.equal(mixedSevere.outcome, "FAILED");
   assert.equal(mixedSevere.requestCount, 1);
 
-  const incomplete = providerTransformDiagnosticsView(
-    signal({
-      scope_request_count: 2,
-      classified_request_count: 2,
-      attention_request_count: 2,
-      evidence_incomplete_request_count: 2,
-      highest_attention_outcome: "EVIDENCE_INCOMPLETE",
-      highest_attention_request_count: 2,
-    }),
-  );
-  assert.equal(incomplete.state, "evidence_incomplete");
-  assert.equal(incomplete.canDrillDown, true);
   assert.throws(
     () =>
       providerTransformDiagnosticsView(
@@ -115,13 +102,13 @@ test("Dashboard keeps server bucket order, limits presentation to Top 5, and wei
   section.transform_diagnostics.scope_request_count = 9;
   section.transform_diagnostics.classified_request_count = 9;
   section.transform_diagnostics.outcomes = [
-    { outcome: "FATAL_ERROR", request_count: 1 },
-    { outcome: "LOSSLESS", request_count: 8 },
+    { outcome: "FAILED", request_count: 1 },
+    { outcome: "EXACT", request_count: 8 },
   ];
   section.transform_diagnostics.top_issues = Array.from({ length: 7 }, (_, index) => ({
     downstream_protocol: "OPENAI",
     upstream_protocol: index % 2 ? null : "ANTHROPIC",
-    outcome: "CONTROLLED_LOSS_MINOR",
+    outcome: "LOSSY",
     action: "DROP",
     reason_code: "UNSUPPORTED_CONTENT",
     failure_origin: index % 2 ? null : "TARGET_CAPABILITY",
@@ -131,12 +118,12 @@ test("Dashboard keeps server bucket order, limits presentation to Top 5, and wei
   const state = useDashboardOperations(ref(section));
   assert.deepEqual(
     state.transformDiagnostics.value.outcomes.map((bucket) => bucket.outcome),
-    ["FATAL_ERROR", "LOSSLESS"],
+    ["FAILED", "EXACT"],
   );
   assert.equal(state.topTransformIssues.value.length, 5);
   assert.equal(state.topTransformIssues.value[0].affected_request_count, 7);
-  assert.match(transformOutcomeBadgeClass("FATAL_ERROR"), /red/);
-  assert.match(transformOutcomeBadgeClass("LOSSLESS"), /gray/);
+  assert.match(transformOutcomeBadgeClass("FAILED"), /red/);
+  assert.match(transformOutcomeBadgeClass("EXACT"), /gray/);
 });
 
 test("Dashboard API failure remains an explicit whole-section error, never a healthy fallback", async () => {

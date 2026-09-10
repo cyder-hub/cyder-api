@@ -6,6 +6,9 @@ use crate::enums::Action;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApiKey {
     pub id: i64,
+    pub current_version_id: i64,
+    pub credential_id: i64,
+    pub revision: i64,
     pub api_key_hash: String,
     pub key_prefix: String,
     pub key_last4: String,

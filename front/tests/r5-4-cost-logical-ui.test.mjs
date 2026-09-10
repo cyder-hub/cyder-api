@@ -201,10 +201,10 @@ test("Cost Top, facets, request drawer, and export preview keep identity layers 
   assert.match(overview, /!row\.bucket\.exists/);
   assert.match(overview, /costTopRowKey\(row\)/);
   assert.match(list, /presentRequestIdentity\(item\.requested_model, item\.logical_model\)/);
-  assert.match(list, /provider_name, item\.model_name, item\.source_name/);
+  assert.match(list, /provider_name, item\.model_public_name, item\.source_name/);
   assert.match(drawer, /request\.requested_model\.namespace/);
   assert.match(drawer, /request\.provider_name/);
-  assert.match(drawer, /request\.model_name/);
+  assert.match(drawer, /request\.model_public_name/);
   assert.match(drawer, /request\.source_name/);
   assert.match(exportDialog, /costPage\.export\.requestedIdentity/);
   assert.match(exportDialog, /costPage\.export\.logicalIdentity/);

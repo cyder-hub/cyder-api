@@ -355,6 +355,8 @@ impl OperationAdapter {
                     .map(|value| value.as_str().to_string()),
                 api_key: ApiKeySnapshot {
                     id: api_key.id,
+                    version_id: api_key.version_id,
+                    credential_id: api_key.credential_id,
                     name: api_key.name.clone(),
                     key_prefix: api_key.key_prefix.clone(),
                     key_last4: api_key.key_last4.clone(),
@@ -707,7 +709,7 @@ async fn parse_downstream_request(
 
 fn log_execution_plan(operation: RequestOperation, execution_plan: &ExecutionPlan) {
     let target = &execution_plan.target;
-    let logical_model_revision = execution_plan
+    let logical_model_version_no = execution_plan
         .logical_model
         .as_ref()
         .map(|logical_model| logical_model.revision);
@@ -721,8 +723,8 @@ fn log_execution_plan(operation: RequestOperation, execution_plan: &ExecutionPla
                 Some(execution_plan.resolution_namespace.as_str().to_string()),
             ),
             (
-                "logical_model_revision",
-                logical_model_revision.map(|revision| revision.to_string()),
+                "logical_model_version_no",
+                logical_model_version_no.map(|revision| revision.to_string()),
             ),
             (
                 "source_profile_type",

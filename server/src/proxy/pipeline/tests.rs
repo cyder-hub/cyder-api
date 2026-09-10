@@ -192,6 +192,7 @@ async fn execution_plan_failure_event_uses_typed_contract_without_model_or_error
 #[tokio::test]
 async fn dropping_an_authenticated_operation_future_submits_cancelled_evidence() {
     let database = TestDatabase::new_sqlite_default("pipeline-drop-evidence.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let request_id = "6f1cc9e5-12f7-45eb-a020-71a0b742fef6";
     let evidence = RequestEvidenceHandle::try_new(
@@ -201,7 +202,9 @@ async fn dropping_an_authenticated_operation_future_submits_cancelled_evidence()
             observation: crate::logging::RequestObservationContext::for_test(request_id),
             client_request_id: None,
             api_key: ApiKeySnapshot {
-                id: 1,
+                id: 101,
+                version_id: 102,
+                credential_id: 103,
                 name: "test key".to_string(),
                 key_prefix: "cyde".to_string(),
                 key_last4: "last".to_string(),
@@ -260,6 +263,7 @@ async fn dropping_an_authenticated_operation_future_submits_cancelled_evidence()
 #[tokio::test]
 async fn shutdown_first_authenticated_drop_submits_gateway_cancelled_evidence() {
     let database = TestDatabase::new_sqlite_default("pipeline-shutdown-drop-evidence.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let request_id = "66952bb0-bb14-4e1a-9155-2896565818cc";
     let evidence = RequestEvidenceHandle::try_new(
@@ -269,7 +273,9 @@ async fn shutdown_first_authenticated_drop_submits_gateway_cancelled_evidence() 
             observation: crate::logging::RequestObservationContext::for_test(request_id),
             client_request_id: None,
             api_key: ApiKeySnapshot {
-                id: 1,
+                id: 101,
+                version_id: 102,
+                credential_id: 103,
                 name: "test key".to_string(),
                 key_prefix: "cyde".to_string(),
                 key_last4: "last".to_string(),

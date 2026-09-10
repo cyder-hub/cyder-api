@@ -338,6 +338,7 @@ impl DiagnosticCollectorV3 {
                     3,
                     DiagnosticDetailV3::PatchLayer(PatchLayerDetailV1 {
                         variant_id,
+                        version_id: variant_id + 1_000,
                         origin: PatchVariantOriginV1::SourceBase,
                         status: PatchLayerStatusV1::Effective,
                         rule_count: 1,
@@ -353,10 +354,12 @@ impl DiagnosticCollectorV3 {
                 3,
                 [PatchConflictDetailV1 {
                     lower_variant_id: 1,
-                    lower_rule_id: 10_001,
+                    lower_version_id: 101,
+                    lower_rule_ordinal: 1,
                     lower_origin: PatchVariantOriginV1::SourceBase,
                     higher_variant_id: 2,
-                    higher_rule_id: 10_002,
+                    higher_version_id: 102,
+                    higher_rule_ordinal: 1,
                     higher_origin: PatchVariantOriginV1::ModelBase,
                     placement: RequestPatchPlacement::Body,
                     lower_target: DiagnosticTextV1::new(target),
@@ -365,7 +368,8 @@ impl DiagnosticCollectorV3 {
                 }],
                 (0..MAX_PATCH_DETAIL_EVENTS_V3 - 2).map(|index| PatchRuleAppliedDetailV1 {
                     variant_id: 1,
-                    rule_id: index as i64 + 1,
+                    version_id: 101,
+                    rule_ordinal: index as u16 + 1,
                     origin: PatchVariantOriginV1::SourceBase,
                     placement: RequestPatchPlacement::Body,
                     target: DiagnosticTextV1::new(target),
@@ -374,12 +378,15 @@ impl DiagnosticCollectorV3 {
                 }),
                 (0..2).map(|index| PatchRuleOverriddenDetailV1 {
                     variant_id: 2,
-                    rule_id: index + 20_001,
+                    version_id: 102,
+                    rule_ordinal: index as u16 + 1,
                     origin: PatchVariantOriginV1::ModelBase,
                     placement: RequestPatchPlacement::Body,
                     target: DiagnosticTextV1::new(target),
                     action: RequestPatchOperation::Set,
-                    effective_rule_id: 1,
+                    effective_variant_id: 1,
+                    effective_version_id: 101,
+                    effective_rule_ordinal: 1,
                 }),
             )
             .expect("Patch detail fixture should be valid");
@@ -429,6 +436,24 @@ impl DiagnosticCollectorV3 {
                 .record_transform_segment(stage, 6, segment, full_transform_batch_for_test(segment))
                 .expect("full Transform fixture should be valid");
         }
+        collector
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn full_non_patch_contract_for_test(request_id: RequestRecordId, target: &str) -> Self {
+        let mut collector = Self::full_contract_for_test(request_id, target);
+        collector
+            .events
+            .retain(|event| event.scope() != DiagnosticScopeV3::RequestPatch);
+        for (index, event) in collector.events.iter_mut().enumerate() {
+            event.set_sequence_for_test(u16::try_from(index + 1).expect("event budget fits u16"));
+        }
+        collector.observed = u64::try_from(collector.events.len())
+            .expect("event budget fits u64")
+            .saturating_add(collector.omissions.omitted);
+        collector.seen_patch_evaluation = false;
+        collector.patch_layer_events = 0;
+        collector.patch_detail_events = 0;
         collector
     }
 
@@ -537,10 +562,10 @@ pub(super) fn full_transform_batch_for_test(
     details.push(DiagnosticDetailV3::TransformSegmentSummarized(
         TransformSegmentSummaryDetailV3 {
             segment,
-            total_fact_count: 33,
+            total_fact_count: 32,
             internal_retained_count: 32,
-            internal_dropped_count: 1,
-            issue_group_retained_count: 33,
+            internal_dropped_count: 0,
+            issue_group_retained_count: 32,
             omitted_fatal_issue_fact_count: 0,
             omitted_reject_issue_fact_count: 0,
             omitted_major_loss_issue_fact_count: 0,
@@ -548,7 +573,7 @@ pub(super) fn full_transform_batch_for_test(
             omitted_minor_loss_issue_fact_count: 0,
             passthrough_count: 0,
             lossless_count: 0,
-            controlled_loss_minor_count: 33,
+            controlled_loss_minor_count: 32,
             controlled_loss_major_count: 0,
             explicit_reject_count: 0,
             fatal_error_count: 0,

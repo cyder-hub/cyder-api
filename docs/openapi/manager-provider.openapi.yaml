@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Logical Provider Living Contract
-  version: 1.0.0-pre.7
+  version: 1.0.0-pre.8
   description: Logical Provider, physical Model, zero-to-many Upstream Source aggregate, public-name-aware Preview/Apply governance, deterministic Source selection, safe lifecycle deletion, and Provider-owned opaque credential contract for the single-manager gateway.
 servers:
   - url: /
@@ -9,8 +9,8 @@ security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
 x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
-x-cyder-secret-governance-reauth-operation-ids: [revealProviderKeySecret]
-x-cyder-provider-mutation-operation-ids-without-totp: [createProviderKey, updateProviderKeyMetadata, replaceProviderKeySecret, deleteProviderKey]
+x-cyder-secret-governance-reauth-operation-ids: [revealProviderCredentialSecret]
+x-cyder-provider-mutation-operation-ids-without-totp: [createProviderCredential, updateProviderCredentialMetadata, deleteProviderCredential]
 paths:
   /ai/manager/api/model:
     post:
@@ -533,17 +533,17 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/SourceEvidence" }
         "422": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/provider/{id}/provider_keys:
+  /ai/manager/api/provider/{id}/credentials:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
     get:
-      operationId: listProviderKeys
+      operationId: listProviderCredentials
       x-cyder-error-codes: [1002, 1100]
       responses:
         "200":
-          $ref: "#/components/responses/ProviderKeyList"
+          $ref: "#/components/responses/ProviderCredentialList"
     post:
-      operationId: createProviderKey
+      operationId: createProviderCredential
       description: Encrypts a new credential. The plaintext is never returned. This operation does not accept or require TOTP reauthentication.
       x-cyder-error-codes: [1001, 1002, 1100, 1101, 1201]
       requestBody:
@@ -551,24 +551,24 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProviderKeyCreate"
+              $ref: "#/components/schemas/ProviderCredentialCreate"
       responses:
         "200":
-          $ref: "#/components/responses/ProviderKeySummary"
+          $ref: "#/components/responses/ProviderCredentialSummary"
         "503":
           $ref: "#/components/responses/RuntimeRefreshFailed"
-  /ai/manager/api/provider/{id}/provider_keys/{key_id}:
+  /ai/manager/api/provider/{id}/credentials/{key_id}:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/ProviderKeyId"
+      - $ref: "#/components/parameters/ProviderCredentialId"
     get:
-      operationId: getProviderKey
+      operationId: getProviderCredential
       x-cyder-error-codes: [1002, 1100]
       responses:
         "200":
-          $ref: "#/components/responses/ProviderKeySummary"
+          $ref: "#/components/responses/ProviderCredentialSummary"
     put:
-      operationId: updateProviderKeyMetadata
+      operationId: updateProviderCredentialMetadata
       description: Updates only description and enabled state; it never accepts a credential or TOTP reauthentication.
       x-cyder-error-codes: [1001, 1002, 1100, 1201]
       requestBody:
@@ -576,14 +576,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProviderKeyMetadataUpdate"
+              $ref: "#/components/schemas/ProviderCredentialMetadataUpdate"
       responses:
         "200":
-          $ref: "#/components/responses/ProviderKeySummary"
+          $ref: "#/components/responses/ProviderCredentialSummary"
         "503":
           $ref: "#/components/responses/RuntimeRefreshFailed"
     delete:
-      operationId: deleteProviderKey
+      operationId: deleteProviderCredential
       description: Soft-deletes the key and irreversibly clears its encrypted secret material. This operation does not accept or require TOTP reauthentication.
       x-cyder-error-codes: [1002, 1100, 1201]
       responses:
@@ -591,36 +591,17 @@ paths:
           $ref: "#/components/responses/Empty"
         "503":
           $ref: "#/components/responses/RuntimeRefreshFailed"
-  /ai/manager/api/provider/{id}/provider_keys/{key_id}/replace:
+  /ai/manager/api/provider/{id}/credentials/{key_id}/reveal:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/ProviderKeyId"
+      - $ref: "#/components/parameters/ProviderCredentialId"
     post:
-      operationId: replaceProviderKeySecret
-      description: Replaces the credential while preserving key identity, metadata, and enabled state. It does not accept or require TOTP reauthentication. Do not replay automatically.
-      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1201]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ProviderKeyReplace"
-      responses:
-        "200":
-          $ref: "#/components/responses/ProviderKeySummary"
-        "503":
-          $ref: "#/components/responses/RuntimeRefreshFailed"
-  /ai/manager/api/provider/{id}/provider_keys/{key_id}/reveal:
-    parameters:
-      - $ref: "#/components/parameters/ProviderId"
-      - $ref: "#/components/parameters/ProviderKeyId"
-    post:
-      operationId: revealProviderKeySecret
+      operationId: revealProviderCredentialSecret
       description: Returns the plaintext credential under the current manager session after a secret_governance reauthentication grant has been established. This request has no body.
       x-cyder-error-codes: [1002, 1005, 1100, 1479, 1480, 1491]
       responses:
         "200":
-          $ref: "#/components/responses/ProviderKeyReveal"
+          $ref: "#/components/responses/ProviderCredentialReveal"
         "401":
           $ref: "#/components/responses/ManagerError"
         "409":
@@ -642,7 +623,7 @@ components:
       in: path
       required: true
       schema: { type: integer, format: int64, minimum: 1 }
-    ProviderKeyId:
+    ProviderCredentialId:
       name: key_id
       in: path
       required: true
@@ -909,18 +890,18 @@ components:
     ProviderBootstrap:
       type: object
       additionalProperties: false
-      required: [initial_source, api_key, model_name, model_kind, billing_mode, key]
+      required: [initial_source, credential_secret, public_name, model_kind, billing_mode, key]
       properties:
         initial_source: { $ref: "#/components/schemas/UpstreamSourceInput" }
-        api_key: { type: string, minLength: 1 }
-        model_name: { type: string, minLength: 1 }
+        credential_secret: { type: string, minLength: 1 }
+        public_name: { type: string, minLength: 1 }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         billing_mode: { $ref: "#/components/schemas/BillingMode" }
         name: { type: [string, "null"] }
         key: { type: string, minLength: 1 }
-        real_model_name: { type: [string, "null"] }
+        upstream_model_name: { type: [string, "null"] }
         save_and_test: { type: boolean, default: false }
-        api_key_description: { type: [string, "null"] }
+        credential_description: { type: [string, "null"] }
     ProviderCheck:
       description: Exactly one saved CHAT model or ephemeral CHAT draft model. Draft models are neither persisted nor bound and do not select Model-level or suffix Patch variants.
       oneOf:
@@ -931,23 +912,23 @@ components:
       additionalProperties: false
       required: [model_id]
       anyOf:
-        - required: [provider_api_key_id]
-        - required: [provider_api_key]
+        - required: [provider_credential_id]
+        - required: [provider_credential]
       properties:
         model_id: { type: integer, format: int64 }
-        provider_api_key_id: { type: [integer, "null"], format: int64 }
-        provider_api_key: { type: [string, "null"] }
+        provider_credential_id: { type: [integer, "null"], format: int64 }
+        provider_credential: { type: [string, "null"] }
     ProviderCheckDraftModel:
       type: object
       additionalProperties: false
       required: [draft_model]
       anyOf:
-        - required: [provider_api_key_id]
-        - required: [provider_api_key]
+        - required: [provider_credential_id]
+        - required: [provider_credential]
       properties:
         draft_model: { $ref: "#/components/schemas/ProviderCheckDraftModelValue" }
-        provider_api_key_id: { type: [integer, "null"], format: int64 }
-        provider_api_key: { type: [string, "null"] }
+        provider_credential_id: { type: [integer, "null"], format: int64 }
+        provider_credential: { type: [string, "null"] }
     ProviderCheckDraftModelValue:
       type: object
       additionalProperties: false
@@ -960,11 +941,11 @@ components:
     SourceEvidence:
       type: object
       additionalProperties: false
-      required: [source_id, profile_type, provider_api_key_id]
+      required: [source_id, profile_type, provider_credential_id]
       properties:
         source_id: { type: integer, format: int64 }
         profile_type: { $ref: "#/components/schemas/UpstreamProfileType" }
-        provider_api_key_id: { type: [integer, "null"], format: int64 }
+        provider_credential_id: { type: [integer, "null"], format: int64 }
     DownstreamProtocol:
       type: string
       enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
@@ -988,33 +969,33 @@ components:
     CardState:
       type: string
       enum: [ACTIVE, ARCHIVED]
-    VersionState:
-      type: string
-      enum: [DRAFT, PUBLISHED, CANCELLED]
     VersionPhase:
       type: string
-      enum: [DRAFT, FUTURE, CURRENT, HISTORICAL, CANCELLED]
+      enum: [FUTURE, CURRENT, HISTORICAL, CANCELLED]
     RateCardWarning:
       type: string
-      enum: [ARCHIVED, NO_CURRENT_VERSION, FUTURE_ONLY, DRAFT_PRESENT, RELOAD_ON_REVISION_CONFLICT]
+      enum: [ARCHIVED, NO_CURRENT_VERSION, FUTURE_ONLY, RELOAD_ON_REVISION_CONFLICT]
     RateCardVersionSummary:
       type: object
       additionalProperties: false
-      required: [id, version_number, state, phase, revision, effective_from]
+      required: [id, version_no, phase, effective_from, pricing_schema_version, payload_hash, cancelled_at, cancellation_reason, created_at]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
-        version_number: { type: integer, format: int64, minimum: 1 }
-        state: { $ref: "#/components/schemas/VersionState" }
+        version_no: { type: integer, format: int64, minimum: 1 }
         phase: { $ref: "#/components/schemas/VersionPhase" }
-        revision: { type: integer, format: int64, minimum: 0 }
-        effective_from: { type: [integer, "null"], format: int64 }
+        effective_from: { type: integer, format: int64 }
+        pricing_schema_version: { type: integer, format: int32, minimum: 1 }
+        payload_hash: { type: string }
+        cancelled_at: { type: [integer, "null"], format: int64 }
+        cancellation_reason: { type: [string, "null"] }
+        created_at: { type: integer, format: int64 }
     ModelRateCardSummary:
       type: object
       additionalProperties: false
-      required: [rate_card_id, binding_revision, name, currency_code, state, current_version, next_future_version, warnings]
+      required: [rate_card_id, model_revision, name, currency_code, state, current_version, next_future_version, warnings]
       properties:
         rate_card_id: { type: integer, format: int64, minimum: 1 }
-        binding_revision: { type: integer, format: int64, minimum: 0 }
+        model_revision: { type: integer, format: int64, minimum: 0 }
         name: { type: string }
         currency_code: { type: string, pattern: "^[A-Z]{3}$" }
         state: { $ref: "#/components/schemas/CardState" }
@@ -1156,11 +1137,11 @@ components:
     ModelCreate:
       type: object
       additionalProperties: false
-      required: [provider_id, model_name, model_kind, billing_mode]
+      required: [provider_id, public_name, model_kind, billing_mode]
       properties:
         provider_id: { type: integer, format: int64 }
-        model_name: { type: string, minLength: 1 }
-        real_model_name: { type: [string, "null"] }
+        public_name: { type: string, minLength: 1 }
+        upstream_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         billing_mode: { $ref: "#/components/schemas/BillingMode" }
         is_enabled: { type: boolean, default: true }
@@ -1168,46 +1149,51 @@ components:
     ModelUpdate:
       type: object
       additionalProperties: false
-      required: [model_name, real_model_name, billing_mode, is_enabled, is_direct_access_enabled]
+      required: [expected_revision, public_name, upstream_model_name, billing_mode, is_enabled, direct_access_enabled]
       properties:
-        model_name: { type: string, minLength: 1 }
-        real_model_name: { type: [string, "null"] }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        public_name: { type: string, minLength: 1 }
+        upstream_model_name: { type: string, minLength: 1 }
         billing_mode: { $ref: "#/components/schemas/BillingMode" }
         is_enabled: { type: boolean }
-        is_direct_access_enabled: { type: boolean }
+        direct_access_enabled: { type: boolean }
     Model:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, billing_mode, source_selection_mode, deleted_at, is_enabled, is_direct_access_enabled, created_at, updated_at]
+      required: [id, provider_id, current_version_id, revision, public_name, upstream_model_name, model_kind, billing_mode, source_selection_mode, deleted_at, is_enabled, direct_access_enabled, created_at, updated_at]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
-        model_name: { type: string }
-        real_model_name: { type: [string, "null"] }
+        current_version_id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        public_name: { type: string }
+        upstream_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         billing_mode: { $ref: "#/components/schemas/BillingMode" }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         deleted_at: { type: [integer, "null"], format: int64 }
         is_enabled: { type: boolean }
-        is_direct_access_enabled: { type: boolean }
+        direct_access_enabled: { type: boolean }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
     ModelResponse:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, deleted_at, is_enabled, is_direct_access_enabled, created_at, updated_at, source_config, rate_card]
+      required: [id, provider_id, current_version_id, revision, public_name, upstream_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, deleted_at, is_enabled, direct_access_enabled, created_at, updated_at, source_config, rate_card]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
-        model_name: { type: string }
-        real_model_name: { type: [string, "null"] }
+        current_version_id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        public_name: { type: string }
+        upstream_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         billing_mode: { $ref: "#/components/schemas/BillingMode" }
         billing_readiness: { $ref: "#/components/schemas/ModelBillingReadiness" }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         deleted_at: { type: [integer, "null"], format: int64 }
         is_enabled: { type: boolean }
-        is_direct_access_enabled: { type: boolean }
+        direct_access_enabled: { type: boolean }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
         source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
@@ -1218,20 +1204,22 @@ components:
     ModelSummary:
       type: object
       additionalProperties: false
-      required: [id, provider_id, provider_key, provider_name, model_name, real_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, is_enabled, is_direct_access_enabled, source_config, rate_card]
+      required: [id, provider_id, current_version_id, revision, provider_key, provider_name, public_name, upstream_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, is_enabled, direct_access_enabled, source_config, rate_card]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
+        current_version_id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
         provider_key: { type: string }
         provider_name: { type: string }
-        model_name: { type: string }
-        real_model_name: { type: [string, "null"] }
+        public_name: { type: string }
+        upstream_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         billing_mode: { $ref: "#/components/schemas/BillingMode" }
         billing_readiness: { $ref: "#/components/schemas/ModelBillingReadiness" }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         is_enabled: { type: boolean }
-        is_direct_access_enabled: { type: boolean }
+        direct_access_enabled: { type: boolean }
         source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
         rate_card:
           oneOf:
@@ -1636,10 +1624,10 @@ components:
     ProviderBootstrapResult:
       type: object
       additionalProperties: false
-      required: [provider, created_key, created_model, provider_name, provider_key, check_result]
+      required: [provider, created_credential, created_model, provider_name, provider_key, check_result]
       properties:
         provider: { $ref: "#/components/schemas/ProviderAggregate" }
-        created_key: { $ref: "#/components/schemas/ProviderKeySummary" }
+        created_credential: { $ref: "#/components/schemas/ProviderCredentialSummary" }
         created_model: { $ref: "#/components/schemas/Model" }
         provider_name: { type: string }
         provider_key: { type: string }
@@ -1647,27 +1635,21 @@ components:
           anyOf:
             - $ref: "#/components/schemas/BootstrapCheckResult"
             - type: "null"
-    ProviderKeyCreate:
+    ProviderCredentialCreate:
       type: object
       additionalProperties: false
       required: [api_key]
       properties:
         api_key: { type: string, minLength: 1 }
         description: { type: [string, "null"] }
-    ProviderKeyReplace:
-      type: object
-      additionalProperties: false
-      required: [api_key]
-      properties:
-        api_key: { type: string, minLength: 1 }
-    ProviderKeyMetadataUpdate:
+    ProviderCredentialMetadataUpdate:
       type: object
       additionalProperties: false
       required: [description, is_enabled]
       properties:
         description: { type: [string, "null"] }
         is_enabled: { type: boolean }
-    ProviderKeySummary:
+    ProviderCredentialSummary:
       type: object
       additionalProperties: false
       required: [id, provider_id, description, key_prefix, key_last4, is_enabled, created_at, updated_at]
@@ -1680,9 +1662,9 @@ components:
         is_enabled: { type: boolean }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
-    ProviderKeyReveal:
+    ProviderCredentialReveal:
       allOf:
-        - $ref: "#/components/schemas/ProviderKeySummary"
+        - $ref: "#/components/schemas/ProviderCredentialSummary"
         - type: object
           required: [api_key]
           properties:
@@ -1815,15 +1797,15 @@ components:
     ProviderDetail:
       type: object
       additionalProperties: false
-      required: [provider, models, provider_keys, request_patch_variants]
+      required: [provider, models, provider_credentials, request_patch_variants]
       properties:
         provider: { $ref: "#/components/schemas/ProviderAggregate" }
         models:
           type: array
           items: { $ref: "#/components/schemas/ProviderModelDetail" }
-        provider_keys:
+        provider_credentials:
           type: array
-          items: { $ref: "#/components/schemas/ProviderKeySummary" }
+          items: { $ref: "#/components/schemas/ProviderCredentialSummary" }
         request_patch_variants:
           type: array
           items: { $ref: "#/components/schemas/RequestPatchVariantAggregate" }
@@ -1873,26 +1855,26 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/SourceEvidence" }
-    ProviderKeySummaryEnvelope:
+    ProviderCredentialSummaryEnvelope:
       type: object
       required: [code, data]
       properties:
         code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ProviderKeySummary" }
-    ProviderKeyListEnvelope:
+        data: { $ref: "#/components/schemas/ProviderCredentialSummary" }
+    ProviderCredentialListEnvelope:
       type: object
       required: [code, data]
       properties:
         code: { type: integer, const: 0 }
         data:
           type: array
-          items: { $ref: "#/components/schemas/ProviderKeySummary" }
-    ProviderKeyRevealEnvelope:
+          items: { $ref: "#/components/schemas/ProviderCredentialSummary" }
+    ProviderCredentialRevealEnvelope:
       type: object
       required: [code, data]
       properties:
         code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ProviderKeyReveal" }
+        data: { $ref: "#/components/schemas/ProviderCredentialReveal" }
     EmptyEnvelope:
       type: object
       required: [code, data]
@@ -2106,27 +2088,27 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/UpstreamSourceEnvelope" }
-    ProviderKeyList:
-      description: Safe provider key summaries without plaintext or encrypted secret fields.
+    ProviderCredentialList:
+      description: Safe Provider Credential summaries without plaintext or encrypted secret fields.
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/ProviderKeyListEnvelope" }
-    ProviderKeySummary:
-      description: Safe provider key summary without plaintext or encrypted secret fields.
+          schema: { $ref: "#/components/schemas/ProviderCredentialListEnvelope" }
+    ProviderCredentialSummary:
+      description: Safe Provider Credential summary without plaintext or encrypted secret fields.
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/ProviderKeySummaryEnvelope" }
-    ProviderKeyReveal:
+          schema: { $ref: "#/components/schemas/ProviderCredentialSummaryEnvelope" }
+    ProviderCredentialReveal:
       description: Provider credential plaintext returned only by POST Reveal.
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/ProviderKeyRevealEnvelope" }
+          schema: { $ref: "#/components/schemas/ProviderCredentialRevealEnvelope" }
     Empty:
       description: Mutation completed.
       headers:

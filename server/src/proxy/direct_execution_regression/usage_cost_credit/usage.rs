@@ -193,13 +193,13 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
                 TestUpstream::spawn_json(StatusCode::OK, upstream_response).await
             };
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router
+            let runtime_source_id = router
                 .replace_default_gemini_profile_in_place(
                     &upstream.base_url,
                     UpstreamProfileType::Vertex,
                 )
                 .await;
-            router
+            let runtime_provider_key_id = router
                 .prepare_cached_vertex_credential("vertex-extension-token")
                 .await;
             router
@@ -269,10 +269,16 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
                 &router.requested_model(),
                 &request_id,
             );
-            assert!(vertex_token_is_cached_for_test(router.provider_key_id));
+            assert!(vertex_token_is_cached_for_test(runtime_provider_key_id));
             assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_request_record_common(&router, &fixture, &log);
+            assert_request_record_common_with_runtime_ids(
+                &router,
+                &fixture,
+                &log,
+                runtime_provider_key_id,
+                runtime_source_id,
+            );
             assert_eq!(log.source_profile_type, Some(UpstreamProfileType::Vertex));
             assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
@@ -321,25 +327,29 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                 })
                 .await;
                 let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-                if profile_type == UpstreamProfileType::Vertex {
-                    router
-                        .replace_default_gemini_profile_in_place(
-                            &upstream.base_url,
-                            UpstreamProfileType::Vertex,
-                        )
-                        .await;
-                    router
-                        .prepare_cached_vertex_credential("vertex-count-tokens-access-token")
-                        .await;
-                }
+                let (runtime_source_id, runtime_provider_key_id) =
+                    if profile_type == UpstreamProfileType::Vertex {
+                        let source_id = router
+                            .replace_default_gemini_profile_in_place(
+                                &upstream.base_url,
+                                UpstreamProfileType::Vertex,
+                            )
+                            .await;
+                        let provider_key_id = router
+                            .prepare_cached_vertex_credential("vertex-count-tokens-access-token")
+                            .await;
+                        (source_id, provider_key_id)
+                    } else {
+                        (router.source_id, router.provider_key_id)
+                    };
                 router
                     .app_state
                     .admin()
                     .request_patch
                     .create_source_variant(
-                        router.source_id,
+                        runtime_source_id,
                         RequestPatchVariantInput {
-                            source_id: router.source_id,
+                            source_id: runtime_source_id,
                             model_id: None,
                             suffix: None,
                             enabled: true,
@@ -431,7 +441,7 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                     );
                     assert!(!captured[0].headers.contains_key("x-goog-api-key"));
                     assert!(
-                        vertex_token_is_cached_for_test(router.provider_key_id),
+                        vertex_token_is_cached_for_test(runtime_provider_key_id),
                         "{case_name}: cached OAuth token remains the only token source"
                     );
                 } else {
@@ -452,7 +462,12 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                 );
 
                 let log = router.wait_for_record(RequestRecordStatus::Success).await;
-                assert_eq!(log.source_id, Some(router.source_id), "{case_name}");
+                assert_eq!(log.source_id, Some(runtime_source_id), "{case_name}");
+                assert_eq!(
+                    log.provider_key_id,
+                    Some(runtime_provider_key_id),
+                    "{case_name}"
+                );
                 assert_eq!(log.source_profile_type, Some(profile_type), "{case_name}");
                 assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
                 let fact =

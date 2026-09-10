@@ -167,10 +167,10 @@
             @update:model-value="update('source_id', $event)"
           />
           <FilterInput
-            :label="t('recordPage.filter.providerKeyIdLabel')"
-            :model-value="filters.provider_key_id"
+            :label="t('recordPage.filter.providerCredentialIdLabel')"
+            :model-value="filters.provider_credential_id"
             inputmode="numeric"
-            @update:model-value="update('provider_key_id', $event)"
+            @update:model-value="update('provider_credential_id', $event)"
           />
           <FilterSelect
             :label="t('recordPage.filter.streamModeLabel')"

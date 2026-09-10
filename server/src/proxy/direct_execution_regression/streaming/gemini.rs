@@ -987,23 +987,28 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                     .await
                 };
                 let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-                if profile_type == UpstreamProfileType::Vertex {
-                    router
-                        .replace_default_gemini_profile_in_place(
-                            &upstream.base_url,
-                            UpstreamProfileType::Vertex,
-                        )
-                        .await;
-                    router.prepare_cached_vertex_credential(access_token).await;
-                }
+                let (runtime_source_id, runtime_provider_key_id) =
+                    if profile_type == UpstreamProfileType::Vertex {
+                        let source_id = router
+                            .replace_default_gemini_profile_in_place(
+                                &upstream.base_url,
+                                UpstreamProfileType::Vertex,
+                            )
+                            .await;
+                        let provider_key_id =
+                            router.prepare_cached_vertex_credential(access_token).await;
+                        (source_id, provider_key_id)
+                    } else {
+                        (router.source_id, router.provider_key_id)
+                    };
                 router
                     .app_state
                     .admin()
                     .request_patch
                     .create_source_variant(
-                        router.source_id,
+                        runtime_source_id,
                         RequestPatchVariantInput {
-                            source_id: router.source_id,
+                            source_id: runtime_source_id,
                             model_id: None,
                             suffix: None,
                             enabled: true,
@@ -1145,7 +1150,7 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                             "{case_name}"
                         );
                         assert!(!request.headers.contains_key("x-goog-api-key"));
-                        assert!(vertex_token_is_cached_for_test(router.provider_key_id));
+                        assert!(vertex_token_is_cached_for_test(runtime_provider_key_id));
                     }
                     _ => unreachable!(),
                 }
@@ -1187,7 +1192,13 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                 );
                 let log = router.wait_for_record(RequestRecordStatus::Success).await;
                 assert_eq!(log.request_id, request_id, "{case_name}");
-                assert_request_record_common(&router, &fixture, &log);
+                assert_request_record_common_with_runtime_ids(
+                    &router,
+                    &fixture,
+                    &log,
+                    runtime_provider_key_id,
+                    runtime_source_id,
+                );
                 assert_eq!(log.source_profile_type, Some(profile_type));
                 assert_gemini_usage_fact(&router, &log, is_stream, &case_name).await;
                 assert!(log.error_code.is_none(), "{case_name}");

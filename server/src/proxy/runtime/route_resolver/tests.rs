@@ -87,12 +87,14 @@ fn catalog() -> CacheModelsCatalog {
     CacheModelsCatalog {
         providers: vec![CacheProvider {
             id: 1,
+            version_id: 10,
             provider_key: "openai".to_string(),
             name: "OpenAI".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
             is_enabled: true,
             upstream_sources: vec![CacheUpstreamSource {
                 id: 2,
+                version_id: 20,
                 profile_type: UpstreamProfileType::Openai,
                 reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://example.test".to_string(),
@@ -109,6 +111,7 @@ fn catalog() -> CacheModelsCatalog {
         }],
         models: vec![CacheModel {
             id: 3,
+            version_id: 30,
             provider_id: 1,
             model_name: "gpt-4o".to_string(),
             real_model_name: None,
@@ -136,6 +139,7 @@ fn logical_model(
 ) -> CacheLogicalModel {
     CacheLogicalModel {
         id,
+        version_id: id.saturating_mul(10),
         name: name.to_string(),
         model_kind,
         target_model_id,
@@ -164,6 +168,9 @@ fn logical_public_name(
 fn api_key(default_action: Action, is_enabled: bool) -> CacheApiKey {
     CacheApiKey {
         id: 90,
+        version_id: 900,
+        credential_id: 901,
+        revision: 0,
         api_key_hash: "not-read".to_string(),
         key_prefix: "prefix".to_string(),
         key_last4: "last4".to_string(),
@@ -559,6 +566,7 @@ fn logical_resolution_freezes_public_identity_and_one_physical_target() {
         plan.logical_model,
         Some(LogicalExecutionIdentity {
             id: 41,
+            version_id: 410,
             name: "public-chat".to_string(),
             revision: 7,
         })
@@ -657,14 +665,16 @@ fn suffix_variant(
 ) -> CatalogRequestPatchVariant {
     CatalogRequestPatchVariant {
         id,
+        version_id: id + 1_000,
         source_id: 2,
         model_id,
         suffix: Some(suffix.to_string()),
         enabled,
         expose_in_models: true,
         rules: vec![CatalogRequestPatchRule {
-            id: id + 100,
             variant_id: id,
+            version_id: id + 1_000,
+            ordinal: 1,
             placement: cyder_domain::enums::RequestPatchPlacement::Body,
             target: "/options/temperature".to_string(),
             operation: cyder_domain::enums::RequestPatchOperation::Set,
@@ -681,6 +691,7 @@ fn exact_model_name_wins_before_suffix_fallback() {
     let mut catalog = catalog();
     catalog.models.push(CacheModel {
         id: 4,
+        version_id: 40,
         provider_id: 1,
         model_name: "gpt-4o-fast".to_string(),
         real_model_name: None,

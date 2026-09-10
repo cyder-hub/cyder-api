@@ -25,7 +25,7 @@ db_object! {
 pub struct SystemOverviewStats {
     pub providers_count: i64,
     pub models_count: i64,
-    pub provider_keys_count: i64,
+    pub provider_credentials_count: i64,
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -40,8 +40,8 @@ pub struct DashboardOverviewStats {
     pub enabled_provider_count: i64,
     pub model_count: i64,
     pub enabled_model_count: i64,
-    pub provider_key_count: i64,
-    pub enabled_provider_key_count: i64,
+    pub provider_credential_count: i64,
+    pub enabled_provider_credential_count: i64,
     pub api_key_count: i64,
     pub enabled_api_key_count: i64,
 }
@@ -69,8 +69,8 @@ pub struct DashboardTopModelItem {
     pub provider_id: i64,
     pub provider_key: String,
     pub model_id: i64,
-    pub model_name: String,
-    pub real_model_name: Option<String>,
+    pub public_name: String,
+    pub upstream_model_name: Option<String>,
     pub request_count: i64,
     pub usage: MetricUsageAggregate,
 }
@@ -200,8 +200,8 @@ pub struct UsageStatsQueryItem {
     pub model_id: Option<i64>,
     pub api_key_id: Option<i64>,
     pub provider_key: Option<String>,
-    pub model_name: Option<String>,
-    pub real_model_name: Option<String>,
+    pub public_name: Option<String>,
+    pub upstream_model_name: Option<String>,
     pub api_key_name: Option<String>,
     pub group_label: String,
     pub group_detail: Option<String>,
@@ -383,8 +383,8 @@ fn usage_aggregate_select_sql(alias: &str) -> String {
          CAST(COUNT({alias}.token_cache_read_quantity) AS BIGINT) AS token_cache_read_known_count,
          CAST(COALESCE(SUM({alias}.token_output_quantity), 0) AS BIGINT) AS token_output_sum,
          CAST(COUNT({alias}.token_output_quantity) AS BIGINT) AS token_output_known_count,
-         CAST(COALESCE(SUM({alias}.request_count_quantity), 0) AS BIGINT) AS request_meter_sum,
-         CAST(COUNT({alias}.request_count_quantity) AS BIGINT) AS request_meter_known_count,
+         CAST(COUNT({alias}.request_record_id) AS BIGINT) AS request_meter_sum,
+         CAST(COUNT({alias}.request_record_id) AS BIGINT) AS request_meter_known_count,
          CAST(COALESCE(SUM({alias}.image_input_count_quantity), 0) AS BIGINT) AS image_input_count_sum,
          CAST(COUNT({alias}.image_input_count_quantity) AS BIGINT) AS image_input_count_known_count,
          CAST(COALESCE(SUM({alias}.image_output_count_quantity), 0) AS BIGINT) AS image_output_count_sum,

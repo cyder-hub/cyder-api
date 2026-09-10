@@ -19,9 +19,10 @@ use crate::service::fx_rate::FxRateService;
 use crate::service::infra::AppInfra;
 use crate::service::lifecycle::{
     AppLifecycle, InvalidShutdownPhaseTransition, LifecycleSnapshot, LifecycleStartupError,
-    ProxyRequestGuard, ProxyRequestRegistrationError, ShutdownCause, ShutdownPhase,
-    TaskFailureCategory, TaskId, TaskState, TaskSupervisionSnapshot,
+    ShutdownCause, ShutdownPhase, TaskFailureCategory, TaskId, TaskState, TaskSupervisionSnapshot,
 };
+#[cfg(test)]
+use crate::service::lifecycle::{ProxyRequestGuard, ProxyRequestRegistrationError};
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::portable_config_runtime::PortableConfigRuntimeState;
@@ -243,16 +244,14 @@ impl AppState {
         Arc::clone(&self.lifecycle)
     }
 
+    #[cfg(test)]
     pub(crate) fn register_proxy_request(
         &self,
     ) -> Result<ProxyRequestGuard, ProxyRequestRegistrationError> {
         self.lifecycle.register_proxy_request()
     }
 
-    pub(crate) async fn wait_for_proxy_requests_idle(&self) {
-        self.lifecycle.wait_for_proxy_requests_idle().await;
-    }
-
+    #[allow(dead_code)]
     pub(crate) fn advance_shutdown_phase(
         &self,
         phase: ShutdownPhase,
@@ -262,17 +261,6 @@ impl AppState {
 
     pub(crate) fn advance_for_elapsed_shutdown_deadline(&self) -> LifecycleSnapshot {
         self.lifecycle.advance_for_elapsed_shutdown_deadline()
-    }
-
-    pub(crate) fn remaining_shutdown_budget(&self) -> Option<Duration> {
-        self.lifecycle.remaining_shutdown_budget()
-    }
-
-    pub(crate) fn clamp_shutdown_deadline(
-        &self,
-        component_deadline: tokio::time::Instant,
-    ) -> tokio::time::Instant {
-        self.lifecycle.clamp_shutdown_deadline(component_deadline)
     }
 
     pub(crate) fn evidence_finalizer(&self) -> &Arc<EvidenceFinalizer> {

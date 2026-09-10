@@ -259,10 +259,20 @@ async fn logical_public_name_report_remains_db_backed_while_catalog_is_stale() {
     fixture
         .database
         .execute_unbounded_fixture_batch(
-            "INSERT INTO request_patch_variant (
-                id, source_id, model_id, suffix, enabled, expose_in_models,
-                deleted_at, created_at, updated_at
-             ) VALUES (86901, 86002, NULL, 'fast', TRUE, FALSE, NULL, 1, 1);",
+            r#"BEGIN;
+             INSERT INTO request_patch_variant (
+                id, source_id, model_id, current_version_id, current_suffix,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (86901, 86002, NULL, 86902, 'fast', 0, NULL, 1, 1);
+             INSERT INTO request_patch_variant_version (
+                id, variant_id, version_no, suffix, is_enabled, expose_in_models,
+                rules_schema_version, rules_payload, payload_hash, created_at
+             ) VALUES (
+                86902, 86901, 1, 'fast', TRUE, FALSE, 1,
+                '[{"operation":"SET","ordinal":1,"placement":"BODY","target":"/temperature","value_json":true,"description":null}]',
+                X'daa0145cf89ee3cbded11700955bf4a4add9ee9903cea812309359d8678f5827', 1
+             );
+             COMMIT;"#,
         )
         .await;
 

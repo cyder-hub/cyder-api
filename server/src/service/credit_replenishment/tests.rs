@@ -14,7 +14,10 @@ use crate::service::lifecycle::{TaskFailureCategory, TaskId, TaskState, TaskSupe
 use {
     cyder_database::{
         TestDatabase,
-        api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable},
+        api_key::{
+            CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable,
+            UpdateApiKeyMetadataPayload,
+        },
         credit_account::CreditAccountRepository,
         credit_replenishment::CreditReplenishmentRepository,
     },
@@ -86,11 +89,17 @@ async fn tick_catches_up_oldest_first_restarts_idempotently_and_disabled_key_con
         .unwrap()
         .timestamp_millis();
     let (api_key_id, account_id, _) = create_plan(&database, "worker-catch-up", created_at).await;
-    database
-        .execute_unbounded_fixture_batch(format!(
-            "UPDATE api_key SET is_enabled = FALSE WHERE id = {api_key_id}"
-        ))
-        .await;
+    cyder_database::api_key::ApiKeyRepository::update_metadata(
+        database.runtime().as_ref(),
+        api_key_id,
+        &UpdateApiKeyMetadataPayload {
+            expected_revision: 0,
+            is_enabled: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("disabled API key version should append");
     let credit_runtime = Arc::new(CreditRuntimeService::new(
         database.runtime(),
         Arc::new(MemoryCreditRuntimeStore::default()),
@@ -155,12 +164,14 @@ async fn tick_limits_each_plan_to_thirty_two_receipts_and_closed_account_stops()
     assert_eq!(first.backlogged_plan_count, 1);
     let second = service.tick(due_at).await.unwrap();
     assert_eq!(second.cycle_count, CREDIT_REPLENISHMENT_CATCH_UP_LIMIT);
-    assert_eq!(
-        cyder_database::api_key::ApiKeyRepository::delete(database.runtime().as_ref(), api_key_id)
-            .await
-            .unwrap(),
-        1
-    );
+    cyder_database::api_key::ApiKeyVersionedWriter::delete_and_close_account(
+        database.runtime().as_ref(),
+        api_key_id,
+        0,
+        due_at.saturating_add(1),
+    )
+    .await
+    .unwrap();
     let after_delete = service.tick(due_at).await.unwrap();
     assert_eq!(after_delete.cycle_count, 0);
 }
@@ -345,8 +356,8 @@ async fn supervised_worker_treats_partial_replenishment_report_as_failed_tick() 
     database
         .execute_unbounded_fixture_batch(format!(
             "INSERT INTO credit_replenishment_plan_version \
-             (id, plan_id, version, mode, amount_picos, cap_amount_picos, interval_kind, timezone, effective_from, created_at) \
-             SELECT id + 1, plan_id, version + 1, mode, amount_picos, cap_amount_picos, interval_kind, \
+             (id, plan_id, version_no, schema_version, mode, amount_picos, cap_amount_picos, interval_kind, timezone, effective_from, created_at) \
+             SELECT id + 1, plan_id, version_no + 1, schema_version, mode, amount_picos, cap_amount_picos, interval_kind, \
                     'Invalid/Timezone', effective_from, created_at \
              FROM credit_replenishment_plan_version WHERE plan_id = {plan_id}"
         ))

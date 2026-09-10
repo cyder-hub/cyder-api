@@ -1,64 +1,41 @@
 openapi: 3.1.0
 info:
-  title: Cyder Manager Rate Card Living Contract
+  title: Cyder Manager Rate Card API
   version: 1.0.0-pre.1
-  description: Shared Rate Card lifecycle, preview, and atomic Model binding contract for the single-manager control plane.
+  description: Terminal immutable Rate Card Version, side-effect-free preview, Model binding, and Model-only Pricing Adjustment contract.
 servers:
   - url: /
 security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
-x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
-x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
 paths:
   /ai/manager/api/rate-card/list:
     get:
       operationId: listRateCards
-      description: Returns a stable page ordered by updated_at descending and id descending. Repeated version_feature values are ORed; other filter dimensions are ANDed.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501]
       parameters:
-        - name: name
-          in: query
-          schema: { type: string }
-        - name: model_kind
-          in: query
-          schema: { $ref: "#/components/schemas/ModelKind" }
-        - name: currency
-          in: query
-          schema: { $ref: "#/components/schemas/CurrencyCode" }
-        - name: state
-          in: query
-          schema: { $ref: "#/components/schemas/CardState" }
+        - { name: name, in: query, schema: { type: string } }
+        - { name: model_kind, in: query, schema: { $ref: "#/components/schemas/ModelKind" } }
+        - { name: currency, in: query, schema: { $ref: "#/components/schemas/CurrencyCode" } }
+        - { name: state, in: query, schema: { $ref: "#/components/schemas/CardState" } }
         - name: version_feature
           in: query
           style: form
           explode: true
           schema:
             type: array
-            items: { $ref: "#/components/schemas/VersionFeature" }
-        - name: binding_state
-          in: query
-          schema: { $ref: "#/components/schemas/BindingState" }
-        - name: model_id
-          in: query
-          schema: { type: integer, format: int64, minimum: 1 }
-        - name: page
-          in: query
-          schema: { type: integer, format: int64, minimum: 1, default: 1 }
-        - name: page_size
-          in: query
-          schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 }
+            uniqueItems: true
+            items: { $ref: "#/components/schemas/RateCardVersionFeature" }
+        - { name: binding_state, in: query, schema: { $ref: "#/components/schemas/RateCardBindingState" } }
+        - { name: model_id, in: query, schema: { $ref: "#/components/schemas/PositiveId" } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
       responses:
         "200": { $ref: "#/components/responses/RateCardListSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        default: { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/rate-card:
     post:
       operationId: createRateCard
-      description: Creates an ACTIVE Rate Card and its empty version-one Draft atomically.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1504]
+      description: Creates an empty Rate Card Root; a Version is appended separately.
       requestBody:
         required: true
         content:
@@ -66,28 +43,29 @@ paths:
             schema: { $ref: "#/components/schemas/CreateRateCardRequest" }
       responses:
         "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/rate-card/preview:
+    post:
+      operationId: previewRateCard
+      description: Runs the production integer Rating Engine against an immutable persisted Version or validated inline pricing and performs no writes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PreviewRateCardRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PricingPreviewSuccess" }
+        default: { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/rate-card/{id}:
     parameters:
-      - $ref: "#/components/parameters/RateCardId"
+      - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/PositiveId" } }
     get:
       operationId: getRateCard
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502]
       responses:
         "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        default: { $ref: "#/components/responses/ManagerError" }
     put:
-      operationId: updateRateCardMetadata
-      description: Updates mutable ACTIVE Card metadata using optimistic Card revision matching.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1504, 1505, 1507]
+      operationId: updateRateCard
       requestBody:
         required: true
         content:
@@ -95,404 +73,147 @@ paths:
             schema: { $ref: "#/components/schemas/UpdateRateCardRequest" }
       responses:
         "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        default: { $ref: "#/components/responses/ManagerError" }
     delete:
       operationId: deleteRateCard
-      description: Physically deletes only a never-published, unbound Card after its sole Draft has been discarded.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1505, 1507]
+      description: Deletes only a never-effective, unbound Rate Card under revision CAS.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CardRevisionRequest" }
+            schema: { $ref: "#/components/schemas/RevisionRequest" }
       responses:
         "200": { $ref: "#/components/responses/DeleteRateCardSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        default: { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/rate-card/{id}/archive:
     parameters:
-      - $ref: "#/components/parameters/RateCardId"
+      - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/PositiveId" } }
     post:
       operationId: archiveRateCard
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1505, 1507]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CardRevisionRequest" }
+            schema: { $ref: "#/components/schemas/RevisionRequest" }
       responses:
         "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/{id}/restore:
+        default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/rate-card/{id}/version:
     parameters:
-      - $ref: "#/components/parameters/RateCardId"
+      - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/PositiveId" } }
     post:
-      operationId: restoreRateCard
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1505, 1507]
+      operationId: createRateCardVersion
+      description: Validates the complete pricing payload and directly appends an immutable immediate or future Version.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CardRevisionRequest" }
+            schema: { $ref: "#/components/schemas/CreateRateCardVersionRequest" }
       responses:
         "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/{id}/draft/from-version:
-    parameters:
-      - $ref: "#/components/parameters/RateCardId"
-    post:
-      operationId: createRateCardDraftFromVersion
-      description: Creates the Card's next Draft by copying one of its immutable Published or Cancelled Versions.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1503, 1505, 1507]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/CreateDraftRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/{id}/draft:
-    parameters:
-      - $ref: "#/components/parameters/RateCardId"
-    put:
-      operationId: replaceRateCardDraft
-      description: Replaces the complete Draft configuration and increments only the Draft revision.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1503, 1505, 1507]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ReplaceDraftRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: discardRateCardDraft
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1503, 1505, 1507]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/DraftRevisionRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/{id}/draft/publish:
-    parameters:
-      - $ref: "#/components/parameters/RateCardId"
-    post:
-      operationId: publishRateCardDraft
-      description: Validates and immutably publishes the current Draft, assigning server time when effective_from is null.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1503, 1505, 1507]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/DraftRevisionRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        default: { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/rate-card/{id}/version/{version_id}/cancel:
     parameters:
-      - $ref: "#/components/parameters/RateCardId"
-      - $ref: "#/components/parameters/VersionId"
+      - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/PositiveId" } }
+      - { name: version_id, in: path, required: true, schema: { $ref: "#/components/schemas/PositiveId" } }
     post:
-      operationId: cancelFutureRateCardVersion
-      description: Cancels an immutable future Published Version before it becomes effective.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1503, 1505, 1507]
+      operationId: cancelRateCardVersion
+      description: Cancels a future Version before effective_from; cancellation is irreversible.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CardRevisionRequest" }
+            schema: { $ref: "#/components/schemas/CancelRateCardVersionRequest" }
       responses:
         "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/copy:
-    post:
-      operationId: copyRateCardVersion
-      description: Creates a new ACTIVE Card with one Draft copied from the explicitly selected source Version.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1503, 1504, 1505, 1507]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/CopyRateCardRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/rate-card/preview:
-    post:
-      operationId: previewRateCard
-      description: Prices either a persisted Version or an inline Draft with the sole pricing kernel. Missing price, missing usage, tier basis, and overflow are successful response issues; this endpoint never persists.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1503, 1505]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/PreviewRateCardRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/PreviewRateCardSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{id}/rate-card-binding:
+        default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/model/{id}/rate-card:
     parameters:
-      - $ref: "#/components/parameters/ModelId"
+      - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/PositiveId" } }
     put:
-      operationId: setModelRateCardBinding
-      description: Binds or switches a Model atomically. A future-only Card requires allow_no_effective_version=true.
-      x-cyder-error-codes: [1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1506, 1507, 1508, 1509]
+      operationId: updateModelRateCard
+      description: Atomically updates Billing Mode and the nullable current Rate Card binding under Model revision CAS.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/SetModelRateCardRequest" }
+            schema: { $ref: "#/components/schemas/UpdateModelRateCardRequest" }
       responses:
         "200": { $ref: "#/components/responses/ModelRateCardMutationSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/pricing-adjustment/list:
+    get:
+      operationId: listPricingAdjustments
+      parameters:
+        - { name: model_id, in: query, schema: { $ref: "#/components/schemas/PositiveId" } }
+        - { name: phase, in: query, schema: { $ref: "#/components/schemas/PricingAdjustmentPhase" } }
+        - { name: active_at, in: query, schema: { $ref: "#/components/schemas/Timestamp" } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
+      responses:
+        "200": { $ref: "#/components/responses/PricingAdjustmentListSuccess" }
+        default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/pricing-adjustment:
+    post:
+      operationId: createPricingAdjustment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreatePricingAdjustmentRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PricingAdjustmentSuccess" }
+        default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/pricing-adjustment/{id}/stop:
+    parameters:
+      - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/PositiveId" } }
+    post:
+      operationId: stopPricingAdjustment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StopPricingAdjustmentRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PricingAdjustmentSuccess" }
+        default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/pricing-adjustment/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/PositiveId" } }
     delete:
-      operationId: unbindModelRateCard
-      description: Unbinds only when the supplied BOUND revision matches; DELETE intentionally carries a JSON request body.
-      x-cyder-error-codes: [1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1506]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/UnbindModelRateCardRequest" }
+      operationId: deletePricingAdjustment
+      description: Deletes only an Adjustment whose effective interval has not started.
       responses:
-        "200": { $ref: "#/components/responses/ModelRateCardMutationSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{id}/rate-card/quick-create:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    post:
-      operationId: quickCreateModelRateCardAndBind
-      description: For a CHAT Model, creates an ACTIVE Card, publishes an immediate Version with per-million-token quotes, and binds it in one transaction.
-      x-cyder-error-codes: [1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1504, 1506, 1507, 1508]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/QuickCreateModelRateCardRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/ModelRateCardMutationSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/model/{id}/rate-card/publish-and-bind:
-    parameters:
-      - $ref: "#/components/parameters/ModelId"
-    post:
-      operationId: publishRateCardDraftAndBindModel
-      description: Publishes a copied Draft immediately and switches the Model binding in one transaction; any failure preserves the old binding and Draft.
-      x-cyder-error-codes: [1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1501, 1502, 1503, 1505, 1506, 1507, 1508]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/PublishModelRateCardRequest" }
-      responses:
-        "200": { $ref: "#/components/responses/ModelRateCardMutationSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        "200": { $ref: "#/components/responses/EmptySuccess" }
+        default: { $ref: "#/components/responses/ManagerError" }
 components:
   securitySchemes:
     managerAccessToken:
       type: http
       scheme: bearer
-      bearerFormat: JWT access token with required session_version
-  parameters:
-    RateCardId:
-      name: id
-      in: path
-      required: true
-      schema: { type: integer, format: int64, minimum: 1 }
-    VersionId:
-      name: version_id
-      in: path
-      required: true
-      schema: { type: integer, format: int64, minimum: 1 }
-    ModelId:
-      name: id
-      in: path
-      required: true
-      schema: { type: integer, format: int64, minimum: 1 }
-  headers:
-    NoStore:
-      required: true
-      schema: { type: string, const: no-store }
-  responses:
-    ManagerError:
-      description: Stable Manager authentication, validation, not-found, conflict, or internal error.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ManagerErrorEnvelope" }
-    RateCardListSuccess:
-      description: Rate Card page.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/RateCardListEnvelope" }
-    RateCardDetailSuccess:
-      description: Current Card aggregate with all Version configurations and bindings.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/RateCardDetailEnvelope" }
-    DeleteRateCardSuccess:
-      description: Physical deletion receipt.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/DeleteRateCardEnvelope" }
-    PreviewRateCardSuccess:
-      description: Authoritative, non-persisted pricing result. Issues are returned with HTTP 200.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/PreviewRateCardEnvelope" }
-    ModelRateCardMutationSuccess:
-      description: Binding and compact Card state after the atomic Model mutation.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ModelRateCardMutationEnvelope" }
+      bearerFormat: JWT
   schemas:
-    ManagerErrorEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, msg]
-      properties:
-        code: { type: integer }
-        msg: { type: string }
-    ModelKind:
-      type: string
-      enum: [CHAT, EMBEDDING, RERANK]
-    CurrencyCode:
-      type: string
-      pattern: "^[A-Z]{3}$"
-      description: Any backend-supported active ISO 4217 Currency, Fund, or precious-metal code; not limited to CNY and USD.
-      examples: [USD, CNY, EUR, XAU]
-    CardState:
-      type: string
-      enum: [ACTIVE, ARCHIVED]
-    VersionState:
-      type: string
-      enum: [DRAFT, PUBLISHED, CANCELLED]
-    VersionPhase:
-      type: string
-      enum: [DRAFT, FUTURE, CURRENT, HISTORICAL, CANCELLED]
-    VersionFeature:
-      type: string
-      enum: [HAS_DRAFT, HAS_CURRENT, HAS_FUTURE, HAS_HISTORY, NO_PUBLISHED]
-    BindingState:
-      type: string
-      enum: [BOUND, UNBOUND]
-    ChargeTrigger:
-      type: string
-      enum: [UPSTREAM_SUCCESS, UPSTREAM_DISPATCHED]
-    RequestOutcome:
-      type: string
-      enum: [UPSTREAM_SUCCESS, UPSTREAM_DISPATCHED_ONLY]
+    PositiveId: { type: integer, format: int64, minimum: 1 }
+    Revision: { type: integer, format: int64, minimum: 0 }
+    Timestamp: { type: integer, format: int64, minimum: 0 }
+    ModelKind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
+    BillingMode: { type: string, enum: [FREE, METERED] }
+    CurrencyCode: { type: string, enum: [CNY, USD, JPY, EUR, GBP] }
+    CardState: { type: string, enum: [ACTIVE, ARCHIVED] }
+    VersionPhase: { type: string, enum: [FUTURE, CURRENT, HISTORICAL, CANCELLED] }
+    RateCardVersionFeature: { type: string, enum: [HAS_CURRENT, HAS_FUTURE, HAS_HISTORY, NO_VERSION] }
+    RateCardBindingState: { type: string, enum: [BOUND, UNBOUND] }
+    ChargeTrigger: { type: string, enum: [UPSTREAM_SUCCESS, UPSTREAM_DISPATCHED] }
+    RequestOutcome: { type: string, enum: [UPSTREAM_SUCCESS, UPSTREAM_DISPATCHED_ONLY] }
     UsageMeter:
       type: string
       enum: [token.uncached_input, token.cache_write, token.cache_read, token.output, request.count, image.input_count, image.output_count]
-    RateCardWarning:
-      type: string
-      enum: [ARCHIVED, NO_CURRENT_VERSION, FUTURE_ONLY, DRAFT_PRESENT, RELOAD_ON_REVISION_CONFLICT]
-    ModelRateCardWarning:
-      type: string
-      enum: [NO_EFFECTIVE_VERSION]
-    Revision:
-      type: integer
-      format: int64
-      minimum: 0
-    PositiveId:
-      type: integer
-      format: int64
-      minimum: 1
-    NullableTimestamp:
-      type: [integer, "null"]
-      format: int64
-      minimum: 0
+    RevisionRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: { $ref: "#/components/schemas/Revision" }
     CreateRateCardRequest:
       type: object
       additionalProperties: false
@@ -505,31 +226,27 @@ components:
     UpdateRateCardRequest:
       type: object
       additionalProperties: false
-      required: [expected_card_revision, name, description]
+      required: [expected_revision, name, description]
       properties:
-        expected_card_revision: { $ref: "#/components/schemas/Revision" }
+        expected_revision: { $ref: "#/components/schemas/Revision" }
         name: { type: string, minLength: 1, maxLength: 120 }
         description: { type: [string, "null"], maxLength: 1000 }
-    CardRevisionRequest:
+    CreateRateCardVersionRequest:
       type: object
       additionalProperties: false
-      required: [expected_card_revision]
+      required: [expected_revision, effective_from, pricing_schema_version, pricing]
       properties:
-        expected_card_revision: { $ref: "#/components/schemas/Revision" }
-    DraftRevisionRequest:
+        expected_revision: { $ref: "#/components/schemas/Revision" }
+        effective_from: { $ref: "#/components/schemas/Timestamp" }
+        pricing_schema_version: { type: integer, const: 1 }
+        pricing: { $ref: "#/components/schemas/PricingPayload" }
+    CancelRateCardVersionRequest:
       type: object
       additionalProperties: false
-      required: [expected_card_revision, expected_draft_revision]
+      required: [expected_revision, cancellation_reason]
       properties:
-        expected_card_revision: { $ref: "#/components/schemas/Revision" }
-        expected_draft_revision: { $ref: "#/components/schemas/Revision" }
-    CreateDraftRequest:
-      type: object
-      additionalProperties: false
-      required: [source_version_id, expected_card_revision]
-      properties:
-        source_version_id: { $ref: "#/components/schemas/PositiveId" }
-        expected_card_revision: { $ref: "#/components/schemas/Revision" }
+        expected_revision: { $ref: "#/components/schemas/Revision" }
+        cancellation_reason: { type: string, minLength: 1, maxLength: 500 }
     PriceItem:
       type: object
       additionalProperties: false
@@ -550,132 +267,157 @@ components:
         min_total_input_tokens: { type: integer, format: int64, minimum: 0 }
         items:
           type: array
-          maxItems: 7
+          minItems: 1
           items: { $ref: "#/components/schemas/PriceItem" }
-    TouWindow:
+    PriceProfile:
       type: object
       additionalProperties: false
-      required: [weekday, start_minute, end_minute, multiplier_ppm]
+      required: [base, tiers]
       properties:
-        weekday: { type: integer, minimum: 1, maximum: 7 }
-        start_minute: { type: integer, minimum: 0, maximum: 1439 }
-        end_minute: { type: integer, minimum: 1, maximum: 1440 }
-        multiplier_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
-    RateCardConfig:
-      type: object
-      additionalProperties: false
-      required: [effective_from, base, tiers, tou_windows]
-      properties:
-        effective_from: { $ref: "#/components/schemas/NullableTimestamp" }
-        base:
-          oneOf:
-            - { $ref: "#/components/schemas/PriceBand" }
-            - { type: "null" }
+        base: { $ref: "#/components/schemas/PriceBand" }
         tiers:
           type: array
           maxItems: 32
           items: { $ref: "#/components/schemas/PriceBand" }
-        tou_windows:
+    DaySelector:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties: { kind: { const: EVERY_DAY } }
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties: { kind: { const: WEEKDAYS } }
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties: { kind: { const: WEEKENDS } }
+        - type: object
+          additionalProperties: false
+          required: [kind, weekdays]
+          properties:
+            kind: { const: EXPLICIT_DAYS }
+            weekdays:
+              type: array
+              uniqueItems: true
+              items: { type: integer, minimum: 1, maximum: 7 }
+    ScheduleWindow:
+      type: object
+      additionalProperties: false
+      required: [day_selector, start_minute, end_minute]
+      properties:
+        day_selector: { $ref: "#/components/schemas/DaySelector" }
+        start_minute: { type: integer, minimum: 0, maximum: 1439 }
+        end_minute: { type: integer, minimum: 1, maximum: 1440 }
+    ScheduledPricing:
+      type: object
+      additionalProperties: false
+      required: [default_profile, alternate_profile, timezone, windows]
+      properties:
+        default_profile: { $ref: "#/components/schemas/PriceProfile" }
+        alternate_profile: { $ref: "#/components/schemas/PriceProfile" }
+        timezone: { type: string, minLength: 1 }
+        windows:
           type: array
           maxItems: 64
-          items: { $ref: "#/components/schemas/TouWindow" }
-    ReplaceDraftRequest:
-      allOf:
-        - $ref: "#/components/schemas/RateCardConfig"
-        - type: object
-          required: [expected_draft_revision]
-          properties:
-            expected_draft_revision: { $ref: "#/components/schemas/Revision" }
-      unevaluatedProperties: false
-    CopyRateCardRequest:
+          items: { $ref: "#/components/schemas/ScheduleWindow" }
+    PricingPayload:
       type: object
       additionalProperties: false
-      required: [source_version_id, expected_source_draft_revision, name, description]
+      required: [standard, scheduled]
       properties:
-        source_version_id: { $ref: "#/components/schemas/PositiveId" }
-        expected_source_draft_revision:
+        standard:
           oneOf:
-            - { $ref: "#/components/schemas/Revision" }
+            - { $ref: "#/components/schemas/PriceProfile" }
             - { type: "null" }
-        name: { type: string, minLength: 1, maxLength: 120 }
-        description: { type: [string, "null"], maxLength: 1000 }
+        scheduled:
+          oneOf:
+            - { $ref: "#/components/schemas/ScheduledPricing" }
+            - { type: "null" }
+      oneOf:
+        - properties:
+            standard: { $ref: "#/components/schemas/PriceProfile" }
+            scheduled: { type: "null" }
+        - properties:
+            standard: { type: "null" }
+            scheduled: { $ref: "#/components/schemas/ScheduledPricing" }
     UsageSample:
       type: object
-      propertyNames: { $ref: "#/components/schemas/UsageMeter" }
       additionalProperties:
-        type: [integer, "null"]
-        format: int64
-        minimum: 0
-    PreviewCommon:
+        oneOf:
+          - { type: integer, format: int64, minimum: 0 }
+          - { type: "null" }
+      propertyNames:
+        enum: [token.uncached_input, token.cache_write, token.cache_read, token.output, request.count, image.input_count, image.output_count]
+    PersistedVersionPreviewRequest:
       type: object
       additionalProperties: false
-      required: [source, version_id, request_outcome]
+      required: [source, rate_card_id, version_id, request_outcome]
       properties:
-        source: { type: string, enum: [PERSISTED_VERSION, INLINE_DRAFT] }
+        source: { const: PERSISTED_VERSION }
+        rate_card_id: { $ref: "#/components/schemas/PositiveId" }
         version_id: { $ref: "#/components/schemas/PositiveId" }
-        usage: { $ref: "#/components/schemas/UsageSample", default: {} }
-        pricing_at: { $ref: "#/components/schemas/NullableTimestamp" }
+        usage: { $ref: "#/components/schemas/UsageSample" }
+        pricing_at:
+          oneOf:
+            - { $ref: "#/components/schemas/Timestamp" }
+            - { type: "null" }
         request_outcome: { $ref: "#/components/schemas/RequestOutcome" }
-    PersistedVersionPreviewRequest:
-      allOf:
-        - $ref: "#/components/schemas/PreviewCommon"
-        - type: object
-          required: [source]
-          properties:
-            source: { const: PERSISTED_VERSION }
-            expected_draft_revision:
-              oneOf:
-                - { $ref: "#/components/schemas/Revision" }
-                - { type: "null" }
-      unevaluatedProperties: false
-    InlineDraftPreviewRequest:
-      allOf:
-        - $ref: "#/components/schemas/PreviewCommon"
-        - $ref: "#/components/schemas/RateCardConfig"
-        - type: object
-          required: [source, rate_card_id, version_number, version_revision, model_kind, currency_code]
-          properties:
-            source: { const: INLINE_DRAFT }
-            rate_card_id: { $ref: "#/components/schemas/PositiveId" }
-            version_number: { type: integer, format: int64, minimum: 1 }
-            version_revision: { $ref: "#/components/schemas/Revision" }
-            model_kind: { $ref: "#/components/schemas/ModelKind" }
-            currency_code: { $ref: "#/components/schemas/CurrencyCode" }
-      unevaluatedProperties: false
+    InlinePricingPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [source, model_kind, currency_code, pricing_schema_version, pricing, request_outcome]
+      properties:
+        source: { const: INLINE_PRICING }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        currency_code: { $ref: "#/components/schemas/CurrencyCode" }
+        pricing_schema_version: { type: integer, const: 1 }
+        pricing: { $ref: "#/components/schemas/PricingPayload" }
+        usage: { $ref: "#/components/schemas/UsageSample" }
+        pricing_at:
+          oneOf:
+            - { $ref: "#/components/schemas/Timestamp" }
+            - { type: "null" }
+        request_outcome: { $ref: "#/components/schemas/RequestOutcome" }
     PreviewRateCardRequest:
       oneOf:
-        - $ref: "#/components/schemas/PersistedVersionPreviewRequest"
-        - $ref: "#/components/schemas/InlineDraftPreviewRequest"
+        - { $ref: "#/components/schemas/PersistedVersionPreviewRequest" }
+        - { $ref: "#/components/schemas/InlinePricingPreviewRequest" }
       discriminator:
         propertyName: source
         mapping:
           PERSISTED_VERSION: "#/components/schemas/PersistedVersionPreviewRequest"
-          INLINE_DRAFT: "#/components/schemas/InlineDraftPreviewRequest"
+          INLINE_PRICING: "#/components/schemas/InlinePricingPreviewRequest"
     RateCardVersionSummary:
       type: object
       additionalProperties: false
-      required: [id, version_number, state, phase, revision, effective_from]
+      required: [id, version_no, phase, effective_from, pricing_schema_version, payload_hash, cancelled_at, cancellation_reason, created_at]
       properties:
         id: { $ref: "#/components/schemas/PositiveId" }
-        version_number: { type: integer, format: int64, minimum: 1 }
-        state: { $ref: "#/components/schemas/VersionState" }
+        version_no: { type: integer, format: int64, minimum: 1 }
         phase: { $ref: "#/components/schemas/VersionPhase" }
-        revision: { $ref: "#/components/schemas/Revision" }
-        effective_from: { $ref: "#/components/schemas/NullableTimestamp" }
+        effective_from: { $ref: "#/components/schemas/Timestamp" }
+        pricing_schema_version: { type: integer, const: 1 }
+        payload_hash: { type: string, pattern: "^[0-9a-f]{64}$" }
+        cancelled_at: { type: [integer, "null"], format: int64, minimum: 0 }
+        cancellation_reason: { type: [string, "null"] }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
     RateCardSummary:
       type: object
       additionalProperties: false
-      required: [id, name, description, model_kind, currency_code, state, revision, created_at, updated_at, binding_count, current_version, next_future_version, draft, warnings]
+      required: [id, name_key, name, description, model_kind, currency_code, state, revision, created_at, updated_at, binding_count, current_version, next_future_version, warnings]
       properties:
         id: { $ref: "#/components/schemas/PositiveId" }
+        name_key: { type: string }
         name: { type: string }
         description: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         currency_code: { $ref: "#/components/schemas/CurrencyCode" }
         state: { $ref: "#/components/schemas/CardState" }
         revision: { $ref: "#/components/schemas/Revision" }
-        created_at: { type: integer, format: int64, minimum: 0 }
-        updated_at: { type: integer, format: int64, minimum: 0 }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+        updated_at: { $ref: "#/components/schemas/Timestamp" }
         binding_count: { type: integer, minimum: 0 }
         current_version:
           oneOf:
@@ -685,34 +427,28 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/RateCardVersionSummary" }
             - { type: "null" }
-        draft:
-          oneOf:
-            - { $ref: "#/components/schemas/RateCardVersionSummary" }
-            - { type: "null" }
         warnings:
           type: array
           uniqueItems: true
-          items: { $ref: "#/components/schemas/RateCardWarning" }
+          items: { type: string, enum: [ARCHIVED, NO_CURRENT_VERSION, FUTURE_ONLY, RELOAD_ON_REVISION_CONFLICT] }
     RateCardVersionDetail:
       allOf:
-        - $ref: "#/components/schemas/RateCardVersionSummary"
+        - { $ref: "#/components/schemas/RateCardVersionSummary" }
         - type: object
-          required: [config]
+          required: [pricing]
           properties:
-            config: { $ref: "#/components/schemas/RateCardConfig" }
-      unevaluatedProperties: false
+            pricing: { $ref: "#/components/schemas/PricingPayload" }
     RateCardBindingDetail:
       type: object
       additionalProperties: false
-      required: [model_id, revision, created_at, updated_at]
+      required: [model_id, model_revision, billing_mode]
       properties:
         model_id: { $ref: "#/components/schemas/PositiveId" }
-        revision: { $ref: "#/components/schemas/Revision" }
-        created_at: { type: integer, format: int64, minimum: 0 }
-        updated_at: { type: integer, format: int64, minimum: 0 }
+        model_revision: { $ref: "#/components/schemas/Revision" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
     RateCardDetail:
       allOf:
-        - $ref: "#/components/schemas/RateCardSummary"
+        - { $ref: "#/components/schemas/RateCardSummary" }
         - type: object
           required: [versions, bindings]
           properties:
@@ -722,267 +458,254 @@ components:
             bindings:
               type: array
               items: { $ref: "#/components/schemas/RateCardBindingDetail" }
-      unevaluatedProperties: false
-    RateCardListData:
-      type: object
-      additionalProperties: false
-      required: [page, page_size, total, items]
-      properties:
-        page: { type: integer, format: int64, minimum: 1 }
-        page_size: { type: integer, format: int64, minimum: 1, maximum: 100 }
-        total: { type: integer, format: int64, minimum: 0 }
-        items:
-          type: array
-          items: { $ref: "#/components/schemas/RateCardSummary" }
-    DeleteRateCardData:
-      type: object
-      additionalProperties: false
-      required: [rate_card_id, card_revision]
-      properties:
-        rate_card_id: { $ref: "#/components/schemas/PositiveId" }
-        card_revision: { $ref: "#/components/schemas/Revision" }
-    PricingCoverage:
-      type: string
-      enum: [REQUEST_ONLY, USAGE_AWARE]
-    PricingIssueKind:
-      type: string
-      enum: [missing_price, missing_usage, tier_basis_unavailable, overflow]
-    OverflowStage:
-      type: string
-      enum: [TIER_BASIS, USAGE_TIMES_AMOUNT, TOU_MULTIPLIER, PROMOTION_MULTIPLIER, DENOMINATOR_QUANTITY, DENOMINATOR_SCALE, ROUNDED_AMOUNT, TOTAL_AMOUNT]
-    PricingIssue:
-      type: object
-      additionalProperties: false
-      required: [kind, meter, overflow_stage]
-      properties:
-        kind: { $ref: "#/components/schemas/PricingIssueKind" }
-        meter:
-          oneOf:
-            - { $ref: "#/components/schemas/UsageMeter" }
-            - { type: "null" }
-        overflow_stage:
-          oneOf:
-            - { $ref: "#/components/schemas/OverflowStage" }
-            - { type: "null" }
-    SelectedPriceBand:
-      type: object
-      additionalProperties: false
-      required: [min_total_input_tokens, is_tier]
-      properties:
-        min_total_input_tokens: { type: integer, format: int64, minimum: 0 }
-        is_tier: { type: boolean }
-    TouMatch:
-      type: object
-      additionalProperties: false
-      required: [weekday, start_minute, end_minute, multiplier_ppm]
-      properties:
-        weekday: { type: integer, minimum: 1, maximum: 7 }
-        start_minute: { type: integer, minimum: 0, maximum: 1439 }
-        end_minute: { type: integer, minimum: 1, maximum: 1440 }
-        multiplier_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
-    PricingFormulaTerms:
-      type: object
-      additionalProperties: false
-      required: [usage_quantity, quoted_amount_picos, pricing_quantity, tou_multiplier_ppm, promotion_multiplier_ppm]
-      properties:
-        usage_quantity: { type: integer, format: int64, minimum: 0 }
-        quoted_amount_picos: { type: integer, format: int64, minimum: 0 }
-        pricing_quantity: { type: integer, format: int64, minimum: 1 }
-        tou_multiplier_ppm: { type: integer, format: int64, minimum: 0 }
-        promotion_multiplier_ppm: { type: integer, format: int64, const: 1000000 }
-    PricingLine:
-      type: object
-      additionalProperties: false
-      required: [meter, observed_usage_quantity, charge_trigger, trigger_matched, formula, amount_picos]
-      properties:
-        meter: { $ref: "#/components/schemas/UsageMeter" }
-        observed_usage_quantity: { type: [integer, "null"], format: int64, minimum: 0 }
-        charge_trigger:
-          oneOf:
-            - { $ref: "#/components/schemas/ChargeTrigger" }
-            - { type: "null" }
-        trigger_matched: { type: [boolean, "null"] }
-        formula:
-          oneOf:
-            - { $ref: "#/components/schemas/PricingFormulaTerms" }
-            - { type: "null" }
-        amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
     PricingPreviewResult:
       type: object
       additionalProperties: false
-      required: [rate_card_id, version_id, version_number, currency, pricing_at, coverage, complete, tier_basis_total_input_tokens, selected_band, matched_tou, tou_multiplier_ppm, promotion_multiplier_ppm, lines, total_amount_picos, issues]
+      required: [source, rate_card_id, version_id, version_no, currency, pricing_at, selected_profile, coverage, complete, tier_basis_total_input_tokens, selected_band, pricing_adjustment_id, adjustment_factor_ppm, lines, total_amount_picos, issues]
       properties:
-        rate_card_id: { $ref: "#/components/schemas/PositiveId" }
-        version_id: { $ref: "#/components/schemas/PositiveId" }
-        version_number: { type: integer, format: int64, minimum: 1 }
+        source: { type: string, enum: [PERSISTED_VERSION, INLINE_PRICING] }
+        rate_card_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        version_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        version_no: { type: [integer, "null"], format: int64, minimum: 1 }
         currency: { $ref: "#/components/schemas/CurrencyCode" }
-        pricing_at: { type: integer, format: int64, minimum: 0 }
-        coverage: { $ref: "#/components/schemas/PricingCoverage" }
+        pricing_at: { $ref: "#/components/schemas/Timestamp" }
+        selected_profile: { type: string, enum: [STANDARD, DEFAULT, ALTERNATE] }
+        coverage: { type: string, enum: [REQUEST_ONLY, USAGE_AWARE] }
         complete: { type: boolean }
         tier_basis_total_input_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
         selected_band:
           oneOf:
-            - { $ref: "#/components/schemas/SelectedPriceBand" }
+            - type: object
+              additionalProperties: false
+              required: [min_total_input_tokens, is_tier]
+              properties:
+                min_total_input_tokens: { type: integer, format: int64, minimum: 0 }
+                is_tier: { type: boolean }
             - { type: "null" }
-        matched_tou:
-          oneOf:
-            - { $ref: "#/components/schemas/TouMatch" }
-            - { type: "null" }
-        tou_multiplier_ppm: { type: integer, format: int64, minimum: 0 }
-        promotion_multiplier_ppm: { type: integer, format: int64, const: 1000000 }
+        pricing_adjustment_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        adjustment_factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
         lines:
           type: array
-          items: { $ref: "#/components/schemas/PricingLine" }
+          items:
+            type: object
+            additionalProperties: false
+            required: [meter, observed_usage_quantity, charge_trigger, trigger_matched, formula, amount_picos]
+            properties:
+              meter: { $ref: "#/components/schemas/UsageMeter" }
+              observed_usage_quantity: { type: [integer, "null"], format: int64, minimum: 0 }
+              charge_trigger:
+                oneOf:
+                  - { $ref: "#/components/schemas/ChargeTrigger" }
+                  - { type: "null" }
+              trigger_matched: { type: [boolean, "null"] }
+              formula:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [usage_quantity, quoted_amount_picos, pricing_quantity, adjustment_factor_ppm]
+                    properties:
+                      usage_quantity: { type: integer, format: int64, minimum: 0 }
+                      quoted_amount_picos: { type: integer, format: int64, minimum: 0 }
+                      pricing_quantity: { type: integer, format: int64, minimum: 1 }
+                      adjustment_factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
+                  - { type: "null" }
+              amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
         total_amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
         issues:
           type: array
-          items: { $ref: "#/components/schemas/PricingIssue" }
-    PreviewRateCardData:
-      allOf:
-        - $ref: "#/components/schemas/PricingPreviewResult"
-        - type: object
-          required: [source, version_state]
-          properties:
-            source: { type: string, enum: [PERSISTED_VERSION, INLINE_DRAFT] }
-            version_state: { $ref: "#/components/schemas/VersionState" }
-      unevaluatedProperties: false
-    BindingExpectation:
-      oneOf:
-        - $ref: "#/components/schemas/UnboundExpectation"
-        - $ref: "#/components/schemas/BoundExpectation"
-      discriminator:
-        propertyName: kind
-        mapping:
-          UNBOUND: "#/components/schemas/UnboundExpectation"
-          BOUND: "#/components/schemas/BoundExpectation"
-    UnboundExpectation:
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, meter, overflow_stage]
+            properties:
+              kind: { type: string, enum: [missing_price, missing_usage, tier_basis_unavailable, overflow] }
+              meter:
+                oneOf:
+                  - { $ref: "#/components/schemas/UsageMeter" }
+                  - { type: "null" }
+              overflow_stage:
+                type: [string, "null"]
+                enum: [TIER_BASIS, USAGE_TIMES_AMOUNT, ADJUSTMENT_FACTOR, DENOMINATOR_QUANTITY, DENOMINATOR_SCALE, ROUNDED_AMOUNT, TOTAL_AMOUNT, null]
+    UpdateModelRateCardRequest:
       type: object
       additionalProperties: false
-      required: [kind]
+      required: [expected_revision, billing_mode, current_rate_card_id]
       properties:
-        kind: { const: UNBOUND }
-    BoundExpectation:
+        expected_revision: { $ref: "#/components/schemas/Revision" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
+        current_rate_card_id: { type: [integer, "null"], format: int64, minimum: 1 }
+    ModelRateCardMutationResult:
       type: object
       additionalProperties: false
-      required: [kind, revision]
-      properties:
-        kind: { const: BOUND }
-        revision: { $ref: "#/components/schemas/Revision" }
-    SetModelRateCardRequest:
-      type: object
-      additionalProperties: false
-      required: [rate_card_id, expected_binding]
-      properties:
-        rate_card_id: { $ref: "#/components/schemas/PositiveId" }
-        expected_binding: { $ref: "#/components/schemas/BindingExpectation" }
-        allow_no_effective_version: { type: boolean, default: false }
-    UnbindModelRateCardRequest:
-      type: object
-      additionalProperties: false
-      required: [expected_binding]
-      properties:
-        expected_binding: { $ref: "#/components/schemas/BindingExpectation" }
-    QuickCreateModelRateCardRequest:
-      type: object
-      additionalProperties: false
-      required: [expected_binding, name, description, currency_code, uncached_input_amount_picos, output_amount_picos, cache_write_amount_picos, cache_read_amount_picos]
-      properties:
-        expected_binding: { $ref: "#/components/schemas/BindingExpectation" }
-        name: { type: string, minLength: 1, maxLength: 120 }
-        description: { type: [string, "null"], maxLength: 1000 }
-        currency_code: { $ref: "#/components/schemas/CurrencyCode" }
-        uncached_input_amount_picos: { type: integer, format: int64, minimum: 0 }
-        output_amount_picos: { type: integer, format: int64, minimum: 0 }
-        cache_write_amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
-        cache_read_amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
-    PublishModelRateCardRequest:
-      type: object
-      additionalProperties: false
-      required: [rate_card_id, expected_card_revision, expected_draft_revision, expected_binding]
-      properties:
-        rate_card_id: { $ref: "#/components/schemas/PositiveId" }
-        expected_card_revision: { $ref: "#/components/schemas/Revision" }
-        expected_draft_revision: { $ref: "#/components/schemas/Revision" }
-        expected_binding: { $ref: "#/components/schemas/BindingExpectation" }
-    ModelRateCardBindingSummary:
-      type: object
-      additionalProperties: false
-      required: [rate_card_id, revision]
-      properties:
-        rate_card_id: { $ref: "#/components/schemas/PositiveId" }
-        revision: { $ref: "#/components/schemas/Revision" }
-    ModelRateCardSummary:
-      type: object
-      additionalProperties: false
-      required: [rate_card_id, binding_revision, name, currency_code, state, current_version, next_future_version, warnings]
-      properties:
-        rate_card_id: { $ref: "#/components/schemas/PositiveId" }
-        binding_revision: { $ref: "#/components/schemas/Revision" }
-        name: { type: string }
-        currency_code: { $ref: "#/components/schemas/CurrencyCode" }
-        state: { $ref: "#/components/schemas/CardState" }
-        current_version:
-          oneOf:
-            - { $ref: "#/components/schemas/RateCardVersionSummary" }
-            - { type: "null" }
-        next_future_version:
-          oneOf:
-            - { $ref: "#/components/schemas/RateCardVersionSummary" }
-            - { type: "null" }
-        warnings:
-          type: array
-          items: { $ref: "#/components/schemas/RateCardWarning" }
-    ModelRateCardMutationData:
-      type: object
-      additionalProperties: false
-      required: [model_id, previous_rate_card_id, binding, binding_changed, warnings, rate_card]
+      required: [model_id, revision, current_rate_card_id, warnings, rate_card]
       properties:
         model_id: { $ref: "#/components/schemas/PositiveId" }
-        previous_rate_card_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        binding:
-          oneOf:
-            - { $ref: "#/components/schemas/ModelRateCardBindingSummary" }
-            - { type: "null" }
-        binding_changed: { type: boolean }
+        revision: { $ref: "#/components/schemas/Revision" }
+        current_rate_card_id: { type: [integer, "null"], format: int64, minimum: 1 }
         warnings:
           type: array
-          items: { $ref: "#/components/schemas/ModelRateCardWarning" }
+          items: { type: string, enum: [NO_EFFECTIVE_VERSION, ARCHIVED_BINDING] }
         rate_card:
           oneOf:
             - { $ref: "#/components/schemas/RateCardSummary" }
             - { type: "null" }
-    RateCardListEnvelope:
+    PricingAdjustmentPhase: { type: string, enum: [FUTURE, CURRENT, HISTORICAL, STOPPED] }
+    PricingAdjustment:
       type: object
       additionalProperties: false
-      required: [code, data]
+      required: [id, model_id, model_public_name, name, description, factor_ppm, starts_at, ends_at, stopped_at, created_at, phase, can_stop, can_delete]
       properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/RateCardListData" }
-    RateCardDetailEnvelope:
+        id: { $ref: "#/components/schemas/PositiveId" }
+        model_id: { $ref: "#/components/schemas/PositiveId" }
+        model_public_name: { type: [string, "null"] }
+        name: { type: string }
+        description: { type: [string, "null"] }
+        factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
+        starts_at: { $ref: "#/components/schemas/Timestamp" }
+        ends_at: { $ref: "#/components/schemas/Timestamp" }
+        stopped_at: { type: [integer, "null"], format: int64, minimum: 0 }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+        phase: { $ref: "#/components/schemas/PricingAdjustmentPhase" }
+        can_stop: { type: boolean }
+        can_delete: { type: boolean }
+    CreatePricingAdjustmentRequest:
       type: object
       additionalProperties: false
-      required: [code, data]
+      required: [model_id, name, description, factor_ppm, starts_at, ends_at]
       properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/RateCardDetail" }
-    DeleteRateCardEnvelope:
+        model_id: { $ref: "#/components/schemas/PositiveId" }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, "null"], maxLength: 1000 }
+        factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
+        starts_at: { $ref: "#/components/schemas/Timestamp" }
+        ends_at: { $ref: "#/components/schemas/Timestamp" }
+    StopPricingAdjustmentRequest:
       type: object
       additionalProperties: false
-      required: [code, data]
+      required: [stopped_at]
       properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/DeleteRateCardData" }
-    PreviewRateCardEnvelope:
+        stopped_at: { $ref: "#/components/schemas/Timestamp" }
+    ErrorEnvelope:
       type: object
-      additionalProperties: false
-      required: [code, data]
+      required: [code, msg]
       properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/PreviewRateCardData" }
-    ModelRateCardMutationEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/ModelRateCardMutationData" }
+        code: { type: integer }
+        msg: { type: string }
+        data: {}
+  responses:
+    RateCardListSuccess:
+      description: Rate Card page
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg, data]
+            properties:
+              code: { const: 0 }
+              msg: { type: string }
+              data:
+                type: object
+                required: [page, page_size, total, items]
+                properties:
+                  page: { type: integer, minimum: 1 }
+                  page_size: { type: integer, minimum: 1, maximum: 200 }
+                  total: { type: integer, minimum: 0 }
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/RateCardSummary" }
+    RateCardDetailSuccess:
+      description: Rate Card detail
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg, data]
+            properties:
+              code: { const: 0 }
+              msg: { type: string }
+              data: { $ref: "#/components/schemas/RateCardDetail" }
+    DeleteRateCardSuccess:
+      description: Rate Card deletion result
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg, data]
+            properties:
+              code: { const: 0 }
+              msg: { type: string }
+              data:
+                type: object
+                required: [rate_card_id, deleted]
+                properties:
+                  rate_card_id: { $ref: "#/components/schemas/PositiveId" }
+                  deleted: { const: true }
+    PricingPreviewSuccess:
+      description: Side-effect-free pricing preview
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg, data]
+            properties:
+              code: { const: 0 }
+              msg: { type: string }
+              data: { $ref: "#/components/schemas/PricingPreviewResult" }
+    ModelRateCardMutationSuccess:
+      description: Updated Model billing governance
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg, data]
+            properties:
+              code: { const: 0 }
+              msg: { type: string }
+              data: { $ref: "#/components/schemas/ModelRateCardMutationResult" }
+    PricingAdjustmentSuccess:
+      description: Pricing Adjustment
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg, data]
+            properties:
+              code: { const: 0 }
+              msg: { type: string }
+              data: { $ref: "#/components/schemas/PricingAdjustment" }
+    PricingAdjustmentListSuccess:
+      description: Pricing Adjustment page
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg, data]
+            properties:
+              code: { const: 0 }
+              msg: { type: string }
+              data:
+                type: object
+                required: [page, page_size, total, items]
+                properties:
+                  page: { type: integer, minimum: 1 }
+                  page_size: { type: integer, minimum: 1, maximum: 200 }
+                  total: { type: integer, minimum: 0 }
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/PricingAdjustment" }
+    EmptySuccess:
+      description: Successful command with null data
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, msg, data]
+            properties:
+              code: { const: 0 }
+              msg: { type: string }
+              data: { type: "null" }
+    ManagerError:
+      description: Manager API error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }

@@ -4,15 +4,11 @@ use cyder_database::TestDatabase;
 
 fn source_state(
     automatic_enabled: bool,
-    manual_override: bool,
     last_success_at: Option<i64>,
     last_error_code: Option<&str>,
 ) -> PersistedFxRateSourceState {
     PersistedFxRateSourceState {
         automatic_enabled,
-        active_provider: FxRateProvider::Ecb,
-        pending_provider: None,
-        manual_override,
         revision: 3,
         last_attempt_at: last_success_at,
         last_success_at,
@@ -24,12 +20,13 @@ fn source_state(
 #[test]
 fn health_projector_covers_all_closed_states_and_exact_stale_boundary() {
     assert_eq!(
-        project_status(source_state(true, false, None, None), None, None, 1).health,
+        project_status(source_state(true, None, None), None, None, None, 1).health,
         FxSourceHealth::Missing
     );
     assert_eq!(
         project_status(
-            source_state(true, false, None, Some("FETCH_TIMEOUT")),
+            source_state(true, None, Some("FETCH_TIMEOUT")),
+            None,
             None,
             None,
             1
@@ -38,14 +35,15 @@ fn health_projector_covers_all_closed_states_and_exact_stale_boundary() {
         FxSourceHealth::FetchFailed
     );
     assert_eq!(
-        project_status(source_state(false, false, None, None), None, None, 1).health,
+        project_status(source_state(false, None, None), None, None, None, 1).health,
         FxSourceHealth::Disabled
     );
     assert_eq!(
         project_status(
-            source_state(false, true, Some(1), None),
+            source_state(true, Some(1), None),
             Some(2),
             Some(3),
+            Some(FxObservationKind::Manual),
             1
         )
         .health,
@@ -53,9 +51,10 @@ fn health_projector_covers_all_closed_states_and_exact_stale_boundary() {
     );
     assert_eq!(
         project_status(
-            source_state(true, false, Some(1), None),
+            source_state(true, Some(1), None),
             Some(2),
             Some(3),
+            Some(FxObservationKind::Automatic),
             1 + FX_STALE_AFTER_MS,
         )
         .health,
@@ -63,9 +62,10 @@ fn health_projector_covers_all_closed_states_and_exact_stale_boundary() {
     );
     assert_eq!(
         project_status(
-            source_state(true, false, Some(1), None),
+            source_state(true, Some(1), None),
             Some(2),
             Some(3),
+            Some(FxObservationKind::Automatic),
             2 + FX_STALE_AFTER_MS,
         )
         .health,
@@ -73,9 +73,10 @@ fn health_projector_covers_all_closed_states_and_exact_stale_boundary() {
     );
     assert_eq!(
         project_status(
-            source_state(true, false, Some(1), Some("FETCH_TIMEOUT")),
+            source_state(true, Some(1), Some("FETCH_TIMEOUT")),
             Some(2),
             Some(3),
+            Some(FxObservationKind::Automatic),
             2,
         )
         .health,

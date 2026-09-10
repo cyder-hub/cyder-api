@@ -56,11 +56,13 @@ use {
     crate::service::{
         admin::{
             fx_rate::RecordManualFxRateCommand,
-            model::{CreateModelInput, QuickCreateRateCardAndBindCommand, UpdateModelInput},
+            model::{CreateModelInput, UpdateModelInput},
             provider::{
-                BootstrapProviderCommand, ReplaceProviderApiKeyInput, SourceImpactAction,
-                UpstreamSourceCreateInput, UpstreamSourceUpdateInput,
+                BootstrapProviderCommand, CreateProviderCredentialInput, ProviderUpdateInput,
+                SourceImpactAction, UpdateProviderCredentialInput, UpstreamSourceCreateInput,
+                UpstreamSourceUpdateInput,
             },
+            rate_card::CreateRateCardInput,
         },
         app_state::{AppState, create_test_app_state},
         artifact::ArtifactReadEncoding,
@@ -85,10 +87,8 @@ use {
         cost_fact::CostFactRepository,
         credit_account::CreditAccountRepository,
         model::UpdateModelData,
-        model_source_binding::ModelSourceBindingRepository,
         provider::{
-            NewUpstreamSource, ProviderApiKeyRepository, UpdateProviderApiKeyMetadata,
-            UpdateUpstreamSourceData,
+            ProviderApiKeyRepository, UpdateProviderApiKeyMetadata, UpdateUpstreamSourceData,
         },
         reported_cost_evidence::ReportedCostEvidenceRepository,
         request_patch::RequestPatchVariantRepository,
@@ -97,7 +97,10 @@ use {
         test_support::TestPostgresAdvisoryLock,
     },
     cyder_domain::cost::{
-        rate_card::{BindingExpectation, CurrencyCode},
+        rate_card::{
+            CurrencyCode, PRICING_SCHEMA_VERSION, PriceBandV1, PriceItemV1, PriceProfileV1,
+            PricingPayloadV1,
+        },
         rating::{RatingStatus, ReportedCostState},
     },
     cyder_domain::credit::{CreditAdjustmentOperation, ManagerAmountMicros},
@@ -108,6 +111,7 @@ use {
         UpstreamProtocol,
     },
     cyder_domain::model::{ModelSourceBindingInput, ModelSourceConfig},
+    cyder_domain::provider::SourceVersionDraft,
     cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
     cyder_domain::usage::{
         UsageBillability, UsageDetail, UsageEvidenceSource, UsageFinality, UsageMeter,

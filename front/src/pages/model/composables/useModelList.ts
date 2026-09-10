@@ -20,7 +20,7 @@ export function useModelList() {
     const total = modelStore.models.length;
     const enabled = modelStore.models.filter((item) => item.is_enabled).length;
     const providers = new Set(modelStore.models.map((item) => item.provider_id)).size;
-    const mapped = modelStore.models.filter((item) => item.real_model_name).length;
+    const mapped = modelStore.models.filter((item) => item.upstream_model_name).length;
 
     return [
       { key: "total", label: t("modelPage.summary.total"), value: total },

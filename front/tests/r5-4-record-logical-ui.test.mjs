@@ -24,8 +24,9 @@ const requested = (overrides = {}) => ({
 
 const logical = (overrides = {}) => ({
   id: 41,
-  name_snapshot: "stable-chat",
-  revision: 7,
+  version_id: 411,
+  version_no: 7,
+  public_name: "stable-chat",
   exists: true,
   ...overrides,
 });
@@ -139,7 +140,7 @@ test("list and detail use the same immutable identity presenter and keep physica
   ]);
 
   assert.match(types, /requested_model: RequestedModelIdentity/);
-  assert.match(types, /logical_model: RequestLogicalModelSnapshot \| null/);
+  assert.match(types, /logical_model: HistoricalLogicalModel \| null/);
   assert.doesNotMatch(
     types,
     /\b(?:requested_model_name|base_requested_model_name|resolved_patch_suffix):/,
@@ -152,10 +153,10 @@ test("list and detail use the same immutable identity presenter and keep physica
   assert.match(page, /mergeRecordFiltersIntoQuery/);
   assert.match(table, /presentRequestIdentity\(record\.requested_model, record\.logical_model\)/);
   assert.match(overview, /presentRequestIdentity/);
-  assert.match(table, /record\.target\.model\.name/);
+  assert.match(table, /record\.target\.model\.public_name/);
   assert.match(table, /record\.target\s*\?/);
   assert.match(overview, /target\.provider\.name/);
-  assert.match(overview, /target\.model\.name/);
+  assert.match(overview, /target\.model\.public_name/);
   assert.match(overview, /target\.source/);
   assert.match(overview, /if \(!target\) return null/);
   assert.match(overview, /targetMissingReason = computed\(\(\) => missingReason\("materialize"\)\)/);

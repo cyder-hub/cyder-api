@@ -7,7 +7,7 @@ import { toastController } from "@/services/uiFeedback";
 import type { ProviderListItem } from "@/services/types";
 import type { EditingProviderData } from "../types";
 import { createEmptyEditingProviderData } from "./providerEditState";
-import { mapProviderApiKeySummary } from "./providerEditState";
+import { mapProviderCredentialSummary } from "./providerEditState";
 
 export function useProviderEdit() {
   const { t } = useI18n();
@@ -63,27 +63,29 @@ export function useProviderEdit() {
       if (detail) {
         editingData.value = {
           id: detail.provider.id,
+          revision: detail.provider.revision,
           name: detail.provider.name,
           provider_key: detail.provider.provider_key,
           is_enabled: detail.provider.is_enabled,
-          provider_api_key_mode: detail.provider.provider_api_key_mode,
+          credential_selection_mode: detail.provider.credential_selection_mode,
           upstream_sources: detail.provider.upstream_sources.map((source) => ({ ...source })),
           models: detail.models.map((m) => ({
             id: m.model.id,
-            model_name: m.model.model_name,
-            real_model_name: m.model.real_model_name ?? null,
+            revision: m.model.revision,
+            public_name: m.model.public_name,
+            upstream_model_name: m.model.upstream_model_name,
             model_kind: m.model.model_kind,
             billing_mode: m.model.billing_mode,
             persisted_billing_mode: m.model.billing_mode,
             billing_readiness: m.billing_readiness,
             source_config: m.source_config,
             is_enabled: m.model.is_enabled,
-            is_direct_access_enabled: m.model.is_direct_access_enabled,
+            is_direct_access_enabled: m.model.direct_access_enabled,
             isEditing: false,
             checkStatus: "unchecked" as const,
           })),
-          provider_keys: detail.provider_keys
-            .map(mapProviderApiKeySummary)
+          provider_credentials: detail.provider_credentials
+            .map(mapProviderCredentialSummary)
             .filter((key): key is NonNullable<typeof key> => key !== null),
         };
       } else {

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager API Key Living Contract
-  version: 1.0.0-pre.5
+  version: 1.0.0-pre.6
   description: Downstream API key and mandatory one-to-one credit-account lifecycle contract for the single-manager control plane.
 servers:
   - url: /
@@ -408,17 +408,14 @@ components:
     ApiKeyAclRuleInput:
       type: object
       additionalProperties: false
-      required: [effect, priority, scope, provider_id, model_id, logical_model_id]
+      required: [effect, rule_order, target_kind, provider_id, model_id, logical_model_id]
       properties:
-        id:
-          type: integer
-          format: int64
         effect:
           $ref: "#/components/schemas/ApiKeyAction"
-        priority:
+        rule_order:
           type: integer
           format: int32
-        scope:
+        target_kind:
           $ref: "#/components/schemas/ApiKeyAclScope"
         provider_id:
           type: [integer, "null"]
@@ -429,21 +426,30 @@ components:
         logical_model_id:
           type: [integer, "null"]
           format: int64
-          description: Required only when scope is LOGICAL_MODEL; provider_id and model_id must then both be null.
+          description: Required only when target_kind is LOGICAL_MODEL; provider_id and model_id must then both be null.
         is_enabled:
           type: boolean
-        description:
+        note:
           type: [string, "null"]
     ApiKeyAclRule:
       allOf:
         - $ref: "#/components/schemas/ApiKeyAclRuleInput"
         - type: object
-          required: [id, is_enabled]
+          required: [is_enabled]
     ApiKeySummary:
       type: object
-      required: [id, key_prefix, key_last4, name, description, default_action, is_enabled, expires_at, rate_limit_rpm, max_concurrent_requests, quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at, updated_at, can_reveal, credit_account]
+      required: [id, current_version_id, credential_id, revision, key_prefix, key_last4, name, description, default_action, is_enabled, expires_at, rate_limit_rpm, max_concurrent_requests, quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at, updated_at, can_reveal, credit_account]
       properties:
         id:
+          type: integer
+          format: int64
+        current_version_id:
+          type: integer
+          format: int64
+        credential_id:
+          type: integer
+          format: int64
+        revision:
           type: integer
           format: int64
         key_prefix:
@@ -490,12 +496,13 @@ components:
     ApiKeyCreditAccountSummary:
       type: object
       additionalProperties: false
-      required: [id, currency_code, status, revision, available_amount_micros, available_sub_micro_nonzero, consumed_amount_micros, consumed_sub_micro_nonzero, is_negative, unknown_exposure_count, in_flight_count, replenishment_plan_revision, next_replenishment_at]
+      required: [id, currency_code, status, revision, balance_revision, available_amount_micros, available_sub_micro_nonzero, consumed_amount_micros, consumed_sub_micro_nonzero, is_negative, unknown_exposure_count, in_flight_count, replenishment_plan_revision, next_replenishment_at]
       properties:
         id: { type: integer, format: int64 }
         currency_code: { $ref: "#/components/schemas/AccountCurrency" }
         status: { type: string, enum: [OPEN, CLOSED] }
-        revision: { type: integer, format: int64, minimum: 0 }
+        revision: { type: integer, format: int64, minimum: 0, description: Account lifecycle CAS revision. }
+        balance_revision: { type: integer, format: int64, minimum: 0, description: Balance projection revision derived from ledger and no-debit settlements. }
         available_amount_micros: { type: integer, format: int64 }
         available_sub_micro_nonzero: { type: boolean }
         consumed_amount_micros: { type: integer, format: int64, minimum: 0 }
@@ -518,9 +525,15 @@ components:
     ApiKeyReveal:
       type: object
       additionalProperties: false
-      required: [id, name, key_prefix, key_last4, api_key, updated_at, can_reveal]
+      required: [id, credential_id, revision, name, key_prefix, key_last4, api_key, updated_at, can_reveal]
       properties:
         id:
+          type: integer
+          format: int64
+        credential_id:
+          type: integer
+          format: int64
+        revision:
           type: integer
           format: int64
         name:

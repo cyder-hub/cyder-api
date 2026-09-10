@@ -207,7 +207,7 @@ fn next_failure_index(index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::VecDeque,
+        collections::{BTreeMap, VecDeque},
         sync::{
             Mutex,
             atomic::{AtomicI64, AtomicUsize, Ordering},
@@ -230,10 +230,10 @@ mod tests {
             TestDatabase,
             fx_rate::{FxManualObservationInput, FxRateRepository},
         },
-        cyder_domain::enums::{FxRateDerivation, FxRateProvider},
+        cyder_domain::enums::FxRateProvider,
         cyder_domain::{
             cost::rate_card::CurrencyCode,
-            fx::{FxFactCandidate, FxObservationCandidate, FxRatePair, FxRatio},
+            fx::{FxObservationCandidate, FxRatePair, FxRatio},
         },
     };
 
@@ -341,35 +341,20 @@ mod tests {
     }
 
     fn automatic(at: i64, local_day: u32, marker: char) -> FxProviderObservation {
-        let facts = vec![
-            FxFactCandidate::try_new(
-                pair("USD", "CNY"),
-                FxRatio::try_new(7, 1).unwrap(),
-                FxRateDerivation::Direct,
-                vec![],
-            )
-            .unwrap(),
-            FxFactCandidate::try_new(
-                pair("CNY", "USD"),
-                FxRatio::try_new(1, 7).unwrap(),
-                FxRateDerivation::Inverse,
-                vec![0],
-            )
-            .unwrap(),
-        ];
+        let legs = [
+            ("CNY", FxRatio::try_new(7, 1).unwrap()),
+            ("USD", FxRatio::try_new(1, 1).unwrap()),
+            ("JPY", FxRatio::try_new(150, 1).unwrap()),
+            ("GBP", FxRatio::try_new(4, 5).unwrap()),
+        ]
+        .into_iter()
+        .map(|(code, ratio)| (currency(code), ratio))
+        .collect::<BTreeMap<_, _>>();
         FxProviderObservation::try_new(
-            FxObservationCandidate::automatic(
-                FxRateProvider::Ecb,
-                date(24),
-                date(local_day),
-                at,
-                facts,
-            )
-            .unwrap(),
+            FxObservationCandidate::ecb(date(24), date(local_day), at, &legs).unwrap(),
             at,
             at,
-            marker.to_string().repeat(64),
-            None,
+            [marker as u8; 32],
         )
         .unwrap()
     }
@@ -552,7 +537,7 @@ mod tests {
     async fn disabled_and_manual_override_ticks_never_fetch() {
         let database = TestDatabase::new_sqlite_default("r76-fx-worker-disabled.sqlite").await;
         let (service, calls) = service(&database, vec![Ok(automatic(100, 24, 'd'))]);
-        FxRateRepository::configure_automatic_source(&database, 0, false, FxRateProvider::Ecb, 1)
+        FxRateRepository::configure_automatic_source(&database, 0, false, 1)
             .await
             .unwrap();
         let cancellation = CancellationToken::new();

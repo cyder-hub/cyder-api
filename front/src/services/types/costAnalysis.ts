@@ -1,8 +1,9 @@
 import type { ModelKind } from "./models";
+import type { SelectedPriceProfile } from "./costFacts";
 import type { ReportedCostProfile } from "./providers";
 import type {
   DownstreamProtocol,
-  RequestLogicalModelSnapshot,
+  HistoricalLogicalModel,
   RequestRecordStatus,
   RequestedModelIdentity,
   RequestedModelNamespace,
@@ -422,8 +423,15 @@ export interface CostAnalysisGapDetail {
   ordinal: number;
   code: CostAnalysisGapCode;
   meter: UsageMeter | null;
-  rule_id: number | null;
+  pricing_rule_ref: CostAnalysisPricingRuleRef | null;
   safe_message: string | null;
+}
+
+export interface CostAnalysisPricingRuleRef {
+  profile: SelectedPriceProfile;
+  band_ordinal: number;
+  item_ordinal: number;
+  meter: UsageMeter;
 }
 
 export interface CostAnalysisRequestLocalCost {
@@ -435,8 +443,8 @@ export interface CostAnalysisRequestLocalCost {
   rate_card_id: number | null;
   rate_card_exists: boolean;
   rate_card_version_id: number | null;
-  rate_card_version_number: number | null;
-  promotion_id: number | null;
+  selected_price_profile: SelectedPriceProfile | null;
+  pricing_adjustment_id: number | null;
 }
 
 export interface CostAnalysisRequestReportedCost {
@@ -463,12 +471,12 @@ export interface CostAnalysisRequestDetail {
   api_key_prefix: string;
   api_key_last4: string;
   requested_model: RequestedModelIdentity;
-  logical_model: RequestLogicalModelSnapshot | null;
+  logical_model: HistoricalLogicalModel | null;
   provider_id: number | null;
   provider_name: string | null;
   provider_exists: boolean;
   model_id: number | null;
-  model_name: string | null;
+  model_public_name: string | null;
   model_exists: boolean;
   source_id: number | null;
   source_name: string | null;

@@ -20,6 +20,8 @@ pub(super) fn validate_credit_persistence_basis(
         .fx
         .as_ref()
         .ok_or(EvidenceTransactionError::Injected)?;
+    fx.validate_at(context.pricing_at)
+        .map_err(|_| EvidenceTransactionError::Injected)?;
     let frozen_unknown = i64::try_from(credit.facts.unknown_exposure_count)
         .map_err(|_| EvidenceTransactionError::Injected)?;
     let account_lifecycle_matches_admission = credit.facts.status == CreditAccountStatus::Open
@@ -33,19 +35,20 @@ pub(super) fn validate_credit_persistence_basis(
             }
         };
     if context.billing_mode != cyder_domain::enums::BillingMode::Metered
+        || settlement.schema_version != cyder_domain::credit::CREDIT_SETTLEMENT_SCHEMA_VERSION
+        || settlement.api_key_id != request_api_key_id
         || account.id != settlement.credit_account_id
         || account.id != credit.facts.account_id
         || account.api_key_id != request_api_key_id
         || account.api_key_id != credit.facts.api_key_id
-        || account.currency != settlement.account_currency
-        || account.currency != credit.facts.currency
+        || account.currency_code != settlement.account_currency
+        || account.currency_code != credit.facts.currency
         || !account_lifecycle_matches_admission
         || projection.credit_account_id != account.id
         || projection.revision < 0
         || projection.revision < credit.facts.revision.projection
         || projection.consumed_amount_picos < 0
         || projection.unknown_exposure_count < 0
-        || (projection.revision == 0 && projection.last_transaction_id.is_some())
         || (projection.revision == credit.facts.revision.projection
             && (projection.available_amount_picos != credit.facts.available_amount_picos
                 || projection.consumed_amount_picos != credit.facts.consumed_amount_picos
@@ -68,7 +71,7 @@ pub(super) fn validate_credit_persistence_basis(
                 .ok_or(EvidenceTransactionError::Injected)?
         || mutation.consumed_amount_delta_picos
             != settlement.converted_amount_picos.unwrap_or_default()
-        || mutation.unknown_exposure_delta != settlement.unknown_exposure_delta
+        || mutation.unknown_exposure_delta != u64::from(settlement.adds_unknown_exposure())
     {
         return Err(EvidenceTransactionError::Injected);
     }
@@ -80,16 +83,16 @@ pub(super) fn validate_credit_persistence_basis(
         || fx_observation.provider != fx.provider
         || fx_observation.provider_date != fx.provider_date
         || fx_observation.published_at != fx.published_at
-        || fx_observation.fetched_at != fx.fetched_at
-        || fx_observation.created_at != fx.created_at
-        || fx_fact.provider_date != fx.provider_date
-        || fx_fact.published_at != fx.published_at
+        || fx_observation.observed_at != fx.fetched_at
+        || fx_observation.observed_at != fx.created_at
         || fx_fact.effective_at != fx.effective_at
-        || fx.published_at > context.pricing_at
+        || fx
+            .published_at
+            .is_some_and(|value| value > context.pricing_at)
         || fx.fetched_at > context.pricing_at
         || fx.effective_at > context.pricing_at
         || fx.created_at > context.pricing_at
-        || fx.account_currency.as_str() != account.currency.as_str()
+        || fx.account_currency.as_str() != account.currency_code.as_str()
     {
         return Err(EvidenceTransactionError::Injected);
     }
@@ -115,7 +118,6 @@ pub(super) fn validate_credit_persistence_basis(
 pub(super) fn apply_credit_projection_mutation(
     projection: &mut CreditBalanceProjectionRow,
     mutation: &CreditProjectionMutationDraft,
-    transaction_id: Option<i64>,
     persisted_at: i64,
 ) -> Result<(), EvidenceTransactionError> {
     projection.revision = projection
@@ -140,9 +142,6 @@ pub(super) fn apply_credit_projection_mutation(
     if projection.consumed_amount_picos < 0 || projection.unknown_exposure_count < 0 {
         return Err(EvidenceTransactionError::Injected);
     }
-    if let Some(transaction_id) = transaction_id {
-        projection.last_transaction_id = Some(transaction_id);
-    }
     projection.updated_at = projection.updated_at.max(persisted_at);
     Ok(())
 }
@@ -160,14 +159,13 @@ pub(super) fn credit_account_snapshot(
         || projection.revision < 0
         || projection.consumed_amount_picos < 0
         || projection.updated_at < 0
-        || (projection.revision == 0 && projection.last_transaction_id.is_some())
     {
         return Err(EvidenceTransactionError::Injected);
     }
     Ok(CreditAccountSnapshot {
         id: account.id,
         api_key_id: account.api_key_id,
-        currency: account.currency,
+        currency: account.currency_code,
         status: account.status,
         revision: account.revision,
         created_at: account.created_at,
@@ -180,7 +178,6 @@ pub(super) fn credit_account_snapshot(
             consumed_amount_picos: projection.consumed_amount_picos,
             unknown_exposure_count: u64::try_from(projection.unknown_exposure_count)
                 .map_err(|_| EvidenceTransactionError::Injected)?,
-            last_transaction_id: projection.last_transaction_id,
             updated_at: projection.updated_at,
         },
     })

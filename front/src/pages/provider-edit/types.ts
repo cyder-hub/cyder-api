@@ -6,7 +6,7 @@ import type {
   UpstreamSource,
 } from "@/services/types";
 
-export interface LocalProviderApiKeyItem {
+export interface LocalProviderCredentialItem {
   id: number;
   provider_id: number;
   description: string | null;
@@ -21,8 +21,9 @@ export interface LocalProviderApiKeyItem {
 
 export interface LocalEditableModelItem {
   id: number | null;
-  model_name: string;
-  real_model_name: string | null;
+  revision: number;
+  public_name: string;
+  upstream_model_name: string | null;
   model_kind: ModelKind;
   billing_mode: BillingMode;
   persisted_billing_mode?: BillingMode;
@@ -37,13 +38,14 @@ export interface LocalEditableModelItem {
 
 export interface EditingProviderData {
   id: number | null;
+  revision: number;
   name: string;
   provider_key: string;
   is_enabled: boolean;
-  provider_api_key_mode: string;
+  credential_selection_mode: "QUEUE" | "RANDOM";
   upstream_sources: EditingProviderSource[];
   models: LocalEditableModelItem[];
-  provider_keys: LocalProviderApiKeyItem[];
+  provider_credentials: LocalProviderCredentialItem[];
 }
 
 export type EditingProviderSource = UpstreamSource;

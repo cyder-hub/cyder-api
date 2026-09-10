@@ -5,7 +5,6 @@ import type {
   RateCardListPage,
   RateCardListQuery,
   RateCardSummary,
-  ReplaceDraftPayload,
 } from "../../../services/types/rateCards";
 import {
   isAbortError,
@@ -14,19 +13,9 @@ import {
 } from "./rateCardErrors.ts";
 
 export interface RateCardStateApi {
-  list(
-    query: RateCardListQuery,
-    signal?: AbortSignal,
-  ): Promise<RateCardListPage>;
+  list(query: RateCardListQuery, signal?: AbortSignal): Promise<RateCardListPage>;
   detail(id: number, signal?: AbortSignal): Promise<RateCardDetail>;
-  replaceDraft(
-    id: number,
-    payload: ReplaceDraftPayload,
-  ): Promise<RateCardDetail>;
-  preview(
-    payload: PreviewRateCardRequest,
-    signal?: AbortSignal,
-  ): Promise<PricingPreviewResult>;
+  preview(payload: PreviewRateCardRequest, signal?: AbortSignal): Promise<PricingPreviewResult>;
 }
 
 export interface RateCardStoreState {
@@ -38,20 +27,14 @@ export interface RateCardStoreState {
   preview: PricingPreviewResult | null;
   listLoading: boolean;
   detailLoading: boolean;
-  saveLoading: boolean;
   mutationLoading: boolean;
   previewLoading: boolean;
   listError: RateCardClientError | null;
   detailError: RateCardClientError | null;
-  saveError: RateCardClientError | null;
   mutationError: RateCardClientError | null;
   previewError: RateCardClientError | null;
   conflict: RateCardClientError | null;
-  draftDirty: boolean;
-}
-
-export interface RateCardDetailMutationOptions {
-  preserveDraftDirty?: boolean;
+  unsavedChanges: boolean;
 }
 
 export function createRateCardStoreState(): RateCardStoreState {
@@ -64,16 +47,14 @@ export function createRateCardStoreState(): RateCardStoreState {
     preview: null,
     listLoading: false,
     detailLoading: false,
-    saveLoading: false,
     mutationLoading: false,
     previewLoading: false,
     listError: null,
     detailError: null,
-    saveError: null,
     mutationError: null,
     previewError: null,
     conflict: null,
-    draftDirty: false,
+    unsavedChanges: false,
   };
 }
 
@@ -83,7 +64,6 @@ export function createRateCardStateController(
 ) {
   let listSequence = 0;
   let detailSequence = 0;
-  let saveSequence = 0;
   let mutationSequence = 0;
   let previewSequence = 0;
   let listController: AbortController | null = null;
@@ -94,7 +74,6 @@ export function createRateCardStateController(
     nextFilters: Partial<RateCardListQuery> = {},
   ): Promise<RateCardListPage | null> => {
     state.filters = { ...state.filters, ...nextFilters };
-    const query = { ...state.filters };
     listController?.abort();
     const controller = new AbortController();
     listController = controller;
@@ -102,15 +81,11 @@ export function createRateCardStateController(
     state.listLoading = true;
     state.listError = null;
     try {
-      const page = await api.list(query, controller.signal);
+      const page = await api.list({ ...state.filters }, controller.signal);
       if (sequence !== listSequence) return null;
       state.items = page.items;
       state.total = page.total;
-      state.filters = {
-        ...state.filters,
-        page: page.page,
-        page_size: page.page_size,
-      };
+      state.filters = { ...state.filters, page: page.page, page_size: page.page_size };
       return page;
     } catch (error) {
       if (sequence !== listSequence || isAbortError(error)) return null;
@@ -134,7 +109,7 @@ export function createRateCardStateController(
       const detail = await api.detail(id, controller.signal);
       if (sequence !== detailSequence || state.detailId !== id) return null;
       state.detail = detail;
-      state.draftDirty = false;
+      state.unsavedChanges = false;
       state.conflict = null;
       return detail;
     } catch (error) {
@@ -147,38 +122,12 @@ export function createRateCardStateController(
     }
   };
 
-  const markDraftDirty = (dirty = true): void => {
-    state.draftDirty = dirty;
-  };
-
-  const saveDraft = async (
-    id: number,
-    payload: ReplaceDraftPayload,
-  ): Promise<RateCardDetail | null> => {
-    const sequence = ++saveSequence;
-    state.saveLoading = true;
-    state.saveError = null;
-    state.conflict = null;
-    try {
-      const detail = await api.replaceDraft(id, payload);
-      if (sequence !== saveSequence || state.detailId !== id) return null;
-      state.detail = detail;
-      state.draftDirty = false;
-      return detail;
-    } catch (error) {
-      if (sequence !== saveSequence) return null;
-      const normalized = normalizeRateCardError(error);
-      state.saveError = normalized;
-      if (normalized.conflict) state.conflict = normalized;
-      throw normalized;
-    } finally {
-      if (sequence === saveSequence) state.saveLoading = false;
-    }
+  const markUnsavedChanges = (dirty = true): void => {
+    state.unsavedChanges = dirty;
   };
 
   const runDetailMutation = async (
     operation: () => Promise<RateCardDetail>,
-    options: RateCardDetailMutationOptions = {},
   ): Promise<RateCardDetail | null> => {
     const sequence = ++mutationSequence;
     state.mutationLoading = true;
@@ -189,7 +138,7 @@ export function createRateCardStateController(
       if (sequence !== mutationSequence) return null;
       state.detail = detail;
       state.detailId = detail.id;
-      if (!options.preserveDraftDirty) state.draftDirty = false;
+      state.unsavedChanges = false;
       return detail;
     } catch (error) {
       if (sequence !== mutationSequence) return null;
@@ -241,24 +190,13 @@ export function createRateCardStateController(
     listController?.abort();
     detailController?.abort();
     previewController?.abort();
-    listSequence += 1;
-    detailSequence += 1;
-    saveSequence += 1;
-    mutationSequence += 1;
-    previewSequence += 1;
-    state.listLoading = false;
-    state.detailLoading = false;
-    state.saveLoading = false;
-    state.mutationLoading = false;
-    state.previewLoading = false;
   };
 
   return {
     state,
     loadList,
     loadDetail,
-    markDraftDirty,
-    saveDraft,
+    markUnsavedChanges,
     runDetailMutation,
     runPreview,
     cancelPreview,

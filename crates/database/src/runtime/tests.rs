@@ -6,7 +6,9 @@ use std::{
     time::Duration,
 };
 
-use diesel::{QueryableByName, connection::SimpleConnection, sql_types::BigInt};
+use diesel::{
+    Connection, QueryableByName, SqliteConnection, connection::SimpleConnection, sql_types::BigInt,
+};
 use diesel_async::{AsyncConnection, SimpleAsyncConnection};
 use tokio::sync::Notify;
 
@@ -1143,10 +1145,9 @@ async fn sqlite_busy_failure_recovers_after_the_write_lock_is_released() {
         .await
         .expect("busy recovery table should create");
     let runtime = database.runtime();
-    let mut lock_connection = database.startup_connection();
+    let mut lock_connection = SqliteConnection::establish(database.database_url())
+        .expect("write-lock fixture connection should open without rerunning startup checks");
     lock_connection
-        .sqlite_connection()
-        .expect("write lock requires SQLite")
         .batch_execute(
             "BEGIN IMMEDIATE; INSERT INTO runtime_busy_write (id, value) VALUES (1, 10);",
         )
@@ -1172,8 +1173,6 @@ async fn sqlite_busy_failure_recovers_after_the_write_lock_is_released() {
     assert_eq!(degraded.operation_deadline_exceeded, 0);
 
     lock_connection
-        .sqlite_connection()
-        .expect("write lock requires SQLite")
         .batch_execute("COMMIT;")
         .expect("fixture write lock should release");
     runtime

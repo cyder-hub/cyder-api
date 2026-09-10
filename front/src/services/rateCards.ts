@@ -1,18 +1,16 @@
 import { request } from "./http";
 import { buildFilteredQueryString } from "./query";
 import type {
+  CancelRateCardVersionPayload,
   CardRevisionPayload,
-  CopyRateCardPayload,
-  CreateDraftPayload,
   CreateRateCardPayload,
+  CreateRateCardVersionPayload,
   DeleteRateCardResult,
-  DraftRevisionPayload,
   PreviewRateCardRequest,
   PricingPreviewResult,
   RateCardDetail,
   RateCardListPage,
   RateCardListQuery,
-  ReplaceDraftPayload,
   UpdateRateCardPayload,
 } from "./types";
 
@@ -33,16 +31,11 @@ export function getRateCardList(
   return request.get(url, { signal });
 }
 
-export function createRateCard(
-  payload: CreateRateCardPayload,
-): Promise<RateCardDetail> {
+export function createRateCard(payload: CreateRateCardPayload): Promise<RateCardDetail> {
   return request.post(RATE_CARD_BASE, payload);
 }
 
-export function getRateCard(
-  id: number,
-  signal?: AbortSignal,
-): Promise<RateCardDetail> {
+export function getRateCard(id: number, signal?: AbortSignal): Promise<RateCardDetail> {
   return request.get(`${RATE_CARD_BASE}/${id}`, { signal });
 }
 
@@ -67,56 +60,19 @@ export function archiveRateCard(
   return request.post(`${RATE_CARD_BASE}/${id}/archive`, payload);
 }
 
-export function restoreRateCard(
+export function createRateCardVersion(
   id: number,
-  payload: CardRevisionPayload,
+  payload: CreateRateCardVersionPayload,
 ): Promise<RateCardDetail> {
-  return request.post(`${RATE_CARD_BASE}/${id}/restore`, payload);
-}
-
-export function createRateCardDraft(
-  id: number,
-  payload: CreateDraftPayload,
-): Promise<RateCardDetail> {
-  return request.post(`${RATE_CARD_BASE}/${id}/draft/from-version`, payload);
-}
-
-export function replaceRateCardDraft(
-  id: number,
-  payload: ReplaceDraftPayload,
-): Promise<RateCardDetail> {
-  return request.put(`${RATE_CARD_BASE}/${id}/draft`, payload);
-}
-
-export function discardRateCardDraft(
-  id: number,
-  payload: DraftRevisionPayload,
-): Promise<RateCardDetail> {
-  return request.delete(`${RATE_CARD_BASE}/${id}/draft`, { data: payload });
-}
-
-export function publishRateCardDraft(
-  id: number,
-  payload: DraftRevisionPayload,
-): Promise<RateCardDetail> {
-  return request.post(`${RATE_CARD_BASE}/${id}/draft/publish`, payload);
+  return request.post(`${RATE_CARD_BASE}/${id}/version`, payload);
 }
 
 export function cancelRateCardVersion(
   id: number,
   versionId: number,
-  payload: CardRevisionPayload,
+  payload: CancelRateCardVersionPayload,
 ): Promise<RateCardDetail> {
-  return request.post(
-    `${RATE_CARD_BASE}/${id}/version/${versionId}/cancel`,
-    payload,
-  );
-}
-
-export function copyRateCard(
-  payload: CopyRateCardPayload,
-): Promise<RateCardDetail> {
-  return request.post(`${RATE_CARD_BASE}/copy`, payload);
+  return request.post(`${RATE_CARD_BASE}/${id}/version/${versionId}/cancel`, payload);
 }
 
 export function previewRateCard(

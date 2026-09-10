@@ -58,6 +58,39 @@ pub enum V1ValidationCategory {
     Domain,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum V1ValidationStage {
+    Manifest,
+    ProviderConnectivity,
+    PhysicalModel,
+    LogicalModel,
+    RequestPatch,
+    CostConfiguration,
+    DownstreamApiKey,
+    Dependencies,
+}
+
+impl V1ValidationStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manifest => "manifest",
+            Self::ProviderConnectivity => "provider_connectivity",
+            Self::PhysicalModel => "physical_model",
+            Self::LogicalModel => "logical_model",
+            Self::RequestPatch => "request_patch",
+            Self::CostConfiguration => "cost_configuration",
+            Self::DownstreamApiKey => "downstream_api_key",
+            Self::Dependencies => "dependencies",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct V1ValidationFailure {
+    pub stage: V1ValidationStage,
+    pub error: V1ValidationError,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum V1ValidationError {
     #[error("manifest identity is invalid")]
@@ -93,22 +126,68 @@ impl V1ValidationError {
 }
 
 pub fn validate_manifest(manifest: &V1Manifest) -> Result<(), V1ValidationError> {
+    validate_manifest_detailed(manifest).map_err(|failure| failure.error)
+}
+
+pub fn validate_manifest_detailed(manifest: &V1Manifest) -> Result<(), V1ValidationFailure> {
     if manifest.container_version != CONTAINER_VERSION
         || manifest.resource_schema_version != RESOURCE_SCHEMA_VERSION
     {
-        return Err(V1ValidationError::UnsupportedVersion);
+        return Err(V1ValidationFailure {
+            stage: V1ValidationStage::Manifest,
+            error: V1ValidationError::UnsupportedVersion,
+        });
     }
     if !is_lowercase_uuid_v4(&manifest.manifest_id) {
-        return Err(V1ValidationError::InvalidIdentity);
+        return Err(V1ValidationFailure {
+            stage: V1ValidationStage::Manifest,
+            error: V1ValidationError::InvalidIdentity,
+        });
     }
-    validate_timestamp(manifest.exported_at).map_err(|_| V1ValidationError::InvalidExportedAt)?;
-    validate_provider_module(&manifest.modules.provider_connectivity)?;
-    validate_physical_module(&manifest.modules.physical_model)?;
-    validate_logical_module(&manifest.modules.logical_model)?;
-    validate_patch_module(&manifest.modules.request_patch)?;
-    validate_cost_module(&manifest.modules.cost_configuration)?;
-    validate_key_module(&manifest.modules.downstream_api_key)?;
-    validate_dependencies(manifest)
+    validate_timestamp(manifest.exported_at).map_err(|_| V1ValidationFailure {
+        stage: V1ValidationStage::Manifest,
+        error: V1ValidationError::InvalidExportedAt,
+    })?;
+    validate_provider_module(&manifest.modules.provider_connectivity).map_err(|error| {
+        V1ValidationFailure {
+            stage: V1ValidationStage::ProviderConnectivity,
+            error,
+        }
+    })?;
+    validate_physical_module(&manifest.modules.physical_model).map_err(|error| {
+        V1ValidationFailure {
+            stage: V1ValidationStage::PhysicalModel,
+            error,
+        }
+    })?;
+    validate_logical_module(&manifest.modules.logical_model).map_err(|error| {
+        V1ValidationFailure {
+            stage: V1ValidationStage::LogicalModel,
+            error,
+        }
+    })?;
+    validate_patch_module(&manifest.modules.request_patch).map_err(|error| {
+        V1ValidationFailure {
+            stage: V1ValidationStage::RequestPatch,
+            error,
+        }
+    })?;
+    validate_cost_module(&manifest.modules.cost_configuration).map_err(|error| {
+        V1ValidationFailure {
+            stage: V1ValidationStage::CostConfiguration,
+            error,
+        }
+    })?;
+    validate_key_module(&manifest.modules.downstream_api_key).map_err(|error| {
+        V1ValidationFailure {
+            stage: V1ValidationStage::DownstreamApiKey,
+            error,
+        }
+    })?;
+    validate_dependencies(manifest).map_err(|error| V1ValidationFailure {
+        stage: V1ValidationStage::Dependencies,
+        error,
+    })
 }
 
 fn validate_module_version(version: u16) -> Result<(), V1ValidationError> {
@@ -1386,6 +1465,31 @@ mod tests {
     #[test]
     fn frozen_manifest_accepts_both_downstream_credential_variants() {
         validate_manifest(&fixture()).unwrap();
+    }
+
+    #[test]
+    fn detailed_validation_reports_safe_module_stage_without_values() {
+        let mut value = fixture();
+        value.modules.physical_model.physical_models[0].model_name = "".to_string();
+
+        assert_eq!(
+            validate_manifest_detailed(&value),
+            Err(V1ValidationFailure {
+                stage: V1ValidationStage::PhysicalModel,
+                error: V1ValidationError::InvalidDomain,
+            })
+        );
+
+        let mut value = fixture();
+        value.modules.logical_model.logical_models[0].target_model_ref =
+            "physical_model:00000002".to_string();
+        assert_eq!(
+            validate_manifest_detailed(&value),
+            Err(V1ValidationFailure {
+                stage: V1ValidationStage::Dependencies,
+                error: V1ValidationError::InvalidDependency,
+            })
+        );
     }
 
     #[test]

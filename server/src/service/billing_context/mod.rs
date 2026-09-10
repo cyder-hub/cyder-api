@@ -53,7 +53,7 @@ pub(crate) enum BillingPreflightFailureKind {
     RateCardUnavailable,
     InvalidRateCardSnapshot,
     ModelKindMismatch,
-    PromotionUnavailable,
+    PricingAdjustmentUnavailable,
     InvalidRatingContext,
     GlobalFxMissing,
     FxPairMissing,
@@ -78,7 +78,7 @@ impl BillingPreflightFailureKind {
             Self::RateCardUnavailable => "rate_card_unavailable",
             Self::InvalidRateCardSnapshot => "invalid_rate_card_snapshot",
             Self::ModelKindMismatch => "model_kind_mismatch",
-            Self::PromotionUnavailable => "promotion_unavailable",
+            Self::PricingAdjustmentUnavailable => "pricing_adjustment_unavailable",
             Self::InvalidRatingContext => "invalid_rating_context",
             Self::GlobalFxMissing => "global_fx_missing",
             Self::FxPairMissing => "fx_pair_missing",
@@ -139,11 +139,11 @@ fn billing_fx_snapshot(snapshot: FxRateSnapshot) -> BillingFxSnapshot {
         derivation: snapshot.derivation,
         readiness_anchor_only: snapshot.readiness_anchor_only,
         provider: snapshot.provider,
-        provider_date: snapshot.provider_date.to_string(),
+        provider_date: snapshot.provider_date.map(|date| date.to_string()),
         published_at: snapshot.published_at,
-        fetched_at: snapshot.fetched_at,
+        fetched_at: snapshot.observed_at,
         effective_at: snapshot.effective_at,
-        created_at: snapshot.created_at,
+        created_at: snapshot.observed_at,
     }
 }
 
@@ -205,6 +205,7 @@ impl BillingContextSnapshotExt for BillingContextSnapshot {
         let account_currency = credit.facts.currency.as_str();
         if rating_context.pricing_at() != pricing_at
             || rating_context.state() != RatingContextState::Resolved
+            || fx.validate_at(pricing_at).is_err()
             || fx.source_currency != *version.currency()
             || fx.account_currency.as_str() != account_currency
         {
@@ -310,7 +311,7 @@ impl BillingContextResolution {
 
     /// Performs the final asynchronous FX lookup before assigning the dispatch
     /// timestamp. The returned context is then revalidated synchronously at
-    /// that timestamp so a Rate Card or Promotion boundary crossed during the
+    /// that timestamp so a Rate Card or Pricing Adjustment boundary crossed during the
     /// lookup cannot be sent with stale pricing facts.
     pub(crate) async fn at_dispatch_boundary(
         &self,
@@ -495,8 +496,8 @@ const fn map_rating_failure(failure: RatingContextFailureKind) -> BillingPreflig
         RatingContextFailureKind::ModelKindMismatch => {
             BillingPreflightFailureKind::ModelKindMismatch
         }
-        RatingContextFailureKind::PromotionStore => {
-            BillingPreflightFailureKind::PromotionUnavailable
+        RatingContextFailureKind::PricingAdjustmentStore => {
+            BillingPreflightFailureKind::PricingAdjustmentUnavailable
         }
         RatingContextFailureKind::InvalidContextSnapshot => {
             BillingPreflightFailureKind::InvalidRatingContext

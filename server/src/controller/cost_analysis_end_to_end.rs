@@ -7,7 +7,6 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
-use chrono::Utc;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -19,7 +18,6 @@ use {
         TestDatabase,
         cost_analysis::CostAnalysisRepository,
         cost_fact::CostFactRepository,
-        reported_cost_evidence::ReportedCostEvidenceRepository,
         request_record::{
             PersistOutcome, RequestRecordRepository, parse_error_record_fixture,
             success_record_fixture,
@@ -64,6 +62,13 @@ fn protocol_envelope(
     let request_id = format!("75c50000-0000-4000-8000-{ordinal:012x}");
     let mut record = success_record_fixture(&request_id, START + i64::from(ordinal) * 1_000);
     record.downstream_protocol = downstream;
+    let route = match downstream {
+        DownstreamProtocol::Openai => "/ai/openai/v1/chat/completions",
+        DownstreamProtocol::Responses => "/ai/responses/v1/responses",
+        DownstreamProtocol::Anthropic => "/ai/anthropic/v1/messages",
+        DownstreamProtocol::Gemini => "/ai/gemini/v1beta/models/gateway-model:generateContent",
+    };
+    record.downstream_request_url = cyder_domain::request_evidence::normalize_url(route);
     let source = record
         .target
         .as_mut()
@@ -79,8 +84,9 @@ fn protocol_envelope(
         record.requested_model_name = Some("historical-logical-fast".into());
         record.base_requested_model_name = Some("historical-logical".into());
         record.resolved_patch_suffix = Some("fast".into());
-        record.logical_model =
-            Some(LogicalModelSnapshot::try_new(54_077, "historical-logical".into(), 4).unwrap());
+        record.logical_model = Some(
+            LogicalModelSnapshot::try_new(54_077, 54_078, "historical-logical".into(), 4).unwrap(),
+        );
     }
     envelope(record)
 }
@@ -131,6 +137,9 @@ fn not_billable_envelope() -> EvidenceEnvelopeV12 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000008", START + 8_000);
     record.operation = RequestOperation::CountTokens;
     record.downstream_protocol = DownstreamProtocol::Gemini;
+    record.downstream_request_url = cyder_domain::request_evidence::normalize_url(
+        "/ai/gemini/v1beta/models/gateway-model:countTokens",
+    );
     let source = record
         .target
         .as_mut()
@@ -192,6 +201,22 @@ async fn manager_post(
 #[tokio::test]
 async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     let database = TestDatabase::new_sqlite_default("r75-cost-analysis-end-to-end.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
+    database
+        .execute_sqlite_batch(
+            "BEGIN;
+             INSERT INTO logical_model (
+                id, current_version_id, current_public_name, model_kind,
+                description, revision, deleted_at, created_at, updated_at
+             ) VALUES (54077, 54078, 'historical-logical', 'CHAT', NULL, 0, 2, 1, 2);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name,
+                target_model_id, is_enabled, created_at
+             ) VALUES (54078, 54077, 4, 'historical-logical', 301, TRUE, 1);
+             COMMIT;",
+        )
+        .await
+        .expect("historical Logical Model identity should seed");
     let app_state = create_test_app_state(database.clone()).await;
     app_state
         .cost_analysis()
@@ -256,10 +281,22 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     );
     app_state.evidence_writer().flush().await.unwrap();
     let writer = app_state.evidence_writer().snapshot();
-    assert_eq!(writer.inserted, 8);
+    assert_eq!(writer.inserted, 8, "{writer:?}");
     assert_eq!(writer.already_persisted, 1);
     assert_eq!(writer.notification_completed, 8);
 
+    let projection_preview = app_state
+        .cost_analysis()
+        .preview_reconciliation(CostAnalysisReconciliationRequest {
+            range: CostAnalysisTimeRange::try_new(START, END).unwrap(),
+            limit: 32,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        projection_preview.counts.pending, 0,
+        "writer sink should project every committed request: {projection_preview:?}"
+    );
     let initial = query(&app_state.cost_analysis()).await;
     assert_eq!(initial.request_coverage.total_request_count, 8);
     assert_eq!(
@@ -349,18 +386,22 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     let delayed_facts_record =
         success_record_fixture("75c50000-0000-4000-8000-000000000009", START + 9_000);
     let delayed_facts = envelope(delayed_facts_record.clone());
-    let delayed_row = RequestRecordRepository::insert_record_without_receipt_for_test(
+    let delayed_record_id = RequestRecordRepository::insert_record_without_child_facts_for_test(
         &database,
         &delayed_facts_record,
     )
     .await
-    .unwrap();
-    let delayed_record_id = delayed_row.record_id();
-    app_state
+    .unwrap()
+    .record_id;
+    let delayed_repair = app_state
         .cost_analysis()
-        .refresh_request(delayed_record_id)
+        .run_reconciliation(CostAnalysisReconciliationRequest {
+            range: CostAnalysisTimeRange::try_new(START, END).unwrap(),
+            limit: 32,
+        })
         .await
         .unwrap();
+    assert_eq!(delayed_repair.counts.repaired, 1);
     let missing = query(&app_state.cost_analysis()).await;
     assert_eq!(missing.request_coverage.total_request_count, 9);
     assert_eq!(
@@ -398,18 +439,15 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     )
     .await
     .unwrap();
-    ReportedCostEvidenceRepository::insert_once(
-        &database,
-        delayed_record_id,
-        delayed_facts.reported_cost_evidence().unwrap(),
-    )
-    .await
-    .unwrap();
-    app_state
+    let facts_repair = app_state
         .cost_analysis()
-        .refresh_request(delayed_record_id)
+        .run_reconciliation(CostAnalysisReconciliationRequest {
+            range: CostAnalysisTimeRange::try_new(START, END).unwrap(),
+            limit: 32,
+        })
         .await
         .unwrap();
+    assert_eq!(facts_repair.counts.repaired, 1);
     let facts_repaired = query(&app_state.cost_analysis()).await;
     assert_eq!(facts_repaired.request_coverage.total_request_count, 9);
     assert_eq!(
@@ -538,7 +576,7 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     );
     assert_eq!(logical_csv.get(column("logical_model_id")), Some("54077"));
     assert_eq!(
-        logical_csv.get(column("logical_model_name_snapshot")),
+        logical_csv.get(column("logical_model_public_name")),
         Some("historical-logical")
     );
     assert_eq!(
@@ -552,8 +590,10 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     let mut rebuilding = current.clone();
     rebuilding.active_epoch += 1;
     rebuilding.mode = "REBUILDING".into();
-    rebuilding.updated_at = current.updated_at.saturating_add(1);
-    rebuilding.last_rebuild_started_at = Some(Utc::now().timestamp_millis().max(0));
+    rebuilding.health = "DEGRADED".into();
+    let rebuild_started_at = current.updated_at.saturating_add(1);
+    rebuilding.updated_at = rebuild_started_at;
+    rebuilding.last_rebuild_started_at = Some(rebuild_started_at);
     assert!(
         CostAnalysisRepository::begin_rebuild(
             &database,

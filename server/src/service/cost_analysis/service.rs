@@ -210,6 +210,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_is_idempotent_and_sink_failure_is_isolated() {
         let database = TestDatabase::new_sqlite_default("r75-cost-analysis-service.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
         let record =
             success_record_fixture("75a50000-0000-4000-8000-000000000701", 1_700_000_000_000);
         let envelope =
@@ -260,6 +261,7 @@ mod tests {
     #[tokio::test]
     async fn app_state_fanout_projects_after_commit_and_shutdown_drains() {
         let database = TestDatabase::new_sqlite_default("r75-cost-analysis-fanout.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
         let state = AppState::new_for_test(database.clone()).await;
         let request_id = "75a50000-0000-4000-8000-000000000702";
         let record = success_record_fixture(request_id, 1_700_000_100_000);
@@ -296,6 +298,7 @@ mod tests {
     async fn refresh_retries_when_rebuild_advances_the_projection_epoch() {
         let database =
             TestDatabase::new_sqlite_default("r75-cost-analysis-epoch-retry.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
         let record =
             success_record_fixture("75a50000-0000-4000-8000-000000000703", 1_700_000_200_000);
         let envelope =
@@ -322,11 +325,6 @@ mod tests {
             tokio::spawn(async move { refresh_service.refresh_request(request_record_id).await });
         barrier.wait().await;
         let rebuild = service.start_rebuild().await.unwrap();
-        barrier.wait().await;
-
-        let refreshed = refresh.await.unwrap().unwrap();
-        assert_eq!(refreshed.projection_epoch, rebuild.projection_epoch);
-        assert_ne!(refreshed.outcome, ProjectionWriteOutcome::SkippedStaleEpoch);
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if service.status().await.unwrap().mode == CostAnalysisProjectionMode::Ready {
@@ -337,6 +335,11 @@ mod tests {
         })
         .await
         .expect("rebuild should return to READY");
+        barrier.wait().await;
+
+        let refreshed = refresh.await.unwrap().unwrap();
+        assert_eq!(refreshed.projection_epoch, rebuild.projection_epoch);
+        assert_ne!(refreshed.outcome, ProjectionWriteOutcome::SkippedStaleEpoch);
         let stored = CostAnalysisRepository::load_projection(
             &database,
             request_record_id,

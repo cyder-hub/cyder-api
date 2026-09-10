@@ -13,43 +13,78 @@ const POSTGRES_DATABASE: &str = "cyder_r53";
 const POSTGRES_USER: &str = "cyder";
 
 async fn seed_valid_graph(database: &TestDatabase) {
+    let blob32 = match database.runtime().backend() {
+        crate::runtime::DatabaseBackendKind::Postgres => "decode(repeat('00', 32), 'hex')",
+        crate::runtime::DatabaseBackendKind::Sqlite => {
+            "X'0000000000000000000000000000000000000000000000000000000000000000'"
+        }
+    };
     database
-        .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
-             ) VALUES (1, 'provider-1', 'Provider 1', 'QUEUE', TRUE, NULL, 1, 1);
-             INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled,
-                is_direct_access_enabled, deleted_at, created_at, updated_at
-             ) VALUES (
-                10, 1, 'physical-chat', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                TRUE, TRUE, NULL, 1, 1
-             );
+        .execute_unbounded_fixture_batch(format!(
+            "BEGIN;
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
+             ) VALUES (1, 10001, 'provider-1', 'Provider 1', 0, NULL, 1, 1);
              INSERT INTO upstream_source (
-                id, provider_id, profile_type, reported_cost_profile, base_url, use_proxy,
-                chat_completions_enabled, embeddings_enabled, rerank_enabled,
-                is_enabled, is_default, deleted_at, created_at, updated_at
+                id, provider_id, current_version_id, wire_family, profile_type,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (100, 1, 10100, 'OPENAI', 'OPENAI_COMPATIBLE', 0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES (10001, 1, 1, 'Provider 1', TRUE, 'QUEUE', NULL, 1);
+             INSERT INTO upstream_source_version (
+                id, source_id, version_no, is_enabled, reported_cost_profile, base_url,
+                use_proxy, chat_completions_enabled, chat_completions_path_override,
+                embeddings_enabled, embeddings_path_override, rerank_enabled,
+                rerank_path_override, created_at
              ) VALUES (
-                100, 1, 'OPENAI_COMPATIBLE', 'NONE', 'https://example.test/v1', FALSE,
-                TRUE, FALSE, FALSE, FALSE, FALSE, NULL, 1, 1
+                10100, 100, 1, FALSE, 'NONE', 'https://example.test/v1', FALSE,
+                TRUE, NULL, FALSE, NULL, FALSE, NULL, 1
+             );
+             INSERT INTO model (
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
+             ) VALUES (10, 1, 10010, 'physical-chat', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES (
+                10010, 10, 1, 1, 'physical-chat', 'physical-chat',
+                'INHERIT_ALL', TRUE, TRUE, 1
              );
              INSERT INTO request_patch_variant (
-                id, source_id, model_id, suffix, enabled, expose_in_models,
-                deleted_at, created_at, updated_at
-             ) VALUES (1000, 100, NULL, 'fast', TRUE, FALSE, NULL, 1, 1);",
-        )
+                id, source_id, model_id, current_version_id, current_suffix,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (1000, 100, NULL, 11000, 'fast', 0, NULL, 1, 1);
+             INSERT INTO request_patch_variant_version (
+                id, variant_id, version_no, suffix, is_enabled, expose_in_models,
+                rules_schema_version, rules_payload, payload_hash, created_at
+             ) VALUES (11000, 1000, 1, 'fast', TRUE, FALSE, 1, '[]', {blob32}, 1);
+             COMMIT;"
+        ))
         .await;
 }
 
+const fn logical_version_id(id: i64) -> i64 {
+    20_000 + id
+}
+
 async fn insert_logical_fixture(database: &TestDatabase, id: i64, name: &str) {
+    let version_id = logical_version_id(id);
     database
         .execute_unbounded_fixture_batch(format!(
-            "INSERT INTO logical_model (
-                id, name, description, model_kind, target_model_id,
-                is_enabled, revision, deleted_at, created_at, updated_at
-             ) VALUES ({id}, '{name}', NULL, 'CHAT', 10, TRUE, 0, NULL, 1, 1);"
+            "BEGIN;
+             INSERT INTO logical_model (
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES ({id}, {version_id}, '{name}', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id,
+                is_enabled, created_at
+             ) VALUES ({version_id}, {id}, 1, '{name}', 10, TRUE, 1);
+             COMMIT;"
         ))
         .await;
 }
@@ -84,20 +119,34 @@ async fn insert_logical_validated(
             Box::pin(async move {
                 logical_public_name_transaction!(connection as conn, load_snapshot, {
                     let before = load_snapshot!();
+                    let version_id = logical_version_id(logical_model_id);
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(format!(
                             "INSERT INTO logical_model (
-                                id, name, description, model_kind, target_model_id,
-                                is_enabled, revision, deleted_at, created_at, updated_at
+                                id, current_version_id, current_public_name, model_kind,
+                                description, revision, deleted_at, created_at, updated_at
                              ) VALUES (
-                                {logical_model_id}, '{name}', NULL, 'CHAT', 10,
-                                TRUE, 0, NULL, 2, 2
+                                {logical_model_id}, {version_id}, '{name}', 'CHAT', NULL,
+                                0, NULL, 2, 2
                              )"
                         )),
                         &mut *conn,
                     )
                     .await
                     .map_err(|source| db_error("insert validated Logical Model", source))?;
+                    diesel_async::RunQueryDsl::execute(
+                        diesel::sql_query(format!(
+                            "INSERT INTO logical_model_version (
+                                id, logical_model_id, version_no, public_name,
+                                target_model_id, is_enabled, created_at
+                             ) VALUES (
+                                {version_id}, {logical_model_id}, 1, '{name}', 10, TRUE, 2
+                             )"
+                        )),
+                        &mut *conn,
+                    )
+                    .await
+                    .map_err(|source| db_error("insert validated Logical Model version", source))?;
                     let after = load_snapshot!();
                     validate_final_state(&logical_root(logical_model_id), &before, &after)?;
                     Ok::<(), LogicalPublicNameRepositoryError>(())
@@ -108,7 +157,7 @@ async fn insert_logical_validated(
 }
 
 #[tokio::test]
-async fn r53_public_name_sqlite_loader_reports_valid_conflict_and_length_states() {
+async fn r53_public_name_sqlite_loader_reports_valid_conflict_and_rejects_invalid_suffix() {
     let valid = TestDatabase::new_sqlite_default("r53-public-name-valid.sqlite").await;
     seed_valid_graph(&valid).await;
     insert_logical_fixture(&valid, 1, "chat").await;
@@ -149,25 +198,31 @@ async fn r53_public_name_sqlite_loader_reports_valid_conflict_and_length_states(
             && diagnostic.key.variant_ids == vec![1000]
     }));
 
-    let length = TestDatabase::new_sqlite_default("r53-public-name-length.sqlite").await;
-    seed_valid_graph(&length).await;
-    insert_logical_fixture(&length, 1, "chat").await;
-    length
-        .execute_unbounded_fixture_batch(format!(
-            "UPDATE request_patch_variant SET suffix = '{}', updated_at = 2 WHERE id = 1000;",
-            "x".repeat(65)
-        ))
-        .await;
-    let invalid = LogicalPublicNameRepository::report(length.runtime().as_ref())
-        .await
-        .unwrap();
-    assert_eq!(invalid.diagnostics.len(), 1);
-    assert_eq!(
-        invalid.diagnostics[0].key.kind,
-        LogicalPublicNameDiagnosticKind::InvalidSuffix
+    let input = cyder_domain::request_patch::RequestPatchVariantInput {
+        source_id: 100,
+        model_id: None,
+        suffix: Some("x".repeat(65)),
+        enabled: true,
+        expose_in_models: false,
+        rules: Vec::new(),
+    };
+    assert!(matches!(
+        crate::request_patch::RequestPatchVariantRepository::preview(
+            valid.runtime().as_ref(),
+            &input,
+            Some(1000),
+        )
+        .await,
+        Err(crate::error::PersistenceError::ParamInvalid(_))
+    ));
+    assert!(
+        LogicalPublicNameRepository::report(valid.runtime().as_ref())
+            .await
+            .unwrap()
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.key.kind != LogicalPublicNameDiagnosticKind::InvalidSuffix)
     );
-    assert_eq!(invalid.diagnostics[0].key.source_ids, vec![100]);
-    assert_eq!(invalid.diagnostics[0].key.variant_ids, vec![1000]);
 }
 
 #[tokio::test]
@@ -178,25 +233,40 @@ async fn r53_public_name_sqlite_loader_diagnoses_missing_target_source_and_bindi
         .execute_unbounded_fixture_batch(
             "PRAGMA foreign_keys = OFF;
              INSERT INTO logical_model (
-                id, name, model_kind, target_model_id, is_enabled, revision,
-                deleted_at, created_at, updated_at
-             ) VALUES (1, 'missing-target', 'CHAT', 999, TRUE, 0, NULL, 1, 1);
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (1, 20001, 'missing-target', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id,
+                is_enabled, created_at
+             ) VALUES (20001, 1, 1, 'missing-target', 999, TRUE, 1);
              INSERT INTO model (
-                id, provider_id, model_name, model_kind, source_selection_mode,
-                billing_mode, is_enabled, is_direct_access_enabled,
-                deleted_at, created_at, updated_at
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
              ) VALUES
-                (11, 1, 'explicit-missing', 'CHAT', 'EXPLICIT', 'FREE', TRUE, TRUE, NULL, 1, 1),
-                (12, 1, 'inherit-with-binding', 'CHAT', 'INHERIT_ALL', 'FREE', TRUE, TRUE, NULL, 1, 1);
+                (11, 1, 10011, 'explicit-missing', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1),
+                (12, 1, 10012, 'inherit-with-binding', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES
+                (10011, 11, 1, 1, 'explicit-missing', 'explicit-missing', 'EXPLICIT', TRUE, TRUE, 1),
+                (10012, 12, 1, 1, 'inherit-with-binding', 'inherit-with-binding', 'INHERIT_ALL', TRUE, TRUE, 1);
              INSERT INTO logical_model (
-                id, name, model_kind, target_model_id, is_enabled, revision,
-                deleted_at, created_at, updated_at
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
              ) VALUES
-                (2, 'missing-source', 'CHAT', 11, TRUE, 0, NULL, 1, 1),
-                (3, 'invalid-binding', 'CHAT', 12, TRUE, 0, NULL, 1, 1);
-             INSERT INTO model_source_binding (
-                model_id, source_id, is_default, created_at, updated_at
-             ) VALUES (11, 999, TRUE, 1, 1), (12, 100, TRUE, 1, 1);
+                (2, 20002, 'missing-source', 'CHAT', NULL, 0, NULL, 1, 1),
+                (3, 20003, 'invalid-binding', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id,
+                is_enabled, created_at
+             ) VALUES
+                (20002, 2, 1, 'missing-source', 11, TRUE, 1),
+                (20003, 3, 1, 'invalid-binding', 12, TRUE, 1);
+             INSERT INTO model_version_source_binding (
+                model_version_id, provider_id, source_id, is_default
+             ) VALUES (10011, 1, 999, TRUE), (10012, 1, 100, TRUE);
              PRAGMA foreign_keys = ON;",
         )
         .await;
@@ -224,11 +294,17 @@ async fn r53_public_name_sqlite_loader_treats_soft_deleted_target_as_missing() {
     seed_valid_graph(&database).await;
     database
         .execute_unbounded_fixture_batch(
-            "UPDATE model SET deleted_at = 2, updated_at = 2 WHERE id = 10;
+            "BEGIN;
+             UPDATE model SET deleted_at = 2, updated_at = 2 WHERE id = 10;
              INSERT INTO logical_model (
-                id, name, model_kind, target_model_id, is_enabled, revision,
-                deleted_at, created_at, updated_at
-             ) VALUES (1, 'deleted-target', 'CHAT', 10, TRUE, 0, NULL, 1, 1);",
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (1, 20001, 'deleted-target', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id,
+                is_enabled, created_at
+             ) VALUES (20001, 1, 1, 'deleted-target', 10, TRUE, 1);
+             COMMIT;",
         )
         .await;
 
@@ -272,8 +348,13 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
                     logical_public_name_snapshot_transaction!(connection as conn, {
                         let before = diesel_async::RunQueryDsl::first::<bool>(
                             upstream_source::table
-                                .find(100_i64)
-                                .select(upstream_source::dsl::is_enabled),
+                                .inner_join(
+                                    upstream_source_version::table
+                                        .on(upstream_source_version::dsl::id
+                                            .eq(upstream_source::dsl::current_version_id)),
+                                )
+                                .filter(upstream_source::dsl::id.eq(100_i64))
+                                .select(upstream_source_version::dsl::is_enabled),
                             &mut *conn,
                         )
                         .await
@@ -288,8 +369,13 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
                             .expect("writer should commit before the second read");
                         let after = diesel_async::RunQueryDsl::first::<bool>(
                             upstream_source::table
-                                .find(100_i64)
-                                .select(upstream_source::dsl::is_enabled),
+                                .inner_join(
+                                    upstream_source_version::table
+                                        .on(upstream_source_version::dsl::id
+                                            .eq(upstream_source::dsl::current_version_id)),
+                                )
+                                .filter(upstream_source::dsl::id.eq(100_i64))
+                                .select(upstream_source_version::dsl::is_enabled),
                             &mut *conn,
                         )
                         .await
@@ -306,11 +392,18 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
     first_read_rx
         .await
         .expect("reader should establish its database snapshot");
-    database
-        .execute_unbounded_fixture_batch(
-            "UPDATE upstream_source SET is_enabled = TRUE, updated_at = 2 WHERE id = 100;",
-        )
-        .await;
+    crate::provider::UpstreamSourceRepository::update(
+        database.runtime().as_ref(),
+        100,
+        1,
+        &crate::provider::UpdateUpstreamSourceData {
+            is_enabled: Some(true),
+            updated_at: 2,
+            ..crate::provider::UpdateUpstreamSourceData::test_defaults()
+        },
+    )
+    .await
+    .expect("Source update should commit while the reader keeps its snapshot");
     writer_committed_tx
         .send(())
         .expect("reader should remain active until its second read");
@@ -427,7 +520,7 @@ async fn r53_public_name_sqlite_conflict_and_stale_fingerprint_roll_back_without
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(
                             "UPDATE request_patch_variant
-                             SET suffix = 'safe', updated_at = 3 WHERE id = 1000",
+                             SET current_suffix = 'safe', updated_at = 3 WHERE id = 1000",
                         ),
                         &mut *conn,
                     )
@@ -517,7 +610,7 @@ async fn r53_public_name_sqlite_allows_strict_subset_repair_and_rejects_diagnost
                     let before = load_snapshot!();
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(
-                            "UPDATE logical_model SET name = 'chat-safe', revision = 1, updated_at = 2
+                            "UPDATE logical_model SET current_public_name = 'chat-safe', revision = 1, updated_at = 2
                              WHERE id = 2",
                         ),
                         &mut *conn,
@@ -526,7 +619,7 @@ async fn r53_public_name_sqlite_allows_strict_subset_repair_and_rejects_diagnost
                     .map_err(|source| db_error("replace conflict Logical name", source))?;
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(
-                            "UPDATE request_patch_variant SET suffix = 'safe', updated_at = 2
+                            "UPDATE request_patch_variant SET current_suffix = 'safe', updated_at = 2
                              WHERE id = 1000",
                         ),
                         &mut *conn,
@@ -634,7 +727,7 @@ async fn postgres_r53_logical_public_name_contract() {
                     let before = load_snapshot!();
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(
-                            "UPDATE logical_model SET name = 'chat-safe', revision = 1, updated_at = 2
+                            "UPDATE logical_model SET current_public_name = 'chat-safe', revision = 1, updated_at = 2
                              WHERE id = 2",
                         ),
                         &mut *conn,
@@ -643,7 +736,7 @@ async fn postgres_r53_logical_public_name_contract() {
                     .map_err(|source| db_error("replace conflict Logical name", source))?;
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(
-                            "UPDATE request_patch_variant SET suffix = 'safe', updated_at = 2
+                            "UPDATE request_patch_variant SET current_suffix = 'safe', updated_at = 2
                              WHERE id = 1000",
                         ),
                         &mut *conn,
@@ -752,7 +845,7 @@ async fn postgres_r53_logical_public_name_contract() {
                     diesel_async::RunQueryDsl::execute(
                         diesel::sql_query(
                             "UPDATE request_patch_variant
-                             SET suffix = 'safe', updated_at = 5 WHERE id = 1000",
+                             SET current_suffix = 'safe', updated_at = 5 WHERE id = 1000",
                         ),
                         &mut *conn,
                     )

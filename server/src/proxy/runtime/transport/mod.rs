@@ -236,7 +236,7 @@ const fn billing_diagnostic_reason(kind: BillingPreflightFailureKind) -> Billing
         | BillingPreflightFailureKind::RateCardUnavailable
         | BillingPreflightFailureKind::InvalidRateCardSnapshot
         | BillingPreflightFailureKind::ModelKindMismatch
-        | BillingPreflightFailureKind::PromotionUnavailable
+        | BillingPreflightFailureKind::PricingAdjustmentUnavailable
         | BillingPreflightFailureKind::InvalidRatingContext
         | BillingPreflightFailureKind::PricingBoundaryCrossed => {
             BillingDiagnosticReasonV1::RateCardNotReady
@@ -500,9 +500,18 @@ pub(in crate::proxy) async fn send_materialized_request(
                         "failed to attach the credit admission lease at dispatch",
                     )));
                 }
-                cancellation
+                if !cancellation
                     .timing()
-                    .mark_upstream_request_sent(request_sent_at, Instant::now());
+                    .mark_upstream_request_sent(request_sent_at, Instant::now())
+                {
+                    return Err(DispatchStartError::Evidence(ProxyError::gateway(
+                        ProxyErrorCode::ServerError,
+                        ExecutionStage::Connect,
+                        ResponseVisibility::NotVisible,
+                        None,
+                        "upstream dispatch timing was already frozen",
+                    )));
+                }
                 Ok(())
             },
         )

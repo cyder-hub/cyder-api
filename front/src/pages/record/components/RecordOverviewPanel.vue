@@ -108,7 +108,6 @@ import { Button } from "@/components/ui/button";
 import type {
   ExecutionStage,
   RequestRecordDetail,
-  UrlMetadata,
 } from "@/services/types";
 import { toastController } from "@/services/uiFeedback";
 import { copyText } from "@/utils/clipboard";
@@ -143,11 +142,13 @@ const unavailable = () => t("recordPage.value.unavailable");
 const value = (input: string | number | null | undefined) =>
   input == null || input === "" ? unavailable() : input;
 const maskedKey = (prefix: string, last4: string) => `${prefix}••••${last4}`;
-const urlValue = (url: UrlMetadata | null) => {
-  if (!url) return unavailable();
-  return url.truncated
-    ? `${url.value} · ${t("recordPage.value.truncated", { bytes: url.original_bytes })}`
-    : url.value;
+const requestTargetValue = (
+  target: RequestRecordDetail["upstream"]["request_target"],
+) => {
+  if (!target) return unavailable();
+  return target.truncated
+    ? `${target.value} · ${t("recordPage.value.truncated", { bytes: target.original_bytes })}`
+    : target.value;
 };
 
 const stages: ExecutionStage[] = [
@@ -199,13 +200,13 @@ const identityFields = computed<DetailField[]>(() => {
     },
     {
       label: t("recordPage.detail.fields.apiKey"),
-      value: `${record.identity.api_key.name} · #${record.identity.api_key.id}`,
+      value: `${record.api_key.name} · #${record.api_key.id} · v${record.api_key.version_no}`,
     },
     {
       label: t("recordPage.detail.fields.apiKeyMask"),
       value: maskedKey(
-        record.identity.api_key.key_prefix,
-        record.identity.api_key.key_last4,
+        record.api_key.credential.key_prefix,
+        record.api_key.credential.key_last4,
       ),
       mono: true,
     },
@@ -220,7 +221,6 @@ const identityFields = computed<DetailField[]>(() => {
 const requestFields = computed<DetailField[]>(() => {
   const record = props.record;
   if (!record) return [];
-  const url = record.request.downstream_request_url;
   return [
     {
       label: t("recordPage.detail.fields.operation"),
@@ -239,13 +239,13 @@ const requestFields = computed<DetailField[]>(() => {
     },
     {
       label: t("recordPage.detail.fields.method"),
-      value: record.request.downstream_method,
+      value: record.request.method,
       mono: true,
     },
     {
       label: t("recordPage.detail.fields.requestUrl"),
-      value: urlValue(url),
-      copy: url?.value,
+      value: record.request.route_id,
+      copy: record.request.route_id,
       mono: true,
     },
   ];
@@ -295,12 +295,12 @@ const requestedIdentityFields = computed<DetailField[]>(() => {
     fields.push(
       {
         label: t("recordPage.detail.fields.logicalModel"),
-        value: `${identity.logicalModel.name_snapshot} · #${identity.logicalModel.id}`,
+        value: `${identity.logicalModel.public_name} · #${identity.logicalModel.id}`,
         mono: true,
       },
       {
         label: t("recordPage.detail.fields.logicalRevision"),
-        value: `v${identity.logicalModel.revision}`,
+        value: `v${identity.logicalModel.version_no} · #${identity.logicalModel.version_id}`,
         mono: true,
       },
       {
@@ -330,11 +330,11 @@ const targetFields = computed<DetailField[] | null>(() => {
     },
     {
       label: t("recordPage.detail.fields.model"),
-      value: `${target.model.name} · #${target.model.id}`,
+      value: `${target.model.public_name} · #${target.model.id} · v${target.model.version_no}`,
     },
     {
       label: t("recordPage.detail.fields.realModel"),
-      value: target.model.real_model_name,
+      value: target.model.upstream_model_name,
       mono: true,
     },
     {
@@ -358,20 +358,19 @@ const targetFields = computed<DetailField[] | null>(() => {
       mono: true,
     },
     {
-      label: t("recordPage.detail.fields.sourceUrl"),
-      value: urlValue(source?.base_url || null),
-      copy: source?.base_url?.value,
+      label: t("recordPage.detail.fields.providerCredentialId"),
+      value: source?.provider_credential
+        ? `#${source.provider_credential.id}`
+        : unavailable(),
       mono: true,
     },
     {
-      label: t("recordPage.detail.fields.providerKeyId"),
-      value: source?.provider_key ? `#${source.provider_key.id}` : unavailable(),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.providerKeyMask"),
-      value: source?.provider_key
-        ? maskedKey(source.provider_key.key_prefix, source.provider_key.key_last4)
+      label: t("recordPage.detail.fields.providerCredentialMask"),
+      value: source?.provider_credential
+        ? maskedKey(
+            source.provider_credential.key_prefix,
+            source.provider_credential.key_last4,
+          )
         : unavailable(),
       mono: true,
     },
@@ -385,18 +384,18 @@ const upstreamFields = computed<DetailField[] | null>(() => {
   return [
     {
       label: t("recordPage.detail.fields.method"),
-      value: value(upstream.upstream_method),
+      value: value(upstream.protocol),
       mono: true,
     },
     {
       label: t("recordPage.detail.fields.requestUrl"),
-      value: urlValue(upstream.upstream_request_url),
-      copy: upstream.upstream_request_url?.value,
+      value: requestTargetValue(upstream.request_target),
+      copy: upstream.request_target?.value,
       mono: true,
     },
     {
       label: t("recordPage.detail.fields.httpStatus"),
-      value: value(upstream.upstream_http_status),
+      value: value(upstream.http_status),
       mono: true,
     },
   ];

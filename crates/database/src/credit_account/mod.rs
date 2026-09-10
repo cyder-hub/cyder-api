@@ -1,13 +1,12 @@
 use diesel::prelude::*;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
     credit::{
-        _postgres_model, _sqlite_model, CreditAccountRow, CreditBalanceProjectionRow,
-        CreditOperationReceiptRow, CreditSettlementRow, CreditTransactionRow,
+        _postgres_model, _sqlite_model, CreditAccountRow, CreditAdjustmentReceiptRow,
+        CreditBalanceProjectionRow, CreditSettlementRow, CreditTransactionRow,
     },
     error::PersistenceError,
     runtime::{
@@ -19,7 +18,7 @@ use {
     crate::schema::db_enum::{DbAccountCurrency, DbBillingMode},
     cyder_domain::credit::{
         AccountCurrency, CreditAdjustmentOperation, CreditAmountError, CreditBalanceProjection,
-        ManagerAmountMicros,
+        CreditLedgerError, CreditSettlementDraft, ManagerAmountMicros,
     },
     cyder_domain::enums::{
         BillingMode, CreditAccountStatus, CreditSettlementStatus, CreditTransactionKind,
@@ -28,14 +27,15 @@ use {
 
 /// Account and current balance projection are loaded in two fixed statements.
 pub const CREDIT_ACCOUNT_SNAPSHOT_QUERY_COUNT: usize = 2;
-/// A first transaction page is one bounded query; an exact cursor adds one lookup.
-pub const CREDIT_TRANSACTION_FIRST_PAGE_QUERY_COUNT: usize = 1;
-pub const CREDIT_TRANSACTION_CURSOR_PAGE_QUERY_COUNT: usize = 2;
-/// A projection audit reads account, transactions, settlements, and projection once each.
-pub const CREDIT_PROJECTION_AUDIT_QUERY_COUNT: usize = 4;
-/// A rebuild adds one replacement statement to the four locked source reads.
-pub const CREDIT_PROJECTION_REBUILD_SQLITE_STATEMENT_COUNT: usize = 6;
-pub const CREDIT_PROJECTION_REBUILD_POSTGRES_STATEMENT_COUNT: usize = 7;
+/// A page loads its bounded ledger rows and, when needed, manager reasons in one batched lookup.
+/// An exact cursor adds one lookup; pages without Manager rows skip the reason query.
+pub const CREDIT_TRANSACTION_FIRST_PAGE_MAX_QUERY_COUNT: usize = 2;
+pub const CREDIT_TRANSACTION_CURSOR_PAGE_MAX_QUERY_COUNT: usize = 3;
+/// A projection audit reads account, transactions, receipts, settlements, and projection once.
+pub const CREDIT_PROJECTION_AUDIT_QUERY_COUNT: usize = 5;
+/// A rebuild locks the account and projection, reads each immutable source once, then replaces it.
+pub const CREDIT_PROJECTION_REBUILD_SQLITE_STATEMENT_COUNT: usize = 7;
+pub const CREDIT_PROJECTION_REBUILD_POSTGRES_STATEMENT_COUNT: usize = 8;
 /// Runtime reconciliation deliberately bounds each account-ID keyset page.
 pub const CREDIT_RUNTIME_RECONCILIATION_PAGE_LIMIT: usize = 500;
 
@@ -53,7 +53,6 @@ pub struct CreditProjectionSnapshot {
     pub available_amount_picos: i64,
     pub consumed_amount_picos: i64,
     pub unknown_exposure_count: u64,
-    pub last_transaction_id: Option<i64>,
     pub updated_at: i64,
 }
 
@@ -76,7 +75,7 @@ pub struct PersistedCreditTransaction {
     pub credit_account_id: i64,
     pub kind: CreditTransactionKind,
     pub amount_picos: i64,
-    pub operation_id: Option<String>,
+    pub manager_operation_id: Option<String>,
     pub reason: Option<String>,
     pub request_record_id: Option<i64>,
     pub replenishment_cycle_id: Option<i64>,
@@ -84,33 +83,28 @@ pub struct PersistedCreditTransaction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PersistedCreditOperationReceipt {
+pub struct PersistedCreditAdjustmentReceipt {
     pub operation_id: String,
     pub credit_account_id: i64,
     pub operation: CreditAdjustmentOperation,
-    pub amount_micros: i64,
-    pub reason: String,
-    pub payload_fingerprint: String,
-    pub credit_transaction_id: Option<i64>,
+    pub requested_amount_picos: i64,
+    pub applied_delta_picos: i64,
     pub resulting_available_amount_picos: i64,
-    pub projection_revision: i64,
+    pub balance_revision: i64,
+    pub reason: String,
     pub created_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PersistedCreditSettlement {
-    pub id: i64,
     pub request_record_id: i64,
-    pub cost_fact_id: i64,
+    pub schema_version: i16,
+    pub api_key_id: i64,
     pub credit_account_id: i64,
     pub fx_rate_fact_id: i64,
     pub status: CreditSettlementStatus,
-    pub source_currency: Option<String>,
-    pub source_amount_picos: Option<i64>,
     pub account_currency: AccountCurrency,
     pub converted_amount_picos: Option<i64>,
-    pub credit_transaction_id: Option<i64>,
-    pub unknown_exposure_delta: u64,
     pub failure_reason: Option<String>,
     pub created_at: i64,
 }
@@ -136,7 +130,7 @@ pub struct ManagerAdjustmentInput {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagerAdjustmentResult {
-    pub receipt: PersistedCreditOperationReceipt,
+    pub receipt: PersistedCreditAdjustmentReceipt,
     pub transaction: Option<PersistedCreditTransaction>,
     pub projection: CreditProjectionSnapshot,
     pub created: bool,
@@ -162,16 +156,9 @@ pub struct AppendTransactionResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreditSettlementInput {
     pub request_record_id: i64,
-    pub cost_fact_id: i64,
-    pub account_id: i64,
-    pub fx_rate_fact_id: i64,
-    pub status: CreditSettlementStatus,
-    pub source_currency: Option<String>,
-    pub source_amount_picos: Option<i64>,
-    pub account_currency: AccountCurrency,
-    pub converted_amount_picos: Option<i64>,
-    pub unknown_exposure_delta: u64,
-    pub failure_reason: Option<String>,
+    pub settlement: CreditSettlementDraft,
+    /// Account lifecycle revision observed by the successful request admission.
+    pub admitted_account_revision: i64,
     pub created_at: i64,
 }
 
@@ -234,6 +221,8 @@ pub enum CreditAccountRepositoryError {
     Integrity(String),
     #[error(transparent)]
     Amount(#[from] CreditAmountError),
+    #[error(transparent)]
+    Ledger(#[from] CreditLedgerError),
     #[error("credit account database operation {operation} failed: {source}")]
     Database {
         operation: &'static str,
@@ -360,6 +349,27 @@ macro_rules! load_projection_row {
     }};
 }
 
+macro_rules! load_locked_projection_row {
+    ($conn:expr, $backend:expr, $account_id:expr) => {{
+        if $backend == DatabaseBackendKind::Postgres {
+            let locked = diesel_async::RunQueryDsl::get_result::<IdLockRow>(
+                diesel::sql_query(format!(
+                    "SELECT credit_account_id AS id FROM credit_balance_projection WHERE credit_account_id = {} FOR UPDATE",
+                    $account_id
+                )),
+                &mut *$conn,
+            )
+            .await
+            .optional()
+            .map_err(|source| db_error("lock PostgreSQL CreditBalanceProjection", source))?;
+            if locked.as_ref().map(|row| row.id) != Some($account_id) {
+                return Err(integrity("CreditAccount is missing its balance projection"));
+            }
+        }
+        load_projection_row!($conn, $account_id)
+    }};
+}
+
 macro_rules! replace_projection {
     ($conn:expr, $projection:expr) => {{
         let projection = $projection;
@@ -375,8 +385,6 @@ macro_rules! replace_projection {
                     .eq(projection.consumed_amount_picos),
                 credit_balance_projection::dsl::unknown_exposure_count
                     .eq(projection.unknown_exposure_count),
-                credit_balance_projection::dsl::last_transaction_id
-                    .eq(projection.last_transaction_id),
                 credit_balance_projection::dsl::updated_at.eq(projection.updated_at),
             )),
             &mut *$conn,

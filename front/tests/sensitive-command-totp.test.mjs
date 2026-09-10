@@ -28,7 +28,7 @@ test("API key and Provider business services carry no password or TOTP proof", a
     assert.doesNotMatch(body, /totp|password|sensitiveTotpRequestConfig/i);
   }
 
-  const reveal = functionSource(providers, "revealProviderKey");
+  const reveal = functionSource(providers, "revealProviderCredential");
   assert.doesNotMatch(reveal, /totp|password|sensitiveTotpRequestConfig/i);
   assert.doesNotMatch(
     `${apiKeys}\n${providers}`,
@@ -40,7 +40,7 @@ test("exactly the low-risk Secret governance actions use the shared reauthentica
   const [governance, detail, provider] = await Promise.all([
     source("src/pages/api-key/composables/useApiKeyGovernance.ts"),
     source("src/pages/api-key/composables/useApiKeyDetail.ts"),
-    source("src/pages/provider-edit/components/ProviderApiKeyList.vue"),
+    source("src/pages/provider-edit/components/ProviderCredentialList.vue"),
   ]);
 
   for (const call of [
@@ -61,7 +61,7 @@ test("exactly the low-risk Secret governance actions use the shared reauthentica
   );
   assert.match(
     provider,
-    /runWithSecretGovernanceReauth\(\(\) =>[\s\S]*?revealProviderKey\(/,
+    /runWithSecretGovernanceReauth\(\(\) =>[\s\S]*?revealProviderCredential\(/,
   );
 
   assert.doesNotMatch(
@@ -69,10 +69,9 @@ test("exactly the low-risk Secret governance actions use the shared reauthentica
     /runWithSecretGovernanceReauth[\s\S]*updateApiKey\(/,
   );
   for (const mutation of [
-    "createProviderKey",
-    "replaceProviderKey",
-    "updateProviderKey",
-    "deleteProviderKey",
+    "createProviderCredential",
+    "updateProviderCredential",
+    "deleteProviderCredential",
   ]) {
     const call = provider.match(
       new RegExp(`${mutation}\\([\\s\\S]*?\\n\\s*\\)`),

@@ -12,8 +12,9 @@ use cyder_database::{
 };
 use cyder_domain::{
     enums::{DownstreamProtocol, UpstreamProtocol},
-    request_evidence::{TransformAction, TransformFailureOrigin, TransformReasonCode},
-    transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
+    request_evidence::{
+        TransformAction, TransformFailureOrigin, TransformProjectionOutcome, TransformReasonCode,
+    },
 };
 use serde::Serialize;
 
@@ -57,7 +58,7 @@ impl TransformDiagnosticsWindow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TransformOutcomeBucket {
-    pub outcome: TransformDiagnosticOutcome,
+    pub outcome: TransformProjectionOutcome,
     pub request_count: i64,
 }
 
@@ -74,7 +75,7 @@ impl From<DatabaseOutcomeBucket> for TransformOutcomeBucket {
 pub struct TransformIssueAggregate {
     pub downstream_protocol: DownstreamProtocol,
     pub upstream_protocol: Option<UpstreamProtocol>,
-    pub outcome: TransformIssueOutcome,
+    pub outcome: TransformProjectionOutcome,
     pub action: TransformAction,
     pub reason_code: TransformReasonCode,
     pub failure_origin: Option<TransformFailureOrigin>,
@@ -133,8 +134,7 @@ pub struct TransformSourceDiagnosticsSignal {
     pub classified_request_count: i64,
     pub not_reached_request_count: i64,
     pub attention_request_count: i64,
-    pub evidence_incomplete_request_count: i64,
-    pub highest_attention_outcome: Option<TransformDiagnosticOutcome>,
+    pub highest_attention_outcome: Option<TransformProjectionOutcome>,
     pub highest_attention_request_count: i64,
 }
 
@@ -146,7 +146,6 @@ impl From<DatabaseSourceSignal> for TransformSourceDiagnosticsSignal {
             classified_request_count: value.classified_request_count,
             not_reached_request_count: value.not_reached_request_count,
             attention_request_count: value.attention_request_count,
-            evidence_incomplete_request_count: value.evidence_incomplete_request_count,
             highest_attention_outcome: value.highest_attention_outcome,
             highest_attention_request_count: value.highest_attention_request_count,
         }
@@ -161,7 +160,6 @@ impl TransformSourceDiagnosticsSignal {
             classified_request_count: 0,
             not_reached_request_count: 0,
             attention_request_count: 0,
-            evidence_incomplete_request_count: 0,
             highest_attention_outcome: None,
             highest_attention_request_count: 0,
         }
@@ -310,7 +308,7 @@ mod tests {
         assert_eq!(summary.scope_request_count, 1);
         assert_eq!(summary.classified_request_count, 0);
         assert_eq!(summary.not_reached_request_count, 1);
-        assert_eq!(summary.outcomes.len(), 9);
+        assert_eq!(summary.outcomes.len(), 3);
 
         let json = serde_json::to_value(summary).unwrap();
         assert_eq!(json["window"], "1h");

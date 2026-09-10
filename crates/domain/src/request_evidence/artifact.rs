@@ -3,9 +3,13 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::canonical::{CanonicalJsonCodec, CanonicalJsonError, ContentDigest, ContentDigestError};
+pub use crate::payload::MAX_ARTIFACT_MANIFEST_PAYLOAD_BYTES;
+
 use super::RequestRecordId;
 
 pub const ARTIFACT_SCHEMA_VERSION_V4: u32 = 4;
+const ARTIFACT_MANIFEST_DIGEST_DOMAIN: &str = "request_artifact.manifest";
 
 macro_rules! closed_enum {
     (
@@ -209,7 +213,7 @@ closed_enum! {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ArtifactObjectKeyV1(String);
 
@@ -321,7 +325,8 @@ pub struct FailedArtifactManifestInputV4 {
 }
 
 /// Immutable initial Artifact manifest persisted in Evidence Envelope V8.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArtifactInitialManifestV4 {
     request_id: RequestRecordId,
     artifact_kind: ArtifactKindV4,
@@ -424,6 +429,8 @@ impl ArtifactInitialManifestV4 {
     }
 
     pub fn validate(&self) -> Result<(), ArtifactManifestValidationError> {
+        RequestRecordId::parse(self.request_id.as_str().to_string())
+            .map_err(|_| ArtifactManifestValidationError::RequestIdInvalid)?;
         if self.captured_at < 0 {
             return Err(ArtifactManifestValidationError::CapturedAtInvalid);
         }
@@ -596,6 +603,87 @@ impl ArtifactInitialManifestV4 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtifactManifestWireV4 {
+    schema_version: u32,
+    manifest: ArtifactInitialManifestV4,
+}
+
+/// Canonical, bounded representation stored by the relational Artifact row.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EncodedArtifactManifestV4 {
+    canonical_payload: String,
+    digest: ContentDigest,
+}
+
+impl EncodedArtifactManifestV4 {
+    pub fn from_manifest(
+        manifest: &ArtifactInitialManifestV4,
+    ) -> Result<Self, ArtifactManifestCodecError> {
+        manifest.validate()?;
+        let wire = ArtifactManifestWireV4 {
+            schema_version: ARTIFACT_SCHEMA_VERSION_V4,
+            manifest: manifest.clone(),
+        };
+        let canonical = artifact_manifest_codec().encode(&wire)?;
+        let digest = ContentDigest::compute(
+            ARTIFACT_MANIFEST_DIGEST_DOMAIN,
+            ARTIFACT_SCHEMA_VERSION_V4,
+            &canonical,
+        )?;
+        let canonical_payload = String::from_utf8(canonical.into_vec())
+            .map_err(|_| ArtifactManifestCodecError::NonCanonicalPayload)?;
+        Ok(Self {
+            canonical_payload,
+            digest,
+        })
+    }
+
+    pub fn decode(
+        schema_version: u32,
+        canonical_payload: &str,
+        digest: ContentDigest,
+    ) -> Result<ArtifactInitialManifestV4, ArtifactManifestCodecError> {
+        if schema_version != ARTIFACT_SCHEMA_VERSION_V4 {
+            return Err(ArtifactManifestCodecError::UnsupportedSchemaVersion);
+        }
+        let wire: ArtifactManifestWireV4 =
+            artifact_manifest_codec().decode(canonical_payload.as_bytes())?;
+        if wire.schema_version != schema_version {
+            return Err(ArtifactManifestCodecError::UnsupportedSchemaVersion);
+        }
+        wire.manifest.validate()?;
+        let expected = Self::from_manifest(&wire.manifest)?;
+        if expected.canonical_payload != canonical_payload || expected.digest != digest {
+            return Err(ArtifactManifestCodecError::IntegrityMismatch);
+        }
+        Ok(wire.manifest)
+    }
+
+    pub fn canonical_payload(&self) -> &str {
+        &self.canonical_payload
+    }
+
+    pub const fn digest(&self) -> ContentDigest {
+        self.digest
+    }
+}
+
+impl fmt::Debug for EncodedArtifactManifestV4 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EncodedArtifactManifestV4")
+            .field("payload_bytes", &self.canonical_payload.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn artifact_manifest_codec() -> CanonicalJsonCodec {
+    CanonicalJsonCodec::try_new(MAX_ARTIFACT_MANIFEST_PAYLOAD_BYTES, 32)
+        .expect("Artifact Manifest codec limits are valid")
+}
+
 impl fmt::Debug for ArtifactInitialManifestV4 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -642,6 +730,8 @@ fn validate_sha256(value: Option<&str>) -> Result<(), ArtifactManifestValidation
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ArtifactManifestValidationError {
+    #[error("artifact request id must be a canonical UUID")]
+    RequestIdInvalid,
     #[error("artifact captured_at must be a non-negative Unix epoch millisecond value")]
     CapturedAtInvalid,
     #[error("artifact original size must be non-negative")]
@@ -652,6 +742,22 @@ pub enum ArtifactManifestValidationError {
     ObjectKeyInvalid,
     #[error("artifact initial manifest field combination is invalid")]
     FieldCombinationInvalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ArtifactManifestCodecError {
+    #[error("Artifact Manifest schema version is unsupported")]
+    UnsupportedSchemaVersion,
+    #[error("Artifact Manifest payload is not canonical UTF-8 JSON")]
+    NonCanonicalPayload,
+    #[error("Artifact Manifest payload or digest does not match its immutable authority fields")]
+    IntegrityMismatch,
+    #[error(transparent)]
+    Validation(#[from] ArtifactManifestValidationError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalJsonError),
+    #[error(transparent)]
+    Digest(#[from] ContentDigestError),
 }
 
 #[cfg(test)]
@@ -1278,5 +1384,81 @@ mod tests {
         )
         .expect_err("invalid key should fail");
         assert!(!error.to_string().contains("secret-path"));
+    }
+
+    #[test]
+    fn canonical_manifest_round_trips_all_four_kinds_with_fixed_digest() {
+        let manifests = [
+            complete_manifest(),
+            ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
+                request_id: request_id(),
+                artifact_kind: ArtifactKindV4::UpstreamRequest,
+                failure_code: ArtifactFailureCodeV4::WriterUnavailable,
+                content_type: ArtifactContentTypeV4::Json,
+                content_encoding: ArtifactContentEncodingV4::Identity,
+                original_size_bytes: Some(0),
+                captured_at: 2,
+            })
+            .unwrap(),
+            partial_manifest(ArtifactPartialReasonV4::ExecutionInterrupted),
+            ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
+                request_id: request_id(),
+                artifact_kind: ArtifactKindV4::DownstreamResponse,
+                failure_code: ArtifactFailureCodeV4::WriterUnavailable,
+                content_type: ArtifactContentTypeV4::Json,
+                content_encoding: ArtifactContentEncodingV4::Identity,
+                original_size_bytes: Some(0),
+                captured_at: 4,
+            })
+            .unwrap(),
+        ];
+
+        for manifest in manifests {
+            let encoded = EncodedArtifactManifestV4::from_manifest(&manifest).unwrap();
+            assert!(encoded.canonical_payload().len() <= MAX_ARTIFACT_MANIFEST_PAYLOAD_BYTES);
+            assert_eq!(encoded.digest().as_bytes().len(), 32);
+            assert_eq!(
+                EncodedArtifactManifestV4::decode(
+                    ARTIFACT_SCHEMA_VERSION_V4,
+                    encoded.canonical_payload(),
+                    encoded.digest(),
+                )
+                .unwrap(),
+                manifest
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_manifest_rejects_noncanonical_oversized_and_digest_mismatch() {
+        let encoded = EncodedArtifactManifestV4::from_manifest(&complete_manifest()).unwrap();
+        let noncanonical = format!(" {}", encoded.canonical_payload());
+        assert_eq!(
+            EncodedArtifactManifestV4::decode(
+                ARTIFACT_SCHEMA_VERSION_V4,
+                &noncanonical,
+                encoded.digest(),
+            ),
+            Err(ArtifactManifestCodecError::IntegrityMismatch)
+        );
+        assert!(matches!(
+            EncodedArtifactManifestV4::decode(
+                ARTIFACT_SCHEMA_VERSION_V4,
+                &" ".repeat(MAX_ARTIFACT_MANIFEST_PAYLOAD_BYTES + 1),
+                encoded.digest(),
+            ),
+            Err(ArtifactManifestCodecError::Canonical(
+                CanonicalJsonError::InputTooLarge
+            ))
+        ));
+        let wrong_digest = ContentDigest::try_from_slice(&[0; 32]).unwrap();
+        assert_eq!(
+            EncodedArtifactManifestV4::decode(
+                ARTIFACT_SCHEMA_VERSION_V4,
+                encoded.canonical_payload(),
+                wrong_digest,
+            ),
+            Err(ArtifactManifestCodecError::IntegrityMismatch)
+        );
     }
 }

@@ -264,6 +264,7 @@ impl AppInfra {
             .store(false, Ordering::Release);
     }
 
+    #[cfg(test)]
     pub(crate) async fn drain_request_cleanup_tasks(
         &self,
         overdue_after: Duration,

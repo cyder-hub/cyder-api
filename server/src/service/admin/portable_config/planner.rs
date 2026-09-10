@@ -1,26 +1,16 @@
-//! Database-free deep validation and planning for Portable Config V1.
-//!
-//! The planner is deliberately placed between the codec and every target-side
-//! operation.  It consumes the decrypted frozen manifest, builds typed
-//! reference indexes, validates the dependency graph, and produces only a
-//! safe projection plus the semantic translation used by later Preview and
-//! Apply work.  It does not read target state or write any state.
+//! Version-dispatched Portable Config planning.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use cyder_domain::portable_config::v1::{
-    V1PromotionScope, V1SemanticManifest, V1ValidationCategory, V1ValidationError,
-};
 use cyder_domain::portable_config::{
-    CompatibilityDisposition, CompatibilityDispositionKind, CurrentVersionTranslation,
-    CurrentVersionTranslator, ImportKeyPlan, SafeModuleSummary, V1Manifest, V1ManifestModules,
-    V1SecretCredential, canonical_json_bytes, validate_manifest,
+    CompatibilityDisposition, CurrentImportPlan, CurrentImportPlanDisposition,
+    CurrentImportPlanError, CurrentImportPlanSource, ImportKeyPlan, SafeModuleSummary, V2Manifest,
+    V2SecretCredentialKind, ValidatedV2Manifest,
 };
+use cyder_tools::log::warn;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::{CryptoError, PortableConfigCrypto, PortableConfigDecoded};
+use super::{CryptoError, PortableConfigCrypto, PortableConfigDecoded, PortableConfigManifest};
 
 const PLANNER_RESET_WARNINGS: [&str; 5] = [
     "new downstream API keys are enabled with default action ALLOW",
@@ -42,12 +32,14 @@ pub enum PortableConfigPlannerError {
     SemanticUnsupported,
 }
 
-impl From<V1ValidationError> for PortableConfigPlannerError {
-    fn from(error: V1ValidationError) -> Self {
-        match error.category() {
-            V1ValidationCategory::Manifest => Self::ManifestInvalid,
-            V1ValidationCategory::Dependency => Self::DependencyInvalid,
-            V1ValidationCategory::Domain => Self::DomainInvalid,
+impl From<CurrentImportPlanError> for PortableConfigPlannerError {
+    fn from(error: CurrentImportPlanError) -> Self {
+        match error {
+            CurrentImportPlanError::InvalidV1(_)
+            | CurrentImportPlanError::InvalidV2(_)
+            | CurrentImportPlanError::InvalidMappedV1Model(_) => Self::ManifestInvalid,
+            CurrentImportPlanError::CoreRelationshipUnsupported => Self::SemanticUnsupported,
+            CurrentImportPlanError::InvalidEvaluationTimestamp => Self::DomainInvalid,
         }
     }
 }
@@ -60,28 +52,23 @@ pub enum PortableConfigDeepParseError {
     Planner(#[from] PortableConfigPlannerError),
 }
 
-/// A target-independent result of deep parsing.  The manifest remains
-/// available for the later target adapter, while `safe_projection` contains
-/// only values that may be shown to a Manager.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PortableConfigPlan {
-    translation: CurrentVersionTranslation,
+    current: CurrentImportPlan,
+    stable: CurrentImportPlan,
     package_digest: String,
     transport_digest: [u8; 32],
     safe_projection: PortableConfigSafeProjection,
+    stable_safe_projection: PortableConfigSafeProjection,
 }
 
 impl PortableConfigPlan {
-    pub fn translation(&self) -> &CurrentVersionTranslation {
-        &self.translation
+    pub fn source(&self) -> CurrentImportPlanSource {
+        self.current.source()
     }
 
-    pub fn semantic(&self) -> &V1SemanticManifest {
-        self.translation.semantic()
-    }
-
-    pub fn manifest(&self) -> &V1Manifest {
-        self.semantic().as_manifest()
+    pub fn manifest(&self) -> &V2Manifest {
+        self.current.manifest()
     }
 
     pub fn package_digest(&self) -> &str {
@@ -96,14 +83,19 @@ impl PortableConfigPlan {
         &self.safe_projection
     }
 
-    pub fn into_manifest(self) -> V1Manifest {
-        self.translation.into_parts().0.into_manifest()
+    pub(crate) fn stable_manifest(&self) -> &V2Manifest {
+        self.stable.manifest()
+    }
+
+    pub(crate) fn stable_safe_projection(&self) -> &PortableConfigSafeProjection {
+        &self.stable_safe_projection
+    }
+
+    pub fn into_manifest(self) -> V2Manifest {
+        self.current.into_parts().1
     }
 }
 
-/// Safe, non-secret plan data.  This is intentionally separate from the V1
-/// Manifest and cannot expose URLs, patch values, credential material, or
-/// database identities.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableConfigSafeProjection {
@@ -124,8 +116,6 @@ impl PortableConfigSafeProjection {
     }
 }
 
-/// Stable, secret-free input used by task 8 when it binds target eligibility
-/// and key deduplication results to a plan fingerprint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableConfigPlanFingerprintInput {
@@ -135,75 +125,144 @@ pub struct PortableConfigPlanFingerprintInput {
     pub reset_warnings: Vec<String>,
 }
 
+pub struct PortableConfigPlanner;
+
 impl PortableConfigPlanner {
-    /// Decrypts with the shared bounded crypto executor and then performs all
-    /// frozen V1/dependency/current-version checks before returning a plan.
     pub async fn decrypt_and_plan(
         crypto: &PortableConfigCrypto,
         passphrase: &str,
         package: &[u8],
     ) -> Result<PortableConfigPlan, PortableConfigDeepParseError> {
         let decoded = crypto.decrypt(passphrase, package).await?;
-        Ok(Self::plan(decoded)?)
+        let evaluated_at = chrono::Utc::now().timestamp_millis().max(0);
+        Ok(Self::plan_at(decoded, evaluated_at)?)
     }
 
-    pub fn plan(
+    pub async fn decrypt_and_plan_at(
+        crypto: &PortableConfigCrypto,
+        passphrase: &str,
+        package: &[u8],
+        evaluated_at: i64,
+    ) -> Result<PortableConfigPlan, PortableConfigDeepParseError> {
+        let decoded = crypto.decrypt(passphrase, package).await?;
+        Ok(Self::plan_at(decoded, evaluated_at)?)
+    }
+
+    pub fn plan_at(
         decoded: PortableConfigDecoded,
+        evaluated_at: i64,
     ) -> Result<PortableConfigPlan, PortableConfigPlannerError> {
         let PortableConfigDecoded {
             manifest,
             package_digest,
             transport_digest,
         } = decoded;
-
-        validate_manifest(&manifest).map_err(PortableConfigPlannerError::from)?;
-        validate_typed_dependency_graph(&manifest)?;
-        let translation = CurrentVersionTranslator::translate(manifest)
-            .map_err(PortableConfigPlannerError::from)?;
-        if translation
-            .dispositions()
-            .iter()
-            .any(|item| item.disposition == CompatibilityDispositionKind::Blocked)
-        {
-            return Err(PortableConfigPlannerError::SemanticUnsupported);
-        }
-        let safe_projection = safe_projection(&translation);
-
+        let (current, stable) = match manifest {
+            PortableConfigManifest::V1(manifest) => (
+                plan_v1(manifest.clone(), evaluated_at, "evaluated")?,
+                plan_v1(manifest, 0, "stable")?,
+            ),
+            PortableConfigManifest::V2(manifest) => {
+                let validated = ValidatedV2Manifest::try_new(manifest).map_err(|error| {
+                    warn!(
+                        "portable_config.v2_plan_rejected stage=input_validation reason={}",
+                        error
+                    );
+                    PortableConfigPlannerError::ManifestInvalid
+                })?;
+                (
+                    plan_v2(validated.clone(), evaluated_at, "evaluated")?,
+                    plan_v2(validated, 0, "stable")?,
+                )
+            }
+        };
+        let stable_safe_projection = safe_projection(&stable);
+        let mut current_safe_projection = safe_projection(&current);
+        // The key module count describes the submitted resource while expiry
+        // remains an evaluation-time disposition. Other module counts describe
+        // the evaluated graph because ended adjustments are also removed.
+        current_safe_projection.modules.api_keys = stable_safe_projection.modules.api_keys;
         Ok(PortableConfigPlan {
-            translation,
+            current,
+            stable,
             package_digest,
             transport_digest,
-            safe_projection,
+            safe_projection: current_safe_projection,
+            stable_safe_projection,
         })
     }
 }
 
-pub struct PortableConfigPlanner;
+fn plan_v1(
+    manifest: cyder_domain::portable_config::V1Manifest,
+    evaluated_at: i64,
+    phase: &'static str,
+) -> Result<CurrentImportPlan, PortableConfigPlannerError> {
+    CurrentImportPlan::from_v1(manifest, evaluated_at).map_err(|error| {
+        let reason = match &error {
+            CurrentImportPlanError::InvalidV1(inner) => inner.to_string(),
+            CurrentImportPlanError::InvalidV2(inner) => inner.to_string(),
+            CurrentImportPlanError::InvalidMappedV1Model(reason) => {
+                format!("mapped_model_{reason}")
+            }
+            CurrentImportPlanError::CoreRelationshipUnsupported => {
+                "core_relationship_unsupported".to_string()
+            }
+            CurrentImportPlanError::InvalidEvaluationTimestamp => {
+                "invalid_evaluation_timestamp".to_string()
+            }
+        };
+        warn!(
+            "portable_config.v1_plan_rejected phase={} reason={}",
+            phase, reason
+        );
+        error.into()
+    })
+}
 
-fn safe_projection(translation: &CurrentVersionTranslation) -> PortableConfigSafeProjection {
-    let manifest = translation.semantic().as_manifest();
-    let modules = &manifest.modules;
+fn plan_v2(
+    manifest: ValidatedV2Manifest,
+    evaluated_at: i64,
+    phase: &'static str,
+) -> Result<CurrentImportPlan, PortableConfigPlannerError> {
+    CurrentImportPlan::from_v2(manifest, evaluated_at).map_err(|error| {
+        warn!(
+            "portable_config.v2_plan_rejected phase={} reason={}",
+            phase, error
+        );
+        error.into()
+    })
+}
+
+fn safe_projection(plan: &CurrentImportPlan) -> PortableConfigSafeProjection {
+    let manifest = plan.manifest();
+    let expired_keys = disposition_count(plan, |item| match item {
+        CurrentImportPlanDisposition::ExpiredApiKeyDiscarded { count } => Some(*count),
+        _ => None,
+    });
     let key_plan = ImportKeyPlan {
-        will_import: modules.downstream_api_key.api_keys.len() as u64,
+        will_import: manifest.modules.downstream_api_key.api_keys.len() as u64,
         skipped_existing: 0,
-        skipped_expired: 0,
-        plaintext_credentials: modules
+        skipped_expired: expired_keys as u64,
+        plaintext_credentials: manifest
+            .modules
             .downstream_api_key
             .api_keys
             .iter()
-            .filter(|key| matches!(key.credential, V1SecretCredential::PlaintextSecret { .. }))
+            .filter(|key| key.credential.kind() == V2SecretCredentialKind::PlaintextSecret)
             .count() as u64,
-        verifier_only_credentials: modules
+        verifier_only_credentials: manifest
+            .modules
             .downstream_api_key
             .api_keys
             .iter()
-            .filter(|key| matches!(key.credential, V1SecretCredential::Sha256VerifierV1 { .. }))
+            .filter(|key| key.credential.kind() == V2SecretCredentialKind::Sha256VerifierV1)
             .count() as u64,
     };
     PortableConfigSafeProjection {
-        modules: module_summary(modules),
+        modules: module_summary(manifest),
         key_plan,
-        dispositions: translation.dispositions().to_vec(),
+        dispositions: safe_dispositions(plan),
         reset_warnings: PLANNER_RESET_WARNINGS
             .iter()
             .map(|warning| (*warning).to_string())
@@ -211,414 +270,211 @@ fn safe_projection(translation: &CurrentVersionTranslation) -> PortableConfigSaf
     }
 }
 
-fn module_summary(modules: &V1ManifestModules) -> SafeModuleSummary {
-    let provider_credentials = modules
-        .provider_connectivity
-        .providers
-        .iter()
-        .map(|provider| provider.credentials.len())
-        .sum::<usize>();
-    let sources = modules
-        .provider_connectivity
-        .providers
-        .iter()
-        .map(|provider| provider.sources.len())
-        .sum::<usize>();
-    let source_selections = modules
-        .physical_model
-        .physical_models
-        .iter()
-        .map(|model| model.source_selections.len())
-        .sum::<usize>();
-    let patch_rules = modules
-        .request_patch
-        .variants
-        .iter()
-        .map(|variant| variant.rules.len())
-        .sum::<usize>();
-    let mut price_bands = 0_usize;
-    let mut price_items = 0_usize;
-    let mut time_windows = 0_usize;
-    let mut rate_versions = 0_usize;
-    for card in &modules.cost_configuration.rate_cards {
-        rate_versions += card.versions.len();
+fn disposition_count(
+    plan: &CurrentImportPlan,
+    extract: impl Fn(&CurrentImportPlanDisposition) -> Option<usize>,
+) -> usize {
+    plan.dispositions().iter().filter_map(extract).sum()
+}
+
+fn safe_dispositions(plan: &CurrentImportPlan) -> Vec<CompatibilityDisposition> {
+    let mut values = vec![
+        CompatibilityDisposition::preserved(
+            "core_configuration",
+            "provider, source, model, logical model, patch, and credential relationships are preserved",
+        ),
+        CompatibilityDisposition::mapped(
+            "database_identity",
+            "package references are mapped to fresh target identities and initial local versions",
+        ),
+        CompatibilityDisposition::reset(
+            "downstream_api_key.governance",
+            "new keys use enabled ALLOW policy with empty ACL and unlimited request/token limits",
+        ),
+    ];
+    if plan.source() == CurrentImportPlanSource::V1 {
+        let (rate_cards, model_bindings, promotions) = plan
+            .dispositions()
+            .iter()
+            .find_map(|item| match item {
+                CurrentImportPlanDisposition::V1CostConfigurationDiscarded {
+                    rate_cards,
+                    model_bindings,
+                    promotions,
+                } => Some((*rate_cards, *model_bindings, *promotions)),
+                _ => None,
+            })
+            .unwrap_or_default();
+        values.push(CompatibilityDisposition::reset(
+            "v1.cost_configuration",
+            format!(
+                "the retired V1 cost configuration is validated and discarded: {rate_cards} rate cards, {model_bindings} model bindings, {promotions} promotions"
+            ),
+        ));
+    } else {
+        values.push(CompatibilityDisposition::preserved(
+            "v2.cost_configuration",
+            "rate-card timelines, model bindings, and pricing-adjustment intervals are preserved",
+        ));
+    }
+    let discarded_patches = disposition_count(plan, |item| match item {
+        CurrentImportPlanDisposition::V1PatchVariantDiscarded { .. } => Some(1),
+        _ => None,
+    });
+    if discarded_patches > 0 {
+        values.push(CompatibilityDisposition::reset(
+            "v1.request_patch",
+            format!(
+                "{discarded_patches} unsupported V1 patch variants are discarded as whole variants"
+            ),
+        ));
+    }
+    values
+}
+
+fn module_summary(manifest: &V2Manifest) -> SafeModuleSummary {
+    let providers = &manifest.modules.provider_connectivity.providers;
+    let models = &manifest.modules.physical_model.physical_models;
+    let variants = &manifest.modules.request_patch.variants;
+    let cards = &manifest.modules.cost_configuration.rate_cards;
+    let mut rate_versions = 0_u64;
+    let mut price_bands = 0_u64;
+    let mut price_items = 0_u64;
+    let mut time_windows = 0_u64;
+    for card in cards {
+        rate_versions += card.versions.len() as u64;
         for version in &card.versions {
-            price_bands += usize::from(version.base.is_some()) + version.tiers.len();
-            if let Some(base) = &version.base {
-                price_items += base.items.len();
+            for profile in
+                version
+                    .pricing
+                    .standard
+                    .iter()
+                    .chain(version.pricing.scheduled.iter().flat_map(|scheduled| {
+                        [&scheduled.default_profile, &scheduled.alternate_profile]
+                    }))
+            {
+                price_bands += 1 + profile.tiers.len() as u64;
+                price_items += profile.base.items.len() as u64;
+                price_items += profile
+                    .tiers
+                    .iter()
+                    .map(|band| band.items.len() as u64)
+                    .sum::<u64>();
             }
-            for tier in &version.tiers {
-                price_items += tier.items.len();
-            }
-            time_windows += version.time_windows.len();
+            time_windows += version
+                .pricing
+                .scheduled
+                .as_ref()
+                .map_or(0, |scheduled| scheduled.windows.len() as u64);
         }
     }
     SafeModuleSummary {
-        providers: modules.provider_connectivity.providers.len() as u64,
-        sources: sources as u64,
-        provider_credentials: provider_credentials as u64,
-        physical_models: modules.physical_model.physical_models.len() as u64,
-        source_selections: source_selections as u64,
-        logical_models: modules.logical_model.logical_models.len() as u64,
-        patch_variants: modules.request_patch.variants.len() as u64,
-        patch_rules: patch_rules as u64,
-        rate_cards: modules.cost_configuration.rate_cards.len() as u64,
-        rate_versions: rate_versions as u64,
-        price_bands: price_bands as u64,
-        price_items: price_items as u64,
-        time_windows: time_windows as u64,
-        model_bindings: modules.cost_configuration.model_bindings.len() as u64,
-        promotions: modules.cost_configuration.promotions.len() as u64,
-        api_keys: modules.downstream_api_key.api_keys.len() as u64,
+        providers: providers.len() as u64,
+        sources: providers.iter().map(|row| row.sources.len() as u64).sum(),
+        provider_credentials: providers
+            .iter()
+            .map(|row| row.credentials.len() as u64)
+            .sum(),
+        physical_models: models.len() as u64,
+        source_bindings: models
+            .iter()
+            .map(|row| row.source_bindings.len() as u64)
+            .sum(),
+        logical_models: manifest.modules.logical_model.logical_models.len() as u64,
+        patch_variants: variants.len() as u64,
+        patch_rules: variants.iter().map(|row| row.rules.len() as u64).sum(),
+        rate_cards: cards.len() as u64,
+        rate_versions,
+        price_bands,
+        price_items,
+        time_windows,
+        model_rate_card_bindings: models
+            .iter()
+            .filter(|model| model.current_rate_card_ref.is_some())
+            .count() as u64,
+        pricing_adjustments: manifest
+            .modules
+            .cost_configuration
+            .pricing_adjustments
+            .len() as u64,
+        api_keys: manifest.modules.downstream_api_key.api_keys.len() as u64,
     }
 }
 
-fn validate_typed_dependency_graph(
-    manifest: &V1Manifest,
-) -> Result<(), PortableConfigPlannerError> {
-    let modules = &manifest.modules;
-    let mut providers = BTreeSet::new();
-    let mut sources = BTreeMap::new();
-    let mut credentials = BTreeMap::new();
-    let mut physical_models = BTreeMap::new();
-    let mut logical_models = BTreeSet::new();
-    let mut patch_variants = BTreeSet::new();
-    let mut patch_rules = BTreeSet::new();
-    let mut rate_cards = BTreeSet::new();
-    let mut rate_versions = BTreeSet::new();
-    let mut promotions = BTreeSet::new();
-    let mut downstream_keys = BTreeSet::new();
-    let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-
-    for provider in &modules.provider_connectivity.providers {
-        insert_unique(&mut providers, &provider.provider_ref)?;
-        ensure_node(&mut edges, &provider.provider_ref);
-        for source in &provider.sources {
-            insert_owner(&mut sources, &source.source_ref, &provider.provider_ref)?;
-            add_edge(&mut edges, &provider.provider_ref, &source.source_ref);
-            ensure_node(&mut edges, &source.source_ref);
-            if let Some(credential_ref) = &source.credential_ref {
-                if !provider
-                    .credentials
-                    .iter()
-                    .any(|credential| credential.credential_ref == *credential_ref)
-                {
-                    return Err(PortableConfigPlannerError::DependencyInvalid);
-                }
-                add_edge(&mut edges, &source.source_ref, credential_ref);
-            }
-        }
-        for credential in &provider.credentials {
-            insert_owner(
-                &mut credentials,
-                &credential.credential_ref,
-                &provider.provider_ref,
-            )?;
-            add_edge(
-                &mut edges,
-                &provider.provider_ref,
-                &credential.credential_ref,
-            );
-            ensure_node(&mut edges, &credential.credential_ref);
-        }
-    }
-
-    for model in &modules.physical_model.physical_models {
-        insert_unique_map(&mut physical_models, &model.model_ref, &model.provider_ref)?;
-        ensure_node(&mut edges, &model.model_ref);
-        if !providers.contains(model.provider_ref.as_str()) {
-            return Err(PortableConfigPlannerError::DependencyInvalid);
-        }
-        add_edge(&mut edges, &model.model_ref, &model.provider_ref);
-        for selection in &model.source_selections {
-            if sources.get(selection.source_ref.as_str()) != Some(&model.provider_ref.as_str()) {
-                return Err(PortableConfigPlannerError::DependencyInvalid);
-            }
-            add_edge(&mut edges, &model.model_ref, &selection.source_ref);
-        }
-    }
-
-    for model in &modules.logical_model.logical_models {
-        insert_unique(&mut logical_models, &model.logical_model_ref)?;
-        ensure_node(&mut edges, &model.logical_model_ref);
-        if !physical_models.contains_key(model.target_model_ref.as_str()) {
-            return Err(PortableConfigPlannerError::DependencyInvalid);
-        }
-        add_edge(
-            &mut edges,
-            &model.logical_model_ref,
-            &model.target_model_ref,
-        );
-    }
-
-    for variant in &modules.request_patch.variants {
-        insert_unique(&mut patch_variants, &variant.variant_ref)?;
-        ensure_node(&mut edges, &variant.variant_ref);
-        if !sources.contains_key(variant.source_ref.as_str()) {
-            return Err(PortableConfigPlannerError::DependencyInvalid);
-        }
-        add_edge(&mut edges, &variant.variant_ref, &variant.source_ref);
-        if let Some(model_ref) = &variant.model_ref {
-            let Some(provider_ref) = physical_models.get(model_ref.as_str()) else {
-                return Err(PortableConfigPlannerError::DependencyInvalid);
-            };
-            if sources.get(variant.source_ref.as_str()) != Some(provider_ref) {
-                return Err(PortableConfigPlannerError::DependencyInvalid);
-            }
-            add_edge(&mut edges, &variant.variant_ref, model_ref);
-        }
-        for rule in &variant.rules {
-            insert_unique(&mut patch_rules, &rule.rule_ref)?;
-            add_edge(&mut edges, &variant.variant_ref, &rule.rule_ref);
-            ensure_node(&mut edges, &rule.rule_ref);
-        }
-    }
-
-    for card in &modules.cost_configuration.rate_cards {
-        insert_unique(&mut rate_cards, &card.rate_card_ref)?;
-        ensure_node(&mut edges, &card.rate_card_ref);
-        for version in &card.versions {
-            insert_unique(&mut rate_versions, &version.version_ref)?;
-            add_edge(&mut edges, &card.rate_card_ref, &version.version_ref);
-            ensure_node(&mut edges, &version.version_ref);
-        }
-    }
-    for binding in &modules.cost_configuration.model_bindings {
-        if !physical_models.contains_key(binding.model_ref.as_str())
-            || !rate_cards.contains(binding.rate_card_ref.as_str())
-        {
-            return Err(PortableConfigPlannerError::DependencyInvalid);
-        }
-    }
-    for promotion in &modules.cost_configuration.promotions {
-        insert_unique(&mut promotions, &promotion.promotion_ref)?;
-        ensure_node(&mut edges, &promotion.promotion_ref);
-        let target_exists = match promotion.scope {
-            V1PromotionScope::Provider => providers.contains(promotion.target_ref.as_str()),
-            V1PromotionScope::Model => physical_models.contains_key(promotion.target_ref.as_str()),
-        };
-        if !target_exists {
-            return Err(PortableConfigPlannerError::DependencyInvalid);
-        }
-        add_edge(&mut edges, &promotion.promotion_ref, &promotion.target_ref);
-    }
-    for key in &modules.downstream_api_key.api_keys {
-        insert_unique(&mut downstream_keys, &key.api_key_ref)?;
-        ensure_node(&mut edges, &key.api_key_ref);
-    }
-
-    ensure_all_edge_targets_are_nodes(&edges)?;
-    ensure_acyclic(&edges)
-}
-
-fn insert_unique<'a>(
-    set: &mut BTreeSet<&'a str>,
-    value: &'a str,
-) -> Result<(), PortableConfigPlannerError> {
-    set.insert(value)
-        .then_some(())
-        .ok_or(PortableConfigPlannerError::DependencyInvalid)
-}
-
-fn insert_owner<'a>(
-    owners: &mut BTreeMap<&'a str, &'a str>,
-    value: &'a str,
-    owner: &'a str,
-) -> Result<(), PortableConfigPlannerError> {
-    owners
-        .insert(value, owner)
-        .is_none()
-        .then_some(())
-        .ok_or(PortableConfigPlannerError::DependencyInvalid)
-}
-
-fn insert_unique_map<'a>(
-    values: &mut BTreeMap<&'a str, &'a str>,
-    value: &'a str,
-    owner: &'a str,
-) -> Result<(), PortableConfigPlannerError> {
-    insert_owner(values, value, owner)
-}
-
-fn ensure_node(edges: &mut BTreeMap<String, BTreeSet<String>>, node: &str) {
-    edges.entry(node.to_string()).or_default();
-}
-
-fn add_edge(edges: &mut BTreeMap<String, BTreeSet<String>>, from: &str, to: &str) {
-    edges
-        .entry(from.to_string())
-        .or_default()
-        .insert(to.to_string());
-}
-
-fn ensure_all_edge_targets_are_nodes(
-    edges: &BTreeMap<String, BTreeSet<String>>,
-) -> Result<(), PortableConfigPlannerError> {
-    if edges
-        .values()
-        .flat_map(|targets| targets.iter())
-        .any(|target| !edges.contains_key(target))
-    {
-        Err(PortableConfigPlannerError::DependencyInvalid)
-    } else {
-        Ok(())
-    }
-}
-
-fn ensure_acyclic(
-    edges: &BTreeMap<String, BTreeSet<String>>,
-) -> Result<(), PortableConfigPlannerError> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum VisitState {
-        Visiting,
-        Visited,
-    }
-
-    fn visit(
-        node: &str,
-        edges: &BTreeMap<String, BTreeSet<String>>,
-        states: &mut BTreeMap<String, VisitState>,
-    ) -> bool {
-        match states.get(node) {
-            Some(VisitState::Visiting) => return false,
-            Some(VisitState::Visited) => return true,
-            None => {}
-        }
-        states.insert(node.to_string(), VisitState::Visiting);
-        if edges
-            .get(node)
-            .into_iter()
-            .flat_map(|targets| targets.iter())
-            .any(|target| !visit(target, edges, states))
-        {
-            return false;
-        }
-        states.insert(node.to_string(), VisitState::Visited);
-        true
-    }
-
-    let mut states = BTreeMap::new();
-    if edges.keys().any(|node| !visit(node, edges, &mut states)) {
-        Err(PortableConfigPlannerError::DependencyInvalid)
-    } else {
-        Ok(())
-    }
-}
-
-/// Hashes only canonical, secret-free planner input.  Task 8 adds target
-/// eligibility and key deduplication facts before hashing its final plan.
-pub fn hash_safe_projection(
-    projection: &PortableConfigSafeProjection,
-) -> Result<String, PortableConfigPlannerError> {
-    let bytes = canonical_json_bytes(&projection.plan_fingerprint_input())
-        .map_err(|_| PortableConfigPlannerError::ManifestInvalid)?;
-    let digest = Sha256::digest(bytes);
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+pub fn plan_fingerprint(projection: &PortableConfigSafeProjection) -> String {
+    let bytes = serde_json::to_vec(&projection.plan_fingerprint_input())
+        .expect("safe Portable Config projection must serialize");
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cyder_domain::portable_config::V1Manifest;
+    use cyder_domain::portable_config::{V1Manifest, V2Manifest};
 
-    fn fixture_manifest() -> V1Manifest {
-        serde_json::from_str(include_str!(
-            "../../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
-        ))
-        .expect("fixture manifest should parse")
-    }
-
-    fn decoded(manifest: V1Manifest) -> PortableConfigDecoded {
+    fn decoded(manifest: PortableConfigManifest) -> PortableConfigDecoded {
         PortableConfigDecoded {
             manifest,
             package_digest: "a".repeat(64),
-            transport_digest: [7_u8; 32],
+            transport_digest: [0xa; 32],
         }
     }
 
     #[test]
-    fn planner_builds_typed_graph_and_secret_free_projection() {
-        let plan = PortableConfigPlanner::plan(decoded(fixture_manifest()))
-            .expect("fixture should produce a plan");
-        assert_eq!(plan.safe_projection().modules.providers, 1);
-        assert_eq!(plan.safe_projection().modules.api_keys, 2);
-        assert_eq!(plan.safe_projection().key_plan.plaintext_credentials, 1);
-        assert_eq!(plan.safe_projection().key_plan.verifier_only_credentials, 1);
-        let serialized = serde_json::to_string(plan.safe_projection()).unwrap();
-        assert!(!serialized.contains("provider-secret"));
-        assert!(!serialized.contains("cyder-plain-fixture"));
-        assert!(!serialized.contains("example.test"));
-        assert!(hash_safe_projection(plan.safe_projection()).unwrap().len() == 64);
-    }
-
-    #[test]
-    fn planner_rejects_duplicate_cross_provider_credential_refs() {
-        let mut manifest = fixture_manifest();
-        let mut second = manifest.modules.provider_connectivity.providers[0].clone();
-        second.provider_ref = "provider:00000002".to_string();
-        second.provider_key = "second-provider".to_string();
-        second.sources.clear();
-        manifest
-            .modules
-            .provider_connectivity
-            .providers
-            .push(second);
-        manifest.modules.provider_connectivity.providers[1].credentials[0].credential_ref =
-            "provider_credential:00000001".to_string();
-        assert_eq!(
-            PortableConfigPlanner::plan(decoded(manifest)),
-            Err(PortableConfigPlannerError::DependencyInvalid)
-        );
-    }
-
-    #[test]
-    fn planner_rejects_ambiguous_source_credential_pinning_as_semantic_unsupported() {
-        let mut manifest = fixture_manifest();
-        manifest.modules.provider_connectivity.providers[0]
-            .credentials
-            .push(
-                cyder_domain::portable_config::v1::V1SecretCredentialResource {
-                    credential_ref: "provider_credential:00000002".to_string(),
-                    description: Some("second credential".to_string()),
-                    key_prefix: "sk-second".to_string(),
-                    key_last4: "2222".to_string(),
-                    secret: cyder_domain::portable_config::V1Secret::new("second-provider-secret"),
-                    is_enabled: true,
-                },
-            );
-        assert_eq!(
-            PortableConfigPlanner::plan(decoded(manifest)),
-            Err(PortableConfigPlannerError::SemanticUnsupported)
-        );
-    }
-
-    #[test]
-    fn planner_rejects_cycle_in_explicit_graph_inputs_before_target_work() {
-        let mut manifest = fixture_manifest();
-        manifest.modules.physical_model.physical_models[0].provider_ref =
-            "physical_model:00000001".to_string();
-        assert_eq!(
-            PortableConfigPlanner::plan(decoded(manifest)),
-            Err(PortableConfigPlannerError::DependencyInvalid)
-        );
-    }
-
-    #[tokio::test]
-    async fn deep_parser_reuses_outer_codec_and_builds_plan_after_decryption() {
-        let package = include_str!("fixtures/r9_4_v1_package.hex")
-            .trim()
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect::<Vec<_>>();
-        let plan = PortableConfigPlanner::decrypt_and_plan(
-            &PortableConfigCrypto::new(),
-            "correct horse battery staple",
-            &package,
+    fn both_resource_versions_converge_on_a_v2_current_plan() {
+        let v1: V1Manifest = serde_json::from_str(include_str!(
+            "../../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
+        ))
+        .unwrap();
+        let v2: V2Manifest = serde_json::from_str(include_str!(
+            "../../../../../crates/domain/src/portable_config/v2/fixtures/r9_9_v2_manifest.json"
+        ))
+        .unwrap();
+        let v1 = PortableConfigPlanner::plan_at(
+            decoded(PortableConfigManifest::V1(v1)),
+            1_700_000_000_001,
         )
-        .await
-        .expect("golden package should deep-parse");
-        assert_eq!(plan.manifest().manifest_id, fixture_manifest().manifest_id);
-        assert_eq!(plan.package_digest().len(), 64);
+        .unwrap();
+        let v2 = PortableConfigPlanner::plan_at(
+            decoded(PortableConfigManifest::V2(v2)),
+            1_700_000_000_001,
+        )
+        .unwrap();
+        assert_eq!(v1.source(), CurrentImportPlanSource::V1);
+        assert_eq!(v2.source(), CurrentImportPlanSource::V2);
+        assert_eq!(v1.manifest().resource_schema_version, 2);
+        assert_eq!(v2.manifest().resource_schema_version, 2);
+        assert_eq!(v1.safe_projection().modules.pricing_adjustments, 0);
+        assert_eq!(v2.safe_projection().modules.pricing_adjustments, 1);
+        let discarded_cost = v1
+            .safe_projection()
+            .dispositions
+            .iter()
+            .find(|item| item.field_category == "v1.cost_configuration")
+            .expect("V1 cost reset must be visible");
+        assert!(discarded_cost.message.contains("1 rate cards"));
+        assert!(discarded_cost.message.contains("1 model bindings"));
+        assert!(discarded_cost.message.contains("1 promotions"));
+    }
+
+    #[test]
+    fn fingerprint_contains_only_safe_projection_and_is_stable() {
+        let manifest: V2Manifest = serde_json::from_str(include_str!(
+            "../../../../../crates/domain/src/portable_config/v2/fixtures/r9_9_v2_manifest.json"
+        ))
+        .unwrap();
+        let plan = PortableConfigPlanner::plan_at(
+            decoded(PortableConfigManifest::V2(manifest)),
+            1_700_000_000_001,
+        )
+        .unwrap();
+        assert_eq!(plan_fingerprint(plan.safe_projection()).len(), 64);
+        assert_eq!(
+            plan_fingerprint(plan.safe_projection()),
+            plan_fingerprint(plan.safe_projection())
+        );
     }
 }

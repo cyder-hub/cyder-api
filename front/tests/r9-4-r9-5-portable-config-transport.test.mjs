@@ -22,7 +22,7 @@ import { createPortableConfigState } from "../src/store/portableConfigStore.ts";
 const PASSPHRASE = "correct horse battery staple";
 const FILE_BYTES = new Uint8Array([67, 89, 68, 69, 82, 80, 67, 49]);
 const EXPECTED = {
-  preview_contract_version: 1,
+  preview_contract_version: 2,
   manifest_id: "123e4567-e89b-42d3-a456-426614174000",
   package_digest: "a".repeat(64),
   plan_fingerprint: "b".repeat(64),
@@ -44,7 +44,7 @@ function safeModules() {
     sources: 1,
     provider_credentials: 1,
     physical_models: 1,
-    source_selections: 1,
+    source_bindings: 1,
     logical_models: 1,
     patch_variants: 1,
     patch_rules: 1,
@@ -53,8 +53,8 @@ function safeModules() {
     price_bands: 1,
     price_items: 1,
     time_windows: 1,
-    model_bindings: 1,
-    promotions: 1,
+    model_rate_card_bindings: 1,
+    pricing_adjustments: 1,
     api_keys: 1,
   };
 }
@@ -69,7 +69,7 @@ function safeInsert() {
 
 function previewResponse() {
   return {
-    preview_contract_version: 1,
+    preview_contract_version: 2,
     state: "READY_TO_APPLY",
     manifest_id: EXPECTED.manifest_id,
     package_digest: EXPECTED.package_digest,
@@ -82,8 +82,8 @@ function previewResponse() {
       logical_models: [],
       patch_variants: [],
       rate_cards: [],
-      model_bindings: [],
-      promotions: [],
+      model_rate_card_bindings: [],
+      pricing_adjustments: [],
       downstream_api_keys: [],
     },
     key_plan: {
@@ -103,7 +103,7 @@ function applyResponse() {
     outcome: "APPLIED_RESTART_REQUIRED",
     last_import: {
       container_version: 1,
-      resource_schema_version: 1,
+      resource_schema_version: 2,
       exported_at: 1_700_000_000_000,
       applied_at: 1_700_000_001_000,
       modules: safeModules(),
@@ -130,7 +130,7 @@ test("Portable Config forms contain only the contract fields and do not forward 
   ]);
   assert.equal(inspect.get("file").name, "portable-config.cyderpc");
   assert.equal(preview.get("passphrase"), `é ${PASSPHRASE}`);
-  assert.equal(apply.get("preview_contract_version"), "1");
+  assert.equal(apply.get("preview_contract_version"), "2");
   assert.equal(normalizePortableConfigPassphrase(`e\u0301 ${PASSPHRASE}`), `é ${PASSPHRASE}`);
 });
 

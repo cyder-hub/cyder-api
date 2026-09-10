@@ -4,7 +4,10 @@ use {
     cyder_domain::cost::{
         analysis::{CostAnalysisFilter, CostAnalysisLogicalBucket, CostAnalysisTimeRange},
         rate_card::CurrencyCode,
-        rating::{RatingContextState, RatingStatus, ReportedCostProfile, ReportedCostState},
+        rating::{
+            RatingContextState, RatingStatus, ReportedCostProfile, ReportedCostState,
+            SelectedPriceProfile,
+        },
     },
     cyder_domain::enums::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
     cyder_domain::logical_model::RequestedModelIdentity,
@@ -478,8 +481,17 @@ pub struct CostGapDetail {
     pub ordinal: u16,
     pub code: CostAnalysisGapCode,
     pub meter: Option<UsageMeter>,
-    pub rule_id: Option<i64>,
+    pub pricing_rule_ref: Option<CostAnalysisPricingRuleRef>,
     pub safe_message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAnalysisPricingRuleRef {
+    pub profile: SelectedPriceProfile,
+    pub band_ordinal: i16,
+    pub item_ordinal: i16,
+    pub meter: UsageMeter,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,8 +505,8 @@ pub struct RequestLocalCostDetail {
     pub rate_card_id: Option<i64>,
     pub rate_card_exists: bool,
     pub rate_card_version_id: Option<i64>,
-    pub rate_card_version_number: Option<i64>,
-    pub promotion_id: Option<i64>,
+    pub selected_price_profile: Option<SelectedPriceProfile>,
+    pub pricing_adjustment_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,8 +530,9 @@ pub struct RequestReportedComparisonDetail {
 #[serde(deny_unknown_fields)]
 pub struct RequestLogicalModelSnapshot {
     pub id: i64,
-    pub name_snapshot: String,
-    pub revision: i64,
+    pub public_name: String,
+    pub version_id: i64,
+    pub version_no: i64,
     pub exists: bool,
 }
 
@@ -541,7 +554,7 @@ pub struct CostRequestDetail {
     pub provider_name: Option<String>,
     pub provider_exists: bool,
     pub model_id: Option<i64>,
-    pub model_name: Option<String>,
+    pub model_public_name: Option<String>,
     pub model_exists: bool,
     pub source_id: Option<i64>,
     pub source_name: Option<String>,
@@ -663,8 +676,8 @@ mod tests {
             rate_card_id: Some(1),
             rate_card_exists: true,
             rate_card_version_id: Some(2),
-            rate_card_version_number: Some(3),
-            promotion_id: None,
+            selected_price_profile: Some(SelectedPriceProfile::Standard),
+            pricing_adjustment_id: None,
         })
         .unwrap();
         assert!(detail.contains("calculated_amount_picos"));

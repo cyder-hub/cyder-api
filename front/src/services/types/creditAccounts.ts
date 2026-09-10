@@ -16,6 +16,7 @@ export interface CreditAccountSummary {
   currency_code: AccountCurrency;
   status: CreditAccountStatus;
   revision: number;
+  balance_revision: number;
   available_amount_micros: number;
   available_sub_micro_nonzero: boolean;
   consumed_amount_micros: number;
@@ -31,6 +32,9 @@ export interface CreditReplenishmentPlan {
   id: number;
   revision: number;
   enabled: boolean;
+  version_id: number;
+  version_no: number;
+  schema_version: number;
   mode: CreditReplenishmentMode;
   interval: CreditReplenishmentInterval;
   timezone: string;
@@ -59,7 +63,7 @@ export interface CreditTransaction {
   kind: CreditTransactionKind;
   amount_micros: number;
   amount_sub_micro_nonzero: boolean;
-  operation_id: string | null;
+  manager_operation_id: string | null;
   reason: string | null;
   request_record_id: number | null;
   request_id: string | null;
@@ -82,9 +86,22 @@ export interface CreditAdjustmentPayload {
 
 export interface CreditAdjustmentResult {
   created: boolean;
-  operation_id: string;
+  receipt: CreditAdjustmentReceipt;
   transaction: CreditTransaction | null;
   account: CreditAccountSummary;
+}
+
+export interface CreditAdjustmentReceipt {
+  operation_id: string;
+  operation: CreditAdjustmentOperation;
+  requested_amount_micros: number;
+  applied_delta_micros: number;
+  applied_delta_sub_micro_nonzero: boolean;
+  resulting_available_amount_micros: number;
+  resulting_available_sub_micro_nonzero: boolean;
+  balance_revision: number;
+  reason: string;
+  created_at: number;
 }
 
 export interface CreditCurrencyPayload {

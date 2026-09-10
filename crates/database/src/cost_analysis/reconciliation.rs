@@ -1,6 +1,7 @@
 use super::*;
 
 impl CostAnalysisRepository {
+    #[allow(clippy::too_many_arguments)]
     pub async fn scan_reconciliation_candidates(
         database: &DatabaseRuntime,
         start_time: i64,
@@ -22,7 +23,7 @@ impl CostAnalysisRepository {
         }
         let dirty_predicate = format!(
             "(p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch} \
-             OR u.request_record_id IS NULL OR u.projection_epoch <> {active_epoch})"
+             OR m.request_record_id IS NULL)"
         );
         let range_predicate = format!(
             "r.received_at >= {start_time} AND r.received_at < {end_time} \
@@ -31,30 +32,22 @@ impl CostAnalysisRepository {
         let dirty_sql = format!(
             "SELECT r.record_id AS request_record_id FROM request_record r \
              LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
-             LEFT JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
+             LEFT JOIN cost_analysis_measure_projection m ON m.request_record_id = p.request_record_id \
              WHERE {range_predicate} AND {dirty_predicate} \
              ORDER BY r.record_id ASC LIMIT {limit}"
         );
         let summary_sql = format!(
             "SELECT CAST(COALESCE(SUM(CASE WHEN {dirty_predicate} THEN 1 ELSE 0 END), 0) AS BIGINT) AS pending_count, \
-                    MAX(CASE \
-                        WHEN cf.created_at IS NOT NULL AND cf.created_at >= r.persisted_at \
-                            AND (e.observed_at IS NULL OR cf.created_at >= e.observed_at) \
-                            THEN cf.created_at \
-                        WHEN e.observed_at IS NOT NULL AND e.observed_at >= r.persisted_at \
-                            THEN e.observed_at \
-                        ELSE r.persisted_at END) AS source_watermark_at, \
+                    MAX(r.persisted_at) AS source_watermark_at, \
                     MAX(CASE WHEN p.projection_epoch = {active_epoch} THEN p.source_changed_at ELSE NULL END) AS projected_watermark_at \
              FROM request_record r \
              LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
-             LEFT JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
-             LEFT JOIN cost_fact cf ON cf.request_record_id = r.record_id \
-             LEFT JOIN reported_cost_evidence e ON e.request_record_id = r.record_id \
+             LEFT JOIN cost_analysis_measure_projection m ON m.request_record_id = p.request_record_id \
              WHERE {range_predicate}"
         );
         let audit_predicate = format!(
             "p.request_record_id IS NOT NULL AND p.projection_epoch = {active_epoch} \
-             AND u.request_record_id IS NOT NULL AND u.projection_epoch = {active_epoch}"
+             AND m.request_record_id IS NOT NULL"
         );
         let cursor = rolling_cursor_request_record_id.unwrap_or(0);
         database
@@ -84,7 +77,7 @@ impl CostAnalysisRepository {
                             let after_cursor_sql = format!(
                                 "SELECT r.record_id AS request_record_id FROM request_record r \
                                  INNER JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
-                                 INNER JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
+                                 INNER JOIN cost_analysis_measure_projection m ON m.request_record_id = p.request_record_id \
                                  WHERE {range_predicate} AND {audit_predicate} AND r.record_id > {cursor} \
                                  ORDER BY r.record_id ASC LIMIT {audit_capacity}"
                             );
@@ -103,7 +96,7 @@ impl CostAnalysisRepository {
                                 let wrap_sql = format!(
                                     "SELECT r.record_id AS request_record_id FROM request_record r \
                                      INNER JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
-                                     INNER JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
+                                     INNER JOIN cost_analysis_measure_projection m ON m.request_record_id = p.request_record_id \
                                      WHERE {range_predicate} AND {audit_predicate} AND r.record_id <= {cursor} \
                                      ORDER BY r.record_id ASC LIMIT {wrap_capacity}"
                                 );

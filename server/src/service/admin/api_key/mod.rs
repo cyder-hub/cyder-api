@@ -161,6 +161,8 @@ impl ApiKeyAdminService {
         detail.can_reveal = issuance.has_encrypted_secret();
         let reveal = ApiKeyReveal {
             id: detail.id,
+            credential_id: detail.credential_id,
+            revision: detail.revision,
             name: detail.name.clone(),
             key_prefix: detail.key_prefix.clone(),
             key_last4: detail.key_last4.clone(),
@@ -292,7 +294,7 @@ impl ApiKeyAdminService {
         let secret = SensitiveSecret::new(generate_api_key_secret());
         let encrypted = self.encrypt_for_current_mode(id, &secret)?;
         let issuance = ApiKeyIssuance::new(
-            id,
+            crate::service::id_generator::generate_id(),
             secret.expose(),
             encrypted.as_ref().map(EncryptedSecret::to_stored_envelope),
         );
@@ -356,6 +358,8 @@ impl ApiKeyAdminService {
         );
         Ok(ApiKeyReveal {
             id: stored.id,
+            credential_id: stored.credential_id,
+            revision: stored.revision,
             name: stored.name,
             key_prefix: stored.key_prefix,
             key_last4: stored.key_last4,
@@ -418,17 +422,11 @@ impl ApiKeyAdminService {
             .await;
         self.publish_credit_runtime(account.id).await;
 
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyHash {
-                api_key_hash,
-            }),
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId { id }),
-            AdminMutationEffect::event(api_key_mutation_event(
-                "delete",
-                existing.id,
-                Some(existing.is_enabled),
-            )),
-        ])
+        self.run_post_commit_effects(vec![AdminMutationEffect::event(api_key_mutation_event(
+            "delete",
+            existing.id,
+            Some(existing.is_enabled),
+        ))])
         .await;
         if let Err(source) = sync_result {
             return Err(ApiKeyAdminError::RuntimeSync {

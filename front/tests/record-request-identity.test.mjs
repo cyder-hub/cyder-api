@@ -12,6 +12,31 @@ test("RequestRecord contracts expose nested canonical and caller identities with
   assert.match(source, /client_request_id:\s*string\s*\|\s*null;/);
   assert.doesNotMatch(source, /\brecord_id:/);
   assert.doesNotMatch(source, /\bid:\s*number;\s*\n\s*request_id:/);
+  assert.doesNotMatch(
+    source,
+    /interface Request(?:ApiKey|Provider|Model|Source|Target|LogicalModel)Snapshot/,
+  );
+});
+
+test("Provider Credential filter and historical credential labels use the terminal contract", async () => {
+  const [types, filters, overview, en, zh] = await Promise.all([
+    readSource("src/services/types/records.ts"),
+    readSource("src/pages/record/components/RecordFilters.vue"),
+    readSource("src/pages/record/components/RecordOverviewPanel.vue"),
+    readSource("src/i18n/locales/en/messages.json").then(JSON.parse),
+    readSource("src/i18n/locales/zh/messages.json").then(JSON.parse),
+  ]);
+  assert.match(types, /provider_credential_id\?: number;/);
+  assert.match(filters, /filters\.provider_credential_id/);
+  assert.match(filters, /providerCredentialIdLabel/);
+  assert.doesNotMatch(filters, /providerKeyIdLabel/);
+  assert.match(overview, /providerCredentialId/);
+  assert.match(overview, /providerCredentialMask/);
+  for (const messages of [en, zh]) {
+    assert.ok(messages.recordPage.filter.providerCredentialIdLabel);
+    assert.ok(messages.recordPage.detail.fields.providerCredentialId);
+    assert.ok(messages.recordPage.detail.fields.providerCredentialMask);
+  }
 });
 
 test("desktop and mobile record views open by canonical request ID", async () => {
@@ -22,15 +47,18 @@ test("desktop and mobile record views open by canonical request ID", async () =>
   assert.doesNotMatch(source, /record\.id\b/);
 });
 
-test("Overview panel copies request, caller, and URL evidence", async () => {
+test("Overview panel shows historical versions and redacted HTTP target evidence", async () => {
   const source = await readSource(
     "src/pages/record/components/RecordOverviewPanel.vue",
   );
   assert.match(source, /record\.identity\.request_id/);
   assert.match(source, /record\.identity\.client_request_id/);
-  assert.match(source, /downstream_request_url/);
-  assert.match(source, /upstream_request_url/);
-  assert.match(source, /source\?\.base_url/);
+  assert.match(source, /record\.api_key\.version_no/);
+  assert.match(source, /record\.request\.route_id/);
+  assert.match(source, /upstream\.request_target/);
+  assert.match(source, /target\.model\.version_no/);
+  assert.doesNotMatch(source, /downstream_request_url/);
+  assert.doesNotMatch(source, /source\?\.base_url/);
   assert.match(source, /await copyText\(content\)/);
   assert.doesNotMatch(source, /Record ID|record\.id\b/);
 });

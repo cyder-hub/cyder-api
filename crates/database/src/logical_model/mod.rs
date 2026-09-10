@@ -5,8 +5,8 @@ use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::schema::db_enum::{DbBillingMode, DbModelKind};
 use crate::{
-    db_object_no_default,
     error::PersistenceError,
     logical_public_name::{
         LogicalPublicNameRepositoryError, build_logical_rename_impact,
@@ -16,7 +16,7 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 use cyder_domain::{
-    enums::{BillingMode, ModelKind},
+    enums::ModelKind,
     logical_model::{
         CreateLogicalModelInput, LogicalModel, LogicalModelRenamePlan, LogicalModelUpdatePlan,
         LogicalModelValidationError, LogicalPublicNameImpactFingerprint,
@@ -26,51 +26,101 @@ use cyder_domain::{
     model::Model,
 };
 
-db_object_no_default! {
-    #[derive(Queryable, Selectable, Insertable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = logical_model)]
-    pub struct LogicalModelRow {
-        pub(crate) id: i64,
-        pub(crate) name: String,
-        pub(crate) description: Option<String>,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbModelKind)]
-        #[diesel(serialize_as = crate::schema::db_enum::DbModelKind)]
-        pub(crate) model_kind: ModelKind,
-        pub(crate) target_model_id: i64,
-        pub(crate) is_enabled: bool,
-        pub(crate) revision: i64,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) created_at: i64,
-        pub(crate) updated_at: i64,
-    }
+mod versioned_repository;
+mod versioned_write;
+pub use versioned_repository::{LogicalModelVersionedReadError, LogicalModelVersionedRepository};
+pub use versioned_write::{LogicalModelVersionedWriteError, LogicalModelVersionedWriter};
 
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = model)]
-    pub struct LogicalTargetModelRow {
-        pub(crate) id: i64,
-        pub(crate) provider_id: i64,
-        pub(crate) model_name: String,
-        pub(crate) real_model_name: Option<String>,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbModelKind)]
-        pub(crate) model_kind: ModelKind,
-        pub(crate) source_selection_mode: String,
-        #[diesel(deserialize_as = crate::schema::db_enum::DbBillingMode)]
-        pub(crate) billing_mode: BillingMode,
-        pub(crate) is_enabled: bool,
-        pub(crate) is_direct_access_enabled: bool,
-        pub(crate) deleted_at: Option<i64>,
-        pub(crate) created_at: i64,
-        pub(crate) updated_at: i64,
-    }
+#[derive(Queryable, Debug, Clone)]
+pub struct LogicalModelRow {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) model_kind: DbModelKind,
+    pub(crate) target_model_id: i64,
+    pub(crate) is_enabled: bool,
+    pub(crate) revision: i64,
+    pub(crate) deleted_at: Option<i64>,
+    pub(crate) created_at: i64,
+    pub(crate) updated_at: i64,
+}
 
-    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
-    #[diesel(table_name = provider)]
-    pub struct LogicalTargetProviderRow {
-        pub(crate) id: i64,
-        pub(crate) provider_key: String,
-        pub(crate) name: String,
-        pub(crate) is_enabled: bool,
-    }
+#[derive(Queryable, Debug, Clone)]
+pub struct LogicalTargetModelRow {
+    pub(crate) id: i64,
+    pub(crate) provider_id: i64,
+    pub(crate) current_version_id: i64,
+    pub(crate) revision: i64,
+    pub(crate) model_name: String,
+    pub(crate) real_model_name: String,
+    pub(crate) model_kind: DbModelKind,
+    pub(crate) source_selection_mode: String,
+    pub(crate) billing_mode: DbBillingMode,
+    pub(crate) is_enabled: bool,
+    pub(crate) is_direct_access_enabled: bool,
+    pub(crate) deleted_at: Option<i64>,
+    pub(crate) created_at: i64,
+    pub(crate) updated_at: i64,
+}
+
+#[derive(Queryable, Debug, Clone)]
+pub struct LogicalTargetProviderRow {
+    pub(crate) id: i64,
+    pub(crate) provider_key: String,
+    pub(crate) name: String,
+    pub(crate) is_enabled: bool,
+}
+
+mod _postgres_model {}
+mod _sqlite_model {}
+
+macro_rules! logical_projection {
+    () => {
+        (
+            logical_model::dsl::id,
+            logical_model::dsl::current_public_name,
+            logical_model::dsl::description,
+            logical_model::dsl::model_kind,
+            logical_model_version::dsl::target_model_id,
+            logical_model_version::dsl::is_enabled,
+            logical_model::dsl::revision,
+            logical_model::dsl::deleted_at,
+            logical_model::dsl::created_at,
+            logical_model::dsl::updated_at,
+        )
+    };
+}
+
+macro_rules! target_projection {
+    () => {
+        (
+            model::dsl::id,
+            model::dsl::provider_id,
+            model::dsl::current_version_id,
+            model::dsl::revision,
+            model_version::dsl::public_name,
+            model_version::dsl::upstream_model_name,
+            model::dsl::model_kind,
+            model_version::dsl::source_selection_mode,
+            model::dsl::billing_mode,
+            model_version::dsl::is_enabled,
+            model_version::dsl::direct_access_enabled,
+            model::dsl::deleted_at,
+            model::dsl::created_at,
+            model::dsl::updated_at,
+        )
+    };
+}
+
+macro_rules! target_provider_projection {
+    () => {
+        (
+            provider::dsl::id,
+            provider::dsl::provider_key,
+            provider_version::dsl::name,
+            provider_version::dsl::is_enabled,
+        )
+    };
 }
 
 impl From<&LogicalModel> for LogicalModelRow {
@@ -79,7 +129,7 @@ impl From<&LogicalModel> for LogicalModelRow {
             id: value.id,
             name: value.name.clone(),
             description: value.description.clone(),
-            model_kind: value.model_kind,
+            model_kind: value.model_kind.into(),
             target_model_id: value.target_model_id,
             is_enabled: value.is_enabled,
             revision: value.revision,
@@ -96,7 +146,7 @@ impl From<LogicalModelRow> for LogicalModel {
             id: value.id,
             name: value.name,
             description: value.description,
-            model_kind: value.model_kind,
+            model_kind: value.model_kind.into(),
             target_model_id: value.target_model_id,
             is_enabled: value.is_enabled,
             revision: value.revision,
@@ -112,11 +162,13 @@ impl From<LogicalTargetModelRow> for Model {
         Self {
             id: value.id,
             provider_id: value.provider_id,
+            current_version_id: value.current_version_id,
+            revision: value.revision,
             model_name: value.model_name,
-            real_model_name: value.real_model_name,
-            model_kind: value.model_kind,
+            real_model_name: Some(value.real_model_name),
+            model_kind: value.model_kind.into(),
             source_selection_mode: value.source_selection_mode,
-            billing_mode: value.billing_mode,
+            billing_mode: value.billing_mode.into(),
             deleted_at: value.deleted_at,
             is_enabled: value.is_enabled,
             is_direct_access_enabled: value.is_direct_access_enabled,
@@ -138,8 +190,8 @@ pub struct LogicalModelTargetProvider {
 pub struct LogicalModelTarget {
     pub id: i64,
     pub provider_id: i64,
-    pub model_name: String,
-    pub real_model_name: Option<String>,
+    pub public_name: String,
+    pub upstream_model_name: Option<String>,
     pub model_kind: ModelKind,
     pub is_enabled: bool,
     pub provider: LogicalModelTargetProvider,
@@ -282,8 +334,8 @@ fn decode_detail(
         target: LogicalModelTarget {
             id: target_model.id,
             provider_id: target_model.provider_id,
-            model_name: target_model.model_name,
-            real_model_name: target_model.real_model_name,
+            public_name: target_model.model_name,
+            upstream_model_name: target_model.real_model_name,
             model_kind: target_model.model_kind,
             is_enabled: target_model.is_enabled,
             provider: LogicalModelTargetProvider {
@@ -298,38 +350,46 @@ fn decode_detail(
 
 macro_rules! load_logical_row {
     ($conn:expr, $logical_model_id:expr) => {{
-        diesel_async::RunQueryDsl::first::<LogicalModelRowDb>(
+        diesel_async::RunQueryDsl::first::<LogicalModelRow>(
             logical_model::table
+                .inner_join(
+                    logical_model_version::table
+                        .on(logical_model_version::dsl::id
+                            .eq(logical_model::dsl::current_version_id)),
+                )
                 .filter(logical_model::dsl::id.eq($logical_model_id))
                 .filter(logical_model::dsl::deleted_at.is_null())
-                .select(LogicalModelRowDb::as_select()),
+                .select(logical_projection!()),
             &mut *$conn,
         )
         .await
         .optional()
         .map_err(|source| db_error("load Logical Model", source))?
-        .map(LogicalModelRowDb::from_db)
     }};
 }
 
 macro_rules! load_target_rows {
     ($conn:expr, $target_model_id:expr) => {{
-        diesel_async::RunQueryDsl::first::<(LogicalTargetModelRowDb, LogicalTargetProviderRowDb)>(
+        diesel_async::RunQueryDsl::first::<(LogicalTargetModelRow, LogicalTargetProviderRow)>(
             model::table
                 .inner_join(provider::table.on(provider::dsl::id.eq(model::dsl::provider_id)))
+                .inner_join(
+                    model_version::table
+                        .on(model_version::dsl::id.eq(model::dsl::current_version_id)),
+                )
+                .inner_join(
+                    provider_version::table
+                        .on(provider_version::dsl::id.eq(provider::dsl::current_version_id)),
+                )
                 .filter(model::dsl::id.eq($target_model_id))
                 .filter(model::dsl::deleted_at.is_null())
                 .filter(provider::dsl::deleted_at.is_null())
-                .select((
-                    LogicalTargetModelRowDb::as_select(),
-                    LogicalTargetProviderRowDb::as_select(),
-                )),
+                .select((target_projection!(), target_provider_projection!())),
             &mut *$conn,
         )
         .await
         .optional()
         .map_err(|source| db_error("load Logical Model physical target", source))?
-        .map(|(model, provider)| (model.from_db(), provider.from_db()))
     }};
 }
 
@@ -457,8 +517,18 @@ impl LogicalModelRepository {
                             )?;
                             ensure_public_name_available(&before, &logical_model.name, None)?;
                             let row = LogicalModelRow::from(&logical_model);
-                            let query = diesel::insert_into(logical_model::table)
-                                .values(LogicalModelRowDb::to_db(&row));
+                            let query = diesel::insert_into(logical_model::table).values((
+                                logical_model::dsl::id.eq(row.id),
+                                logical_model::dsl::current_version_id.eq(row.id),
+                                logical_model::dsl::current_public_name.eq(&row.name),
+                                logical_model::dsl::model_kind
+                                    .eq(DbModelKind::from(logical_model.model_kind.clone())),
+                                logical_model::dsl::description.eq(&row.description),
+                                logical_model::dsl::revision.eq(row.revision),
+                                logical_model::dsl::deleted_at.eq(row.deleted_at),
+                                logical_model::dsl::created_at.eq(row.created_at),
+                                logical_model::dsl::updated_at.eq(row.updated_at),
+                            ));
                             let affected = diesel_async::RunQueryDsl::execute(query, &mut *conn)
                                 .await
                                 .map_err(|source| {
@@ -470,6 +540,27 @@ impl LogicalModelRepository {
                                     reason: "create did not affect exactly one row".to_string(),
                                 });
                             }
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(logical_model_version::table).values((
+                                    logical_model_version::dsl::id.eq(row.id),
+                                    logical_model_version::dsl::logical_model_id.eq(row.id),
+                                    logical_model_version::dsl::version_no.eq(1_i64),
+                                    logical_model_version::dsl::public_name.eq(&row.name),
+                                    logical_model_version::dsl::target_model_id
+                                        .eq(row.target_model_id),
+                                    logical_model_version::dsl::is_enabled.eq(row.is_enabled),
+                                    logical_model_version::dsl::created_at.eq(row.created_at),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|source| {
+                                write_error(
+                                    "create Logical Model Version",
+                                    &logical_model.name,
+                                    source,
+                                )
+                            })?;
                             let after = load_public_names!();
                             validate_final_state(
                                 &logical_public_name_root(logical_model_id),
@@ -511,17 +602,20 @@ impl LogicalModelRepository {
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let row = diesel_async::RunQueryDsl::first::<LogicalModelRowDb>(
+                        let row = diesel_async::RunQueryDsl::first::<LogicalModelRow>(
                             logical_model::table
-                                .filter(logical_model::dsl::name.eq(&name))
+                                .inner_join(logical_model_version::table.on(
+                                    logical_model_version::dsl::id
+                                        .eq(logical_model::dsl::current_version_id),
+                                ))
+                                .filter(logical_model::dsl::current_public_name.eq(&name))
                                 .filter(logical_model::dsl::deleted_at.is_null())
-                                .select(LogicalModelRowDb::as_select()),
+                                .select(logical_projection!()),
                             &mut **conn,
                         )
                         .await
                         .optional()
-                        .map_err(|source| db_error("load Logical Model by name", source))?
-                        .map(LogicalModelRowDb::from_db);
+                        .map_err(|source| db_error("load Logical Model by name", source))?;
                         let Some(row) = row else {
                             return Ok(None);
                         };
@@ -548,17 +642,18 @@ impl LogicalModelRepository {
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let logical_rows = diesel_async::RunQueryDsl::load::<LogicalModelRowDb>(
+                        let logical_rows = diesel_async::RunQueryDsl::load::<LogicalModelRow>(
                             logical_model::table
+                                .inner_join(logical_model_version::table.on(
+                                    logical_model_version::dsl::id
+                                        .eq(logical_model::dsl::current_version_id),
+                                ))
                                 .filter(logical_model::dsl::deleted_at.is_null())
-                                .select(LogicalModelRowDb::as_select()),
+                                .select(logical_projection!()),
                             &mut **conn,
                         )
                         .await
-                        .map_err(|source| db_error("list Logical Models", source))?
-                        .into_iter()
-                        .map(LogicalModelRowDb::from_db)
-                        .collect::<Vec<_>>();
+                        .map_err(|source| db_error("list Logical Models", source))?;
                         if logical_rows.is_empty() {
                             return Ok(Vec::new());
                         }
@@ -567,20 +662,27 @@ impl LogicalModelRepository {
                             .map(|row| row.target_model_id)
                             .collect::<Vec<_>>();
                         let target_rows = diesel_async::RunQueryDsl::load::<(
-                            LogicalTargetModelRowDb,
-                            LogicalTargetProviderRowDb,
+                            LogicalTargetModelRow,
+                            LogicalTargetProviderRow,
                         )>(
                             model::table
                                 .inner_join(
                                     provider::table
                                         .on(provider::dsl::id.eq(model::dsl::provider_id)),
                                 )
+                                .inner_join(model_version::table.on(
+                                    model_version::dsl::id.eq(model::dsl::current_version_id),
+                                ))
+                                .inner_join(provider_version::table.on(
+                                    provider_version::dsl::id
+                                        .eq(provider::dsl::current_version_id),
+                                ))
                                 .filter(model::dsl::id.eq_any(target_ids))
                                 .filter(model::dsl::deleted_at.is_null())
                                 .filter(provider::dsl::deleted_at.is_null())
                                 .select((
-                                    LogicalTargetModelRowDb::as_select(),
-                                    LogicalTargetProviderRowDb::as_select(),
+                                    target_projection!(),
+                                    target_provider_projection!(),
                                 )),
                             &mut **conn,
                         )
@@ -588,10 +690,7 @@ impl LogicalModelRepository {
                         .map_err(|source| db_error("list Logical Model targets", source))?;
                         let targets = target_rows
                             .into_iter()
-                            .map(|(target, provider)| {
-                                let target = target.from_db();
-                                (target.id, (target, provider.from_db()))
-                            })
+                            .map(|(target, provider)| (target.id, (target, provider)))
                             .collect::<HashMap<_, _>>();
                         let mut details = logical_rows
                             .into_iter()
@@ -626,8 +725,8 @@ impl LogicalModelRepository {
                                 [
                                     Some(detail.logical_model.name.as_str()),
                                     detail.logical_model.description.as_deref(),
-                                    Some(detail.target.model_name.as_str()),
-                                    detail.target.real_model_name.as_deref(),
+                                    Some(detail.target.public_name.as_str()),
+                                    detail.target.upstream_model_name.as_deref(),
                                     Some(detail.target.provider.provider_key.as_str()),
                                     Some(detail.target.provider.name.as_str()),
                                 ]
@@ -675,6 +774,7 @@ impl LogicalModelRepository {
         input: UpdateLogicalModelInput,
         forced_now: Option<i64>,
     ) -> Result<LogicalModelWriteResult, LogicalModelRepositoryError> {
+        let new_version_id = database.id_generator().generate_id();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -703,6 +803,65 @@ impl LogicalModelRepository {
                             let now =
                                 forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
                             let name = current.logical_model.name.clone();
+                            let current_version = diesel_async::RunQueryDsl::first::<(
+                                i64,
+                                i64,
+                                i64,
+                                String,
+                                i64,
+                                bool,
+                            )>(
+                                logical_model::table
+                                    .inner_join(
+                                        logical_model_version::table
+                                            .on(logical_model_version::dsl::id
+                                                .eq(logical_model::dsl::current_version_id)),
+                                    )
+                                    .filter(logical_model::dsl::id.eq(logical_model_id))
+                                    .select((
+                                        logical_model::dsl::current_version_id,
+                                        logical_model_version::dsl::logical_model_id,
+                                        logical_model_version::dsl::version_no,
+                                        logical_model_version::dsl::public_name,
+                                        logical_model_version::dsl::target_model_id,
+                                        logical_model_version::dsl::is_enabled,
+                                    )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|source| {
+                                db_error("load current Logical Model Version", source)
+                            })?;
+                            let current_version_id = if current_version.5 != is_enabled {
+                                let version_no = current_version.2.checked_add(1).ok_or(
+                                    LogicalModelRepositoryError::Invariant {
+                                        logical_model_id,
+                                        reason: "version number overflow".to_string(),
+                                    },
+                                )?;
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::insert_into(logical_model_version::table).values((
+                                        logical_model_version::dsl::id.eq(new_version_id),
+                                        logical_model_version::dsl::logical_model_id
+                                            .eq(logical_model_id),
+                                        logical_model_version::dsl::version_no.eq(version_no),
+                                        logical_model_version::dsl::public_name
+                                            .eq(&current_version.3),
+                                        logical_model_version::dsl::target_model_id
+                                            .eq(current_version.4),
+                                        logical_model_version::dsl::is_enabled.eq(is_enabled),
+                                        logical_model_version::dsl::created_at.eq(now),
+                                    )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|source| {
+                                    write_error("append Logical Model Version", &name, source)
+                                })?;
+                                new_version_id
+                            } else {
+                                current_version.0
+                            };
                             let affected = diesel_async::RunQueryDsl::execute(
                                 diesel::update(
                                     logical_model::table
@@ -715,7 +874,7 @@ impl LogicalModelRepository {
                                 )
                                 .set((
                                     logical_model::dsl::description.eq(&description),
-                                    logical_model::dsl::is_enabled.eq(is_enabled),
+                                    logical_model::dsl::current_version_id.eq(current_version_id),
                                     logical_model::dsl::revision.eq(next_revision),
                                     logical_model::dsl::updated_at.eq(now),
                                 )),
@@ -844,6 +1003,7 @@ impl LogicalModelRepository {
         state_fingerprint: LogicalPublicNameImpactFingerprint,
         forced_now: Option<i64>,
     ) -> Result<LogicalModelWriteResult, LogicalModelRepositoryError> {
+        let new_version_id = database.id_generator().generate_id();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -886,6 +1046,49 @@ impl LogicalModelRepository {
                             verify_impact_fingerprint(state_fingerprint, &impact)?;
                             let now =
                                 forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
+                            let (version_no, target_model_id, is_enabled) =
+                                diesel_async::RunQueryDsl::first::<(i64, i64, bool)>(
+                                    logical_model::table
+                                        .inner_join(
+                                            logical_model_version::table
+                                                .on(logical_model_version::dsl::id
+                                                    .eq(logical_model::dsl::current_version_id)),
+                                        )
+                                        .filter(logical_model::dsl::id.eq(logical_model_id))
+                                        .select((
+                                            logical_model_version::dsl::version_no,
+                                            logical_model_version::dsl::target_model_id,
+                                            logical_model_version::dsl::is_enabled,
+                                        )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|source| {
+                                    db_error("load current Logical Model Version", source)
+                                })?;
+                            let next_version_no = version_no.checked_add(1).ok_or(
+                                LogicalModelRepositoryError::Invariant {
+                                    logical_model_id,
+                                    reason: "version number overflow".to_string(),
+                                },
+                            )?;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(logical_model_version::table).values((
+                                    logical_model_version::dsl::id.eq(new_version_id),
+                                    logical_model_version::dsl::logical_model_id
+                                        .eq(logical_model_id),
+                                    logical_model_version::dsl::version_no.eq(next_version_no),
+                                    logical_model_version::dsl::public_name.eq(&name),
+                                    logical_model_version::dsl::target_model_id.eq(target_model_id),
+                                    logical_model_version::dsl::is_enabled.eq(is_enabled),
+                                    logical_model_version::dsl::created_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|source| {
+                                write_error("append renamed Logical Model Version", &name, source)
+                            })?;
                             let affected = diesel_async::RunQueryDsl::execute(
                                 diesel::update(
                                     logical_model::table
@@ -894,7 +1097,8 @@ impl LogicalModelRepository {
                                         .filter(logical_model::dsl::deleted_at.is_null()),
                                 )
                                 .set((
-                                    logical_model::dsl::name.eq(&name),
+                                    logical_model::dsl::current_version_id.eq(new_version_id),
+                                    logical_model::dsl::current_public_name.eq(&name),
                                     logical_model::dsl::revision.eq(next_revision),
                                     logical_model::dsl::updated_at.eq(now),
                                 )),

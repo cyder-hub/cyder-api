@@ -195,7 +195,7 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/ExportPreviewEnvelope" } } }
     CsvExportSuccess:
       description: Fully spooled UTF-8 CSV attachment with RFC-compatible quoting and spreadsheet formula guards
-      x-cyder-csv-columns: [request_id, cost_event_at_ms, cost_event_at_utc, received_at_ms, received_at_utc, completed_at_ms, completed_at_utc, api_key_id, api_key_name, api_key_prefix, api_key_last4, provider_id, provider_name, source_id, source_name, model_id, model_name, requested_model_namespace, requested_model_variant, requested_model_full_name, requested_model_base_name, requested_model_suffix, logical_model_bucket_kind, logical_model_id, logical_model_name_snapshot, logical_model_revision, logical_model_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, token_uncached_input_quantity, token_uncached_input_source, token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity, token_cache_read_source, token_output_quantity, token_output_source, request_count_quantity, request_count_source, image_input_count_quantity, image_input_count_source, image_output_count_quantity, image_output_count_source, reasoning_output_tokens_quantity, reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source, image_output_tokens_quantity, image_output_tokens_source, rating_status, context_state, rate_card_id, rate_card_version_id, rate_card_version_number, promotion_id, local_currency_code, calculated_amount_picos, known_subtotal_amount_picos, issues_json, reported_profile, reported_state, reported_currency_code, reported_amount_picos, comparison_state, comparison_reason, difference_amount_picos]
+      x-cyder-csv-columns: [request_id, cost_event_at_ms, cost_event_at_utc, received_at_ms, received_at_utc, completed_at_ms, completed_at_utc, api_key_id, api_key_name, api_key_prefix, api_key_last4, provider_id, provider_name, source_id, source_name, model_id, model_public_name, requested_model_namespace, requested_model_variant, requested_model_full_name, requested_model_base_name, requested_model_suffix, logical_model_bucket_kind, logical_model_id, logical_model_public_name, logical_model_version_id, logical_model_version_no, logical_model_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, token_uncached_input_quantity, token_uncached_input_source, token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity, token_cache_read_source, token_output_quantity, token_output_source, request_count_quantity, request_count_source, image_input_count_quantity, image_input_count_source, image_output_count_quantity, image_output_count_source, reasoning_output_tokens_quantity, reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source, image_output_tokens_quantity, image_output_tokens_source, rating_status, context_state, rate_card_id, rate_card_version_id, selected_price_profile, pricing_adjustment_id, local_currency_code, calculated_amount_picos, known_subtotal_amount_picos, issues_json, reported_profile, reported_state, reported_currency_code, reported_amount_picos, comparison_state, comparison_reason, difference_amount_picos]
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
         Content-Disposition:
@@ -285,6 +285,7 @@ components:
     UsageEvidenceSource: { type: string, enum: [PROVIDER_REPORTED, DERIVED_EXACT, UNAVAILABLE] }
     RatingStatus: { type: string, enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE] }
     RatingContextState: { type: string, enum: [RESOLVED, MISSING_BINDING, MISSING_EFFECTIVE_VERSION, RESOLUTION_FAILED] }
+    SelectedPriceProfile: { type: string, enum: [STANDARD, PERIODIC_ALTERNATE] }
     ReportedCostProfile: { type: string, enum: [NONE, OPENROUTER_USAGE_COST_USD] }
     ReportedCostState: { type: string, enum: [ABSENT, REPORTED, INVALID] }
     ProjectionMode: { type: string, enum: [READY, REBUILDING, REBUILD_FAILED] }
@@ -699,17 +700,26 @@ components:
     CostGapDetail:
       type: object
       additionalProperties: false
-      required: [ordinal, code, meter, rule_id, safe_message]
+      required: [ordinal, code, meter, pricing_rule_ref, safe_message]
       properties:
         ordinal: { type: integer, minimum: 0, maximum: 65535 }
         code: { $ref: "#/components/schemas/GapCode" }
         meter: { oneOf: [{ $ref: "#/components/schemas/UsageMeter" }, { type: "null" }] }
-        rule_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        pricing_rule_ref: { oneOf: [{ $ref: "#/components/schemas/CostAnalysisPricingRuleRef" }, { type: "null" }] }
         safe_message: { type: [string, "null"] }
+    CostAnalysisPricingRuleRef:
+      type: object
+      additionalProperties: false
+      required: [profile, band_ordinal, item_ordinal, meter]
+      properties:
+        profile: { $ref: "#/components/schemas/SelectedPriceProfile" }
+        band_ordinal: { type: integer, minimum: 0, maximum: 32767 }
+        item_ordinal: { type: integer, minimum: 0, maximum: 32767 }
+        meter: { $ref: "#/components/schemas/UsageMeter" }
     RequestLocalCostDetail:
       type: object
       additionalProperties: false
-      required: [rating_status, context_state, currency_code, calculated_amount_picos, known_subtotal_amount_picos, rate_card_id, rate_card_exists, rate_card_version_id, rate_card_version_number, promotion_id]
+      required: [rating_status, context_state, currency_code, calculated_amount_picos, known_subtotal_amount_picos, rate_card_id, rate_card_exists, rate_card_version_id, selected_price_profile, pricing_adjustment_id]
       properties:
         rating_status: { oneOf: [{ $ref: "#/components/schemas/RatingStatus" }, { type: "null" }] }
         context_state: { oneOf: [{ $ref: "#/components/schemas/RatingContextState" }, { type: "null" }] }
@@ -719,8 +729,8 @@ components:
         rate_card_id: { type: [integer, "null"], format: int64, minimum: 1 }
         rate_card_exists: { type: boolean }
         rate_card_version_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        rate_card_version_number: { type: [integer, "null"], format: int64, minimum: 1 }
-        promotion_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        selected_price_profile: { oneOf: [{ $ref: "#/components/schemas/SelectedPriceProfile" }, { type: "null" }] }
+        pricing_adjustment_id: { type: [integer, "null"], format: int64, minimum: 1 }
     RequestReportedCostDetail:
       type: object
       additionalProperties: false
@@ -751,16 +761,17 @@ components:
     RequestLogicalModelSnapshot:
       type: object
       additionalProperties: false
-      required: [id, name_snapshot, revision, exists]
+      required: [id, public_name, version_id, version_no, exists]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
-        name_snapshot: { type: string, minLength: 1 }
-        revision: { type: integer, format: int64, minimum: 0 }
+        public_name: { type: string, minLength: 1 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
         exists: { type: boolean }
     CostRequestDetail:
       type: object
       additionalProperties: false
-      required: [request_record_id, request_id, cost_event_at, received_at, completed_at, api_key_id, api_key_name, api_key_prefix, api_key_last4, requested_model, logical_model, provider_id, provider_name, provider_exists, model_id, model_name, model_exists, source_id, source_name, source_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, usage_meters, usage_details, local_cost, reported_cost, reported_comparison, gaps]
+      required: [request_record_id, request_id, cost_event_at, received_at, completed_at, api_key_id, api_key_name, api_key_prefix, api_key_last4, requested_model, logical_model, provider_id, provider_name, provider_exists, model_id, model_public_name, model_exists, source_id, source_name, source_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, usage_meters, usage_details, local_cost, reported_cost, reported_comparison, gaps]
       properties:
         request_record_id: { type: integer, format: int64, minimum: 1 }
         request_id: { type: string, format: uuid }
@@ -777,7 +788,7 @@ components:
         provider_name: { type: [string, "null"] }
         provider_exists: { type: boolean }
         model_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        model_name: { type: [string, "null"] }
+        model_public_name: { type: [string, "null"] }
         model_exists: { type: boolean }
         source_id: { type: [integer, "null"], format: int64, minimum: 1 }
         source_name: { type: [string, "null"] }

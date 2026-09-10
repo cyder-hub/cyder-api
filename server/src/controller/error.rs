@@ -132,6 +132,23 @@ impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError 
     }
 }
 
+impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiError {
+    fn from(error: crate::service::admin::rate_card::RateCardAdminError) -> Self {
+        use crate::service::admin::rate_card::RateCardAdminError;
+        use cyder_database::rate_card::{RateCardV1ReadError, RateCardV1WriteError};
+
+        match error {
+            RateCardAdminError::InvalidInput(message) => Self::ParamInvalid(message),
+            RateCardAdminError::NotFound(message) => Self::NotFound(message),
+            RateCardAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
+            RateCardAdminError::Read(RateCardV1ReadError::Persistence(error)) => error.into(),
+            RateCardAdminError::Read(error) => Self::DatabaseFatal(Some(error.to_string())),
+            RateCardAdminError::Write(RateCardV1WriteError::Persistence(error)) => error.into(),
+            RateCardAdminError::Write(error) => Self::ParamInvalid(Some(error.to_string())),
+        }
+    }
+}
+
 impl From<crate::service::admin::logical_model::LogicalModelAdminError> for ManagerApiError {
     fn from(error: crate::service::admin::logical_model::LogicalModelAdminError) -> Self {
         use crate::service::admin::logical_model::LogicalModelAdminError;
@@ -788,7 +805,7 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             ManagerApiError::ProviderApiKeySecretUnavailable => (
                 StatusCode::CONFLICT,
                 1005,
-                "provider API key secret is unavailable; replace the credential".to_string(),
+                "provider Credential Secret is unavailable; create a new credential".to_string(),
             ),
             ManagerApiError::ProviderRuntimeRefreshFailed => (
                 StatusCode::SERVICE_UNAVAILABLE,

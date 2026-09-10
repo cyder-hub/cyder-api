@@ -1,6 +1,95 @@
 use super::*;
+use crate::schema::db_enum::{DbAction, DbRuleScope};
 
 pub struct ApiKeyRepository;
+
+macro_rules! current_api_key_query {
+    () => {
+        api_key::table
+            .inner_join(
+                api_key_version::table
+                    .on(api_key_version::dsl::id.eq(api_key::dsl::current_version_id)),
+            )
+            .inner_join(
+                api_key_credential::table.on(api_key_credential::dsl::api_key_id
+                    .eq(api_key::dsl::id)
+                    .and(api_key_credential::dsl::revoked_at.is_null())),
+            )
+    };
+}
+
+fn acl_inputs_to_rows(
+    id_generator: &cyder_domain::id::IdGenerator,
+    api_key_id: i64,
+    inputs: &[ApiKeyAclRuleInput],
+    now: i64,
+) -> DbResult<Vec<crate::api_key_acl_rule::NewApiKeyAclRule>> {
+    let rows = api_key_acl_repository::map_rule_inputs(id_generator, api_key_id, inputs, now)?;
+    for (index, row) in rows.iter().enumerate() {
+        let expected = i32::try_from(index + 1).map_err(|_| {
+            PersistenceError::ParamInvalid(Some("API key ACL is too large".to_string()))
+        })?;
+        if row.priority != expected {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "API key ACL rule_order must be contiguous and 1-based".to_string(),
+            )));
+        }
+    }
+    Ok(rows)
+}
+
+macro_rules! insert_policy_version {
+    ($conn:ident, $version_id:expr, $api_key_id:expr, $version_no:expr, $payload:expr, $now:expr) => {{
+        diesel_async::RunQueryDsl::execute(
+            diesel::insert_into(api_key_version::table).values((
+                api_key_version::dsl::id.eq($version_id),
+                api_key_version::dsl::api_key_id.eq($api_key_id),
+                api_key_version::dsl::version_no.eq($version_no),
+                api_key_version::dsl::name.eq(&$payload.name),
+                api_key_version::dsl::is_enabled.eq($payload.is_enabled.unwrap_or(true)),
+                api_key_version::dsl::expires_at.eq($payload.expires_at),
+                api_key_version::dsl::default_action.eq(DbAction::from(
+                    $payload
+                        .default_action
+                        .unwrap_or_else(default_api_key_action),
+                )),
+                api_key_version::dsl::rate_limit_rpm.eq($payload.rate_limit_rpm),
+                api_key_version::dsl::max_concurrent_requests.eq($payload.max_concurrent_requests),
+                api_key_version::dsl::quota_daily_requests.eq($payload.quota_daily_requests),
+                api_key_version::dsl::quota_daily_tokens.eq($payload.quota_daily_tokens),
+                api_key_version::dsl::quota_monthly_tokens.eq($payload.quota_monthly_tokens),
+                api_key_version::dsl::created_at.eq($now),
+            )),
+            &mut *$conn,
+        )
+        .await
+        .map_err(|error| map_write_error("Failed to insert API key Policy Version", error))?;
+    }};
+}
+
+macro_rules! insert_acl_rows {
+    ($conn:ident, $version_id:expr, $rows:expr) => {{
+        for row in $rows {
+            diesel_async::RunQueryDsl::execute(
+                diesel::insert_into(api_key_version_acl_rule::table).values((
+                    api_key_version_acl_rule::dsl::api_key_version_id.eq($version_id),
+                    api_key_version_acl_rule::dsl::rule_order.eq(row.priority),
+                    api_key_version_acl_rule::dsl::is_enabled.eq(row.is_enabled),
+                    api_key_version_acl_rule::dsl::effect.eq(DbAction::from(row.effect.clone())),
+                    api_key_version_acl_rule::dsl::target_kind
+                        .eq(DbRuleScope::from(row.scope.clone())),
+                    api_key_version_acl_rule::dsl::provider_id.eq(row.provider_id),
+                    api_key_version_acl_rule::dsl::model_id.eq(row.model_id),
+                    api_key_version_acl_rule::dsl::logical_model_id.eq(row.logical_model_id),
+                    api_key_version_acl_rule::dsl::note.eq(&row.description),
+                )),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|error| map_write_error("Failed to insert API key ACL", error))?;
+        }
+    }};
+}
 
 impl ApiKeyRepository {
     #[cfg(any(test, feature = "test-support"))]
@@ -17,19 +106,20 @@ impl ApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = api_key::table.find(id_value).select((
-                            api_key::dsl::secret_ciphertext,
-                            api_key::dsl::secret_nonce,
-                            api_key::dsl::secret_format_version,
-                            api_key::dsl::secret_key_fingerprint,
-                        ));
-                        diesel_async::RunQueryDsl::first(query, &mut **conn)
-                            .await
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to load API key test secret tuple {id_value}: {error}"
-                                )))
-                            })
+                        diesel_async::RunQueryDsl::first(
+                            api_key_credential::table
+                                .filter(api_key_credential::dsl::api_key_id.eq(id_value))
+                                .filter(api_key_credential::dsl::revoked_at.is_null())
+                                .select((
+                                    api_key_credential::dsl::secret_ciphertext,
+                                    api_key_credential::dsl::secret_nonce,
+                                    api_key_credential::dsl::secret_format_version,
+                                    api_key_credential::dsl::secret_key_fingerprint,
+                                )),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)
                     })
                 })
             })
@@ -46,16 +136,21 @@ impl ApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = diesel::update(api_key::table.find(id_value))
-                            .set(api_key::dsl::secret_key_fingerprint.eq(Some(fingerprint)));
-                        diesel_async::RunQueryDsl::execute(query, &mut **conn)
-                            .await
-                            .map(|_| ())
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to update API key test fingerprint {id_value}: {error}"
-                                )))
-                            })
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                api_key_credential::table
+                                    .filter(api_key_credential::dsl::api_key_id.eq(id_value))
+                                    .filter(api_key_credential::dsl::revoked_at.is_null()),
+                            )
+                            .set(
+                                api_key_credential::dsl::secret_key_fingerprint
+                                    .eq(Some(fingerprint)),
+                            ),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|_| ())
+                        .map_err(PersistenceError::from)
                     })
                 })
             })
@@ -72,25 +167,27 @@ impl ApiKeyRepository {
             .0
             .as_mut()
             .ok_or(PersistenceError::ApiKeySecretUnavailable)?;
-        let Some(first) = ciphertext.first_mut() else {
-            return Err(PersistenceError::ApiKeySecretUnavailable);
-        };
+        let first = ciphertext
+            .first_mut()
+            .ok_or(PersistenceError::ApiKeySecretUnavailable)?;
         *first ^= 1;
         let ciphertext = tuple.0;
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = diesel::update(api_key::table.find(id_value))
-                            .set(api_key::dsl::secret_ciphertext.eq(ciphertext));
-                        diesel_async::RunQueryDsl::execute(query, &mut **conn)
-                            .await
-                            .map(|_| ())
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to corrupt API key test ciphertext {id_value}: {error}"
-                                )))
-                            })
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                api_key_credential::table
+                                    .filter(api_key_credential::dsl::api_key_id.eq(id_value))
+                                    .filter(api_key_credential::dsl::revoked_at.is_null()),
+                            )
+                            .set(api_key_credential::dsl::secret_ciphertext.eq(ciphertext)),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|_| ())
+                        .map_err(PersistenceError::from)
                     })
                 })
             })
@@ -114,11 +211,7 @@ impl ApiKeyRepository {
         let opening_amount_picos =
             ManagerAmountMicros::try_new(payload.credit_account.opening_balance_micros)
                 .and_then(ManagerAmountMicros::to_picos)
-                .map_err(|error| {
-                    PersistenceError::ParamInvalid(Some(format!(
-                        "credit_account.opening_balance_micros is invalid: {error}"
-                    )))
-                })?;
+                .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
         let validated_plan = payload
             .credit_account
             .replenishment_plan
@@ -127,8 +220,7 @@ impl ApiKeyRepository {
             .map(|plan| plan.validate_at(now, replenishment_timezone))
             .transpose()
             .map_err(|error| map_replenishment_validation(error.into()))?;
-        let credit_account_id = database.id_generator().generate_id();
-        let credit_currency = payload.credit_account.currency_code;
+        let account_id = database.id_generator().generate_id();
         let opening_transaction_id =
             (opening_amount_picos > 0).then(|| database.id_generator().generate_id());
         let plan_ids = validated_plan.as_ref().map(|_| {
@@ -137,85 +229,82 @@ impl ApiKeyRepository {
                 database.id_generator().generate_id(),
             )
         });
-        let new_key = NewApiKey {
-            id: issuance.id,
-            api_key_hash: issuance.api_key_hash.clone(),
-            key_prefix: issuance.key_prefix.clone(),
-            key_last4: issuance.key_last4.clone(),
-            name: payload.name.clone(),
-            description: payload.description.clone(),
-            default_action: payload
-                .default_action
-                .clone()
-                .unwrap_or_else(default_api_key_action),
-            is_enabled: payload.is_enabled.unwrap_or(true),
-            expires_at: payload.expires_at,
-            rate_limit_rpm: payload.rate_limit_rpm,
-            max_concurrent_requests: payload.max_concurrent_requests,
-            quota_daily_requests: payload.quota_daily_requests,
-            quota_daily_tokens: payload.quota_daily_tokens,
-            quota_monthly_tokens: payload.quota_monthly_tokens,
-            deleted_at: None,
-            created_at: now,
-            updated_at: now,
-        };
-        let acl_rows = match payload.acl_rules.as_ref() {
-            Some(rules) => api_key_acl_repository::map_rule_inputs(
-                database.id_generator(),
-                new_key.id,
-                rules,
-                now,
-            )?,
-            None => Vec::new(),
-        };
-        let encrypted_secret = issuance.encrypted_secret.as_ref().map(|encrypted| {
+        let acl_rows = acl_inputs_to_rows(
+            database.id_generator(),
+            issuance.id,
+            payload.acl_rules.as_deref().unwrap_or_default(),
+            now,
+        )?;
+        let encrypted = issuance.encrypted_secret.as_ref().map(|secret| {
             (
-                encrypted.ciphertext().to_vec(),
-                encrypted.nonce().to_vec(),
-                encrypted.format_version(),
-                encrypted.key_fingerprint().to_string(),
+                secret.ciphertext().to_vec(),
+                secret.nonce().to_vec(),
+                secret.format_version(),
+                secret.key_fingerprint().to_string(),
             )
         });
+        let payload = payload.clone();
+        let issuance_id = issuance.id;
+        let api_key_hash = issuance.api_key_hash.clone();
+        let key_prefix = issuance.key_prefix.clone();
+        let key_last4 = issuance.key_last4.clone();
+        let currency = payload.credit_account.currency_code;
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     api_key_admin_async_transaction!(connection as conn, {
-                        let query = diesel::insert_into(api_key::table)
-                            .values(NewApiKeyDb::to_db(&new_key))
-                            .returning(ApiKeyDb::as_returning());
-                        let inserted =
-                            diesel_async::RunQueryDsl::get_result::<ApiKeyDb>(query, &mut *conn)
-                                .await
-                                .map(ApiKeyDb::from_db)
-                                .map_err(|error| {
-                                    map_write_error("Failed to create api key", error)
-                                })?;
-
                         validate_api_key_acl_targets_async_in_tx!(conn, &acl_rows)?;
-                        if let Some((ciphertext, nonce, format_version, fingerprint)) =
-                            encrypted_secret
-                        {
-                            let query = diesel::update(
-                                api_key::table.filter(api_key::dsl::id.eq(inserted.id)),
-                            )
-                            .set((
-                                api_key::dsl::secret_ciphertext.eq(Some(ciphertext)),
-                                api_key::dsl::secret_nonce.eq(Some(nonce)),
-                                api_key::dsl::secret_format_version.eq(Some(format_version)),
-                                api_key::dsl::secret_key_fingerprint.eq(Some(fingerprint)),
-                            ));
-                            diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                .await
-                                .map_err(|error| {
-                                    map_write_error("Failed to store api key secret", error)
-                                })?;
-                        }
-
-                        insert_api_key_acl_rules_async_in_tx!(conn, inserted.id, &acl_rows)?;
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(api_key::table).values((
+                                api_key::dsl::id.eq(issuance_id),
+                                api_key::dsl::current_version_id.eq(issuance_id),
+                                api_key::dsl::current_name.eq(&payload.name),
+                                api_key::dsl::description.eq(&payload.description),
+                                api_key::dsl::revision.eq(0_i64),
+                                api_key::dsl::deleted_at.eq(None::<i64>),
+                                api_key::dsl::created_at.eq(now),
+                                api_key::dsl::updated_at.eq(now),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|error| map_write_error("Failed to create API key Root", error))?;
+                        insert_policy_version!(conn, issuance_id, issuance_id, 1_i64, payload, now);
+                        insert_acl_rows!(conn, issuance_id, &acl_rows);
+                        let (ciphertext, nonce, format_version, fingerprint) = encrypted
+                            .map(|(ciphertext, nonce, version, fingerprint)| {
+                                (
+                                    Some(ciphertext),
+                                    Some(nonce),
+                                    Some(version),
+                                    Some(fingerprint),
+                                )
+                            })
+                            .unwrap_or((None, None, None, None));
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(api_key_credential::table).values((
+                                api_key_credential::dsl::id.eq(issuance_id),
+                                api_key_credential::dsl::api_key_id.eq(issuance_id),
+                                api_key_credential::dsl::api_key_hash.eq(Some(api_key_hash)),
+                                api_key_credential::dsl::key_prefix.eq(key_prefix),
+                                api_key_credential::dsl::key_last4.eq(key_last4),
+                                api_key_credential::dsl::secret_ciphertext.eq(ciphertext),
+                                api_key_credential::dsl::secret_nonce.eq(nonce),
+                                api_key_credential::dsl::secret_format_version.eq(format_version),
+                                api_key_credential::dsl::secret_key_fingerprint.eq(fingerprint),
+                                api_key_credential::dsl::created_at.eq(now),
+                                api_key_credential::dsl::revoked_at.eq(None::<i64>),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|error| {
+                            map_write_error("Failed to create API key Credential", error)
+                        })?;
                         let account = CreditAccountRow {
-                            id: credit_account_id,
-                            api_key_id: inserted.id,
-                            currency: credit_currency,
+                            id: account_id,
+                            api_key_id: issuance_id,
+                            currency_code: currency,
                             status: CreditAccountStatus::Open,
                             revision: 0,
                             created_at: now,
@@ -228,17 +317,14 @@ impl ApiKeyRepository {
                             &mut *conn,
                         )
                         .await
-                        .map_err(|error| {
-                            map_write_error("Failed to create API key credit account", error)
-                        })?;
+                        .map_err(PersistenceError::from)?;
                         if let Some(transaction_id) = opening_transaction_id {
                             let transaction = CreditTransactionRow {
                                 id: transaction_id,
-                                credit_account_id,
+                                credit_account_id: account_id,
                                 kind: CreditTransactionKind::OpeningGrant,
                                 amount_picos: opening_amount_picos,
-                                operation_id: None,
-                                reason: None,
+                                manager_operation_id: None,
                                 request_record_id: None,
                                 replenishment_cycle_id: None,
                                 created_at: now,
@@ -249,20 +335,14 @@ impl ApiKeyRepository {
                                 &mut *conn,
                             )
                             .await
-                            .map_err(|error| {
-                                map_write_error(
-                                    "Failed to create API key opening credit transaction",
-                                    error,
-                                )
-                            })?;
+                            .map_err(PersistenceError::from)?;
                         }
                         let projection = CreditBalanceProjectionRow {
-                            credit_account_id,
+                            credit_account_id: account_id,
                             revision: i64::from(opening_transaction_id.is_some()),
                             available_amount_picos: opening_amount_picos,
                             consumed_amount_picos: 0,
                             unknown_exposure_count: 0,
-                            last_transaction_id: opening_transaction_id,
                             updated_at: now,
                         };
                         diesel_async::RunQueryDsl::execute(
@@ -271,71 +351,55 @@ impl ApiKeyRepository {
                             &mut *conn,
                         )
                         .await
-                        .map_err(|error| {
-                            map_write_error("Failed to create API key credit projection", error)
-                        })?;
-                        let plan = match (validated_plan.as_ref(), plan_ids) {
-                            (Some(validated), Some((plan_id, version_id))) => {
-                                let plan = CreditReplenishmentPlanRow {
-                                    id: plan_id,
-                                    credit_account_id,
-                                    revision: 1,
-                                    enabled: true,
-                                    next_scheduled_at: Some(validated.next_scheduled_at),
-                                    created_at: now,
-                                    updated_at: now,
-                                };
-                                diesel_async::RunQueryDsl::execute(
-                                    diesel::insert_into(credit_replenishment_plan::table)
-                                        .values(CreditReplenishmentPlanRowDb::to_db(&plan)),
-                                    &mut *conn,
-                                )
-                                .await
-                                .map_err(|error| {
-                                    map_write_error(
-                                        "Failed to create API key replenishment plan",
-                                        error,
-                                    )
-                                })?;
-                                let version = CreditReplenishmentPlanVersionRow {
-                                    id: version_id,
-                                    plan_id,
-                                    version: 1,
-                                    mode: validated.mode,
-                                    amount_picos: validated.amount_picos,
-                                    cap_amount_picos: validated.cap_amount_picos,
-                                    interval_kind: validated.interval,
-                                    timezone: validated.timezone.clone(),
-                                    effective_from: validated.effective_from,
-                                    created_at: now,
-                                };
-                                diesel_async::RunQueryDsl::execute(
-                                    diesel::insert_into(credit_replenishment_plan_version::table)
-                                        .values(CreditReplenishmentPlanVersionRowDb::to_db(
-                                            &version,
-                                        )),
-                                    &mut *conn,
-                                )
-                                .await
-                                .map_err(|error| {
-                                    map_write_error(
-                                        "Failed to create API key replenishment plan version",
-                                        error,
-                                    )
-                                })?;
-                                Some(plan)
-                            }
-                            (None, None) => None,
-                            _ => unreachable!("validated API key plan IDs must be paired"),
-                        };
-                        let acl_rules = load_api_key_acl_rules_async_in_tx!(conn, inserted.id)?;
-                        let summary =
-                            build_credit_account_summary(&account, &projection, plan.as_ref())?;
-                        Ok(build_detail(&inserted, acl_rules, summary))
+                        .map_err(PersistenceError::from)?;
+                        if let (Some(validated), Some((plan_id, version_id))) =
+                            (validated_plan, plan_ids)
+                        {
+                            let plan = CreditReplenishmentPlanRow {
+                                id: plan_id,
+                                credit_account_id: account_id,
+                                revision: 1,
+                                enabled: true,
+                                next_scheduled_at: Some(validated.next_scheduled_at),
+                                created_at: now,
+                                updated_at: now,
+                            };
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(credit_replenishment_plan::table)
+                                    .values(CreditReplenishmentPlanRowDb::to_db(&plan)),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            let version = CreditReplenishmentPlanVersionRow {
+                                id: version_id,
+                                plan_id,
+                                version_no: 1,
+                                schema_version:
+                                    cyder_domain::credit::CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION
+                                        as i16,
+                                mode: validated.mode,
+                                amount_picos: validated.amount_picos,
+                                cap_amount_picos: validated.cap_amount_picos,
+                                interval_kind: validated.interval,
+                                timezone: validated.timezone,
+                                effective_from: validated.effective_from,
+                                created_at: now,
+                            };
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(credit_replenishment_plan_version::table)
+                                    .values(CreditReplenishmentPlanVersionRowDb::to_db(&version)),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                        }
+                        Ok(())
                     })
                 })
             })
-            .await
+            .await?;
+        Self::get_detail(database, issuance_id).await
     }
 
     pub async fn update_metadata(
@@ -344,310 +408,214 @@ impl ApiKeyRepository {
         payload: &UpdateApiKeyMetadataPayload,
     ) -> DbResult<ApiKeyDetail> {
         let now = Utc::now().timestamp_millis();
-        let update_data = UpdateApiKeyData {
-            name: payload.name.clone(),
-            description: payload.description.clone(),
-            default_action: payload.default_action.clone(),
-            is_enabled: payload.is_enabled,
-            expires_at: payload.expires_at,
-            rate_limit_rpm: payload.rate_limit_rpm,
-            max_concurrent_requests: payload.max_concurrent_requests,
-            quota_daily_requests: payload.quota_daily_requests,
-            quota_daily_tokens: payload.quota_daily_tokens,
-            quota_monthly_tokens: payload.quota_monthly_tokens,
-        };
-        let acl_rows = match payload.acl_rules.as_ref() {
-            Some(rules) => Some(api_key_acl_repository::map_rule_inputs(
-                database.id_generator(),
-                id_value,
-                rules,
-                now,
-            )?),
-            None => None,
-        };
+        let new_version_id = database.id_generator().generate_id();
+        let payload = payload.clone();
+        let acl_rows = payload
+            .acl_rules
+            .as_deref()
+            .map(|rules| acl_inputs_to_rows(database.id_generator(), id_value, rules, now))
+            .transpose()?;
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     api_key_admin_async_transaction!(connection as conn, {
-                        if let Some(acl_rows) = acl_rows.as_ref() {
-                            validate_api_key_acl_targets_async_in_tx!(conn, acl_rows)?;
-                        }
-                        let query = diesel::update(
-                            api_key::table.filter(
-                                api_key::dsl::id
-                                    .eq(id_value)
-                                    .and(api_key::dsl::deleted_at.is_null()),
-                            ),
-                        )
-                        .set((
-                            UpdateApiKeyDataDb::to_db(&update_data),
-                            api_key::dsl::updated_at.eq(now),
-                        ));
-                        let updated = diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                            .await
-                            .map_err(|error| {
-                                map_write_error(
-                                    &format!("Failed to update api key {}", id_value),
-                                    error,
-                                )
-                            })?;
-                        if updated == 0 {
-                            return Err(PersistenceError::NotFound(Some(format!(
-                                "Api key {} not found",
-                                id_value
-                            ))));
-                        }
-                        if let Some(acl_rows) = acl_rows.as_ref() {
-                            let query = diesel::delete(
-                                api_key_acl_rule::table
-                                    .filter(api_key_acl_rule::dsl::api_key_id.eq(id_value)),
-                            );
-                            diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                                .await
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "Failed to replace ACL rules for api key {}: {}",
-                                        id_value, error
-                                    )))
-                                })?;
-                            insert_api_key_acl_rules_async_in_tx!(conn, id_value, acl_rows)?;
-                        }
-                        let query = api_key::table
-                            .filter(
-                                api_key::dsl::id
-                                    .eq(id_value)
-                                    .and(api_key::dsl::deleted_at.is_null()),
-                            )
-                            .select(ApiKeyDb::as_select());
-                        let row = diesel_async::RunQueryDsl::first::<ApiKeyDb>(query, &mut *conn)
-                            .await
-                            .map(ApiKeyDb::from_db)
-                            .map_err(|error| match error {
-                                diesel::result::Error::NotFound => PersistenceError::NotFound(
-                                    Some(format!("Api key {} not found", id_value)),
-                                ),
-                                other => PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to fetch api key {}: {}",
-                                    id_value, other
-                                ))),
-                            })?;
-                        let acl_rules = load_api_key_acl_rules_async_in_tx!(conn, id_value)?;
-                        let credit_account =
-                            load_credit_account_summary_async_in_tx!(conn, id_value);
-                        Ok(build_detail(&row, acl_rules, credit_account))
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn delete(database: &DatabaseRuntime, id_value: i64) -> DbResult<usize> {
-        let now = Utc::now().timestamp_millis();
-        let backend = database.backend();
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    api_key_admin_async_transaction!(connection as conn, {
-                        let query = diesel::update(
-                            api_key::table.filter(
-                                api_key::dsl::id
-                                    .eq(id_value)
-                                    .and(api_key::dsl::deleted_at.is_null()),
-                            ),
-                        )
-                        .set((
-                            api_key::dsl::deleted_at.eq(Some(now)),
-                            api_key::dsl::is_enabled.eq(false),
-                            api_key::dsl::secret_ciphertext.eq(None::<Vec<u8>>),
-                            api_key::dsl::secret_nonce.eq(None::<Vec<u8>>),
-                            api_key::dsl::secret_format_version.eq(None::<i32>),
-                            api_key::dsl::secret_key_fingerprint.eq(None::<String>),
-                            api_key::dsl::updated_at.eq(now),
-                        ));
-                        let updated = diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                            .await
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to delete api key {}: {}",
-                                    id_value, error
-                                )))
-                            })?;
-                        if updated == 0 {
-                            return Err(PersistenceError::NotFound(Some(format!(
-                                "Api key {} not found",
-                                id_value
-                            ))));
-                        }
-                        let query = diesel::update(
-                            api_key_acl_rule::table.filter(
-                                api_key_acl_rule::dsl::api_key_id
-                                    .eq(id_value)
-                                    .and(api_key_acl_rule::dsl::deleted_at.is_null()),
-                            ),
-                        )
-                        .set((
-                            api_key_acl_rule::dsl::deleted_at.eq(Some(now)),
-                            api_key_acl_rule::dsl::is_enabled.eq(false),
-                            api_key_acl_rule::dsl::updated_at.eq(now),
-                        ));
-                        diesel_async::RunQueryDsl::execute(query, &mut *conn)
-                            .await
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to delete ACL rules for api key {}: {}",
-                                    id_value, error
-                                )))
-                            })?;
-                        let account = diesel_async::RunQueryDsl::first::<CreditAccountRowDb>(
-                            credit_account::table
-                                .filter(credit_account::dsl::api_key_id.eq(id_value))
-                                .select(CreditAccountRowDb::as_select()),
+                        let current = diesel_async::RunQueryDsl::first::<(
+                            i64,
+                            i64,
+                            String,
+                            Option<String>,
+                            bool,
+                            Option<i64>,
+                            DbAction,
+                            Option<i32>,
+                            Option<i32>,
+                            Option<i64>,
+                            Option<i64>,
+                            Option<i64>,
+                        )>(
+                            api_key::table
+                                .inner_join(api_key_version::table.on(
+                                    api_key_version::dsl::id.eq(api_key::dsl::current_version_id),
+                                ))
+                                .filter(api_key::dsl::id.eq(id_value))
+                                .filter(api_key::dsl::deleted_at.is_null())
+                                .select((
+                                    api_key::dsl::revision,
+                                    api_key_version::dsl::version_no,
+                                    api_key_version::dsl::name,
+                                    api_key::dsl::description,
+                                    api_key_version::dsl::is_enabled,
+                                    api_key_version::dsl::expires_at,
+                                    api_key_version::dsl::default_action,
+                                    api_key_version::dsl::rate_limit_rpm,
+                                    api_key_version::dsl::max_concurrent_requests,
+                                    api_key_version::dsl::quota_daily_requests,
+                                    api_key_version::dsl::quota_daily_tokens,
+                                    api_key_version::dsl::quota_monthly_tokens,
+                                )),
                             &mut *conn,
                         )
                         .await
                         .optional()
-                        .map_err(|error| {
-                            PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to load credit account for API key delete {}: {}",
-                                id_value, error
-                            )))
-                        })?
-                        .map(|row| row.from_db())
+                        .map_err(PersistenceError::from)?
                         .ok_or_else(|| {
-                            PersistenceError::DatabaseFatal(Some(format!(
-                                "API key {} is missing its required credit account",
-                                id_value
+                            PersistenceError::NotFound(Some(format!(
+                                "API key {id_value} not found"
                             )))
                         })?;
-                        if backend == crate::runtime::DatabaseBackendKind::Postgres {
-                            let locked =
-                                diesel_async::RunQueryDsl::get_result::<CreditAccountLockRow>(
-                                    diesel::sql_query(format!(
-                                        "SELECT id FROM credit_account WHERE id = {} FOR UPDATE",
-                                        account.id
+                        if current.0 != payload.expected_revision {
+                            return Err(PersistenceError::DatabaseFatal(Some(
+                                "API key revision conflict".to_string(),
+                            )));
+                        }
+                        if let Some(rows) = &acl_rows {
+                            validate_api_key_acl_targets_async_in_tx!(conn, rows)?;
+                        }
+                        let name = payload.name.clone().unwrap_or(current.2);
+                        let description = payload.description.clone().unwrap_or(current.3);
+                        let is_enabled = payload.is_enabled.unwrap_or(current.4);
+                        let expires_at = payload.expires_at.unwrap_or(current.5);
+                        let default_action = payload
+                            .default_action
+                            .map(DbAction::from)
+                            .unwrap_or(current.6);
+                        let rate_limit_rpm = payload.rate_limit_rpm.unwrap_or(current.7);
+                        let max_concurrent_requests =
+                            payload.max_concurrent_requests.unwrap_or(current.8);
+                        let quota_daily_requests =
+                            payload.quota_daily_requests.unwrap_or(current.9);
+                        let quota_daily_tokens = payload.quota_daily_tokens.unwrap_or(current.10);
+                        let quota_monthly_tokens =
+                            payload.quota_monthly_tokens.unwrap_or(current.11);
+                        let next_version_no = current.1.checked_add(1).ok_or_else(|| {
+                            PersistenceError::ParamInvalid(Some(
+                                "API key version number overflow".to_string(),
+                            ))
+                        })?;
+                        let next_revision = current.0.checked_add(1).ok_or_else(|| {
+                            PersistenceError::ParamInvalid(Some(
+                                "API key revision overflow".to_string(),
+                            ))
+                        })?;
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(api_key_version::table).values((
+                                api_key_version::dsl::id.eq(new_version_id),
+                                api_key_version::dsl::api_key_id.eq(id_value),
+                                api_key_version::dsl::version_no.eq(next_version_no),
+                                api_key_version::dsl::name.eq(&name),
+                                api_key_version::dsl::is_enabled.eq(is_enabled),
+                                api_key_version::dsl::expires_at.eq(expires_at),
+                                api_key_version::dsl::default_action.eq(default_action),
+                                api_key_version::dsl::rate_limit_rpm.eq(rate_limit_rpm),
+                                api_key_version::dsl::max_concurrent_requests
+                                    .eq(max_concurrent_requests),
+                                api_key_version::dsl::quota_daily_requests.eq(quota_daily_requests),
+                                api_key_version::dsl::quota_daily_tokens.eq(quota_daily_tokens),
+                                api_key_version::dsl::quota_monthly_tokens.eq(quota_monthly_tokens),
+                                api_key_version::dsl::created_at.eq(now),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        if let Some(rows) = &acl_rows {
+                            insert_acl_rows!(conn, new_version_id, rows);
+                        } else {
+                            let existing = diesel_async::RunQueryDsl::load::<(
+                                i32,
+                                bool,
+                                DbAction,
+                                DbRuleScope,
+                                Option<i64>,
+                                Option<i64>,
+                                Option<i64>,
+                                Option<String>,
+                            )>(
+                                api_key_version_acl_rule::table
+                                    .inner_join(
+                                        api_key::table.on(api_key::dsl::current_version_id
+                                            .eq(api_key_version_acl_rule::dsl::api_key_version_id)),
+                                    )
+                                    .filter(api_key::dsl::id.eq(id_value))
+                                    .order(api_key_version_acl_rule::dsl::rule_order.asc())
+                                    .select((
+                                        api_key_version_acl_rule::dsl::rule_order,
+                                        api_key_version_acl_rule::dsl::is_enabled,
+                                        api_key_version_acl_rule::dsl::effect,
+                                        api_key_version_acl_rule::dsl::target_kind,
+                                        api_key_version_acl_rule::dsl::provider_id,
+                                        api_key_version_acl_rule::dsl::model_id,
+                                        api_key_version_acl_rule::dsl::logical_model_id,
+                                        api_key_version_acl_rule::dsl::note,
+                                    )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            for row in existing {
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::insert_into(api_key_version_acl_rule::table).values((
+                                        api_key_version_acl_rule::dsl::api_key_version_id
+                                            .eq(new_version_id),
+                                        api_key_version_acl_rule::dsl::rule_order.eq(row.0),
+                                        api_key_version_acl_rule::dsl::is_enabled.eq(row.1),
+                                        api_key_version_acl_rule::dsl::effect.eq(row.2),
+                                        api_key_version_acl_rule::dsl::target_kind.eq(row.3),
+                                        api_key_version_acl_rule::dsl::provider_id.eq(row.4),
+                                        api_key_version_acl_rule::dsl::model_id.eq(row.5),
+                                        api_key_version_acl_rule::dsl::logical_model_id.eq(row.6),
+                                        api_key_version_acl_rule::dsl::note.eq(row.7),
                                     )),
                                     &mut *conn,
                                 )
                                 .await
-                                .optional()
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "Failed to lock credit account for API key delete {}: {}",
-                                        id_value, error
-                                    )))
-                                })?;
-                            if locked.as_ref().map(|row| row.id) != Some(account.id) {
-                                return Err(PersistenceError::DatabaseFatal(Some(format!(
-                                    "API key {} credit account disappeared during delete",
-                                    id_value
-                                ))));
+                                .map_err(PersistenceError::from)?;
                             }
                         }
-                        if account.status == CreditAccountStatus::Open {
-                            let account_revision =
-                                account.revision.checked_add(1).ok_or_else(|| {
-                                    PersistenceError::DatabaseFatal(Some(
-                                        "credit account revision overflow during API key delete"
-                                            .to_string(),
-                                    ))
-                                })?;
-                            let account_updated_at = account.updated_at.max(now);
-                            let affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    credit_account::table
-                                        .filter(credit_account::dsl::id.eq(account.id))
-                                        .filter(credit_account::dsl::revision.eq(account.revision)),
-                                )
-                                .set((
-                                    credit_account::dsl::status.eq(
-                                        crate::schema::db_enum::DbCreditAccountStatus::from(
-                                            CreditAccountStatus::Closed,
-                                        ),
-                                    ),
-                                    credit_account::dsl::revision.eq(account_revision),
-                                    credit_account::dsl::updated_at.eq(account_updated_at),
-                                    credit_account::dsl::closed_at.eq(Some(account_updated_at)),
-                                )),
-                                &mut *conn,
+                        let affected = diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                api_key::table
+                                    .filter(api_key::dsl::id.eq(id_value))
+                                    .filter(api_key::dsl::revision.eq(current.0)),
                             )
-                            .await
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to close credit account for API key {}: {}",
-                                    id_value, error
-                                )))
-                            })?;
-                            if affected != 1 {
-                                return Err(PersistenceError::DatabaseFatal(Some(format!(
-                                    "Credit account changed during API key delete {}",
-                                    id_value
-                                ))));
-                            }
+                            .set((
+                                api_key::dsl::current_version_id.eq(new_version_id),
+                                api_key::dsl::current_name.eq(name),
+                                api_key::dsl::description.eq(description),
+                                api_key::dsl::revision.eq(next_revision),
+                                api_key::dsl::updated_at.eq(now),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        if affected != 1 {
+                            return Err(PersistenceError::DatabaseFatal(Some(
+                                "API key revision conflict".to_string(),
+                            )));
                         }
-                        let plan =
-                            diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanRowDb>(
-                                credit_replenishment_plan::table
-                                    .filter(
-                                        credit_replenishment_plan::dsl::credit_account_id
-                                            .eq(account.id),
-                                    )
-                                    .select(CreditReplenishmentPlanRowDb::as_select()),
-                                &mut *conn,
-                            )
-                            .await
-                            .optional()
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to load replenishment plan for API key delete {}: {}",
-                                    id_value, error
-                                )))
-                            })?
-                            .map(|row| row.from_db());
-                        if let Some(plan) = plan.filter(|plan| plan.enabled) {
-                            let revision = plan.revision.checked_add(1).ok_or_else(|| {
-                                PersistenceError::DatabaseFatal(Some(
-                                    "replenishment plan revision overflow during API key delete"
-                                        .to_string(),
-                                ))
-                            })?;
-                            let affected = diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    credit_replenishment_plan::table
-                                        .filter(credit_replenishment_plan::dsl::id.eq(plan.id))
-                                        .filter(
-                                            credit_replenishment_plan::dsl::revision
-                                                .eq(plan.revision),
-                                        ),
-                                )
-                                .set((
-                                    credit_replenishment_plan::dsl::revision.eq(revision),
-                                    credit_replenishment_plan::dsl::enabled.eq(false),
-                                    credit_replenishment_plan::dsl::next_scheduled_at
-                                        .eq(None::<i64>),
-                                    credit_replenishment_plan::dsl::updated_at
-                                        .eq(plan.updated_at.max(now)),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to disable replenishment plan for API key {}: {}",
-                                    id_value, error
-                                )))
-                            })?;
-                            if affected != 1 {
-                                return Err(PersistenceError::DatabaseFatal(Some(format!(
-                                    "Replenishment plan changed during API key delete {}",
-                                    id_value
-                                ))));
-                            }
-                        }
-                        Ok(1)
+                        Ok(())
                     })
                 })
             })
-            .await
+            .await?;
+        Self::get_detail(database, id_value).await
+    }
+
+    pub async fn delete(database: &DatabaseRuntime, id_value: i64) -> DbResult<usize> {
+        let existing = Self::get_by_id(database, id_value).await?;
+        super::ApiKeyVersionedWriter::delete_and_close_account(
+            database,
+            id_value,
+            existing.revision,
+            Utc::now().timestamp_millis().max(existing.updated_at),
+        )
+        .await
+        .map_err(|error| match error {
+            super::ApiKeyVersionedWriteError::Persistence(error) => error,
+            other => PersistenceError::DatabaseFatal(Some(other.to_string())),
+        })?;
+        Ok(1)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -671,62 +639,118 @@ impl ApiKeyRepository {
         issuance: &ApiKeyIssuance,
     ) -> DbResult<ApiKey> {
         let now = Utc::now().timestamp_millis();
+        let replacement_id = issuance.id;
         let api_key_hash = issuance.api_key_hash.clone();
         let key_prefix = issuance.key_prefix.clone();
         let key_last4 = issuance.key_last4.clone();
-        let (ciphertext, nonce, format_version, fingerprint) = issuance
-            .encrypted_secret
-            .as_ref()
-            .map(|encrypted| {
-                (
-                    Some(encrypted.ciphertext().to_vec()),
-                    Some(encrypted.nonce().to_vec()),
-                    Some(encrypted.format_version()),
-                    Some(encrypted.key_fingerprint().to_string()),
-                )
-            })
-            .unwrap_or((None, None, None, None));
+        let encrypted = issuance.encrypted_secret.as_ref().map(|secret| {
+            (
+                secret.ciphertext().to_vec(),
+                secret.nonce().to_vec(),
+                secret.format_version(),
+                secret.key_fingerprint().to_string(),
+            )
+        });
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = diesel::update(
-                            api_key::table.filter(
-                                api_key::dsl::id
-                                    .eq(id_value)
-                                    .and(api_key::dsl::deleted_at.is_null()),
-                            ),
+                    api_key_admin_async_transaction!(connection as conn, {
+                        let revision = diesel_async::RunQueryDsl::first::<i64>(
+                            api_key::table
+                                .filter(api_key::dsl::id.eq(id_value))
+                                .filter(api_key::dsl::deleted_at.is_null())
+                                .select(api_key::dsl::revision),
+                            &mut *conn,
                         )
-                        .set((
-                            api_key::dsl::api_key_hash.eq(api_key_hash),
-                            api_key::dsl::key_prefix.eq(key_prefix),
-                            api_key::dsl::key_last4.eq(key_last4),
-                            api_key::dsl::secret_ciphertext.eq(ciphertext),
-                            api_key::dsl::secret_nonce.eq(nonce),
-                            api_key::dsl::secret_format_version.eq(format_version),
-                            api_key::dsl::secret_key_fingerprint.eq(fingerprint),
-                            api_key::dsl::updated_at.eq(now),
-                        ))
-                        .returning(ApiKeyDb::as_returning());
-                        diesel_async::RunQueryDsl::get_result::<ApiKeyDb>(query, &mut **conn)
-                            .await
-                            .map(ApiKeyDb::from_db)
-                            .map_err(|error| {
-                                map_write_error(
-                                    &format!("Failed to rotate api key {}", id_value),
-                                    error,
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        let revoked = diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                api_key_credential::table
+                                    .filter(api_key_credential::dsl::api_key_id.eq(id_value))
+                                    .filter(api_key_credential::dsl::revoked_at.is_null()),
+                            )
+                            .set((
+                                api_key_credential::dsl::api_key_hash.eq(None::<String>),
+                                api_key_credential::dsl::secret_ciphertext.eq(None::<Vec<u8>>),
+                                api_key_credential::dsl::secret_nonce.eq(None::<Vec<u8>>),
+                                api_key_credential::dsl::secret_format_version.eq(None::<i32>),
+                                api_key_credential::dsl::secret_key_fingerprint.eq(None::<String>),
+                                api_key_credential::dsl::revoked_at.eq(now),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        if revoked != 1 {
+                            return Err(PersistenceError::DatabaseFatal(Some(
+                                "API key has no single active Credential".to_string(),
+                            )));
+                        }
+                        let (ciphertext, nonce, format_version, fingerprint) = encrypted
+                            .map(|(ciphertext, nonce, version, fingerprint)| {
+                                (
+                                    Some(ciphertext),
+                                    Some(nonce),
+                                    Some(version),
+                                    Some(fingerprint),
                                 )
                             })
+                            .unwrap_or((None, None, None, None));
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(api_key_credential::table).values((
+                                api_key_credential::dsl::id.eq(replacement_id),
+                                api_key_credential::dsl::api_key_id.eq(id_value),
+                                api_key_credential::dsl::api_key_hash.eq(Some(api_key_hash)),
+                                api_key_credential::dsl::key_prefix.eq(key_prefix),
+                                api_key_credential::dsl::key_last4.eq(key_last4),
+                                api_key_credential::dsl::secret_ciphertext.eq(ciphertext),
+                                api_key_credential::dsl::secret_nonce.eq(nonce),
+                                api_key_credential::dsl::secret_format_version.eq(format_version),
+                                api_key_credential::dsl::secret_key_fingerprint.eq(fingerprint),
+                                api_key_credential::dsl::created_at.eq(now),
+                                api_key_credential::dsl::revoked_at.eq(None::<i64>),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        let next_revision = revision.checked_add(1).ok_or_else(|| {
+                            PersistenceError::ParamInvalid(Some(
+                                "API key revision overflow".to_string(),
+                            ))
+                        })?;
+                        let affected = diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                api_key::table
+                                    .filter(api_key::dsl::id.eq(id_value))
+                                    .filter(api_key::dsl::revision.eq(revision)),
+                            )
+                            .set((
+                                api_key::dsl::revision.eq(next_revision),
+                                api_key::dsl::updated_at.eq(now),
+                            )),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        if affected != 1 {
+                            return Err(PersistenceError::DatabaseFatal(Some(
+                                "API key revision conflict".to_string(),
+                            )));
+                        }
+                        Ok(())
                     })
                 })
             })
-            .await
+            .await?;
+        Self::get_by_id(database, id_value).await
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn rotate_key(database: &DatabaseRuntime, id_value: i64) -> DbResult<ApiKeyReveal> {
         let secret = generate_api_key_secret();
-        let issuance = ApiKeyIssuance::new(id_value, &secret, None);
+        let issuance = ApiKeyIssuance::new(database.id_generator().generate_id(), &secret, None);
         let rotated = Self::rotate_issued(database, id_value, &issuance).await?;
         Ok(build_reveal(&rotated, secret, false))
     }
@@ -737,38 +761,46 @@ impl ApiKeyRepository {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    api_key_credit_async_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(api_key::dsl::deleted_at.is_null())
-                            .select((
-                                api_key::dsl::id,
-                                api_key::dsl::secret_ciphertext.is_not_null(),
-                                api_key::dsl::secret_nonce.is_not_null(),
-                                api_key::dsl::secret_format_version.is_not_null(),
-                                api_key::dsl::secret_key_fingerprint,
-                            ));
-                        let rows: Vec<(i64, bool, bool, bool, Option<String>)> =
-                            diesel_async::RunQueryDsl::load(query, &mut **conn)
-                                .await
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "Failed to load api key reveal metadata: {error}"
-                                    )))
-                                })?;
+                    async_db_execute!(connection as conn, {
+                        let rows = diesel_async::RunQueryDsl::load::<(
+                            i64,
+                            bool,
+                            bool,
+                            bool,
+                            Option<String>,
+                        )>(
+                            api_key::table
+                                .inner_join(
+                                    api_key_credential::table.on(
+                                        api_key_credential::dsl::api_key_id
+                                            .eq(api_key::dsl::id)
+                                            .and(api_key_credential::dsl::revoked_at.is_null()),
+                                    ),
+                                )
+                                .filter(api_key::dsl::deleted_at.is_null())
+                                .select((
+                                    api_key::dsl::id,
+                                    api_key_credential::dsl::secret_ciphertext.is_not_null(),
+                                    api_key_credential::dsl::secret_nonce.is_not_null(),
+                                    api_key_credential::dsl::secret_format_version.is_not_null(),
+                                    api_key_credential::dsl::secret_key_fingerprint,
+                                )),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
                         Ok(rows
                             .into_iter()
-                            .map(
-                                |(id, has_ciphertext, has_nonce, has_version, fingerprint)| {
-                                    ApiKeyRevealMetadata {
-                                        id,
-                                        secret_tuple_complete: has_ciphertext
-                                            && has_nonce
-                                            && has_version
-                                            && fingerprint.is_some(),
-                                        secret_key_fingerprint: fingerprint,
-                                    }
-                                },
-                            )
+                            .map(|(id, ciphertext, nonce, version, fingerprint)| {
+                                ApiKeyRevealMetadata {
+                                    id,
+                                    secret_tuple_complete: ciphertext
+                                        && nonce
+                                        && version
+                                        && fingerprint.is_some(),
+                                    secret_key_fingerprint: fingerprint,
+                                }
+                            })
                             .collect())
                     })
                 })
@@ -780,46 +812,13 @@ impl ApiKeyRepository {
         database: &DatabaseRuntime,
         id_value: i64,
     ) -> DbResult<ApiKeyRevealMetadata> {
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(
-                                api_key::dsl::id
-                                    .eq(id_value)
-                                    .and(api_key::dsl::deleted_at.is_null()),
-                            )
-                            .select((
-                                api_key::dsl::id,
-                                api_key::dsl::secret_ciphertext.is_not_null(),
-                                api_key::dsl::secret_nonce.is_not_null(),
-                                api_key::dsl::secret_format_version.is_not_null(),
-                                api_key::dsl::secret_key_fingerprint,
-                            ));
-                        let row: Result<(i64, bool, bool, bool, Option<String>), _> =
-                            diesel_async::RunQueryDsl::first(query, &mut **conn).await;
-                        let (id, has_ciphertext, has_nonce, has_version, fingerprint) = row
-                            .map_err(|error| match error {
-                                diesel::result::Error::NotFound => PersistenceError::NotFound(
-                                    Some(format!("Api key {id_value} not found")),
-                                ),
-                                other => PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to load api key reveal metadata {id_value}: {other}"
-                                ))),
-                            })?;
-                        Ok(ApiKeyRevealMetadata {
-                            id,
-                            secret_tuple_complete: has_ciphertext
-                                && has_nonce
-                                && has_version
-                                && fingerprint.is_some(),
-                            secret_key_fingerprint: fingerprint,
-                        })
-                    })
-                })
+        Self::list_reveal_metadata(database)
+            .await?
+            .into_iter()
+            .find(|row| row.id == id_value)
+            .ok_or_else(|| {
+                PersistenceError::NotFound(Some(format!("API key {id_value} not found")))
             })
-            .await
     }
 
     pub async fn get_stored_secret(
@@ -830,24 +829,9 @@ impl ApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(
-                                api_key::dsl::id
-                                    .eq(id_value)
-                                    .and(api_key::dsl::deleted_at.is_null()),
-                            )
-                            .select((
-                                api_key::dsl::id,
-                                api_key::dsl::name,
-                                api_key::dsl::key_prefix,
-                                api_key::dsl::key_last4,
-                                api_key::dsl::updated_at,
-                                api_key::dsl::secret_ciphertext,
-                                api_key::dsl::secret_nonce,
-                                api_key::dsl::secret_format_version,
-                                api_key::dsl::secret_key_fingerprint,
-                            ));
                         let row = diesel_async::RunQueryDsl::first::<(
+                            i64,
+                            i64,
                             i64,
                             String,
                             String,
@@ -857,42 +841,51 @@ impl ApiKeyRepository {
                             Option<Vec<u8>>,
                             Option<i32>,
                             Option<String>,
-                        )>(query, &mut **conn)
+                        )>(
+                            api_key::table
+                                .inner_join(api_key_version::table.on(
+                                    api_key_version::dsl::id.eq(api_key::dsl::current_version_id),
+                                ))
+                                .inner_join(
+                                    api_key_credential::table.on(
+                                        api_key_credential::dsl::api_key_id
+                                            .eq(api_key::dsl::id)
+                                            .and(api_key_credential::dsl::revoked_at.is_null()),
+                                    ),
+                                )
+                                .filter(api_key::dsl::id.eq(id_value))
+                                .filter(api_key::dsl::deleted_at.is_null())
+                                .select((
+                                    api_key::dsl::id,
+                                    api_key_credential::dsl::id,
+                                    api_key::dsl::revision,
+                                    api_key_version::dsl::name,
+                                    api_key_credential::dsl::key_prefix,
+                                    api_key_credential::dsl::key_last4,
+                                    api_key::dsl::updated_at,
+                                    api_key_credential::dsl::secret_ciphertext,
+                                    api_key_credential::dsl::secret_nonce,
+                                    api_key_credential::dsl::secret_format_version,
+                                    api_key_credential::dsl::secret_key_fingerprint,
+                                )),
+                            &mut **conn,
+                        )
                         .await
-                        .map_err(|error| match error {
-                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                format!("Api key {id_value} not found"),
-                            )),
-                            other => PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to load api key secret {id_value}: {other}"
-                            ))),
-                        })?;
-                        let (
-                            id,
-                            name,
-                            key_prefix,
-                            key_last4,
-                            updated_at,
-                            ciphertext,
-                            nonce,
-                            format_version,
-                            key_fingerprint,
-                        ) = row;
+                        .map_err(PersistenceError::from)?;
                         let envelope = StoredSecretEnvelope::try_from_optional_parts(
-                            ciphertext,
-                            nonce,
-                            format_version,
-                            key_fingerprint,
+                            row.7, row.8, row.9, row.10,
                         )
                         .ok()
                         .flatten()
                         .ok_or(PersistenceError::ApiKeySecretUnavailable)?;
                         Ok(ApiKeyStoredSecret {
-                            id,
-                            name,
-                            key_prefix,
-                            key_last4,
-                            updated_at,
+                            id: row.0,
+                            credential_id: row.1,
+                            revision: row.2,
+                            name: row.3,
+                            key_prefix: row.4,
+                            key_last4: row.5,
+                            updated_at: row.6,
                             envelope,
                         })
                     })
@@ -902,179 +895,28 @@ impl ApiKeyRepository {
     }
 
     pub async fn get_detail(database: &DatabaseRuntime, id_value: i64) -> DbResult<ApiKeyDetail> {
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    match connection {
-                        crate::runtime::RuntimeConnection::Postgres(conn) => {
-                            use self::_postgres_model::*;
-                            use crate::_postgres_schema::*;
-                            use crate::api_key_acl_rule::_postgres_model::*;
-                            use crate::credit::_postgres_model::*;
-                            use diesel::prelude::*;
-                            let query = api_key::table
-                                .filter(
-                                    api_key::dsl::id
-                                        .eq(id_value)
-                                        .and(api_key::dsl::deleted_at.is_null()),
-                                )
-                                .select(ApiKeyDb::as_select());
-                            let row =
-                                diesel_async::RunQueryDsl::first::<ApiKeyDb>(query, &mut **conn)
-                                    .await
-                                    .map(ApiKeyDb::from_db)
-                                    .map_err(|error| match error {
-                                        diesel::result::Error::NotFound => {
-                                            PersistenceError::NotFound(Some(format!(
-                                                "Api key {} not found",
-                                                id_value
-                                            )))
-                                        }
-                                        other => PersistenceError::DatabaseFatal(Some(format!(
-                                            "Failed to fetch api key {}: {}",
-                                            id_value, other
-                                        ))),
-                                    })?;
-                            let rules = load_api_key_acl_rules_async_in_tx!(conn, id_value)?;
-                            let credit_account =
-                                load_credit_account_summary_async_in_tx!(conn, id_value);
-                            Ok(build_detail(&row, rules, credit_account))
-                        }
-                        crate::runtime::RuntimeConnection::Sqlite(conn) => {
-                            use self::_sqlite_model::*;
-                            use crate::_sqlite_schema::*;
-                            use crate::api_key_acl_rule::_sqlite_model::*;
-                            use crate::credit::_sqlite_model::*;
-                            use diesel::prelude::*;
-                            let query = api_key::table
-                                .filter(
-                                    api_key::dsl::id
-                                        .eq(id_value)
-                                        .and(api_key::dsl::deleted_at.is_null()),
-                                )
-                                .select(ApiKeyDb::as_select());
-                            let row =
-                                diesel_async::RunQueryDsl::first::<ApiKeyDb>(query, &mut **conn)
-                                    .await
-                                    .map(ApiKeyDb::from_db)
-                                    .map_err(|error| match error {
-                                        diesel::result::Error::NotFound => {
-                                            PersistenceError::NotFound(Some(format!(
-                                                "Api key {} not found",
-                                                id_value
-                                            )))
-                                        }
-                                        other => PersistenceError::DatabaseFatal(Some(format!(
-                                            "Failed to fetch api key {}: {}",
-                                            id_value, other
-                                        ))),
-                                    })?;
-                            let rules = load_api_key_acl_rules_async_in_tx!(conn, id_value)?;
-                            let credit_account =
-                                load_credit_account_summary_async_in_tx!(conn, id_value);
-                            Ok(build_detail(&row, rules, credit_account))
-                        }
-                    }
-                })
-            })
-            .await
+        let row = Self::get_by_id(database, id_value).await?;
+        let acl = Self::load_acl_rules(database, id_value).await?;
+        let credit_account = load_credit_summary(database, id_value).await?;
+        Ok(build_detail(&row, acl, credit_account))
     }
 
     pub async fn list_summary(database: &DatabaseRuntime) -> DbResult<Vec<ApiKeySummary>> {
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    api_key_credit_async_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(api_key::dsl::deleted_at.is_null())
-                            .order(api_key::dsl::created_at.desc())
-                            .select(ApiKeyDb::as_select());
-                        let rows: Vec<ApiKeyDb> =
-                            diesel_async::RunQueryDsl::load(query, &mut **conn)
-                                .await
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "Failed to list api keys: {}",
-                                        error
-                                    )))
-                                })?;
-                        let mut summaries = Vec::with_capacity(rows.len());
-                        for row in rows.into_iter().map(ApiKeyDb::from_db) {
-                            let credit_account =
-                                load_credit_account_summary_async_in_tx!(conn, row.id);
-                            summaries.push(build_summary(&row, credit_account));
-                        }
-                        Ok(summaries)
-                    })
-                })
-            })
-            .await
+        let rows = Self::list_all_undeleted(database).await?;
+        let mut summaries = Vec::with_capacity(rows.len());
+        for row in rows {
+            let credit_account = load_credit_summary(database, row.id).await?;
+            summaries.push(build_summary(&row, credit_account));
+        }
+        Ok(summaries)
     }
 
     pub async fn list_all_active(database: &DatabaseRuntime) -> DbResult<Vec<ApiKey>> {
-        let now = Utc::now().timestamp_millis();
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(
-                                api_key::dsl::deleted_at
-                                    .is_null()
-                                    .and(api_key::dsl::is_enabled.eq(true))
-                                    .and(
-                                        api_key::dsl::expires_at
-                                            .is_null()
-                                            .or(api_key::dsl::expires_at.gt(now)),
-                                    ),
-                            )
-                            .order(api_key::dsl::created_at.desc())
-                            .select(ApiKeyDb::as_select());
-                        let rows: Vec<ApiKeyDb> =
-                            diesel_async::RunQueryDsl::load(query, &mut **conn)
-                                .await
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "Failed to list active api keys: {}",
-                                        error
-                                    )))
-                                })?;
-
-                        Ok(rows.into_iter().map(ApiKeyDb::from_db).collect())
-                    })
-                })
-            })
-            .await
+        load_keys(database, true).await
     }
 
-    /// Lists every non-deleted API key for runtime explain snapshots.
-    ///
-    /// Unlike request admission, Availability must retain disabled and expired
-    /// keys so their configured blockers can be explained without a live DB
-    /// lookup on the Manager read path.
     pub async fn list_all_undeleted(database: &DatabaseRuntime) -> DbResult<Vec<ApiKey>> {
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(api_key::dsl::deleted_at.is_null())
-                            .order((api_key::dsl::created_at.desc(), api_key::dsl::id.desc()))
-                            .select(ApiKeyDb::as_select());
-                        let rows: Vec<ApiKeyDb> =
-                            diesel_async::RunQueryDsl::load(query, &mut **conn)
-                                .await
-                                .map_err(|error| {
-                                    PersistenceError::DatabaseFatal(Some(format!(
-                                        "Failed to list undeleted api keys: {error}"
-                                    )))
-                                })?;
-
-                        Ok(rows.into_iter().map(ApiKeyDb::from_db).collect())
-                    })
-                })
-            })
-            .await
+        load_keys(database, false).await
     }
 
     pub async fn get_by_id(database: &DatabaseRuntime, id_value: i64) -> DbResult<ApiKey> {
@@ -1082,24 +924,16 @@ impl ApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(
-                                api_key::dsl::id
-                                    .eq(id_value)
-                                    .and(api_key::dsl::deleted_at.is_null()),
-                            )
-                            .select(ApiKeyDb::as_select());
-                        let result: Result<ApiKeyDb, diesel::result::Error> =
-                            diesel_async::RunQueryDsl::first(query, &mut **conn).await;
-                        result.map(ApiKeyDb::from_db).map_err(|error| match error {
-                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                format!("Api key {} not found", id_value),
-                            )),
-                            other => PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to fetch api key {}: {}",
-                                id_value, other
-                            ))),
-                        })
+                        diesel_async::RunQueryDsl::first::<ApiKeyDb>(
+                            current_api_key_query!()
+                                .filter(api_key::dsl::id.eq(id_value))
+                                .filter(api_key::dsl::deleted_at.is_null())
+                                .select(api_key_projection!()),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(ApiKeyDb::from_db)
+                        .map_err(PersistenceError::from)
                     })
                 })
             })
@@ -1109,30 +943,22 @@ impl ApiKeyRepository {
     pub async fn get_by_hash(
         database: &DatabaseRuntime,
         api_key_hash_value: &str,
-    ) -> DbResult<ApiKey> {
-        let api_key_hash_value = api_key_hash_value.to_string();
+    ) -> DbResult<Option<ApiKey>> {
+        let hash = api_key_hash_value.to_string();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(
-                                api_key::dsl::api_key_hash
-                                    .eq(&api_key_hash_value)
-                                    .and(api_key::dsl::deleted_at.is_null()),
-                            )
-                            .select(ApiKeyDb::as_select());
-                        let result: Result<ApiKeyDb, diesel::result::Error> =
-                            diesel_async::RunQueryDsl::first(query, &mut **conn).await;
-                        result.map(ApiKeyDb::from_db).map_err(|error| match error {
-                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                "Api key hash not found".to_string(),
-                            )),
-                            other => PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to fetch api key by hash: {}",
-                                other
-                            ))),
-                        })
+                        diesel_async::RunQueryDsl::first::<ApiKeyDb>(
+                            current_api_key_query!()
+                                .filter(api_key_credential::dsl::api_key_hash.eq(hash))
+                                .select(api_key_projection!()),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()
+                        .map(|row| row.map(ApiKeyDb::from_db))
+                        .map_err(PersistenceError::from)
                     })
                 })
             })
@@ -1142,40 +968,62 @@ impl ApiKeyRepository {
     pub async fn get_active_by_hash(
         database: &DatabaseRuntime,
         api_key_hash_value: &str,
-    ) -> DbResult<ApiKey> {
-        let api_key_hash_value = api_key_hash_value.to_string();
-        let now = Utc::now().timestamp_millis();
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = api_key::table
-                            .filter(
-                                api_key::dsl::api_key_hash
-                                    .eq(&api_key_hash_value)
-                                    .and(api_key::dsl::deleted_at.is_null())
-                                    .and(api_key::dsl::is_enabled.eq(true))
-                                    .and(
-                                        api_key::dsl::expires_at
-                                            .is_null()
-                                            .or(api_key::dsl::expires_at.gt(now)),
-                                    ),
-                            )
-                            .select(ApiKeyDb::as_select());
-                        let result: Result<ApiKeyDb, diesel::result::Error> =
-                            diesel_async::RunQueryDsl::first(query, &mut **conn).await;
-                        result.map(ApiKeyDb::from_db).map_err(|error| match error {
-                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                format!("Api key hash {} not found", api_key_hash_value),
-                            )),
-                            other => PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to fetch api key by hash: {}",
-                                other
-                            ))),
-                        })
-                    })
+    ) -> DbResult<Option<ApiKey>> {
+        let now = chrono::Utc::now().timestamp_millis();
+        Ok(Self::get_by_hash(database, api_key_hash_value)
+            .await?
+            .filter(|row| {
+                row.deleted_at.is_none()
+                    && row.is_enabled
+                    && row.expires_at.is_none_or(|expires_at| expires_at > now)
+            }))
+    }
+}
+
+async fn load_keys(database: &DatabaseRuntime, active_only: bool) -> DbResult<Vec<ApiKey>> {
+    database
+        .run_db(DatabaseWorkload::Foreground, move |connection| {
+            Box::pin(async move {
+                async_db_execute!(connection as conn, {
+                    let mut query = current_api_key_query!()
+                        .filter(api_key::dsl::deleted_at.is_null())
+                        .into_boxed();
+                    if active_only {
+                        let now = chrono::Utc::now().timestamp_millis();
+                        query = query.filter(
+                            api_key_version::dsl::is_enabled.eq(true).and(
+                                api_key_version::dsl::expires_at
+                                    .is_null()
+                                    .or(api_key_version::dsl::expires_at.gt(now)),
+                            ),
+                        );
+                    }
+                    diesel_async::RunQueryDsl::load::<ApiKeyDb>(
+                        query
+                            .order(api_key::dsl::created_at.desc())
+                            .select(api_key_projection!()),
+                        &mut **conn,
+                    )
+                    .await
+                    .map(|rows| rows.into_iter().map(ApiKeyDb::from_db).collect())
+                    .map_err(PersistenceError::from)
                 })
             })
-            .await
-    }
+        })
+        .await
+}
+
+async fn load_credit_summary(
+    database: &DatabaseRuntime,
+    api_key_id: i64,
+) -> DbResult<ApiKeyCreditAccountSummary> {
+    database
+        .run_db(DatabaseWorkload::Foreground, move |connection| {
+            Box::pin(async move {
+                api_key_credit_async_execute!(connection as conn, {
+                    Ok(load_credit_account_summary_async_in_tx!(conn, api_key_id))
+                })
+            })
+        })
+        .await
 }

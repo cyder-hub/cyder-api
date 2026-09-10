@@ -12,7 +12,7 @@ impl ReportedCostEvidenceRepository {
             ));
         }
         let evidence = evidence.clone();
-        let row = encode_row(request_record_id, &evidence);
+        let row = encode_row(request_record_id, &evidence)?;
         let backend = database.backend();
         database
             .run_domain_error(DatabaseWorkload::Background, move |connection| {

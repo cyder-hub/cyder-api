@@ -26,10 +26,13 @@ impl CreditReplenishmentRepository {
     pub async fn list_due(
         database: &DatabaseRuntime,
         now_ms: i64,
-        after_plan_id: Option<i64>,
+        after: Option<CreditReplenishmentDueCursor>,
         limit: usize,
     ) -> Result<Vec<DueCreditReplenishmentPlan>, CreditReplenishmentRepositoryError> {
-        if now_ms < 0 || after_plan_id.is_some_and(|id| id <= 0) || !(1..=100).contains(&limit) {
+        if now_ms < 0
+            || after.is_some_and(|cursor| cursor.next_scheduled_at < 0 || cursor.id <= 0)
+            || !(1..=100).contains(&limit)
+        {
             return Err(CreditReplenishmentRepositoryError::Validation(
                 "due plan query is invalid",
             ));
@@ -42,13 +45,21 @@ impl CreditReplenishmentRepository {
                             .filter(credit_replenishment_plan::dsl::enabled.eq(true))
                             .filter(credit_replenishment_plan::dsl::next_scheduled_at.le(now_ms))
                             .into_boxed();
-                        if let Some(after_plan_id) = after_plan_id {
-                            query =
-                                query.filter(credit_replenishment_plan::dsl::id.gt(after_plan_id));
+                        if let Some(after) = after {
+                            query = query.filter(
+                                credit_replenishment_plan::dsl::next_scheduled_at
+                                    .gt(after.next_scheduled_at)
+                                    .or(credit_replenishment_plan::dsl::next_scheduled_at
+                                        .eq(after.next_scheduled_at)
+                                        .and(credit_replenishment_plan::dsl::id.gt(after.id))),
+                            );
                         }
                         let rows = diesel_async::RunQueryDsl::load::<CreditReplenishmentPlanRowDb>(
                             query
-                                .order(credit_replenishment_plan::dsl::id.asc())
+                                .order((
+                                    credit_replenishment_plan::dsl::next_scheduled_at.asc(),
+                                    credit_replenishment_plan::dsl::id.asc(),
+                                ))
                                 .limit(i64::try_from(limit).map_err(|_| {
                                     CreditReplenishmentRepositoryError::Validation(
                                         "due plan limit is invalid",
@@ -90,7 +101,7 @@ impl CreditReplenishmentRepository {
                 "enabled plan query is invalid",
             ));
         }
-        let ids = database
+        database
             .run_domain_error(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
@@ -101,61 +112,64 @@ impl CreditReplenishmentRepository {
                             query =
                                 query.filter(credit_replenishment_plan::dsl::id.gt(after_plan_id));
                         }
-                        diesel_async::RunQueryDsl::load::<i64>(
-                            query
-                                .order(credit_replenishment_plan::dsl::id.asc())
-                                .limit(i64::try_from(limit).map_err(|_| {
-                                    CreditReplenishmentRepositoryError::Validation(
-                                        "enabled plan limit is invalid",
-                                    )
-                                })?)
-                                .select(credit_replenishment_plan::dsl::id),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(|source| db_error("list enabled replenishment plans", source))
-                    })
-                })
-            })
-            .await?;
-        let mut snapshots = Vec::with_capacity(ids.len());
-        for id in ids {
-            let snapshot = database
-                .run_domain_error(DatabaseWorkload::Background, move |connection| {
-                    Box::pin(async move {
-                        async_db_execute!(connection as conn, {
-                            let plan = diesel_async::RunQueryDsl::first::<
-                                CreditReplenishmentPlanRowDb,
-                            >(
-                                credit_replenishment_plan::table
-                                    .filter(credit_replenishment_plan::dsl::id.eq(id))
+                        let plans =
+                            diesel_async::RunQueryDsl::load::<CreditReplenishmentPlanRowDb>(
+                                query
+                                    .order(credit_replenishment_plan::dsl::id.asc())
+                                    .limit(i64::try_from(limit).map_err(|_| {
+                                        CreditReplenishmentRepositoryError::Validation(
+                                            "enabled plan limit is invalid",
+                                        )
+                                    })?)
                                     .select(CreditReplenishmentPlanRowDb::as_select()),
                                 &mut *conn,
                             )
                             .await
-                            .map_err(|source| db_error("load enabled replenishment plan", source))?
-                            .from_db();
-                            let version = diesel_async::RunQueryDsl::first::<
-                                CreditReplenishmentPlanVersionRowDb,
-                            >(
+                            .map_err(|source| db_error("list enabled replenishment plans", source))?
+                            .into_iter()
+                            .map(|row| row.from_db())
+                            .collect::<Vec<_>>();
+                        if plans.is_empty() {
+                            return Ok(Vec::new());
+                        }
+                        let plan_ids = plans.iter().map(|plan| plan.id).collect::<Vec<_>>();
+                        let versions =
+                            diesel_async::RunQueryDsl::load::<CreditReplenishmentPlanVersionRowDb>(
                                 credit_replenishment_plan_version::table
-                                    .filter(credit_replenishment_plan_version::dsl::plan_id.eq(id))
-                                    .order(credit_replenishment_plan_version::dsl::version.desc())
+                                    .filter(
+                                        credit_replenishment_plan_version::dsl::plan_id
+                                            .eq_any(&plan_ids),
+                                    )
+                                    .order((
+                                        credit_replenishment_plan_version::dsl::plan_id.asc(),
+                                        credit_replenishment_plan_version::dsl::version_no.desc(),
+                                    ))
                                     .select(CreditReplenishmentPlanVersionRowDb::as_select()),
                                 &mut *conn,
                             )
                             .await
                             .map_err(|source| {
-                                db_error("load enabled replenishment version", source)
-                            })?
-                            .from_db();
-                            decode_plan(plan, version)
-                        })
+                                db_error("load enabled replenishment versions", source)
+                            })?;
+                        let mut latest_by_plan = std::collections::HashMap::new();
+                        for version in versions {
+                            let version = version.from_db();
+                            latest_by_plan.entry(version.plan_id).or_insert(version);
+                        }
+                        plans
+                            .into_iter()
+                            .map(|plan| {
+                                let version = latest_by_plan.remove(&plan.id).ok_or_else(|| {
+                                    CreditReplenishmentRepositoryError::Integrity(
+                                        "enabled replenishment plan has no version".to_string(),
+                                    )
+                                })?;
+                                decode_plan(plan, version)
+                            })
+                            .collect()
                     })
                 })
-                .await?;
-            snapshots.push(snapshot);
-        }
-        Ok(snapshots)
+            })
+            .await
     }
 }

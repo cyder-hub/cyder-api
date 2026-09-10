@@ -18,7 +18,7 @@ export function useFxRateData() {
   const facts = ref<FxRateFact[]>([]);
   const factsLoading = ref(false);
   const factsError = ref("");
-  const nextCursor = ref<{ createdAt: number; id: number } | null>(null);
+  const nextCursor = ref<{ observedAt: number; id: number } | null>(null);
   let statusGeneration = 0;
   let factGeneration = 0;
 
@@ -61,12 +61,12 @@ export function useFxRateData() {
         new Map(loaded.map((fact) => [fact.id, fact])).values(),
       ).sort(
         (left, right) =>
-          right.created_at - left.created_at || right.id - left.id,
+          right.observed_at - left.observed_at || right.id - left.id,
       );
       nextCursor.value =
-        page.next_cursor_created_at !== null && page.next_cursor_id !== null
+        page.next_cursor_observed_at !== null && page.next_cursor_id !== null
           ? {
-              createdAt: page.next_cursor_created_at,
+              observedAt: page.next_cursor_observed_at,
               id: page.next_cursor_id,
             }
           : null;
@@ -90,7 +90,7 @@ export function useFxRateData() {
     const fact = await fxRateService.getFxRateFact(factId);
     facts.value = [...facts.value, fact].sort(
       (left, right) =>
-        right.created_at - left.created_at || right.id - left.id,
+        right.observed_at - left.observed_at || right.id - left.id,
     );
     return fact;
   }
@@ -125,7 +125,6 @@ export function useFxRateData() {
       fxRateService.configureAutomaticFxSource(
         status.value?.source_state.revision ?? 0,
         enabled,
-        "ECB",
       ),
     );
   }

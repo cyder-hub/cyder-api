@@ -3,8 +3,8 @@
     <MobileCrudCard
       v-for="model in models"
       :key="model.id"
-      :title="model.model_name"
-      :description="model.real_model_name || t('modelPage.noMappedModel')"
+      :title="model.public_name"
+      :description="model.upstream_model_name || t('modelPage.noMappedModel')"
     >
       <template #header>
         <Badge variant="outline" class="font-mono text-[11px]">
@@ -33,7 +33,7 @@
         <div class="flex items-center justify-between rounded-lg border border-gray-100 px-3 py-2.5">
           <span>{{ t("modelPage.table.realModel") }}</span>
           <span class="max-w-[12rem] truncate font-mono text-gray-700">
-            {{ model.real_model_name || t("common.notAvailable") }}
+            {{ model.upstream_model_name || t("common.notAvailable") }}
           </span>
         </div>
         <div class="rounded-lg border border-gray-100 px-3 py-2.5">

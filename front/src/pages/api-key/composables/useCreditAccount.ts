@@ -80,16 +80,17 @@ export function useCreditAccount() {
     await Promise.all([loadAccount(accountId), loadTransactions(accountId)]);
   }
 
-  async function runMutation(
+  async function runMutation<T>(
     accountId: number,
-    mutation: () => Promise<CreditAccountDetail | unknown>,
-  ) {
+    mutation: () => Promise<T>,
+  ): Promise<T> {
     try {
       const result = await mutation();
       if (result && typeof result === "object" && "api_key_id" in result) {
-        account.value = result as CreditAccountDetail;
+        account.value = result as unknown as CreditAccountDetail;
       }
       await reconcileAfterMutation(accountId);
+      return result;
     } catch (error: unknown) {
       if (isCreditRevisionConflict(error)) {
         await loadAccount(accountId).catch(() => undefined);

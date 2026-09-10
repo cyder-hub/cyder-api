@@ -68,7 +68,9 @@ export function useModelRequestPatch(
           const modelVariants = modelBySource.get(source.id) ?? modelList.variants;
           const suffixes = new Set<string>();
           for (const item of [...sourceList.variants, ...modelVariants]) {
-            if (item.variant.suffix !== null) suffixes.add(item.variant.suffix);
+            if (item.variant.current_suffix !== null) {
+              suffixes.add(item.variant.current_suffix);
+            }
           }
           const evaluations: Record<string, RequestPatchEvaluation> = {};
           evaluations.base = (

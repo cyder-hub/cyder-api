@@ -10,7 +10,7 @@ use super::{
 use {
     crate::db_object_no_default,
     cyder_domain::cost::rating::{
-        ReportedCostDetails, ReportedCostEvidence, ReportedCostProfile, ReportedCostState,
+        ReportedCostEvidence, ReportedCostPayloadError, ReportedCostProfile, ReportedCostState,
         ReportedCostValidationError, ReportedUsdAmount,
     },
 };
@@ -21,17 +21,14 @@ db_object_no_default! {
     #[diesel(primary_key(request_record_id))]
     pub struct ReportedCostEvidenceRow {
         pub(crate) request_record_id: i64,
+        pub(crate) schema_version: i16,
         pub(crate) profile: String,
         pub(crate) state: String,
+        pub(crate) currency_code: String,
         pub(crate) amount_picos: Option<i64>,
-        pub(crate) raw_scalar: Option<String>,
-        pub(crate) json_path: Option<String>,
-        pub(crate) details_json: Option<String>,
-        pub(crate) details_original_size_bytes: Option<i64>,
-        pub(crate) details_sha256: Option<String>,
-        pub(crate) details_truncated: bool,
-        pub(crate) error_code: Option<String>,
         pub(crate) observed_at: i64,
+        pub(crate) evidence_payload_schema_version: i16,
+        pub(crate) evidence_payload: String,
     }
 }
 
@@ -51,6 +48,8 @@ pub struct InsertReportedCostEvidenceResult {
 pub enum ReportedCostEvidenceRepositoryError {
     #[error(transparent)]
     Validation(#[from] ReportedCostValidationError),
+    #[error(transparent)]
+    Payload(#[from] ReportedCostPayloadError),
     #[error("RequestRecord {0} does not exist")]
     RequestRecordNotFound(i64),
     #[error("different reported cost evidence already exists for RequestRecord {0}")]

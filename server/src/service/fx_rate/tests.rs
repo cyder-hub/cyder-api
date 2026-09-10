@@ -1,4 +1,7 @@
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Mutex,
+};
 
 use async_trait::async_trait;
 use tokio::sync::Notify;
@@ -7,10 +10,9 @@ use uuid::Uuid;
 use super::*;
 use {
     cyder_database::{TestDatabase, fx_rate::FxRateSnapshot},
-    cyder_domain::enums::FxRateDerivation,
     cyder_domain::{
         cost::rate_card::CurrencyCode,
-        fx::{FxFactCandidate, FxObservationCandidate, FxRatePair, FxRatio},
+        fx::{FxObservationCandidate, FxRatePair, FxRatio},
     },
 };
 
@@ -75,30 +77,17 @@ fn pair(base: &str, quote: &str) -> FxRatePair {
 }
 
 fn automatic(at: i64, day: u32, marker: char) -> FxProviderObservation {
-    let candidate = FxObservationCandidate::automatic(
-        FxRateProvider::Ecb,
-        date(day),
-        date(day),
-        at,
-        vec![
-            FxFactCandidate::try_new(
-                pair("USD", "CNY"),
-                FxRatio::try_new(7, 1).unwrap(),
-                FxRateDerivation::Direct,
-                vec![],
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
-    FxProviderObservation::try_new(
-        candidate,
-        at,
-        at,
-        marker.to_string().repeat(64),
-        Some("f".repeat(64)),
-    )
-    .unwrap()
+    let legs = [
+        ("CNY", FxRatio::try_new(7, 1).unwrap()),
+        ("USD", FxRatio::try_new(1, 1).unwrap()),
+        ("JPY", FxRatio::try_new(150, 1).unwrap()),
+        ("GBP", FxRatio::try_new(4, 5).unwrap()),
+    ]
+    .into_iter()
+    .map(|(code, ratio)| (currency(code), ratio))
+    .collect::<BTreeMap<_, _>>();
+    let candidate = FxObservationCandidate::ecb(date(day), date(day), at, &legs).unwrap();
+    FxProviderObservation::try_new(candidate, at, at, [marker as u8; 32]).unwrap()
 }
 
 fn service(
@@ -134,7 +123,6 @@ async fn source_state_preserves_last_fact_across_failure_and_manual_override() {
     );
     let initial = service.source_state().await.unwrap();
     assert!(initial.automatic_enabled);
-    assert!(!initial.manual_override);
     assert_eq!(initial.revision, 0);
 
     let first = service.refresh(100, date(24)).await.unwrap();
@@ -175,7 +163,6 @@ async fn source_state_preserves_last_fact_across_failure_and_manual_override() {
     .unwrap();
     let manual = service.record_manual(manual_input.clone()).await.unwrap();
     assert!(!manual.source_state.automatic_enabled);
-    assert!(manual.source_state.manual_override);
     assert_eq!(
         resolve(&database, 300).await.ratio,
         FxRatio::try_new(8, 1).unwrap()
@@ -193,21 +180,23 @@ async fn source_state_preserves_last_fact_across_failure_and_manual_override() {
     ));
 
     let reenabled = service
-        .configure_automatic_source(
-            manual.source_state.revision,
-            true,
-            FxRateProvider::Ecb,
-            400,
-            date(25),
-        )
+        .configure_automatic_source(manual.source_state.revision, true, 400, date(25))
         .await
         .unwrap();
-    assert!(reenabled.configured_state.manual_override);
     let Some(FxAutomaticRefreshOutcome::Failed { source_state, .. }) = reenabled.refresh else {
         panic!("failed re-enable fetch should be observable");
     };
     assert!(source_state.automatic_enabled);
-    assert!(source_state.manual_override);
+    assert_eq!(
+        FxRateRepository::list_facts(&database, None, 1)
+            .await
+            .unwrap()
+            .items[0]
+            .observation
+            .candidate
+            .kind(),
+        cyder_domain::enums::FxObservationKind::Manual
+    );
     assert_eq!(
         resolve(&database, 400).await.ratio,
         FxRatio::try_new(8, 1).unwrap()
@@ -218,30 +207,17 @@ async fn source_state_preserves_last_fact_across_failure_and_manual_override() {
         panic!("later automatic refresh should recover");
     };
     assert!(result.source_state.automatic_enabled);
-    assert!(!result.source_state.manual_override);
     assert_eq!(result.source_state.last_success_at, Some(500));
 
     let disabled = service
-        .configure_automatic_source(
-            result.source_state.revision,
-            false,
-            FxRateProvider::Ecb,
-            600,
-            date(25),
-        )
+        .configure_automatic_source(result.source_state.revision, false, 600, date(25))
         .await
         .unwrap();
     assert!(!disabled.configured_state.automatic_enabled);
     assert!(disabled.refresh.is_none());
     assert!(matches!(
         service
-            .configure_automatic_source(
-                result.source_state.revision,
-                true,
-                FxRateProvider::Ecb,
-                700,
-                date(25),
-            )
+            .configure_automatic_source(result.source_state.revision, true, 700, date(25),)
             .await,
         Err(FxRateServiceError::Repository(
             FxRateRepositoryError::SourceRevisionConflict { .. }

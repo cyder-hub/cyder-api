@@ -7,10 +7,10 @@ use crate::service::admin::model::{
     ModelBillingReadiness, ModelDetail, ModelRateCardSummary, ModelSourceConfigSummary,
 };
 use crate::service::admin::provider::{
-    BootstrapProviderCommand, CreateProviderApiKeyInput, PrepareProviderCheckInput,
-    ProviderAdminDetail, ProviderApiKeyReveal, ProviderCheckDraftModel, ProviderModelAdminDetail,
-    ProviderUpdateInput, ProviderUpsertInput, ReplaceProviderApiKeyInput, SourceImpactAction,
-    SourceImpactReport, UpdateProviderApiKeyInput, UpstreamSourceCreateInput,
+    BootstrapProviderCommand, CreateProviderCredentialInput, PrepareProviderCheckInput,
+    ProviderAdminDetail, ProviderCheckDraftModel, ProviderCredentialReveal,
+    ProviderModelAdminDetail, ProviderUpdateInput, ProviderUpsertInput, SourceImpactAction,
+    SourceImpactReport, UpdateProviderCredentialInput, UpstreamSourceCreateInput,
     UpstreamSourceUpdateInput,
 };
 use crate::service::app_state::{AppState, StateRouter, create_state_router}; // Added AppState
@@ -27,7 +27,7 @@ use cyder_database::{
 use cyder_domain::logical_model::LogicalPublicNameImpactFingerprint;
 use cyder_domain::model::Model;
 use cyder_domain::provider::{
-    ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
+    ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem, UpstreamSource,
 };
 use cyder_domain::request_patch::RuntimeResolvedRequestPatch;
 use reqwest::{
@@ -36,12 +36,12 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc; // Added Arc
+use std::sync::Arc;
 
 use crate::utils::{HttpResult, auth::ManagerAuthContext};
 
 use super::{ManagerApiError, auth::authorize_secret_governance_command};
-use crate::service::cache::types::{CacheModel, CacheProvider};
+use crate::service::cache::types::CacheModel;
 use crate::service::provider_credential::{
     ProviderCredential, ProviderCredentialError, apply_provider_request_auth_header,
     resolve_draft_provider_credential, resolve_saved_provider_credential,
@@ -226,7 +226,7 @@ impl From<ProviderAggregate> for ProviderAggregateResponse {
 struct ProviderDetailResponse {
     provider: ProviderAggregateResponse,
     models: Vec<ProviderModelDetailResponse>,
-    provider_keys: Vec<ProviderApiKeySummary>,
+    provider_credentials: Vec<ProviderCredentialSummary>,
     request_patch_variants: Vec<RequestPatchVariantAggregate>,
 }
 
@@ -235,7 +235,7 @@ impl From<ProviderAdminDetail> for ProviderDetailResponse {
         Self {
             provider: detail.provider.into(),
             models: detail.models.into_iter().map(Into::into).collect(),
-            provider_keys: detail.provider_keys,
+            provider_credentials: detail.provider_keys,
             request_patch_variants: detail.request_patch_variants,
         }
     }
@@ -394,16 +394,16 @@ fn native_source_input(
 #[serde(deny_unknown_fields)]
 struct BootstrapProviderPayload {
     initial_source: UpstreamSourcePayload,
-    api_key: String,
-    model_name: String,
+    credential_secret: String,
+    public_name: String,
     name: Option<String>,
     key: Option<String>,
-    real_model_name: Option<String>,
+    upstream_model_name: Option<String>,
     model_kind: ModelKind,
     billing_mode: BillingMode,
     #[serde(default)]
     save_and_test: bool,
-    api_key_description: Option<String>,
+    credential_description: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -454,7 +454,7 @@ impl BootstrapCheckResult {
 #[derive(Serialize)]
 struct BootstrapProviderResponse {
     provider: ProviderAggregateResponse,
-    created_key: ProviderApiKeySummary,
+    created_credential: ProviderCredentialSummary,
     created_model: Model,
     provider_name: String,
     provider_key: String,
@@ -487,20 +487,24 @@ struct InserPayload {
     pub key: String,
     pub is_enabled: Option<bool>,
     pub initial_source: Option<UpstreamSourcePayload>,
-    pub provider_api_key_mode: Option<ProviderApiKeyMode>,
+    pub credential_selection_mode: Option<ProviderApiKeyMode>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateProviderPayload {
+    pub expected_revision: i64,
     pub name: String,
     pub is_enabled: Option<bool>,
-    pub provider_api_key_mode: Option<ProviderApiKeyMode>,
+    pub credential_selection_mode: Option<ProviderApiKeyMode>,
+    #[serde(default, with = "serde_with::rust::double_option")]
+    pub default_source_id: Option<Option<i64>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateSourcePayload {
+    expected_revision: i64,
     profile_type: Option<UpstreamProfileType>,
     reported_cost_profile: Option<ReportedCostProfile>,
     #[serde(default, with = "serde_with::rust::double_option")]
@@ -516,7 +520,6 @@ struct UpdateSourcePayload {
     #[serde(default, with = "serde_with::rust::double_option")]
     rerank_path_override: Option<Option<String>>,
     is_enabled: Option<bool>,
-    is_default: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -542,7 +545,7 @@ async fn insert(
             key: payload.key,
             is_enabled: payload.is_enabled,
             initial_source: payload.initial_source.map(source_create_input),
-            provider_api_key_mode: payload.provider_api_key_mode,
+            provider_api_key_mode: payload.credential_selection_mode,
         })
         .await?;
 
@@ -569,9 +572,11 @@ async fn update_provider(
         .update_provider(
             id,
             ProviderUpdateInput {
+                expected_revision: payload.expected_revision,
                 name: payload.name,
                 is_enabled: payload.is_enabled,
-                provider_api_key_mode: payload.provider_api_key_mode,
+                provider_api_key_mode: payload.credential_selection_mode,
+                default_source_id: payload.default_source_id,
             },
         )
         .await?;
@@ -611,6 +616,7 @@ async fn update_source(
             provider_id,
             source_id,
             UpstreamSourceUpdateInput {
+                expected_revision: payload.expected_revision,
                 reported_cost_profile: payload.reported_cost_profile,
                 base_url: payload.base_url,
                 use_proxy: payload.use_proxy,
@@ -621,7 +627,6 @@ async fn update_source(
                 rerank_enabled: payload.rerank_enabled,
                 rerank_path_override: payload.rerank_path_override,
                 is_enabled: payload.is_enabled,
-                is_default: payload.is_default,
             },
         )
         .await?;
@@ -725,22 +730,22 @@ async fn list_provider_details(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CreateProviderApiKeyPayload {
+struct CreateProviderCredentialPayload {
     api_key: String,
     description: Option<String>,
 }
 
-async fn add_provider_api_key(
+async fn add_provider_credential(
     State(app_state): State<Arc<AppState>>, // Added AppState
     Path(provider_id): Path<i64>,
-    Json(payload): Json<CreateProviderApiKeyPayload>,
-) -> Result<HttpResult<ProviderApiKeySummary>, ManagerApiError> {
+    Json(payload): Json<CreateProviderCredentialPayload>,
+) -> Result<HttpResult<ProviderCredentialSummary>, ManagerApiError> {
     let created_key = app_state
         .admin()
         .provider
-        .create_provider_api_key(
+        .create_provider_credential(
             provider_id,
-            CreateProviderApiKeyInput {
+            CreateProviderCredentialInput {
                 api_key: payload.api_key,
                 description: payload.description,
             },
@@ -750,27 +755,27 @@ async fn add_provider_api_key(
     Ok(HttpResult::new(created_key))
 }
 
-async fn list_provider_api_keys(
+async fn list_provider_credentials(
     State(app_state): State<Arc<AppState>>,
     Path(provider_id): Path<i64>,
-) -> Result<HttpResult<Vec<ProviderApiKeySummary>>, ManagerApiError> {
+) -> Result<HttpResult<Vec<ProviderCredentialSummary>>, ManagerApiError> {
     let keys = app_state
         .admin()
         .provider
-        .list_provider_api_keys(provider_id)
+        .list_provider_credentials(provider_id)
         .await?;
 
     Ok(HttpResult::new(keys))
 }
 
-async fn get_provider_api_key(
+async fn get_provider_credential(
     State(app_state): State<Arc<AppState>>,
     Path((provider_id, key_id)): Path<(i64, i64)>,
-) -> Result<HttpResult<ProviderApiKeySummary>, ManagerApiError> {
+) -> Result<HttpResult<ProviderCredentialSummary>, ManagerApiError> {
     let key = app_state
         .admin()
         .provider
-        .get_provider_api_key(provider_id, key_id)
+        .get_provider_credential(provider_id, key_id)
         .await?;
 
     Ok(HttpResult::new(key))
@@ -778,63 +783,38 @@ async fn get_provider_api_key(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UpdateProviderApiKeyPayload {
+struct UpdateProviderCredentialPayload {
     description: Option<String>, // To clear description, send null or handle empty string as None
     is_enabled: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReplaceProviderApiKeyPayload {
-    api_key: String,
-}
-
-async fn replace_provider_api_key(
-    State(app_state): State<Arc<AppState>>,
-    Path((provider_id, key_id)): Path<(i64, i64)>,
-    Json(payload): Json<ReplaceProviderApiKeyPayload>,
-) -> Result<HttpResult<ProviderApiKeySummary>, ManagerApiError> {
-    let updated = app_state
-        .admin()
-        .provider
-        .replace_provider_api_key(
-            provider_id,
-            key_id,
-            ReplaceProviderApiKeyInput {
-                api_key: payload.api_key,
-            },
-        )
-        .await?;
-    Ok(HttpResult::new(updated))
-}
-
-async fn reveal_provider_api_key(
+async fn reveal_provider_credential(
     State(app_state): State<Arc<AppState>>,
     Extension(auth_context): Extension<ManagerAuthContext>,
     Path((provider_id, key_id)): Path<(i64, i64)>,
-) -> Result<HttpResult<ProviderApiKeyReveal>, Response> {
+) -> Result<HttpResult<ProviderCredentialReveal>, Response> {
     authorize_secret_governance_command(&app_state, &auth_context)?;
     let revealed = app_state
         .admin()
         .provider
-        .reveal_provider_api_key(provider_id, key_id)
+        .reveal_provider_credential(provider_id, key_id)
         .await
         .map_err(|error| ManagerApiError::from(error).into_response())?;
     Ok(HttpResult::new(revealed))
 }
 
-async fn update_provider_api_key(
+async fn update_provider_credential(
     State(app_state): State<Arc<AppState>>, // Added AppState
     Path((provider_id, key_id)): Path<(i64, i64)>,
-    Json(payload): Json<UpdateProviderApiKeyPayload>,
-) -> Result<HttpResult<ProviderApiKeySummary>, ManagerApiError> {
+    Json(payload): Json<UpdateProviderCredentialPayload>,
+) -> Result<HttpResult<ProviderCredentialSummary>, ManagerApiError> {
     let updated_key = app_state
         .admin()
         .provider
-        .update_provider_api_key(
+        .update_provider_credential(
             provider_id,
             key_id,
-            UpdateProviderApiKeyInput {
+            UpdateProviderCredentialInput {
                 description: payload.description,
                 is_enabled: payload.is_enabled,
             },
@@ -844,14 +824,14 @@ async fn update_provider_api_key(
     Ok(HttpResult::new(updated_key))
 }
 
-async fn delete_provider_api_key(
+async fn delete_provider_credential(
     State(app_state): State<Arc<AppState>>, // Added AppState
     Path((provider_id, key_id)): Path<(i64, i64)>,
 ) -> Result<HttpResult<()>, ManagerApiError> {
     app_state
         .admin()
         .provider
-        .delete_provider_api_key(provider_id, key_id)
+        .delete_provider_credential(provider_id, key_id)
         .await?;
 
     Ok(HttpResult::new(()))
@@ -893,24 +873,21 @@ pub(super) fn create_provider_router() -> StateRouter {
                 "/{id}/deletion/apply",
                 post(super::lifecycle::apply_provider_deletion),
             )
-            // Provider API Key routes
+            // Provider Credential routes. Rotation creates a new identity;
+            // existing Secret material has no replacement endpoint.
             .route(
-                "/{id}/provider_keys",
-                get(list_provider_api_keys).post(add_provider_api_key),
+                "/{id}/credentials",
+                get(list_provider_credentials).post(add_provider_credential),
             )
             .route(
-                "/{id}/provider_keys/{key_id}",
-                get(get_provider_api_key)
-                    .put(update_provider_api_key)
-                    .delete(delete_provider_api_key),
+                "/{id}/credentials/{key_id}",
+                get(get_provider_credential)
+                    .put(update_provider_credential)
+                    .delete(delete_provider_credential),
             )
             .route(
-                "/{id}/provider_keys/{key_id}/replace",
-                post(replace_provider_api_key),
-            )
-            .route(
-                "/{id}/provider_keys/{key_id}/reveal",
-                post(reveal_provider_api_key),
+                "/{id}/credentials/{key_id}/reveal",
+                post(reveal_provider_credential),
             ),
     )
 }

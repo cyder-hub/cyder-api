@@ -4,15 +4,16 @@ use super::*;
 async fn http_cost_fact_view_is_single_read_only_and_safe() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-cost-fact.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "00000000-0000-0000-0000-000000000041";
-    let row = RequestRecordRepository::insert_record_without_receipt_for_test(
-        &database,
-        &success_record_fixture(request_id, 1_700_000_001_000),
-    )
-    .await
-    .unwrap();
-
+    let record = success_record_fixture(request_id, 1_700_000_001_000);
+    let envelope =
+        EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+            .unwrap();
+    RequestRecordRepository::persist_envelope(&database, &envelope)
+        .await
+        .unwrap();
     let response = send(
         &app_state,
         &format!("/request-records/{request_id}/cost-facts"),
@@ -22,34 +23,10 @@ async fn http_cost_fact_view_is_single_read_only_and_safe() {
     let body = json_body(response).await;
     assert_eq!(body["code"], 0);
     assert_eq!(body["data"]["request_id"], request_id);
-    assert_eq!(body["data"]["local"], Value::Null);
     assert_eq!(body["data"]["reported"], Value::Null);
     assert_eq!(body["data"]["settlement"], Value::Null);
     assert_eq!(body["data"]["comparison"]["state"], "INCOMPARABLE");
     assert_eq!(body["data"]["comparison"]["reason"], "LOCAL_NOT_RATED");
-
-    let observation = UsageObservation::dispatched(UsageProducerProfile::GeminiCountTokens);
-    let usage = UsageFact::freeze(observation, UsageFinality::Final)
-        .unwrap()
-        .fact;
-    let fact = rate_cost_fact(RatingEngineInput {
-        request_outcome: RatingRequestOutcome::Succeeded,
-        usage: &usage,
-        context: None,
-    })
-    .unwrap();
-    assert_eq!(fact.status(), RatingStatus::NotBillable);
-    CostFactRepository::insert_once(&database, row.record_id(), &fact)
-        .await
-        .unwrap();
-
-    let response = send(
-        &app_state,
-        &format!("/request-records/{request_id}/cost-facts"),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = json_body(response).await;
     let data = body["data"].as_object().unwrap();
     assert!(!data.contains_key("latest"));
     assert!(!data.contains_key("history"));
@@ -57,7 +34,9 @@ async fn http_cost_fact_view_is_single_read_only_and_safe() {
     assert!(!local.contains_key("revision"));
     assert_eq!(local["fact"]["schema_version"], 2);
     assert_eq!(local["fact"]["billing_mode"], "METERED");
-    assert_eq!(local["fact"]["non_billable_reason"], "COUNT_TOKENS");
+    assert_eq!(local["fact"]["status"], "UNRATED");
+    assert_eq!(local["fact"]["context"]["state"], "MISSING_BINDING");
+    assert_eq!(local["fact"]["issues"][0]["code"], "MISSING_BINDING");
     assert!(local["fact"].get("trigger").is_none());
     assert!(local["fact"].get("reason").is_none());
 
@@ -98,6 +77,7 @@ async fn cost_fact_router_exposes_only_the_read_view() {
         "request-record-controller-cost-fact-negative-routes.sqlite",
     )
     .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database).await;
     let request_id = "00000000-0000-0000-0000-000000000043";
     for (method, uri, expected) in [

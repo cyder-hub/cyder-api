@@ -43,7 +43,7 @@ export function createLogicalModelFormDraft(
   detail?: LogicalModelDetail | null,
 ): LogicalModelFormDraft {
   return {
-    name: detail?.logical_model.name ?? "",
+    name: detail?.logical_model.public_name ?? "",
     description: detail?.logical_model.description ?? "",
     target_model_id: detail ? String(detail.logical_model.target_model_id) : "",
     is_enabled: detail?.logical_model.is_enabled ?? true,
@@ -95,7 +95,7 @@ export function buildLogicalModelPayload(
   if (mode === "create") {
     return {
       ...common,
-      name: draft.name.trim(),
+      public_name: draft.name.trim(),
       target_model_id: parseTargetId(draft.target_model_id) as number,
     };
   }

@@ -9,8 +9,10 @@ fn variant(
     expose_in_models: bool,
     rules: Vec<CatalogRequestPatchRule>,
 ) -> CatalogRequestPatchVariant {
+    let version_id = rules.first().map_or(id * 10, |rule| rule.version_id);
     CatalogRequestPatchVariant {
         id,
+        version_id,
         source_id: 10,
         model_id,
         suffix: suffix.map(str::to_string),
@@ -27,8 +29,9 @@ fn rule(
     target: &str,
 ) -> CatalogRequestPatchRule {
     CatalogRequestPatchRule {
-        id,
         variant_id,
+        version_id: id,
+        ordinal: 1,
         placement,
         target: target.to_string(),
         operation: RequestPatchOperation::Set,
@@ -81,9 +84,10 @@ fn four_layers_merge_with_highest_exact_target_winning() {
     assert!(result.exposed_in_models == false);
     assert_eq!(result.effective_rules.len(), 3);
     assert!(result.explain.iter().any(|entry| {
-        entry.rule.id == 11 && entry.status == RequestPatchExplainStatus::Overridden
+        entry.rule.version_id == 11 && entry.status == RequestPatchExplainStatus::Overridden
     }));
-    assert_eq!(result.effective_rules[0].source_rule_id, 12);
+    assert_eq!(result.effective_rules[0].source_version_id, 12);
+    assert_eq!(result.effective_rules[0].source_rule_ordinal, 1);
 }
 
 #[test]
@@ -138,9 +142,11 @@ fn body_ancestor_conflict_fails_closed_in_both_directions() {
     assert!(!result.executable);
     assert_eq!(result.conflicts.len(), 1);
     assert_eq!(result.conflicts[0].lower_priority_variant_id, 1);
-    assert_eq!(result.conflicts[0].lower_priority_rule_id, 11);
+    assert_eq!(result.conflicts[0].lower_priority_version_id, 11);
+    assert_eq!(result.conflicts[0].lower_priority_rule_ordinal, 1);
     assert_eq!(result.conflicts[0].higher_priority_variant_id, 2);
-    assert_eq!(result.conflicts[0].higher_priority_rule_id, 12);
+    assert_eq!(result.conflicts[0].higher_priority_version_id, 12);
+    assert_eq!(result.conflicts[0].higher_priority_rule_ordinal, 1);
     assert_eq!(
         result.conflicts[0].target_relation,
         RequestPatchTargetRelation::LowerAncestorOfHigher
@@ -192,9 +198,9 @@ fn exact_override_uses_layer_priority_even_when_rule_ids_sort_oppositely() {
     let result = evaluate_request_patch_variants(&variants, 10, Some(20), None);
     assert!(result.executable);
     assert_eq!(result.effective_rules.len(), 1);
-    assert_eq!(result.effective_rules[0].source_rule_id, 2);
+    assert_eq!(result.effective_rules[0].source_version_id, 2);
     assert!(result.explain.iter().any(|entry| {
-        entry.rule.id == 900 && entry.status == RequestPatchExplainStatus::Overridden
+        entry.rule.version_id == 900 && entry.status == RequestPatchExplainStatus::Overridden
     }));
     assert_eq!(
         result.layers[0].status,
@@ -224,7 +230,7 @@ fn disabled_source_suffix_can_be_replaced_by_enabled_model_suffix() {
     ];
     let result = evaluate_request_patch_variants(&variants, 10, Some(20), Some("tools"));
     assert!(result.executable);
-    assert_eq!(result.effective_rules[0].source_rule_id, 311);
+    assert_eq!(result.effective_rules[0].source_version_id, 311);
     assert_eq!(result.layers[0].status, RequestPatchExplainStatus::Dormant);
     assert!(result.exposed_in_models);
 }
@@ -247,7 +253,7 @@ fn empty_model_suffix_inherits_only_from_an_enabled_source_suffix() {
         Some("fast"),
     );
     assert!(inherited.executable);
-    assert_eq!(inherited.effective_rules[0].source_rule_id, 401);
+    assert_eq!(inherited.effective_rules[0].source_version_id, 401);
     assert!(inherited.exposed_in_models == false);
 
     let no_source = evaluate_request_patch_variants(&[model], 10, Some(20), Some("fast"));
@@ -362,9 +368,11 @@ fn body_conflict_is_symmetric_for_parent_direction() {
     assert!(!result.executable);
     assert_eq!(result.conflicts.len(), 1);
     assert_eq!(result.conflicts[0].lower_priority_variant_id, 80);
-    assert_eq!(result.conflicts[0].lower_priority_rule_id, 801);
+    assert_eq!(result.conflicts[0].lower_priority_version_id, 801);
+    assert_eq!(result.conflicts[0].lower_priority_rule_ordinal, 1);
     assert_eq!(result.conflicts[0].higher_priority_variant_id, 81);
-    assert_eq!(result.conflicts[0].higher_priority_rule_id, 811);
+    assert_eq!(result.conflicts[0].higher_priority_version_id, 811);
+    assert_eq!(result.conflicts[0].higher_priority_rule_ordinal, 1);
     assert_eq!(
         result.conflicts[0].target_relation,
         RequestPatchTargetRelation::LowerDescendantOfHigher

@@ -15,8 +15,7 @@ pub(crate) struct FxProviderObservation {
     candidate: FxObservationCandidate,
     published_at: i64,
     effective_at: i64,
-    source_fingerprint: String,
-    raw_sha256: Option<String>,
+    raw_sha256: [u8; 32],
 }
 
 impl FxProviderObservation {
@@ -24,16 +23,12 @@ impl FxProviderObservation {
         candidate: FxObservationCandidate,
         published_at: i64,
         effective_at: i64,
-        source_fingerprint: impl Into<String>,
-        raw_sha256: Option<String>,
+        raw_sha256: [u8; 32],
     ) -> Result<Self, FxProviderError> {
-        let source_fingerprint = source_fingerprint.into();
         if candidate.kind() != FxObservationKind::Automatic
             || published_at < 0
             || published_at > candidate.observed_at_ms()
             || effective_at < 0
-            || !is_sha256(&source_fingerprint)
-            || raw_sha256.as_deref().is_some_and(|value| !is_sha256(value))
         {
             return Err(FxProviderError::InvalidObservation);
         }
@@ -41,17 +36,15 @@ impl FxProviderObservation {
             candidate,
             published_at,
             effective_at,
-            source_fingerprint,
             raw_sha256,
         })
     }
 
-    pub(crate) fn into_parts(self) -> (FxObservationCandidate, i64, i64, String, Option<String>) {
+    pub(crate) fn into_parts(self) -> (FxObservationCandidate, i64, i64, [u8; 32]) {
         (
             self.candidate,
             self.published_at,
             self.effective_at,
-            self.source_fingerprint,
             self.raw_sha256,
         )
     }
@@ -60,13 +53,6 @@ impl FxProviderObservation {
     pub(crate) fn candidate(&self) -> &FxObservationCandidate {
         &self.candidate
     }
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 #[async_trait]
@@ -174,14 +160,10 @@ impl FxProviderError {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
-    use {
-        cyder_domain::enums::FxRateDerivation,
-        cyder_domain::{
-            cost::rate_card::CurrencyCode,
-            fx::{FxFactCandidate, FxRatePair, FxRatio},
-        },
-    };
+    use cyder_domain::{cost::rate_card::CurrencyCode, fx::FxRatio};
 
     struct Stub(FxRateProvider);
 
@@ -225,27 +207,19 @@ mod tests {
     #[test]
     fn provider_observation_rejects_noncanonical_adapter_output() {
         let date = NaiveDate::from_ymd_opt(2026, 8, 25).unwrap();
-        let pair = FxRatePair::try_new(
-            CurrencyCode::parse("USD").unwrap(),
-            CurrencyCode::parse("CNY").unwrap(),
-        )
-        .unwrap();
-        let fact = FxFactCandidate::try_new(
-            pair,
-            FxRatio::try_new(7, 1).unwrap(),
-            FxRateDerivation::Direct,
-            Vec::new(),
-        )
-        .unwrap();
-        let candidate =
-            FxObservationCandidate::automatic(FxRateProvider::Ecb, date, date, 100, vec![fact])
-                .unwrap();
-        assert!(
-            FxProviderObservation::try_new(candidate.clone(), 100, 100, "a".repeat(64), None)
-                .is_ok()
-        );
+        let legs = [
+            ("CNY", FxRatio::try_new(7, 1).unwrap()),
+            ("USD", FxRatio::try_new(1, 1).unwrap()),
+            ("JPY", FxRatio::try_new(150, 1).unwrap()),
+            ("GBP", FxRatio::try_new(4, 5).unwrap()),
+        ]
+        .into_iter()
+        .map(|(currency, ratio)| (CurrencyCode::parse(currency).unwrap(), ratio))
+        .collect::<BTreeMap<_, _>>();
+        let candidate = FxObservationCandidate::ecb(date, date, 100, &legs).unwrap();
+        assert!(FxProviderObservation::try_new(candidate.clone(), 100, 100, [1; 32]).is_ok());
         assert!(matches!(
-            FxProviderObservation::try_new(candidate, 101, 100, "A".repeat(64), None),
+            FxProviderObservation::try_new(candidate, 101, 100, [1; 32]),
             Err(FxProviderError::InvalidObservation)
         ));
     }

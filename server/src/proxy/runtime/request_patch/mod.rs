@@ -150,11 +150,13 @@ fn is_relevant_patch_layer(layer: &RequestPatchLayerState) -> bool {
             || (layer.origin == RequestPatchVariantOrigin::ModelSuffix && !layer.enabled))
 }
 
-fn runtime_patch_source_identity(source: &RequestPatchSource) -> (i64, PatchVariantOriginV1) {
+fn runtime_patch_source_identity(source: &RequestPatchSource) -> (i64, i64, PatchVariantOriginV1) {
     match source {
-        RequestPatchSource::Variant { variant_id, origin } => {
-            (*variant_id, diagnostic_patch_origin(origin))
-        }
+        RequestPatchSource::Variant {
+            variant_id,
+            version_id,
+            origin,
+        } => (*variant_id, *version_id, diagnostic_patch_origin(origin)),
     }
 }
 
@@ -200,6 +202,9 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
             variant_id: layer
                 .variant_id
                 .expect("relevant Request Patch layer must have a Variant ID"),
+            version_id: layer
+                .version_id
+                .expect("relevant Request Patch layer must have a Version ID"),
             origin: diagnostic_patch_origin(&layer.origin),
             status: diagnostic_patch_layer_status(&layer.status),
             rule_count: bounded_patch_count(layer.rule_count),
@@ -207,16 +212,18 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
             tombstone: layer.origin == RequestPatchVariantOrigin::ModelSuffix && !layer.enabled,
         });
     let conflicts = trace.conflicts.iter().map(|conflict| {
-        let (lower_variant_id, lower_origin) =
+        let (lower_variant_id, lower_version_id, lower_origin) =
             runtime_patch_source_identity(&conflict.lower_priority_source);
-        let (higher_variant_id, higher_origin) =
+        let (higher_variant_id, higher_version_id, higher_origin) =
             runtime_patch_source_identity(&conflict.higher_priority_source);
         PatchConflictDetailV1 {
             lower_variant_id,
-            lower_rule_id: conflict.lower_priority_rule_id,
+            lower_version_id,
+            lower_rule_ordinal: conflict.lower_priority_rule_ordinal,
             lower_origin,
             higher_variant_id,
-            higher_rule_id: conflict.higher_priority_rule_id,
+            higher_version_id,
+            higher_rule_ordinal: conflict.higher_priority_rule_ordinal,
             higher_origin,
             placement: conflict.placement,
             lower_target: DiagnosticTextV1::new(&conflict.lower_priority_target),
@@ -225,12 +232,13 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
         }
     });
     let applied = trace.applied_rules.iter().enumerate().map(|(index, rule)| {
-        let (variant_id, origin) = runtime_patch_source_identity(&rule.source);
+        let (variant_id, version_id, origin) = runtime_patch_source_identity(&rule.source);
         PatchRuleAppliedDetailV1 {
             variant_id,
-            rule_id: rule
-                .source_rule_id
-                .expect("evaluated Request Patch rule must retain its Rule ID"),
+            version_id,
+            rule_ordinal: rule
+                .source_rule_ordinal
+                .expect("evaluated Request Patch rule must retain its ordinal"),
             origin,
             placement: rule.placement,
             target: DiagnosticTextV1::new(&rule.target),
@@ -242,16 +250,22 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
         .explain
         .iter()
         .filter(|entry| entry.status == RequestPatchExplainStatus::Overridden)
-        .map(|entry| PatchRuleOverriddenDetailV1 {
-            variant_id: entry.rule.variant_id,
-            rule_id: entry.rule.id,
-            origin: diagnostic_patch_origin(&entry.origin),
-            placement: entry.rule.placement,
-            target: DiagnosticTextV1::new(&entry.rule.target),
-            action: entry.rule.operation,
-            effective_rule_id: entry
-                .effective_rule_id
-                .expect("overridden Request Patch rule must retain its effective Rule ID"),
+        .map(|entry| {
+            let effective = entry
+                .effective_rule
+                .expect("overridden Request Patch rule must retain its effective identity");
+            PatchRuleOverriddenDetailV1 {
+                variant_id: entry.rule.variant_id,
+                version_id: entry.rule.version_id,
+                rule_ordinal: entry.rule.ordinal,
+                origin: diagnostic_patch_origin(&entry.origin),
+                placement: entry.rule.placement,
+                target: DiagnosticTextV1::new(&entry.rule.target),
+                action: entry.rule.operation,
+                effective_variant_id: effective.variant_id,
+                effective_version_id: effective.version_id,
+                effective_rule_ordinal: effective.rule_ordinal,
+            }
         });
 
     evidence.record_patch_diagnostics(evaluation, layers, conflicts, applied, overridden)
@@ -301,14 +315,16 @@ fn to_runtime_request_patch_conflict(
         placement: conflict.placement,
         lower_priority_source: RequestPatchSource::Variant {
             variant_id: conflict.lower_priority_variant_id,
+            version_id: conflict.lower_priority_version_id,
             origin: conflict.lower_priority_origin,
         },
-        lower_priority_rule_id: conflict.lower_priority_rule_id,
+        lower_priority_rule_ordinal: conflict.lower_priority_rule_ordinal,
         higher_priority_source: RequestPatchSource::Variant {
             variant_id: conflict.higher_priority_variant_id,
+            version_id: conflict.higher_priority_version_id,
             origin: conflict.higher_priority_origin,
         },
-        higher_priority_rule_id: conflict.higher_priority_rule_id,
+        higher_priority_rule_ordinal: conflict.higher_priority_rule_ordinal,
         lower_priority_target: conflict.lower_priority_target,
         higher_priority_target: conflict.higher_priority_target,
         target_relation: conflict.target_relation,

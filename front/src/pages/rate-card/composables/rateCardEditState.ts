@@ -7,37 +7,31 @@ import { parseSafeInteger } from "./rateCardNumbers.ts";
 
 export interface RateCardLifecycleCapabilities {
   canArchive: boolean;
-  canRestore: boolean;
   canDelete: boolean;
-  canCreateDraft: boolean;
+  canCreateVersion: boolean;
   cancellableVersionIds: number[];
-  draftSourceVersions: RateCardVersionDetail[];
+  reusableVersions: RateCardVersionDetail[];
 }
 
 export function buildRateCardLifecycleCapabilities(
   detail: RateCardDetail,
 ): RateCardLifecycleCapabilities {
-  const draft = detail.versions.find((version) => version.state === "DRAFT");
-  const immutableVersions = detail.versions.filter(
-    (version) => version.state === "PUBLISHED" || version.state === "CANCELLED",
+  const uncancelled = detail.versions.filter((version) => version.phase !== "CANCELLED");
+  const hasEffectiveHistory = uncancelled.some(
+    (version) => version.phase === "CURRENT" || version.phase === "HISTORICAL",
   );
+  const hasLiveFuture = uncancelled.some((version) => version.phase === "FUTURE");
   return {
-    canArchive: detail.state === "ACTIVE" && !draft,
-    canRestore: detail.state === "ARCHIVED",
+    canArchive: detail.state === "ACTIVE",
     canDelete:
-      detail.state === "ACTIVE" &&
-      !draft &&
-      immutableVersions.length === 0 &&
+      !hasEffectiveHistory &&
+      !hasLiveFuture &&
       detail.binding_count === 0,
-    canCreateDraft:
-      detail.state === "ACTIVE" && !draft && immutableVersions.length > 0,
+    canCreateVersion: detail.state === "ACTIVE" && !hasLiveFuture,
     cancellableVersionIds: detail.versions
-      .filter(
-        (version) =>
-          version.state === "PUBLISHED" && version.phase === "FUTURE",
-      )
+      .filter((version) => version.phase === "FUTURE")
       .map((version) => version.id),
-    draftSourceVersions: immutableVersions,
+    reusableVersions: detail.versions,
   };
 }
 
@@ -48,11 +42,8 @@ export interface PreviewUsageInput {
 
 export type PreviewUsageInputs = Record<UsageMeter, PreviewUsageInput>;
 
-export function defaultPreviewSource(
-  hasDraft: boolean,
-  versions: RateCardVersionDetail[],
-): string {
-  return hasDraft ? "DRAFT" : String(versions[0]?.id ?? "");
+export function defaultPreviewSource(versions: RateCardVersionDetail[]): string {
+  return String(versions.find((version) => version.phase !== "CANCELLED")?.id ?? "INLINE");
 }
 
 export function createPreviewUsageInputs(): PreviewUsageInputs {
@@ -61,7 +52,7 @@ export function createPreviewUsageInputs(): PreviewUsageInputs {
     "token.cache_write": { value: "0", unavailable: false },
     "token.cache_read": { value: "0", unavailable: false },
     "token.output": { value: "0", unavailable: false },
-    "request.count": { value: "0", unavailable: false },
+    "request.count": { value: "1", unavailable: false },
     "image.input_count": { value: "0", unavailable: false },
     "image.output_count": { value: "0", unavailable: false },
   };
@@ -74,6 +65,13 @@ export function buildPreviewUsage(
   const usage: Partial<Record<UsageMeter, number | null>> = {};
   for (const meter of applicableMeters) {
     const input = inputs[meter];
+    if (meter === "request.count") {
+      if (input.unavailable || input.value.trim() !== "1") {
+        return { ok: false, meter, message: "request.count must be the known value 1" };
+      }
+      usage[meter] = 1;
+      continue;
+    }
     if (input.unavailable) {
       usage[meter] = null;
       continue;

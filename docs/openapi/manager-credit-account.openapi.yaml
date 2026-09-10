@@ -157,12 +157,13 @@ components:
     CreditReplenishmentInterval: { type: string, enum: [DAILY, WEEKLY, MONTHLY] }
     CreditAccountFields:
       type: object
-      required: [id, currency_code, status, revision, available_amount_micros, available_sub_micro_nonzero, consumed_amount_micros, consumed_sub_micro_nonzero, is_negative, unknown_exposure_count, in_flight_count, replenishment_plan_revision, next_replenishment_at]
+      required: [id, currency_code, status, revision, balance_revision, available_amount_micros, available_sub_micro_nonzero, consumed_amount_micros, consumed_sub_micro_nonzero, is_negative, unknown_exposure_count, in_flight_count, replenishment_plan_revision, next_replenishment_at]
       properties:
         id: { type: integer, format: int64 }
         currency_code: { $ref: "#/components/schemas/AccountCurrency" }
         status: { $ref: "#/components/schemas/CreditAccountStatus" }
-        revision: { type: integer, format: int64, minimum: 0 }
+        revision: { type: integer, format: int64, minimum: 0, description: Account lifecycle CAS revision. }
+        balance_revision: { type: integer, format: int64, minimum: 0, description: Balance projection revision derived from ledger and no-debit settlements. }
         available_amount_micros: { type: integer, format: int64 }
         available_sub_micro_nonzero: { type: boolean }
         consumed_amount_micros: { type: integer, format: int64, minimum: 0 }
@@ -195,11 +196,14 @@ components:
     CreditReplenishmentPlan:
       type: object
       additionalProperties: false
-      required: [id, revision, enabled, mode, interval, timezone, grant_amount_micros, cap_amount_micros, target_amount_micros, amount_sub_micro_nonzero, cap_sub_micro_nonzero, effective_from, next_scheduled_at, created_at, updated_at]
+      required: [id, revision, enabled, version_id, version_no, schema_version, mode, interval, timezone, grant_amount_micros, cap_amount_micros, target_amount_micros, amount_sub_micro_nonzero, cap_sub_micro_nonzero, effective_from, next_scheduled_at, created_at, updated_at]
       properties:
         id: { type: integer, format: int64 }
         revision: { type: integer, format: int64, minimum: 1 }
         enabled: { type: boolean }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
+        schema_version: { type: integer, enum: [1] }
         mode: { $ref: "#/components/schemas/CreditReplenishmentMode" }
         interval: { $ref: "#/components/schemas/CreditReplenishmentInterval" }
         timezone: { type: string }
@@ -214,14 +218,15 @@ components:
         updated_at: { type: integer, format: int64 }
     CreditTransaction:
       type: object
+      description: Immutable non-zero ledger entry. Manager reasons are projected in one batched lookup from CreditAdjustmentReceipt for the current page.
       additionalProperties: false
-      required: [id, kind, amount_micros, amount_sub_micro_nonzero, operation_id, reason, request_record_id, request_id, replenishment_cycle_id, created_at]
+      required: [id, kind, amount_micros, amount_sub_micro_nonzero, manager_operation_id, reason, request_record_id, request_id, replenishment_cycle_id, created_at]
       properties:
         id: { type: integer, format: int64 }
         kind: { $ref: "#/components/schemas/CreditTransactionKind" }
         amount_micros: { type: integer, format: int64 }
         amount_sub_micro_nonzero: { type: boolean }
-        operation_id: { type: [string, "null"], format: uuid }
+        manager_operation_id: { type: [string, "null"], format: uuid }
         reason: { type: [string, "null"], maxLength: 500 }
         request_record_id: { type: [integer, "null"], format: int64 }
         request_id: { type: [string, "null"], format: uuid }
@@ -250,15 +255,31 @@ components:
     CreditAdjustmentResult:
       type: object
       additionalProperties: false
-      required: [created, operation_id, transaction, account]
+      required: [created, receipt, transaction, account]
       properties:
         created: { type: boolean }
-        operation_id: { type: string, format: uuid }
+        receipt: { $ref: "#/components/schemas/CreditAdjustmentReceipt" }
         transaction:
           oneOf:
             - $ref: "#/components/schemas/CreditTransaction"
             - type: "null"
         account: { $ref: "#/components/schemas/CreditAccountSummary" }
+    CreditAdjustmentReceipt:
+      type: object
+      description: Immutable evidence for a normalized Manager command. A zero-delta SET_TO keeps this receipt without creating a transaction or advancing balance_revision.
+      additionalProperties: false
+      required: [operation_id, operation, requested_amount_micros, applied_delta_micros, applied_delta_sub_micro_nonzero, resulting_available_amount_micros, resulting_available_sub_micro_nonzero, balance_revision, reason, created_at]
+      properties:
+        operation_id: { type: string, format: uuid }
+        operation: { $ref: "#/components/schemas/CreditAdjustmentOperation" }
+        requested_amount_micros: { type: integer, format: int64, minimum: 0, maximum: 9223372036854 }
+        applied_delta_micros: { type: integer, format: int64 }
+        applied_delta_sub_micro_nonzero: { type: boolean }
+        resulting_available_amount_micros: { type: integer, format: int64 }
+        resulting_available_sub_micro_nonzero: { type: boolean }
+        balance_revision: { type: integer, format: int64, minimum: 0 }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+        created_at: { type: integer, format: int64 }
     CreditCurrencyRequest:
       type: object
       additionalProperties: false

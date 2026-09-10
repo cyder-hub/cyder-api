@@ -29,7 +29,7 @@ defineEmits<{
     <MobileCrudCard
       v-for="item in items"
       :key="item.logical_model.id"
-      :title="item.logical_model.name"
+      :title="item.logical_model.public_name"
       :description="item.logical_model.description || $t('logicalModelPage.noDescription')"
     >
       <template #header>
@@ -45,7 +45,7 @@ defineEmits<{
         <div class="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-3 py-2.5 first:pt-0">
           <dt class="text-gray-500">{{ $t("logicalModelPage.table.target") }}</dt>
           <dd class="min-w-0 text-right">
-            <p class="truncate font-mono text-gray-800">{{ item.target.model_name }}</p>
+            <p class="truncate font-mono text-gray-800">{{ item.target.public_name }}</p>
             <p class="mt-1 truncate text-gray-500">{{ item.target.provider.name }} · #{{ item.target.id }}</p>
           </dd>
         </div>

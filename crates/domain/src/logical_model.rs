@@ -7,10 +7,12 @@ pub mod availability;
 pub mod lifecycle;
 pub mod public_name;
 pub mod requested_identity;
+pub mod versioned;
 
 pub use availability::*;
 pub use public_name::*;
 pub use requested_identity::*;
+pub use versioned::*;
 
 pub const MAX_LOGICAL_MODEL_NAME_BYTES: usize = 128;
 pub const MAX_LOGICAL_MODEL_DESCRIPTION_CHARS: usize = 500;
@@ -18,6 +20,7 @@ pub const MAX_LOGICAL_MODEL_DESCRIPTION_CHARS: usize = 500;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogicalModel {
     pub id: i64,
+    #[serde(rename = "public_name")]
     pub name: String,
     pub description: Option<String>,
     pub model_kind: ModelKind,
@@ -32,6 +35,7 @@ pub struct LogicalModel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateLogicalModelInput {
+    #[serde(rename = "public_name")]
     pub name: String,
     pub description: Option<String>,
     pub target_model_id: i64,
@@ -49,6 +53,7 @@ pub struct UpdateLogicalModelInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenameLogicalModelInput {
+    #[serde(rename = "public_name")]
     pub name: String,
     pub expected_revision: i64,
 }
@@ -305,6 +310,8 @@ mod tests {
         Model {
             id: 41,
             provider_id: 7,
+            current_version_id: 1,
+            revision: 0,
             model_name: "physical-model".to_string(),
             real_model_name: None,
             model_kind: ModelKind::Chat,

@@ -1,17 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::NaiveDate;
 use diesel::prelude::*;
 
-use super::{
-    mapping::{
-        PreparedObservation, decode_observation, decode_source_state, encode_observation,
-        ensure_automatic_source_accepts, next_source_revision, snapshot_from_observation,
-        source_state_after_success,
-    },
-    *,
-};
+use super::*;
 use crate::{
-    fx::{_postgres_model, _sqlite_model, FxRateFactRow, FxRateSourceStateRow},
+    fx::{
+        _postgres_model, _sqlite_model, FxRateFactRow, FxRateObservationRow, FxRateSourceStateRow,
+    },
     runtime::{
         DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
     },
@@ -23,7 +19,7 @@ struct FxSourceLockRow {
     id: i16,
 }
 
-macro_rules! lock_fx_source {
+macro_rules! lock_source {
     ($conn:expr, $backend:expr) => {{
         let singleton = match $backend {
             DatabaseBackendKind::Postgres => {
@@ -35,7 +31,7 @@ macro_rules! lock_fx_source {
                 )
                 .await
                 .optional()
-                .map_err(|source| db_error("lock FX source singleton", source))?
+                .map_err(|source| db_error("lock FX source state", source))?
                 .map(|row| row.id)
             }
             DatabaseBackendKind::Sqlite => {
@@ -49,7 +45,7 @@ macro_rules! lock_fx_source {
                     &mut *$conn,
                 )
                 .await
-                .map_err(|source| db_error("acquire SQLite FX writer lock", source))?;
+                .map_err(|source| db_error("acquire SQLite FX write transaction", source))?;
                 diesel_async::RunQueryDsl::first::<i16>(
                     fx_rate_source_state::table
                         .filter(fx_rate_source_state::dsl::id.eq(1))
@@ -58,7 +54,7 @@ macro_rules! lock_fx_source {
                 )
                 .await
                 .optional()
-                .map_err(|source| db_error("load FX source singleton", source))?
+                .map_err(|source| db_error("load FX source state", source))?
             }
         };
         if singleton != Some(1) {
@@ -67,27 +63,7 @@ macro_rules! lock_fx_source {
     }};
 }
 
-macro_rules! load_observation_aggregate {
-    ($conn:expr, $parent:expr) => {{
-        let parent = $parent;
-        let facts = diesel_async::RunQueryDsl::load::<FxRateFactRowDb>(
-            fx_rate_fact::table
-                .filter(fx_rate_fact::dsl::observation_id.eq(parent.id))
-                .order(fx_rate_fact::dsl::id.asc())
-                .limit((MAX_FX_FACTS_PER_OBSERVATION + 1) as i64)
-                .select(FxRateFactRowDb::as_select()),
-            $conn,
-        )
-        .await
-        .map_err(|source| db_error("load FX observation facts", source))?
-        .into_iter()
-        .map(|row| row.from_db())
-        .collect::<Vec<_>>();
-        decode_observation(parent, facts)
-    }};
-}
-
-macro_rules! load_source_state {
+macro_rules! load_state {
     ($conn:expr) => {{
         diesel_async::RunQueryDsl::first::<FxRateSourceStateRowDb>(
             fx_rate_source_state::table
@@ -103,7 +79,42 @@ macro_rules! load_source_state {
     }};
 }
 
-macro_rules! replace_source_state {
+macro_rules! load_aggregate {
+    ($conn:expr, $observation_id:expr) => {{
+        let observation_id = $observation_id;
+        let parent = diesel_async::RunQueryDsl::first::<FxRateObservationRowDb>(
+            fx_rate_observation::table
+                .filter(fx_rate_observation::dsl::id.eq(observation_id))
+                .select(FxRateObservationRowDb::as_select()),
+            $conn,
+        )
+        .await
+        .optional()
+        .map_err(|source| db_error("load FX observation", source))?
+        .map(|row| row.from_db());
+        match parent {
+            Some(parent) => {
+                let facts = diesel_async::RunQueryDsl::load::<FxRateFactRowDb>(
+                    fx_rate_fact::table
+                        .filter(fx_rate_fact::dsl::observation_id.eq(observation_id))
+                        .order(fx_rate_fact::dsl::ordinal.asc())
+                        .limit((MAX_FX_FACTS_PER_OBSERVATION + 1) as i64)
+                        .select(FxRateFactRowDb::as_select()),
+                    $conn,
+                )
+                .await
+                .map_err(|source| db_error("load FX observation facts", source))?
+                .into_iter()
+                .map(|row| row.from_db())
+                .collect::<Vec<_>>();
+                decode_observation(parent, facts).map(Some)
+            }
+            None => Ok(None),
+        }
+    }};
+}
+
+macro_rules! replace_state {
     ($conn:expr, $current:expr, $next:expr) => {{
         let current = $current;
         let next = $next;
@@ -115,11 +126,6 @@ macro_rules! replace_source_state {
             )
             .set((
                 fx_rate_source_state::dsl::automatic_enabled.eq(next.automatic_enabled),
-                fx_rate_source_state::dsl::active_provider
-                    .eq(DbFxRateProvider::from(next.active_provider)),
-                fx_rate_source_state::dsl::pending_provider
-                    .eq(DbNullableFxRateProvider::from(next.pending_provider)),
-                fx_rate_source_state::dsl::manual_override.eq(next.manual_override),
                 fx_rate_source_state::dsl::revision.eq(next.revision),
                 fx_rate_source_state::dsl::last_attempt_at.eq(next.last_attempt_at),
                 fx_rate_source_state::dsl::last_success_at.eq(next.last_success_at),
@@ -129,13 +135,13 @@ macro_rules! replace_source_state {
             $conn,
         )
         .await
-        .map_err(|source| db_error("replace FX source state", source))?;
+        .map_err(|source| db_error("compare-and-swap FX source state", source))?;
         if affected != 1 {
-            return Err(integrity(
-                "FX source state compare-and-swap affected no row",
-            ));
+            return Err(FxRateRepositoryError::SourceRevisionConflict {
+                expected: current.revision,
+                actual: current.revision.saturating_add(1),
+            });
         }
-        Ok::<_, FxRateRepositoryError>(next)
     }};
 }
 
@@ -183,74 +189,67 @@ impl FxRateRepository {
                     async_db_execute!(connection as conn, {
                         use diesel_async::AsyncConnection;
                         conn.transaction(async move |conn| {
-                            lock_fx_source!(conn, backend);
-                            let existing =
-                                diesel_async::RunQueryDsl::first::<FxRateObservationRowDb>(
-                                    fx_rate_observation::table
-                                        .filter(
-                                            fx_rate_observation::dsl::fingerprint
-                                                .eq(&prepared.identity_fingerprint),
-                                        )
-                                        .select(FxRateObservationRowDb::as_select()),
-                                    &mut *conn,
-                                )
-                                .await
-                                .optional()
-                                .map_err(|source| {
-                                    db_error("find FX observation idempotency key", source)
-                                })?
-                                .map(|row| row.from_db());
-                            if let Some(existing) = existing {
-                                let observation = load_observation_aggregate!(conn, existing)?;
+                            lock_source!(conn, backend);
+                            let existing_id = diesel_async::RunQueryDsl::first::<i64>(
+                                fx_rate_observation::table
+                                    .filter(
+                                        fx_rate_observation::dsl::idempotency_sha256
+                                            .eq(prepared.candidate.business_sha256().as_slice()),
+                                    )
+                                    .select(fx_rate_observation::dsl::id),
+                                &mut *conn,
+                            )
+                            .await
+                            .optional()
+                            .map_err(|source| db_error("find FX idempotency key", source))?;
+                            if let Some(existing_id) = existing_id {
+                                let observation = load_aggregate!(&mut *conn, existing_id)?
+                                    .ok_or_else(|| integrity("FX idempotency row disappeared"))?;
                                 if !prepared.equivalent_to(&observation) {
                                     return Err(FxRateRepositoryError::ContentConflict);
                                 }
-                                let current = load_source_state!(conn)?;
-                                let next =
+                                let current = load_state!(&mut *conn)?;
+                                let source_state =
                                     if prepared.candidate.kind() == FxObservationKind::Automatic {
-                                        let next = source_state_after_success(&current, &prepared)?;
-                                        replace_source_state!(conn, current, next)?
+                                        let next = state_after_success(&current, &prepared)?;
+                                        replace_state!(&mut *conn, &current, &next);
+                                        next
                                     } else {
                                         current
                                     };
                                 return Ok(AppendFxObservationResult {
                                     observation,
-                                    source_state: decode_source_state(next)?,
+                                    source_state: decode_state(source_state)?,
                                     created: false,
                                 });
                             }
 
                             let (parent, facts) =
                                 encode_observation(observation_id, &fact_ids, &prepared)?;
-                            let observation = decode_observation(parent.clone(), facts.clone())?;
-                            let affected = diesel_async::RunQueryDsl::execute(
+                            diesel_async::RunQueryDsl::execute(
                                 diesel::insert_into(fx_rate_observation::table)
                                     .values(FxRateObservationRowDb::to_db(&parent)),
                                 &mut *conn,
                             )
                             .await
                             .map_err(|source| db_error("insert FX observation", source))?;
-                            if affected != 1 {
-                                return Err(integrity("FX observation insert affected no row"));
-                            }
                             for fact in &facts {
-                                let affected = diesel_async::RunQueryDsl::execute(
+                                diesel_async::RunQueryDsl::execute(
                                     diesel::insert_into(fx_rate_fact::table)
                                         .values(FxRateFactRowDb::to_db(fact)),
                                     &mut *conn,
                                 )
                                 .await
                                 .map_err(|source| db_error("insert FX fact", source))?;
-                                if affected != 1 {
-                                    return Err(integrity("FX fact insert affected no row"));
-                                }
                             }
-                            let current = load_source_state!(conn)?;
-                            let next = source_state_after_success(&current, &prepared)?;
-                            let next = replace_source_state!(conn, current, next)?;
+
+                            let observation = decode_observation(parent, facts)?;
+                            let current = load_state!(&mut *conn)?;
+                            let next = state_after_success(&current, &prepared)?;
+                            replace_state!(&mut *conn, &current, &next);
                             Ok(AppendFxObservationResult {
                                 observation,
-                                source_state: decode_source_state(next)?,
+                                source_state: decode_state(next)?,
                                 created: true,
                             })
                         })
@@ -268,8 +267,7 @@ impl FxRateRepository {
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let row = load_source_state!(&mut **conn)?;
-                        decode_source_state(row)
+                        decode_state(load_state!(&mut **conn)?)
                     })
                 })
             })
@@ -280,7 +278,6 @@ impl FxRateRepository {
         database: &DatabaseRuntime,
         expected_revision: i64,
         enabled: bool,
-        provider: FxRateProvider,
         updated_at: i64,
     ) -> Result<PersistedFxRateSourceState, FxRateRepositoryError> {
         if expected_revision < 0 || updated_at < 0 {
@@ -295,41 +292,28 @@ impl FxRateRepository {
                     async_db_execute!(connection as conn, {
                         use diesel_async::AsyncConnection;
                         conn.transaction(async move |conn| {
-                            lock_fx_source!(conn, backend);
-                            let current = load_source_state!(conn)?;
+                            lock_source!(conn, backend);
+                            let current = load_state!(&mut *conn)?;
                             if current.revision != expected_revision {
                                 return Err(FxRateRepositoryError::SourceRevisionConflict {
                                     expected: expected_revision,
                                     actual: current.revision,
                                 });
                             }
-                            let already_configured = current.automatic_enabled == enabled
-                                && (!enabled || current.active_provider == provider)
-                                && current.pending_provider.is_none();
-                            if already_configured {
-                                return decode_source_state(current);
+                            if current.automatic_enabled == enabled {
+                                return decode_state(current);
                             }
-                            let revision = next_source_revision(current.revision)?;
-                            let (active_provider, pending_provider) =
-                                if enabled && provider != current.active_provider {
-                                    (current.active_provider, Some(provider))
-                                } else {
-                                    (provider, None)
-                                };
                             let next = FxRateSourceStateRow {
                                 id: 1,
                                 automatic_enabled: enabled,
-                                active_provider,
-                                pending_provider,
-                                manual_override: current.manual_override,
-                                revision,
+                                revision: next_revision(current.revision)?,
                                 last_attempt_at: current.last_attempt_at,
                                 last_success_at: current.last_success_at,
                                 last_error_code: current.last_error_code.clone(),
-                                updated_at,
+                                updated_at: updated_at.max(current.updated_at),
                             };
-                            let next = replace_source_state!(conn, current, next)?;
-                            decode_source_state(next)
+                            replace_state!(&mut *conn, &current, &next);
+                            decode_state(next)
                         })
                         .await
                     })
@@ -340,11 +324,10 @@ impl FxRateRepository {
 
     pub async fn record_automatic_failure(
         database: &DatabaseRuntime,
-        provider: FxRateProvider,
         attempted_at: i64,
         error_code: &'static str,
     ) -> Result<PersistedFxRateSourceState, FxRateRepositoryError> {
-        if attempted_at < 0 || error_code.is_empty() || error_code.len() > 64 {
+        if attempted_at < 0 || !(1..=64).contains(&error_code.len()) {
             return Err(FxRateRepositoryError::InvalidObservation(
                 "FX automatic failure metadata is invalid",
             ));
@@ -356,34 +339,30 @@ impl FxRateRepository {
                     async_db_execute!(connection as conn, {
                         use diesel_async::AsyncConnection;
                         conn.transaction(async move |conn| {
-                            lock_fx_source!(conn, backend);
-                            let current = load_source_state!(conn)?;
-                            ensure_automatic_source_accepts(&current, provider)?;
+                            lock_source!(conn, backend);
+                            let current = load_state!(&mut *conn)?;
+                            if !current.automatic_enabled {
+                                return Err(FxRateRepositoryError::AutomaticSourceDisabled);
+                            }
                             if current
                                 .last_attempt_at
                                 .is_some_and(|last| last > attempted_at)
+                                || (current.last_attempt_at == Some(attempted_at)
+                                    && current.last_error_code.as_deref() == Some(error_code))
                             {
-                                return decode_source_state(current);
-                            }
-                            if current.last_attempt_at == Some(attempted_at)
-                                && current.last_error_code.as_deref() == Some(error_code)
-                            {
-                                return decode_source_state(current);
+                                return decode_state(current);
                             }
                             let next = FxRateSourceStateRow {
                                 id: 1,
-                                automatic_enabled: current.automatic_enabled,
-                                active_provider: current.active_provider,
-                                pending_provider: current.pending_provider,
-                                manual_override: current.manual_override,
-                                revision: next_source_revision(current.revision)?,
+                                automatic_enabled: true,
+                                revision: next_revision(current.revision)?,
                                 last_attempt_at: Some(attempted_at),
                                 last_success_at: current.last_success_at,
                                 last_error_code: Some(error_code.to_string()),
                                 updated_at: attempted_at.max(current.updated_at),
                             };
-                            let next = replace_source_state!(conn, current, next)?;
-                            decode_source_state(next)
+                            replace_state!(&mut *conn, &current, &next);
+                            decode_state(next)
                         })
                         .await
                     })
@@ -400,22 +379,7 @@ impl FxRateRepository {
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let parent = diesel_async::RunQueryDsl::first::<FxRateObservationRowDb>(
-                            fx_rate_observation::table
-                                .filter(fx_rate_observation::dsl::id.eq(observation_id))
-                                .select(FxRateObservationRowDb::as_select()),
-                            &mut **conn,
-                        )
-                        .await
-                        .optional()
-                        .map_err(|source| db_error("load FX observation", source))?
-                        .map(|row| row.from_db());
-                        match parent {
-                            Some(parent) => {
-                                load_observation_aggregate!(&mut **conn, parent).map(Some)
-                            }
-                            None => Ok(None),
-                        }
+                        load_aggregate!(&mut **conn, observation_id)
                     })
                 })
             })
@@ -425,7 +389,7 @@ impl FxRateRepository {
     pub async fn load_fact(
         database: &DatabaseRuntime,
         fact_id: i64,
-    ) -> Result<Option<PersistedFxRateFact>, FxRateRepositoryError> {
+    ) -> Result<Option<FxRateFactListItem>, FxRateRepositoryError> {
         let observation_id = database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -451,8 +415,10 @@ impl FxRateRepository {
             .ok_or_else(|| integrity("FX fact references a missing observation"))?;
         observation
             .facts
-            .into_iter()
+            .iter()
             .find(|fact| fact.id == fact_id)
+            .cloned()
+            .map(|fact| FxRateFactListItem { fact, observation })
             .map(Some)
             .ok_or_else(|| integrity("located FX fact disappeared from its observation"))
     }
@@ -463,7 +429,7 @@ impl FxRateRepository {
         limit: i64,
     ) -> Result<FxRateFactListPage, FxRateRepositoryError> {
         if !(1..=MAX_FX_FACT_LIST_LIMIT).contains(&limit)
-            || cursor.is_some_and(|cursor| cursor.created_at < 0 || cursor.id <= 0)
+            || cursor.is_some_and(|cursor| cursor.observed_at < 0 || cursor.id <= 0)
         {
             return Err(FxRateRepositoryError::InvalidObservation(
                 "FX fact list cursor or limit is invalid",
@@ -474,16 +440,17 @@ impl FxRateRepository {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         if let Some(cursor) = cursor {
-                            let persisted_created_at = diesel_async::RunQueryDsl::first::<i64>(
+                            let persisted = diesel_async::RunQueryDsl::first::<i64>(
                                 fx_rate_fact::table
+                                    .inner_join(fx_rate_observation::table)
                                     .filter(fx_rate_fact::dsl::id.eq(cursor.id))
-                                    .select(fx_rate_fact::dsl::created_at),
+                                    .select(fx_rate_observation::dsl::observed_at),
                                 &mut **conn,
                             )
                             .await
                             .optional()
                             .map_err(|source| db_error("validate FX fact cursor", source))?;
-                            if persisted_created_at != Some(cursor.created_at) {
+                            if persisted != Some(cursor.observed_at) {
                                 return Err(FxRateRepositoryError::CursorNotFound);
                             }
                         }
@@ -493,11 +460,11 @@ impl FxRateRepository {
                             .into_boxed();
                         if let Some(cursor) = cursor {
                             query = query.filter(
-                                fx_rate_fact::dsl::created_at.lt(cursor.created_at).or(
-                                    fx_rate_fact::dsl::created_at
-                                        .eq(cursor.created_at)
-                                        .and(fx_rate_fact::dsl::id.lt(cursor.id)),
-                                ),
+                                fx_rate_observation::dsl::observed_at
+                                    .lt(cursor.observed_at)
+                                    .or(fx_rate_observation::dsl::observed_at
+                                        .eq(cursor.observed_at)
+                                        .and(fx_rate_fact::dsl::id.lt(cursor.id))),
                             );
                         }
                         let selected = diesel_async::RunQueryDsl::load::<(
@@ -506,7 +473,7 @@ impl FxRateRepository {
                         )>(
                             query
                                 .order((
-                                    fx_rate_fact::dsl::created_at.desc(),
+                                    fx_rate_observation::dsl::observed_at.desc(),
                                     fx_rate_fact::dsl::id.desc(),
                                 ))
                                 .limit(limit + 1)
@@ -517,7 +484,10 @@ impl FxRateRepository {
                             &mut **conn,
                         )
                         .await
-                        .map_err(|source| db_error("list FX facts", source))?;
+                        .map_err(|source| db_error("list FX facts", source))?
+                        .into_iter()
+                        .map(|(fact, observation)| (fact.from_db(), observation.from_db()))
+                        .collect::<Vec<_>>();
                         let has_more = selected.len() > limit as usize;
                         let selected = selected
                             .into_iter()
@@ -532,7 +502,7 @@ impl FxRateRepository {
 
                         let observation_ids = selected
                             .iter()
-                            .map(|(_, observation)| *observation.id())
+                            .map(|(_, observation)| observation.id)
                             .collect::<BTreeSet<_>>();
                         let all_facts = diesel_async::RunQueryDsl::load::<FxRateFactRowDb>(
                             fx_rate_fact::table
@@ -542,57 +512,56 @@ impl FxRateRepository {
                                 )
                                 .order((
                                     fx_rate_fact::dsl::observation_id.asc(),
-                                    fx_rate_fact::dsl::id.asc(),
+                                    fx_rate_fact::dsl::ordinal.asc(),
                                 ))
                                 .select(FxRateFactRowDb::as_select()),
                             &mut **conn,
                         )
                         .await
-                        .map_err(|source| db_error("load listed FX observation facts", source))?
+                        .map_err(|source| db_error("load listed FX graphs", source))?
                         .into_iter()
                         .map(|row| row.from_db())
                         .fold(
                             BTreeMap::<i64, Vec<FxRateFactRow>>::new(),
-                            |mut grouped, fact| {
-                                grouped.entry(fact.observation_id).or_default().push(fact);
-                                grouped
+                            |mut groups, row| {
+                                groups.entry(row.observation_id).or_default().push(row);
+                                groups
                             },
                         );
-
                         let mut observations = BTreeMap::new();
-                        for (_, observation) in &selected {
-                            if observations.contains_key(observation.id()) {
+                        for (_, parent) in &selected {
+                            if observations.contains_key(&parent.id) {
                                 continue;
                             }
-                            let facts =
-                                all_facts.get(observation.id()).cloned().unwrap_or_default();
                             observations.insert(
-                                *observation.id(),
-                                decode_observation(observation.clone().from_db(), facts)?,
+                                parent.id,
+                                decode_observation(
+                                    parent.clone(),
+                                    all_facts.get(&parent.id).cloned().unwrap_or_default(),
+                                )?,
                             );
                         }
                         let mut items = Vec::with_capacity(selected.len());
-                        for (selected_fact, selected_observation) in selected {
+                        for (selected_fact, parent) in selected {
                             let observation = observations
-                                .get(selected_observation.id())
+                                .get(&parent.id)
                                 .cloned()
                                 .ok_or_else(|| integrity("listed FX observation disappeared"))?;
                             let fact = observation
                                 .facts
                                 .iter()
-                                .find(|fact| fact.id == *selected_fact.id())
+                                .find(|fact| fact.id == selected_fact.id)
                                 .cloned()
                                 .ok_or_else(|| integrity("listed FX fact disappeared"))?;
                             items.push(FxRateFactListItem { fact, observation });
                         }
-                        let next_cursor = if has_more {
-                            items.last().map(|item| FxRateFactCursor {
-                                created_at: item.fact.created_at,
-                                id: item.fact.id,
-                            })
-                        } else {
-                            None
-                        };
+                        let next_cursor = has_more.then(|| {
+                            let last = items.last().expect("non-empty page has a final item");
+                            FxRateFactCursor {
+                                observed_at: last.observation.candidate.observed_at_ms(),
+                                id: last.fact.id,
+                            }
+                        });
                         Ok(FxRateFactListPage { items, next_cursor })
                     })
                 })
@@ -606,62 +575,60 @@ impl FxRateRepository {
         account_currency: CurrencyCode,
         pricing_at: i64,
     ) -> Result<FxRateSnapshot, FxRateRepositoryError> {
-        if pricing_at < 0 {
+        if pricing_at < 0
+            || !SUPPORTED_FX_CURRENCIES.contains(&source_currency.as_str())
+            || !["CNY", "USD"].contains(&account_currency.as_str())
+        {
             return Err(FxRateRepositoryError::InvalidObservation(
-                "pricing time cannot be negative",
+                "FX lookup currency or pricing time is invalid",
             ));
         }
-        let anchor = load_latest_fact(database, None, pricing_at)
-            .await?
-            .ok_or(FxRateRepositoryError::GlobalRateMissing { pricing_at })?;
-        if source_currency == account_currency {
-            return snapshot_from_observation(
-                source_currency,
-                account_currency,
-                FxRatio::same_currency(),
-                None,
-                true,
-                anchor,
-            );
-        }
-
-        let pair = (
-            source_currency.as_str().to_string(),
-            account_currency.as_str().to_string(),
-        );
-        let resolved = load_latest_fact(database, Some(pair), pricing_at)
-            .await?
-            .ok_or_else(|| FxRateRepositoryError::PairMissing {
-                base_currency: source_currency.to_string(),
-                quote_currency: account_currency.to_string(),
-                pricing_at,
-            })?;
-        let selected = resolved
-            .facts
-            .iter()
-            .find(|fact| {
-                fact.candidate.pair().base() == &source_currency
-                    && fact.candidate.pair().quote() == &account_currency
-                    && fact.effective_at <= pricing_at
-            })
-            .cloned()
-            .ok_or_else(|| integrity("selected FX pair fact is absent from its observation"))?;
-        snapshot_from_observation(
+        let same_currency = source_currency == account_currency;
+        let pair = (!same_currency).then(|| {
+            (
+                source_currency.as_str().to_string(),
+                account_currency.as_str().to_string(),
+            )
+        });
+        let selected = load_visible_fact(database, pair, pricing_at).await?;
+        let Some((fact, observation)) = selected else {
+            return Err(if same_currency {
+                FxRateRepositoryError::GlobalRateMissing { pricing_at }
+            } else {
+                FxRateRepositoryError::PairMissing {
+                    base_currency: source_currency.to_string(),
+                    quote_currency: account_currency.to_string(),
+                    pricing_at,
+                }
+            });
+        };
+        let ratio = if same_currency {
+            FxRatio::same_currency()
+        } else {
+            normalized_ratio(&fact)?
+        };
+        Ok(FxRateSnapshot {
             source_currency,
             account_currency,
-            selected.candidate.ratio(),
-            Some(selected.candidate.derivation()),
-            false,
-            resolved,
-        )
+            ratio,
+            fact_id: fact.id,
+            observation_id: observation.id,
+            derivation: (!same_currency).then_some(fact.derivation),
+            readiness_anchor_only: same_currency,
+            provider: observation.provider,
+            provider_date: parse_optional_date(observation.provider_date.as_deref())?,
+            published_at: observation.published_at,
+            observed_at: observation.observed_at,
+            effective_at: fact.effective_at,
+        })
     }
 }
 
-async fn load_latest_fact(
+async fn load_visible_fact(
     database: &DatabaseRuntime,
     pair: Option<(String, String)>,
     pricing_at: i64,
-) -> Result<Option<PersistedFxRateObservation>, FxRateRepositoryError> {
+) -> Result<Option<(FxRateFactRow, FxRateObservationRow)>, FxRateRepositoryError> {
     database
         .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
@@ -669,18 +636,14 @@ async fn load_latest_fact(
                     let mut query = fx_rate_fact::table
                         .inner_join(fx_rate_observation::table)
                         .filter(fx_rate_fact::dsl::effective_at.le(pricing_at))
-                        .filter(fx_rate_observation::dsl::fetched_at.le(pricing_at))
-                        .filter(fx_rate_observation::dsl::created_at.le(pricing_at))
+                        .filter(fx_rate_observation::dsl::observed_at.le(pricing_at))
                         .into_boxed();
                     if let Some((base, quote)) = pair {
                         query = query
                             .filter(fx_rate_fact::dsl::base_currency.eq(base))
                             .filter(fx_rate_fact::dsl::quote_currency.eq(quote));
                     }
-                    let selected = diesel_async::RunQueryDsl::first::<(
-                        FxRateFactRowDb,
-                        FxRateObservationRowDb,
-                    )>(
+                    diesel_async::RunQueryDsl::first::<(FxRateFactRowDb, FxRateObservationRowDb)>(
                         query
                             .order((
                                 fx_rate_fact::dsl::effective_at.desc(),
@@ -694,16 +657,316 @@ async fn load_latest_fact(
                     )
                     .await
                     .optional()
-                    .map_err(|source| db_error("resolve latest FX fact", source))?;
-                    match selected {
-                        Some((_fact, observation)) => {
-                            load_observation_aggregate!(&mut **conn, observation.from_db())
-                                .map(Some)
-                        }
-                        None => Ok(None),
-                    }
+                    .map(|selected| {
+                        selected.map(|(fact, observation)| (fact.from_db(), observation.from_db()))
+                    })
+                    .map_err(|source| db_error("resolve visible FX fact", source))
                 })
             })
         })
         .await
+}
+
+#[derive(Clone)]
+struct PreparedObservation {
+    candidate: FxObservationCandidate,
+    published_at: Option<i64>,
+    raw_sha256: Option<[u8; 32]>,
+    manual_reason: Option<String>,
+    effective_at: i64,
+}
+
+impl PreparedObservation {
+    fn automatic(input: FxAutomaticObservationInput) -> Self {
+        Self {
+            candidate: input.candidate,
+            published_at: Some(input.published_at),
+            raw_sha256: Some(input.raw_sha256),
+            manual_reason: None,
+            effective_at: input.effective_at,
+        }
+    }
+
+    fn manual(input: FxManualObservationInput) -> Self {
+        let effective_at = input.candidate.observed_at_ms();
+        Self {
+            candidate: input.candidate,
+            published_at: None,
+            raw_sha256: None,
+            manual_reason: Some(input.reason),
+            effective_at,
+        }
+    }
+
+    fn equivalent_to(&self, persisted: &PersistedFxRateObservation) -> bool {
+        self.candidate.kind() == persisted.candidate.kind()
+            && self.candidate.provider() == persisted.candidate.provider()
+            && self.candidate.provider_date() == persisted.candidate.provider_date()
+            && self.candidate.business_sha256() == persisted.candidate.business_sha256()
+            && self.candidate.facts() == persisted.candidate.facts()
+            && self.manual_reason == persisted.manual_reason
+    }
+}
+
+fn encode_observation(
+    observation_id: i64,
+    fact_ids: &[i64],
+    prepared: &PreparedObservation,
+) -> Result<(FxRateObservationRow, Vec<FxRateFactRow>), FxRateRepositoryError> {
+    if fact_ids.len() != prepared.candidate.facts().len() {
+        return Err(integrity("FX Fact ID allocation does not match the graph"));
+    }
+    let parent = FxRateObservationRow {
+        id: observation_id,
+        kind: prepared.candidate.kind(),
+        provider: prepared.candidate.provider(),
+        provider_date: prepared
+            .candidate
+            .provider_date()
+            .map(|date| date.to_string()),
+        published_at: prepared.published_at,
+        observed_at: prepared.candidate.observed_at_ms(),
+        server_local_date: prepared.candidate.server_local_date().to_string(),
+        idempotency_sha256: prepared.candidate.business_sha256().to_vec(),
+        raw_sha256: prepared.raw_sha256.map(|hash| hash.to_vec()),
+        manual_reason: prepared.manual_reason.clone(),
+    };
+    let facts = prepared
+        .candidate
+        .facts()
+        .iter()
+        .enumerate()
+        .map(|(ordinal, fact)| {
+            let parents = fact
+                .parent_ordinals()
+                .iter()
+                .map(|parent| {
+                    fact_ids
+                        .get(usize::from(*parent))
+                        .copied()
+                        .ok_or_else(|| integrity("FX parent ordinal is outside the graph"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(FxRateFactRow {
+                id: fact_ids[ordinal],
+                observation_id,
+                ordinal: i16::try_from(ordinal).map_err(|_| integrity("FX ordinal exceeds i16"))?,
+                base_currency: fact.pair().base().to_string(),
+                quote_currency: fact.pair().quote().to_string(),
+                rate_numerator: fact.ratio().numerator(),
+                rate_denominator: fact.ratio().denominator(),
+                derivation: fact.derivation(),
+                parent_fact_id_a: parents.first().copied(),
+                parent_fact_id_b: parents.get(1).copied(),
+                effective_at: prepared.effective_at,
+            })
+        })
+        .collect::<Result<Vec<_>, FxRateRepositoryError>>()?;
+    Ok((parent, facts))
+}
+
+fn decode_observation(
+    parent: FxRateObservationRow,
+    mut rows: Vec<FxRateFactRow>,
+) -> Result<PersistedFxRateObservation, FxRateRepositoryError> {
+    rows.sort_by_key(|row| row.ordinal);
+    let expected_count = match parent.kind {
+        FxObservationKind::Automatic => 10,
+        FxObservationKind::Manual => 2,
+    };
+    if rows.len() != expected_count
+        || parent.idempotency_sha256.len() != 32
+        || rows
+            .iter()
+            .enumerate()
+            .any(|(ordinal, row)| row.observation_id != parent.id || row.ordinal != ordinal as i16)
+    {
+        return Err(integrity(
+            "FX observation graph cardinality or ordinals are invalid",
+        ));
+    }
+    let mut id_to_ordinal = BTreeMap::new();
+    let mut candidates = Vec::with_capacity(rows.len());
+    let mut persisted = Vec::with_capacity(rows.len());
+    for (ordinal, row) in rows.into_iter().enumerate() {
+        let pair = FxRatePair::try_new(
+            CurrencyCode::parse(&row.base_currency)
+                .map_err(|_| integrity("FX base currency is invalid"))?,
+            CurrencyCode::parse(&row.quote_currency)
+                .map_err(|_| integrity("FX quote currency is invalid"))?,
+        )
+        .map_err(|_| integrity("FX pair is outside the closed graph"))?;
+        let ratio = normalized_ratio(&row)?;
+        let parent_fact_ids = [row.parent_fact_id_a, row.parent_fact_id_b]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let parent_ordinals = parent_fact_ids
+            .iter()
+            .map(|parent_id| {
+                id_to_ordinal
+                    .get(parent_id)
+                    .copied()
+                    .ok_or_else(|| integrity("FX parent is not an earlier Fact in the graph"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let candidate = FxFactCandidate::try_new(pair, ratio, row.derivation, parent_ordinals)
+            .map_err(|_| integrity("FX derivation parent shape is invalid"))?;
+        id_to_ordinal.insert(row.id, ordinal as u16);
+        candidates.push(candidate.clone());
+        persisted.push(PersistedFxRateFact {
+            id: row.id,
+            observation_id: row.observation_id,
+            ordinal: ordinal as u16,
+            candidate,
+            parent_fact_ids,
+            effective_at: row.effective_at,
+        });
+    }
+
+    let digest: [u8; 32] = parent
+        .idempotency_sha256
+        .as_slice()
+        .try_into()
+        .map_err(|_| integrity("FX idempotency digest length is invalid"))?;
+    let local_date = parse_date(&parent.server_local_date)?;
+    let candidate = match parent.kind {
+        FxObservationKind::Automatic => {
+            let provider = parent
+                .provider
+                .ok_or_else(|| integrity("automatic FX provider is missing"))?;
+            let provider_date = parse_date(
+                parent
+                    .provider_date
+                    .as_deref()
+                    .ok_or_else(|| integrity("automatic FX provider date is missing"))?,
+            )?;
+            let candidate = FxObservationCandidate::automatic(
+                provider,
+                provider_date,
+                local_date,
+                parent.observed_at,
+                candidates,
+            )
+            .map_err(|_| integrity("automatic FX graph is noncanonical"))?;
+            if candidate.business_sha256() != &digest {
+                return Err(integrity("automatic FX business digest is invalid"));
+            }
+            candidate
+        }
+        FxObservationKind::Manual => FxObservationCandidate::manual_with_facts(
+            local_date,
+            parent.observed_at,
+            candidates,
+            digest,
+        )
+        .map_err(|_| integrity("manual FX graph is noncanonical"))?,
+    };
+    let raw_sha256 = parent
+        .raw_sha256
+        .map(|raw| {
+            raw.as_slice()
+                .try_into()
+                .map_err(|_| integrity("FX raw digest length is invalid"))
+        })
+        .transpose()?;
+    Ok(PersistedFxRateObservation {
+        id: parent.id,
+        candidate,
+        published_at: parent.published_at,
+        raw_sha256,
+        manual_reason: parent.manual_reason,
+        facts: persisted,
+    })
+}
+
+fn normalized_ratio(row: &FxRateFactRow) -> Result<FxRatio, FxRateRepositoryError> {
+    let ratio = FxRatio::try_new(row.rate_numerator, row.rate_denominator)
+        .map_err(|_| integrity("FX ratio is invalid"))?;
+    if ratio.numerator() != row.rate_numerator || ratio.denominator() != row.rate_denominator {
+        return Err(integrity("FX ratio is not gcd-normalized"));
+    }
+    Ok(ratio)
+}
+
+fn parse_date(value: &str) -> Result<NaiveDate, FxRateRepositoryError> {
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map_err(|_| integrity("FX date is invalid"))?;
+    if date.to_string() != value {
+        return Err(integrity("FX date is not canonical"));
+    }
+    Ok(date)
+}
+
+fn parse_optional_date(value: Option<&str>) -> Result<Option<NaiveDate>, FxRateRepositoryError> {
+    value.map(parse_date).transpose()
+}
+
+fn decode_state(
+    row: FxRateSourceStateRow,
+) -> Result<PersistedFxRateSourceState, FxRateRepositoryError> {
+    if row.id != 1
+        || row.revision < 0
+        || row.updated_at < 0
+        || row
+            .last_attempt_at
+            .is_some_and(|value| value < 0 || value > row.updated_at)
+        || row
+            .last_success_at
+            .is_some_and(|value| value < 0 || value > row.updated_at)
+        || row
+            .last_error_code
+            .as_ref()
+            .is_some_and(|value| !(1..=64).contains(&value.len()))
+    {
+        return Err(integrity("FX source state is invalid"));
+    }
+    Ok(PersistedFxRateSourceState {
+        automatic_enabled: row.automatic_enabled,
+        revision: row.revision,
+        last_attempt_at: row.last_attempt_at,
+        last_success_at: row.last_success_at,
+        last_error_code: row.last_error_code,
+        updated_at: row.updated_at,
+    })
+}
+
+fn state_after_success(
+    current: &FxRateSourceStateRow,
+    prepared: &PreparedObservation,
+) -> Result<FxRateSourceStateRow, FxRateRepositoryError> {
+    let observed_at = prepared.candidate.observed_at_ms();
+    match prepared.candidate.kind() {
+        FxObservationKind::Automatic => {
+            if !current.automatic_enabled {
+                return Err(FxRateRepositoryError::AutomaticSourceDisabled);
+            }
+            Ok(FxRateSourceStateRow {
+                id: 1,
+                automatic_enabled: true,
+                revision: next_revision(current.revision)?,
+                last_attempt_at: Some(current.last_attempt_at.unwrap_or(0).max(observed_at)),
+                last_success_at: Some(current.last_success_at.unwrap_or(0).max(observed_at)),
+                last_error_code: None,
+                updated_at: current.updated_at.max(observed_at),
+            })
+        }
+        FxObservationKind::Manual => Ok(FxRateSourceStateRow {
+            id: 1,
+            automatic_enabled: false,
+            revision: next_revision(current.revision)?,
+            last_attempt_at: current.last_attempt_at,
+            last_success_at: current.last_success_at,
+            last_error_code: current.last_error_code.clone(),
+            updated_at: current.updated_at.max(observed_at),
+        }),
+    }
+}
+
+fn next_revision(revision: i64) -> Result<i64, FxRateRepositoryError> {
+    revision
+        .checked_add(1)
+        .ok_or(FxRateRepositoryError::InvalidObservation(
+            "FX source revision overflowed",
+        ))
 }

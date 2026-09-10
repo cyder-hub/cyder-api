@@ -43,15 +43,11 @@ use {
     },
     cyder_database::{
         TestDatabase,
-        cost_fact::CostFactRepository,
         request_diagnostic::RequestDiagnosticRecordContext,
         request_record::{
             RequestRecordRepository, models_list_record_fixture, parse_error_record_fixture,
             success_record_fixture,
         },
-    },
-    cyder_domain::cost::rating::{
-        RatingEngineInput, RatingRequestOutcome, RatingStatus, rate_cost_fact,
     },
     cyder_domain::enums::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
@@ -62,7 +58,6 @@ use {
         EvidenceEnvelopeV11, EvidenceEnvelopeV12, LogicalModelSnapshot, TransformAction,
         TransformFailureOrigin, TransformOutcomeKind, TransformReasonCode,
     },
-    cyder_domain::transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
     cyder_domain::usage::{
         UsageDetail, UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
         UsageProducerProfile,

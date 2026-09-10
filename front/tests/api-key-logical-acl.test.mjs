@@ -19,13 +19,13 @@ const t = (key, named) =>
 function rule(overrides = {}) {
   return {
     effect: "ALLOW",
-    scope: "PROVIDER",
-    priority: "10",
+    target_kind: "PROVIDER",
+    rule_order: "1",
     provider_id: 11,
     model_id: null,
     logical_model_id: null,
     is_enabled: true,
-    description: "  operator note  ",
+    note: "  operator note  ",
     ...overrides,
   };
 }
@@ -34,7 +34,7 @@ function logicalModel(name = "reasoning", id = 31) {
   return {
     logical_model: {
       id,
-      name,
+      public_name: name,
       description: null,
       model_kind: "CHAT",
       target_model_id: 22,
@@ -47,8 +47,8 @@ function logicalModel(name = "reasoning", id = 31) {
     target: {
       id: 22,
       provider_id: 11,
-      model_name: "gpt-5",
-      real_model_name: null,
+      public_name: "gpt-5",
+      upstream_model_name: "gpt-5",
       model_kind: "CHAT",
       is_enabled: true,
       provider: {
@@ -66,18 +66,18 @@ test("API Key ACL payload builder emits mutually isolated Logical identity", () 
     [
       rule(),
       rule({
-        id: 2,
-        scope: "MODEL",
+        rule_order: "2",
+        target_kind: "MODEL",
         model_id: 22,
       }),
       rule({
-        id: 3,
+        rule_order: "3",
         effect: "DENY",
-        scope: "LOGICAL_MODEL",
+        target_kind: "LOGICAL_MODEL",
         provider_id: 11,
         model_id: 22,
         logical_model_id: 31,
-        description: " ",
+        note: " ",
       }),
     ],
     t,
@@ -85,43 +85,41 @@ test("API Key ACL payload builder emits mutually isolated Logical identity", () 
 
   assert.deepEqual(payloads, [
     {
+      rule_order: 1,
       effect: "ALLOW",
-      scope: "PROVIDER",
-      priority: 10,
+      target_kind: "PROVIDER",
       provider_id: 11,
       model_id: null,
       logical_model_id: null,
       is_enabled: true,
-      description: "operator note",
+      note: "operator note",
     },
     {
-      id: 2,
+      rule_order: 2,
       effect: "ALLOW",
-      scope: "MODEL",
-      priority: 10,
-      provider_id: 11,
+      target_kind: "MODEL",
+      provider_id: null,
       model_id: 22,
       logical_model_id: null,
       is_enabled: true,
-      description: "operator note",
+      note: "operator note",
     },
     {
-      id: 3,
+      rule_order: 3,
       effect: "DENY",
-      scope: "LOGICAL_MODEL",
-      priority: 10,
+      target_kind: "LOGICAL_MODEL",
       provider_id: null,
       model_id: null,
       logical_model_id: 31,
       is_enabled: true,
-      description: null,
+      note: null,
     },
   ]);
 
   assert.throws(
     () =>
       buildApiKeyAclRulePayloads(
-        [rule({ scope: "LOGICAL_MODEL", provider_id: null })],
+        [rule({ target_kind: "LOGICAL_MODEL", provider_id: null })],
         t,
       ),
     /ruleLogicalModelRequired/,
@@ -130,7 +128,7 @@ test("API Key ACL payload builder emits mutually isolated Logical identity", () 
 
 test("switching ACL scope immediately clears identities that no longer apply", () => {
   const editable = rule({
-    scope: "MODEL",
+    target_kind: "MODEL",
     model_id: 22,
     logical_model_id: 31,
   });
@@ -150,15 +148,14 @@ test("switching ACL scope immediately clears identities that no longer apply", (
 
 test("Logical ACL detail follows stable ID and displays the latest renamed name", () => {
   const aclRule = {
-    id: 8,
+    rule_order: 1,
     effect: "ALLOW",
-    priority: 1,
-    scope: "LOGICAL_MODEL",
+    target_kind: "LOGICAL_MODEL",
     provider_id: null,
     model_id: null,
     logical_model_id: 31,
     is_enabled: true,
-    description: null,
+    note: null,
   };
   const renamed = logicalModel("reasoning-v2");
   const logicalById = new Map([[31, renamed]]);
@@ -224,10 +221,18 @@ test("API Key Logical ACL UI explains defaults and has no suffix or reverse-edit
     new URL("../src/pages/api-key/composables/useApiKeyGovernance.ts", import.meta.url),
     "utf8",
   );
-  assert.match(editDialog, /rule\.scope === 'LOGICAL_MODEL'/);
+  const service = readFileSync(
+    new URL("../src/services/apiKeys.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(editDialog, /rule\.target_kind === 'LOGICAL_MODEL'/);
+  assert.match(editDialog, /rule\.rule_order/);
   assert.match(editDialog, /logicalModelOptions/);
   assert.match(page, /:logical-models="logicalModels"/);
   assert.match(governance, /getApiKeyDetail\(id\)/);
+  assert.match(governance, /expected_revision:/);
+  assert.match(service, /rotateApiKey[\s\S]*ApiKeyRevisionCommand/);
+  assert.match(service, /request\.delete[\s\S]*data: payload/);
   assert.doesNotMatch(editDialog, /suffix|migration|switch target/i);
 
   for (const locale of ["en", "zh"]) {

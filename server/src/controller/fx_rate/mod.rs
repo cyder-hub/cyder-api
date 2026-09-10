@@ -21,7 +21,6 @@ use {
     },
     crate::utils::HttpResult,
     cyder_domain::cost::rate_card::CurrencyCode,
-    cyder_domain::enums::FxRateProvider,
 };
 
 const DEFAULT_FACT_LIMIT: i64 = 50;
@@ -135,7 +134,6 @@ struct ManualFxRateRequest {
 struct AutomaticFxSourceRequest {
     expected_revision: i64,
     enabled: bool,
-    provider: FxRateProvider,
 }
 
 fn json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, FxRateHttpError> {
@@ -226,7 +224,6 @@ async fn configure_automatic_fx_source(
             .configure_automatic_source(ConfigureAutomaticFxSourceCommand {
                 expected_revision: request.expected_revision,
                 enabled: request.enabled,
-                provider: request.provider,
             })
             .await?,
     ))
@@ -241,12 +238,12 @@ async fn refresh_fx_rate(
 fn parse_fact_query(
     raw_query: Option<&str>,
 ) -> Result<(Option<FxRateFactCursor>, i64), FxRateHttpError> {
-    let mut cursor_created_at = None;
+    let mut cursor_observed_at = None;
     let mut cursor_id = None;
     let mut limit = None;
     for (key, value) in url::form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes()) {
         let slot = match key.as_ref() {
-            "cursor_created_at" => &mut cursor_created_at,
+            "cursor_observed_at" => &mut cursor_observed_at,
             "cursor_id" => &mut cursor_id,
             "limit" => &mut limit,
             _ => {
@@ -266,14 +263,14 @@ fn parse_fact_query(
                 .map_err(|_| FxRateHttpError::validation(format!("{key} is invalid")))?,
         );
     }
-    let cursor = match (cursor_created_at, cursor_id) {
+    let cursor = match (cursor_observed_at, cursor_id) {
         (None, None) => None,
-        (Some(created_at), Some(id)) if created_at >= 0 && id > 0 => {
-            Some(FxRateFactCursor { created_at, id })
+        (Some(observed_at), Some(id)) if observed_at >= 0 && id > 0 => {
+            Some(FxRateFactCursor { observed_at, id })
         }
         _ => {
             return Err(FxRateHttpError::validation(
-                "cursor_created_at and cursor_id must be supplied together",
+                "cursor_observed_at and cursor_id must be supplied together",
             ));
         }
     };

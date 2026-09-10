@@ -6,40 +6,66 @@ const POSTGRES_DATABASE: &str = "cyder_r51_migration_test";
 const POSTGRES_USER: &str = "cyder_r51_test";
 
 async fn seed_targets(database: &TestDatabase) {
+    let blob32 = match database.runtime().backend() {
+        crate::runtime::DatabaseBackendKind::Postgres => "decode(repeat('00', 32), 'hex')",
+        crate::runtime::DatabaseBackendKind::Sqlite => {
+            "X'0000000000000000000000000000000000000000000000000000000000000000'"
+        }
+    };
     database
-        .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
+        .execute_unbounded_fixture_batch(format!(
+            "BEGIN;
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
              ) VALUES
-                (10, 'disabled-provider', 'Disabled Provider', 'QUEUE', FALSE, NULL, 1, 1),
-                (11, 'deleted-provider', 'Deleted Provider', 'QUEUE', TRUE, 2, 1, 2);
+                (10, 10, 'disabled-provider', 'Disabled Provider', 0, NULL, 1, 1),
+                (11, 11, 'deleted-provider', 'Deleted Provider', 0, 2, 1, 2);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES
+                (10, 10, 1, 'Disabled Provider', FALSE, 'QUEUE', NULL, 1),
+                (11, 11, 1, 'Deleted Provider', TRUE, 'QUEUE', NULL, 1);
              INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled, deleted_at,
-                created_at, updated_at
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
              ) VALUES
-                (20, 10, 'physical-chat', 'upstream-chat', 'CHAT',
-                 'INHERIT_ALL', 'METERED', FALSE, NULL, 1, 1),
-                (21, 10, 'physical-embedding', NULL, 'EMBEDDING',
-                 'INHERIT_ALL', 'FREE', TRUE, NULL, 1, 1),
-                (22, 10, 'deleted-model', NULL, 'CHAT',
-                 'INHERIT_ALL', 'METERED', TRUE, 2, 1, 2),
-                (23, 11, 'orphaned-model', NULL, 'CHAT',
-                 'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+                (20, 10, 20, 'physical-chat', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1),
+                (21, 10, 21, 'physical-embedding', 'EMBEDDING', 'FREE', NULL, 0, NULL, 1, 1),
+                (22, 10, 22, 'deleted-model', 'CHAT', 'METERED', NULL, 0, 2, 1, 2),
+                (23, 11, 23, 'orphaned-model', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES
+                (20, 20, 10, 1, 'physical-chat', 'upstream-chat', 'INHERIT_ALL', FALSE, TRUE, 1),
+                (21, 21, 10, 1, 'physical-embedding', 'physical-embedding', 'INHERIT_ALL', TRUE, TRUE, 1),
+                (22, 22, 10, 1, 'deleted-model', 'deleted-model', 'INHERIT_ALL', TRUE, TRUE, 1),
+                (23, 23, 11, 1, 'orphaned-model', 'orphaned-model', 'INHERIT_ALL', TRUE, TRUE, 1);
              INSERT INTO upstream_source (
-                id, provider_id, profile_type, reported_cost_profile, base_url, use_proxy,
-                chat_completions_enabled, embeddings_enabled, rerank_enabled,
-                is_enabled, is_default, created_at, updated_at
+                id, provider_id, current_version_id, wire_family, profile_type,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (100, 10, 100, 'OPENAI', 'OPENAI_COMPATIBLE', 0, NULL, 1, 1);
+             INSERT INTO upstream_source_version (
+                id, source_id, version_no, is_enabled, reported_cost_profile, base_url,
+                use_proxy, chat_completions_enabled, chat_completions_path_override,
+                embeddings_enabled, embeddings_path_override, rerank_enabled,
+                rerank_path_override, created_at
              ) VALUES (
-                100, 10, 'OPENAI_COMPATIBLE', 'NONE', 'https://logical.example/v1', FALSE,
-                TRUE, FALSE, FALSE, TRUE, TRUE, 1, 1
+                100, 100, 1, TRUE, 'NONE', 'https://logical.example/v1', FALSE,
+                TRUE, NULL, FALSE, NULL, FALSE, NULL, 1
              );
              INSERT INTO request_patch_variant (
-                id, source_id, model_id, suffix, enabled, expose_in_models,
-                deleted_at, created_at, updated_at
-             ) VALUES (1000, 100, NULL, 'fast', TRUE, TRUE, NULL, 1, 1);",
-        )
+                id, source_id, model_id, current_version_id, current_suffix,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (1000, 100, NULL, 1000, 'fast', 0, NULL, 1, 1);
+             INSERT INTO request_patch_variant_version (
+                id, variant_id, version_no, suffix, is_enabled, expose_in_models,
+                rules_schema_version, rules_payload, payload_hash, created_at
+             ) VALUES (1000, 1000, 1, 'fast', TRUE, TRUE, 1, '[]', {blob32}, 1);
+             COMMIT;"
+        ))
         .await;
 }
 
@@ -393,23 +419,45 @@ async fn exercise_repository_contract(database: &TestDatabase) {
         Err(LogicalModelRepositoryError::NotFound { logical_model_id })
             if logical_model_id == i64::MAX
     ));
-
-    database
-        .execute_unbounded_fixture_batch(format!(
-            "UPDATE logical_model SET model_kind = 'EMBEDDING' WHERE id = {zeta_id};"
-        ))
-        .await;
-    assert!(matches!(
-        LogicalModelRepository::get_by_id(database.runtime().as_ref(), zeta_id).await,
-        Err(LogicalModelRepositoryError::Invariant { logical_model_id, .. })
-            if logical_model_id == zeta_id
-    ));
 }
 
 #[tokio::test]
 async fn sqlite_logical_model_repository_contract() {
     let database = TestDatabase::new_sqlite_default("r51-logical-model-repository.sqlite").await;
     exercise_repository_contract(&database).await;
+}
+
+#[tokio::test]
+async fn sqlite_terminal_logical_identity_is_database_immutable() {
+    let database = TestDatabase::new_sqlite_default("r99-logical-identity-immutable.sqlite").await;
+    seed_targets(&database).await;
+    let created = LogicalModelRepository::create_at(
+        database.runtime().as_ref(),
+        create_input("identity-still-chat", 20, true),
+        1_000,
+    )
+    .await
+    .unwrap();
+    assert!(
+        database
+            .execute_sqlite_batch(format!(
+                "UPDATE logical_model SET model_kind = 'EMBEDDING' WHERE id = {};",
+                created.detail.logical_model.id
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        LogicalModelRepository::get_by_id(
+            database.runtime().as_ref(),
+            created.detail.logical_model.id,
+        )
+        .await
+        .unwrap()
+        .logical_model
+        .model_kind,
+        ModelKind::Chat
+    );
 }
 
 #[tokio::test]

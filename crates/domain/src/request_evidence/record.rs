@@ -108,6 +108,8 @@ impl RequestRecordId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiKeySnapshot {
     pub id: i64,
+    pub version_id: i64,
+    pub credential_id: i64,
     pub name: String,
     pub key_prefix: String,
     pub key_last4: String,
@@ -116,6 +118,7 @@ pub struct ApiKeySnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSnapshot {
     pub id: i64,
+    pub version_id: i64,
     pub provider_key: String,
     pub name: String,
 }
@@ -123,6 +126,7 @@ pub struct ProviderSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSnapshot {
     pub id: i64,
+    pub version_id: i64,
     pub name: String,
     pub real_model_name: String,
     pub model_kind: ModelKind,
@@ -131,6 +135,7 @@ pub struct ModelSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogicalModelSnapshot {
     pub id: i64,
+    pub version_id: i64,
     pub name: String,
     pub revision: i64,
 }
@@ -138,16 +143,23 @@ pub struct LogicalModelSnapshot {
 impl LogicalModelSnapshot {
     pub fn try_new(
         id: i64,
+        version_id: i64,
         name: String,
         revision: i64,
     ) -> Result<Self, RequestRecordValidationError> {
-        let snapshot = Self { id, name, revision };
+        let snapshot = Self {
+            id,
+            version_id,
+            name,
+            revision,
+        };
         snapshot.validate()?;
         Ok(snapshot)
     }
 
     pub fn validate(&self) -> Result<(), RequestRecordValidationError> {
         validate_positive("logical_model.id", self.id)?;
+        validate_positive("logical_model.version_id", self.version_id)?;
         crate::logical_model::validate_logical_model_name(&self.name).map_err(|_| {
             invalid(
                 "logical_model.name",
@@ -162,7 +174,7 @@ impl LogicalModelSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderKeySnapshot {
+pub struct ProviderCredentialSnapshot {
     pub id: i64,
     pub key_prefix: String,
     pub key_last4: String,
@@ -171,11 +183,12 @@ pub struct ProviderKeySnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceSnapshot {
     pub id: i64,
+    pub version_id: i64,
     pub profile_type: UpstreamProfileType,
     pub base_url: Option<UrlSnapshot>,
     pub upstream_protocol: UpstreamProtocol,
     pub selection_reason: SourceSelectionReason,
-    pub provider_key: Option<ProviderKeySnapshot>,
+    pub provider_credential: Option<ProviderCredentialSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,10 +205,25 @@ pub struct UpstreamSnapshot {
     pub http_status: Option<u16>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RequestedModelNamespace {
+    Physical,
+    Logical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RequestedModelVariant {
+    Base,
+    Suffix,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestTimingInput {
     pub received_at: i64,
     pub total_duration_ms: i64,
+    pub upstream_request_sent_at: Option<i64>,
     pub upstream_request_sent_after_ms: Option<i64>,
     pub upstream_response_headers_after_ms: Option<i64>,
     pub upstream_first_body_chunk_after_ms: Option<i64>,
@@ -209,6 +237,7 @@ pub struct RequestTiming {
     pub received_at: i64,
     pub completed_at: i64,
     pub total_duration_ms: i64,
+    pub upstream_request_sent_at: Option<i64>,
     pub upstream_request_sent_after_ms: Option<i64>,
     pub upstream_response_headers_after_ms: Option<i64>,
     pub upstream_first_body_chunk_after_ms: Option<i64>,
@@ -225,6 +254,23 @@ impl RequestTiming {
         }
         if input.total_duration_ms < 0 {
             return Err(invalid("timing.total_duration_ms", "must be non-negative"));
+        }
+        if input
+            .upstream_request_sent_at
+            .is_some_and(|value| value < 0)
+        {
+            return Err(invalid(
+                "timing.upstream_request_sent_at",
+                "must be non-negative",
+            ));
+        }
+        if input.upstream_request_sent_at.is_some()
+            != input.upstream_request_sent_after_ms.is_some()
+        {
+            return Err(invalid(
+                "timing.upstream_request_sent_at",
+                "must be present exactly when upstream_request_sent_after_ms is present",
+            ));
         }
 
         for (field, value) in [
@@ -291,6 +337,7 @@ impl RequestTiming {
             received_at: input.received_at,
             completed_at,
             total_duration_ms: input.total_duration_ms,
+            upstream_request_sent_at: input.upstream_request_sent_at,
             upstream_request_sent_after_ms: input.upstream_request_sent_after_ms,
             upstream_response_headers_after_ms: input.upstream_response_headers_after_ms,
             upstream_first_body_chunk_after_ms: input.upstream_first_body_chunk_after_ms,
@@ -479,6 +526,11 @@ pub struct RequestRecord {
 impl RequestRecord {
     pub fn try_new(mut input: RequestRecordInput) -> Result<Self, RequestRecordValidationError> {
         validate_positive("identity.api_key.id", input.api_key.id)?;
+        validate_positive("identity.api_key.version_id", input.api_key.version_id)?;
+        validate_positive(
+            "identity.api_key.credential_id",
+            input.api_key.credential_id,
+        )?;
         validate_non_empty("identity.api_key.name", &input.api_key.name)?;
         validate_non_empty("identity.api_key.key_prefix", &input.api_key.key_prefix)?;
         validate_non_empty("identity.api_key.key_last4", &input.api_key.key_last4)?;
@@ -504,6 +556,20 @@ impl RequestRecord {
             input.resolved_patch_suffix.as_deref(),
         )?;
         validate_logical_model(input.logical_model.as_ref())?;
+        if input.logical_model.is_some() && input.requested_model_name.is_none() {
+            return Err(invalid(
+                "request.requested_model_name",
+                "logical resolution requires a requested model name",
+            ));
+        }
+        if input.resolved_patch_suffix.is_some()
+            && (input.requested_model_name.is_none() || input.base_requested_model_name.is_none())
+        {
+            return Err(invalid(
+                "request.resolved_patch_suffix",
+                "suffix resolution requires requested and base model names",
+            ));
+        }
 
         if input.operation != RequestOperation::Generation
             && input.stream_mode != RequestStreamMode::NonStreaming
@@ -641,6 +707,22 @@ impl RequestRecord {
             _sealed: (),
         })
     }
+
+    pub const fn requested_model_namespace(&self) -> RequestedModelNamespace {
+        if self.logical_model.is_some() {
+            RequestedModelNamespace::Logical
+        } else {
+            RequestedModelNamespace::Physical
+        }
+    }
+
+    pub const fn requested_model_variant(&self) -> RequestedModelVariant {
+        if self.resolved_patch_suffix.is_some() {
+            RequestedModelVariant::Suffix
+        } else {
+            RequestedModelVariant::Base
+        }
+    }
 }
 
 fn validate_logical_model(
@@ -696,12 +778,14 @@ fn validate_target(target: Option<&TargetSnapshot>) -> Result<(), RequestRecordV
         return Ok(());
     };
     validate_positive("target.provider.id", target.provider.id)?;
+    validate_positive("target.provider.version_id", target.provider.version_id)?;
     validate_non_empty(
         "target.provider.provider_key",
         &target.provider.provider_key,
     )?;
     validate_non_empty("target.provider.name", &target.provider.name)?;
     validate_positive("target.model.id", target.model.id)?;
+    validate_positive("target.model.version_id", target.model.version_id)?;
     validate_non_empty("target.model.name", &target.model.name)?;
     validate_non_empty(
         "target.model.real_model_name",
@@ -710,10 +794,17 @@ fn validate_target(target: Option<&TargetSnapshot>) -> Result<(), RequestRecordV
 
     if let Some(source) = &target.source {
         validate_positive("target.source.id", source.id)?;
-        if let Some(provider_key) = &source.provider_key {
-            validate_positive("target.provider_key.id", provider_key.id)?;
-            validate_non_empty("target.provider_key.key_prefix", &provider_key.key_prefix)?;
-            validate_non_empty("target.provider_key.key_last4", &provider_key.key_last4)?;
+        validate_positive("target.source.version_id", source.version_id)?;
+        if let Some(credential) = &source.provider_credential {
+            validate_positive("target.provider_credential.id", credential.id)?;
+            validate_non_empty(
+                "target.provider_credential.key_prefix",
+                &credential.key_prefix,
+            )?;
+            validate_non_empty(
+                "target.provider_credential.key_last4",
+                &credential.key_last4,
+            )?;
         }
     }
     Ok(())
@@ -828,6 +919,7 @@ mod tests {
         RequestTiming::try_new(RequestTimingInput {
             received_at: 1_700_000_000_000,
             total_duration_ms: 100,
+            upstream_request_sent_at: Some(1_700_000_000_015),
             upstream_request_sent_after_ms: Some(10),
             upstream_response_headers_after_ms: Some(30),
             upstream_first_body_chunk_after_ms: Some(40),
@@ -842,22 +934,25 @@ mod tests {
         TargetSnapshot {
             provider: ProviderSnapshot {
                 id: 2,
+                version_id: 20,
                 provider_key: "openai".to_string(),
                 name: "OpenAI".to_string(),
             },
             model: ModelSnapshot {
                 id: 3,
+                version_id: 30,
                 name: "gpt".to_string(),
                 real_model_name: "gpt-upstream".to_string(),
                 model_kind: ModelKind::Chat,
             },
             source: Some(SourceSnapshot {
                 id: 4,
+                version_id: 40,
                 profile_type: UpstreamProfileType::Openai,
                 base_url: normalize_url("https://api.example.com/v1"),
                 upstream_protocol: UpstreamProtocol::Openai,
                 selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_key: Some(ProviderKeySnapshot {
+                provider_credential: Some(ProviderCredentialSnapshot {
                     id: 5,
                     key_prefix: "sk-a".to_string(),
                     key_last4: "last".to_string(),
@@ -873,6 +968,8 @@ mod tests {
             client_request_id: Some("client-1".to_string()),
             api_key: ApiKeySnapshot {
                 id: 1,
+                version_id: 10,
+                credential_id: 11,
                 name: "operator-key".to_string(),
                 key_prefix: "cyde".to_string(),
                 key_last4: "last".to_string(),
@@ -917,6 +1014,7 @@ mod tests {
         let mut valid = success_input();
         valid.logical_model = Some(LogicalModelSnapshot {
             id: 41,
+            version_id: 410,
             name: "public-model".to_string(),
             revision: 0,
         });
@@ -925,6 +1023,7 @@ mod tests {
             record.logical_model,
             Some(LogicalModelSnapshot {
                 id: 41,
+                version_id: 410,
                 name: "public-model".to_string(),
                 revision: 0,
             })
@@ -933,24 +1032,67 @@ mod tests {
         for snapshot in [
             LogicalModelSnapshot {
                 id: 0,
+                version_id: 410,
                 name: "public-model".to_string(),
                 revision: 0,
             },
             LogicalModelSnapshot {
                 id: 41,
+                version_id: 410,
                 name: "bad/name".to_string(),
                 revision: 0,
             },
             LogicalModelSnapshot {
                 id: 41,
+                version_id: 410,
                 name: "public-model".to_string(),
                 revision: -1,
+            },
+            LogicalModelSnapshot {
+                id: 41,
+                version_id: 0,
+                name: "public-model".to_string(),
+                revision: 0,
             },
         ] {
             let mut invalid = success_input();
             invalid.logical_model = Some(snapshot);
             assert!(RequestRecord::try_new(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn requested_model_identity_shape_is_derived_from_frozen_resolution() {
+        for protocol in DownstreamProtocol::ALL {
+            let mut input = success_input();
+            input.downstream_protocol = protocol;
+            let direct = RequestRecord::try_new(input).expect("direct record");
+            assert_eq!(
+                direct.requested_model_namespace(),
+                RequestedModelNamespace::Physical
+            );
+            assert_eq!(
+                direct.requested_model_variant(),
+                RequestedModelVariant::Base
+            );
+        }
+
+        let mut logical_suffix = success_input();
+        logical_suffix.requested_model_name = Some("public.fast".into());
+        logical_suffix.base_requested_model_name = Some("public".into());
+        logical_suffix.resolved_patch_suffix = Some("fast".into());
+        logical_suffix.logical_model = Some(
+            LogicalModelSnapshot::try_new(41, 410, "public".into(), 7).expect("logical snapshot"),
+        );
+        let logical_suffix = RequestRecord::try_new(logical_suffix).expect("logical suffix record");
+        assert_eq!(
+            logical_suffix.requested_model_namespace(),
+            RequestedModelNamespace::Logical
+        );
+        assert_eq!(
+            logical_suffix.requested_model_variant(),
+            RequestedModelVariant::Suffix
+        );
     }
 
     #[test]
@@ -1122,6 +1264,7 @@ mod tests {
         input.timing = RequestTiming::try_new(RequestTimingInput {
             received_at: 1_700_000_000_000,
             total_duration_ms: 2,
+            upstream_request_sent_at: None,
             upstream_request_sent_after_ms: None,
             upstream_response_headers_after_ms: None,
             upstream_first_body_chunk_after_ms: None,
@@ -1264,6 +1407,7 @@ mod tests {
         let timing = RequestTiming::try_new(RequestTimingInput {
             received_at: 1000,
             total_duration_ms: 40,
+            upstream_request_sent_at: Some(1_005),
             upstream_request_sent_after_ms: Some(5),
             upstream_response_headers_after_ms: None,
             upstream_first_body_chunk_after_ms: Some(20),
@@ -1282,6 +1426,7 @@ mod tests {
             RequestTimingInput {
                 received_at: 1000,
                 total_duration_ms: -1,
+                upstream_request_sent_at: None,
                 upstream_request_sent_after_ms: None,
                 upstream_response_headers_after_ms: None,
                 upstream_first_body_chunk_after_ms: None,
@@ -1292,6 +1437,7 @@ mod tests {
             RequestTimingInput {
                 received_at: 1000,
                 total_duration_ms: 10,
+                upstream_request_sent_at: Some(1_011),
                 upstream_request_sent_after_ms: Some(11),
                 upstream_response_headers_after_ms: None,
                 upstream_first_body_chunk_after_ms: None,
@@ -1302,6 +1448,7 @@ mod tests {
             RequestTimingInput {
                 received_at: 1000,
                 total_duration_ms: 10,
+                upstream_request_sent_at: Some(1_008),
                 upstream_request_sent_after_ms: Some(8),
                 upstream_response_headers_after_ms: Some(7),
                 upstream_first_body_chunk_after_ms: None,
@@ -1312,6 +1459,18 @@ mod tests {
             RequestTimingInput {
                 received_at: i64::MAX,
                 total_duration_ms: 1,
+                upstream_request_sent_at: None,
+                upstream_request_sent_after_ms: None,
+                upstream_response_headers_after_ms: None,
+                upstream_first_body_chunk_after_ms: None,
+                first_response_body_after_ms: None,
+                first_token_after_ms: None,
+                max_upstream_response_idle_ms: None,
+            },
+            RequestTimingInput {
+                received_at: 1000,
+                total_duration_ms: 10,
+                upstream_request_sent_at: Some(1_005),
                 upstream_request_sent_after_ms: None,
                 upstream_response_headers_after_ms: None,
                 upstream_first_body_chunk_after_ms: None,

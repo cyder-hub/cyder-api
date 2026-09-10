@@ -1,3 +1,4 @@
+use cyder_domain::api_key::ApiKeyQuotaWindowKind;
 use cyder_domain::enums::*;
 use diesel::{
     Queryable,
@@ -8,7 +9,7 @@ use diesel::{
     pg::{Pg, PgValue},
     query_builder::QueryId,
     serialize::{self, IsNull, Output, ToSql},
-    sql_types::{Nullable, SingleValue, SqlType, is_nullable::NotNull},
+    sql_types::{Nullable, SingleValue, SqlType, Text, is_nullable::NotNull},
     sqlite::Sqlite,
 };
 use std::{fmt, io::Write, marker::PhantomData};
@@ -92,51 +93,41 @@ impl<T: fmt::Debug, M> fmt::Debug for DbEnumValue<T, M> {
     }
 }
 
-impl<T, M> AsExpression<M> for DbEnumValue<T, M>
-where
-    M: SqlType + SingleValue,
-{
-    type Expression = Bound<M, Self>;
+impl<T, M> AsExpression<Text> for DbEnumValue<T, M> {
+    type Expression = Bound<Text, Self>;
 
     fn as_expression(self) -> Self::Expression {
         Bound::new(self)
     }
 }
 
-impl<T, M> AsExpression<Nullable<M>> for DbEnumValue<T, M>
-where
-    M: SqlType + SingleValue,
-{
-    type Expression = Bound<Nullable<M>, Self>;
+impl<T, M> AsExpression<Nullable<Text>> for DbEnumValue<T, M> {
+    type Expression = Bound<Nullable<Text>, Self>;
 
     fn as_expression(self) -> Self::Expression {
         Bound::new(self)
     }
 }
 
-impl<T, M> AsExpression<Nullable<M>> for NullableDbEnumValue<T, M>
-where
-    M: SqlType + SingleValue,
-{
-    type Expression = Bound<Nullable<M>, Self>;
+impl<T, M> AsExpression<Nullable<Text>> for NullableDbEnumValue<T, M> {
+    type Expression = Bound<Nullable<Text>, Self>;
 
     fn as_expression(self) -> Self::Expression {
         Bound::new(self)
     }
 }
 
-impl<T, M, DB> ToSql<Nullable<M>, DB> for DbEnumValue<T, M>
+impl<T, M, DB> ToSql<Nullable<Text>, DB> for DbEnumValue<T, M>
 where
-    M: SqlType + SingleValue,
     DB: Backend,
-    Self: ToSql<M, DB>,
+    Self: ToSql<Text, DB>,
 {
     fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, DB>) -> serialize::Result {
-        ToSql::<M, DB>::to_sql(self, out)
+        ToSql::<Text, DB>::to_sql(self, out)
     }
 }
 
-impl<M> FromSql<M, Pg> for DbEnumValue<M::Domain, M>
+impl<M> FromSql<Text, Pg> for DbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -145,7 +136,7 @@ where
     }
 }
 
-impl<M> ToSql<M, Pg> for DbEnumValue<M::Domain, M>
+impl<M> ToSql<Text, Pg> for DbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -155,7 +146,7 @@ where
     }
 }
 
-impl<M> Queryable<M, Pg> for DbEnumValue<M::Domain, M>
+impl<M> Queryable<Text, Pg> for DbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -166,17 +157,17 @@ where
     }
 }
 
-impl<M> FromSql<M, Sqlite> for DbEnumValue<M::Domain, M>
+impl<M> FromSql<Text, Sqlite> for DbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
     fn from_sql(value: <Sqlite as Backend>::RawValue<'_>) -> deserialize::Result<Self> {
-        let bytes = <Vec<u8> as FromSql<diesel::sql_types::Binary, Sqlite>>::from_sql(value)?;
-        Ok(Self::from(M::parse(bytes.as_slice())?))
+        let value = <String as FromSql<Text, Sqlite>>::from_sql(value)?;
+        Ok(Self::from(M::parse(value.as_bytes())?))
     }
 }
 
-impl<M> ToSql<M, Sqlite> for DbEnumValue<M::Domain, M>
+impl<M> ToSql<Text, Sqlite> for DbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -185,7 +176,7 @@ where
     }
 }
 
-impl<M> Queryable<M, Sqlite> for DbEnumValue<M::Domain, M>
+impl<M> Queryable<Text, Sqlite> for DbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -196,7 +187,7 @@ where
     }
 }
 
-impl<M> ToSql<Nullable<M>, Pg> for NullableDbEnumValue<M::Domain, M>
+impl<M> ToSql<Nullable<Text>, Pg> for NullableDbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -211,7 +202,7 @@ where
     }
 }
 
-impl<M> Queryable<Nullable<M>, Pg> for NullableDbEnumValue<M::Domain, M>
+impl<M> Queryable<Nullable<Text>, Pg> for NullableDbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -222,7 +213,7 @@ where
     }
 }
 
-impl<M> ToSql<Nullable<M>, Sqlite> for NullableDbEnumValue<M::Domain, M>
+impl<M> ToSql<Nullable<Text>, Sqlite> for NullableDbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -236,7 +227,7 @@ where
     }
 }
 
-impl<M> Queryable<Nullable<M>, Sqlite> for NullableDbEnumValue<M::Domain, M>
+impl<M> Queryable<Nullable<Text>, Sqlite> for NullableDbEnumValue<M::Domain, M>
 where
     M: EnumMapping,
 {
@@ -318,29 +309,28 @@ macro_rules! db_enum_mapping {
 
                 #[derive(Debug, diesel::QueryableByName)]
                 struct RoundTripRow {
-                    #[diesel(sql_type = $mapping)]
+                    #[diesel(sql_type = diesel::sql_types::Text)]
                     #[diesel(deserialize_as = Value)]
                     value: $enum_ty,
                 }
 
                 for domain in [$($enum_ty::$variant),+] {
                     let row = diesel::sql_query("SELECT $1 AS value")
-                        .bind::<$mapping, _>(Value::from(domain.clone()))
+                        .bind::<diesel::sql_types::Text, _>(Value::from(domain.clone()))
                         .get_result::<RoundTripRow>(connection)
                         .expect("known enum should round trip through PostgreSQL");
                     assert_eq!(row.value, domain);
                 }
-                let error = diesel::sql_query(concat!(
-                    "SELECT '__UNKNOWN_DATABASE_ENUM__'::",
-                    $pg_type,
-                    " AS value"
-                ))
+                let error = diesel::sql_query(
+                    "SELECT '__UNKNOWN_DATABASE_ENUM__'::text AS value"
+                )
                 .get_result::<RoundTripRow>(connection)
                 .expect_err("unknown PostgreSQL enum value must fail");
-                assert!(error.to_string().contains("invalid input value for enum"));
+                assert!(error.to_string().contains("Unrecognized enum variant"));
             }
         }
 
+        #[allow(unused_imports)]
         pub(crate) use $module::$mapping;
     };
 }
@@ -499,6 +489,13 @@ db_enum_mapping!(action, Action, ActionMapping, "action_enum", [
     Deny => "DENY",
     Allow => "ALLOW",
 ]);
+db_enum_mapping!(
+    api_key_quota_window_kind,
+    ApiKeyQuotaWindowKind,
+    ApiKeyQuotaWindowKindMapping,
+    "api_key_quota_window_kind_enum",
+    [Day => "DAY", Month => "MONTH"]
+);
 db_enum_mapping!(rule_scope, RuleScope, RuleScopeMapping, "rule_scope_enum", [
     Provider => "PROVIDER",
     Model => "MODEL",
@@ -601,14 +598,12 @@ db_enum_mapping!(
     FxRateDerivation,
     FxRateDerivationMapping,
     "fx_rate_derivation_enum",
-    [Direct => "DIRECT", Inverse => "INVERSE", Triangulated => "TRIANGULATED"]
+    [Direct => "DIRECT", Inverse => "INVERSE", Cross => "CROSS"]
 );
 
 pub(crate) type DbUpstreamProfileType = upstream_profile_type::Value;
-pub(crate) type DbNullableUpstreamProfileType = upstream_profile_type::NullableValue;
 pub(crate) type DbReportedCostProfile = reported_cost_profile::Value;
 pub(crate) type DbModelKind = model_kind::Value;
-pub(crate) type DbNullableModelKind = model_kind::NullableValue;
 pub(crate) type DbDownstreamProtocol = downstream_protocol::Value;
 pub(crate) type DbUpstreamProtocol = upstream_protocol::Value;
 pub(crate) type DbNullableUpstreamProtocol = upstream_protocol::NullableValue;
@@ -622,9 +617,8 @@ pub(crate) type DbNullableTimeoutPhase = timeout_phase::NullableValue;
 pub(crate) type DbResponseVisibility = response_visibility::Value;
 pub(crate) type DbProviderApiKeyMode = provider_api_key_mode::Value;
 pub(crate) type DbAction = action::Value;
+pub(crate) type DbApiKeyQuotaWindowKind = api_key_quota_window_kind::Value;
 pub(crate) type DbRuleScope = rule_scope::Value;
-pub(crate) type DbRequestPatchPlacement = request_patch_placement::Value;
-pub(crate) type DbRequestPatchOperation = request_patch_operation::Value;
 pub(crate) type DbBillingMode = billing_mode::Value;
 pub(crate) type DbAccountCurrency = account_currency::Value;
 pub(crate) type DbNullableCostNonBillableReason = cost_non_billable_reason::NullableValue;
@@ -634,7 +628,6 @@ pub(crate) type DbCreditSettlementStatus = credit_settlement_status::Value;
 pub(crate) type DbCreditReplenishmentMode = credit_replenishment_mode::Value;
 pub(crate) type DbCreditReplenishmentInterval = credit_replenishment_interval::Value;
 pub(crate) type DbFxObservationKind = fx_observation_kind::Value;
-pub(crate) type DbFxRateProvider = fx_rate_provider::Value;
 pub(crate) type DbNullableFxRateProvider = fx_rate_provider::NullableValue;
 pub(crate) type DbFxRateDerivation = fx_rate_derivation::Value;
 
@@ -646,7 +639,7 @@ mod tests {
 
     #[derive(Debug, QueryableByName)]
     struct UpstreamProfileRow {
-        #[diesel(sql_type = UpstreamProfileTypeMapping)]
+        #[diesel(sql_type = diesel::sql_types::Text)]
         #[diesel(deserialize_as = DbUpstreamProfileType)]
         value: UpstreamProfileType,
     }
@@ -668,6 +661,7 @@ mod tests {
         response_visibility::assert_mapping_contract();
         provider_api_key_mode::assert_mapping_contract();
         action::assert_mapping_contract();
+        api_key_quota_window_kind::assert_mapping_contract();
         rule_scope::assert_mapping_contract();
         request_patch_placement::assert_mapping_contract();
         request_patch_operation::assert_mapping_contract();
@@ -689,7 +683,7 @@ mod tests {
         let mut connection =
             SqliteConnection::establish(":memory:").expect("in-memory SQLite should establish");
         let row = diesel::sql_query("SELECT ? AS value")
-            .bind::<UpstreamProfileTypeMapping, _>(DbUpstreamProfileType::from(
+            .bind::<diesel::sql_types::Text, _>(DbUpstreamProfileType::from(
                 UpstreamProfileType::OpenaiCompatible,
             ))
             .get_result::<UpstreamProfileRow>(&mut connection)
@@ -734,6 +728,7 @@ mod tests {
         response_visibility::assert_postgres_round_trip(&mut connection);
         provider_api_key_mode::assert_postgres_round_trip(&mut connection);
         action::assert_postgres_round_trip(&mut connection);
+        api_key_quota_window_kind::assert_postgres_round_trip(&mut connection);
         rule_scope::assert_postgres_round_trip(&mut connection);
         request_patch_placement::assert_postgres_round_trip(&mut connection);
         request_patch_operation::assert_postgres_round_trip(&mut connection);

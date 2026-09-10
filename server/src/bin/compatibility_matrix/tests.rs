@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(matrix.usage_fact_contract.fields.len(), 10);
         assert_eq!(matrix.generation_usage_cells.len(), 32);
         assert_eq!(matrix.usage_fact_contract.schema_version, 1);
-        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 12);
+        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 13);
         assert_eq!(matrix.usage_fact_contract.diagnostic_schema_version, 3);
 
         let mut matrix = canonical_matrix();
@@ -800,9 +800,13 @@ mod tests {
         serde_yaml::from_str::<serde_yaml::Value>(CI_WORKFLOW)
             .expect("CI workflow should be valid YAML");
         for required in [
-            "Cargo.toml|Cargo.lock|server/*|config.example.yaml)",
+            "Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml)",
             "docs/protocol-compatibility.yaml|docs/protocol-compatibility.md)",
             ".github/workflows/ci.yml)",
+            "cargo check --locked --workspace --all-targets",
+            "cargo test --locked --workspace",
+            "scripts/schema_contract_check.py --backend sqlite",
+            "scripts/schema_contract_check.py --backend postgres",
             "cargo run --locked -p cyder-api --bin compatibility_matrix -- --check",
         ] {
             assert!(

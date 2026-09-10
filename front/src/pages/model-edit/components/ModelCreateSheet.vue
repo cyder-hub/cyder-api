@@ -91,8 +91,8 @@ const handleSave = async () => {
   try {
     const saved = await modelService.createModel({
       provider_id: props.providerId,
-      model_name: normalizedName,
-      real_model_name: realModelName.value.trim() || null,
+      public_name: normalizedName,
+      upstream_model_name: realModelName.value.trim() || null,
       model_kind: modelKind.value,
       billing_mode: billingMode.value,
       is_enabled: isEnabled.value,
@@ -107,15 +107,16 @@ const handleSave = async () => {
       toastController.error(t("modelEditPage.alert.reloadAfterCreateFailed"), message);
       emit("saved", {
         id: saved.id,
+        revision: saved.revision,
         provider_id: props.providerId,
-        model_name: saved.model_name,
-        real_model_name: saved.real_model_name ?? "",
+        public_name: saved.public_name,
+        upstream_model_name: saved.upstream_model_name,
         model_kind: saved.model_kind,
         billing_mode: saved.billing_mode,
         billing_readiness: saved.billing_readiness,
         rate_card: saved.rate_card,
         is_enabled: saved.is_enabled,
-        is_direct_access_enabled: saved.is_direct_access_enabled,
+        direct_access_enabled: saved.direct_access_enabled,
         source_config: saved.source_config,
       });
       isOpen.value = false;
@@ -124,15 +125,16 @@ const handleSave = async () => {
     toastController.success(t("modelEditPage.alert.createSuccess"));
     emit("saved", {
       id: detail.model.id,
+      revision: detail.model.revision,
       provider_id: props.providerId,
-      model_name: detail.model.model_name,
-      real_model_name: detail.model.real_model_name ?? "",
+      public_name: detail.model.public_name,
+      upstream_model_name: detail.model.upstream_model_name,
       model_kind: detail.model.model_kind,
       billing_mode: detail.model.billing_mode,
       billing_readiness: detail.billing_readiness,
       rate_card: detail.rate_card,
       is_enabled: detail.model.is_enabled,
-      is_direct_access_enabled: detail.model.is_direct_access_enabled,
+      direct_access_enabled: detail.model.direct_access_enabled,
       source_config: detail.source_config,
     });
     isOpen.value = false;

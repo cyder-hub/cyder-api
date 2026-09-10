@@ -31,7 +31,7 @@ runs:
       with:
         version: v0.16.0
 
-    - name: Run transform benchmark and quality gate
+    - name: Run transform tests, benchmark, and quality gate
       shell: bash
       env:
         CARGO_INCREMENTAL: "0"
@@ -51,12 +51,12 @@ runs:
           "$transform_jwt_secret" "$transform_encryption_key" > "$transform_config_dir/config.yaml"
         chmod 0600 "$transform_config_dir/config.yaml"
 
+        cargo test --locked -p cyder-transform
         CYDER_DATA_DIR="$transform_data_dir" \
-          cargo bench --locked -p cyder-api --bench transform_benchmark -- \
+          cargo run --locked -p cyder-transform --bin transform_quality_gate -- \
             --quick \
-            --json-out /tmp/transform-benchmark-summary.json \
-            --thresholds "$GITHUB_WORKSPACE/server/src/transform/quality/default-thresholds.json" \
-            --quality-report-out /tmp/transform-quality-report.json
+            --thresholds "$GITHUB_WORKSPACE/crates/transform/src/transform/quality/default-thresholds.json" \
+            --report-out /tmp/transform-quality-report.json
 
     - name: Upload transform quality report
       if: always()

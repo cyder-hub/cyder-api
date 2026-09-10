@@ -18,10 +18,10 @@ The codebase already has:
 - Ollama deployments are connected through the ordinary `OPENAI_COMPATIBLE` Source recipe; they do not add a fifth wire family or branded runtime path
 - deep protocol transformation, including streaming/tool/reasoning/multimodal paths
 - provider/model/api-key management
-- single-target Logical Models with renameable public names, independent API-key ACL, four-protocol base-name directory/execution, and immutable Evidence V12 identity snapshots
+- single-target Logical Models with renameable public names, independent API-key ACL, four-protocol base-name directory/execution, and immutable Evidence V13 identity snapshots
 - API key governance with expiry, RPM, concurrency, request quotas, and token quotas
 - immutable UsageFact evidence for billable gateway operations
-- versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
+- versioned Rate Cards, FX and Pricing Adjustment inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
 - provider runtime aggregation and dashboard operational signals
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
 - fixed 12-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections

@@ -1,7 +1,136 @@
 use chrono::{Datelike, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
+use thiserror::Error;
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ApiKeyQuotaWindowKind {
+    Day,
+    Month,
+}
+
+impl ApiKeyQuotaWindowKind {
+    pub const ALL: [Self; 2] = [Self::Day, Self::Month];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Day => "DAY",
+            Self::Month => "MONTH",
+        }
+    }
+
+    pub fn window_start(self, timestamp_ms: i64) -> Result<i64, ApiKeyQuotaRollupError> {
+        match self {
+            Self::Day => Ok(day_bucket_start(timestamp_ms)),
+            Self::Month => checked_month_bucket_start(timestamp_ms),
+        }
+    }
+
+    pub fn next_window_start(self, timestamp_ms: i64) -> Result<i64, ApiKeyQuotaRollupError> {
+        let start = self.window_start(timestamp_ms)?;
+        match self {
+            Self::Day => start
+                .checked_add(86_400_000)
+                .ok_or(ApiKeyQuotaRollupError::TimestampOutOfRange(timestamp_ms)),
+            Self::Month => {
+                let timestamp = Utc
+                    .timestamp_millis_opt(start)
+                    .single()
+                    .ok_or(ApiKeyQuotaRollupError::TimestampOutOfRange(timestamp_ms))?;
+                let (year, month) = if timestamp.month() == 12 {
+                    (timestamp.year().checked_add(1), 1)
+                } else {
+                    (Some(timestamp.year()), timestamp.month() + 1)
+                };
+                let year = year.ok_or(ApiKeyQuotaRollupError::TimestampOutOfRange(timestamp_ms))?;
+                Utc.with_ymd_and_hms(year, month, 1, 0, 0, 0)
+                    .single()
+                    .map(|value| value.timestamp_millis())
+                    .ok_or(ApiKeyQuotaRollupError::TimestampOutOfRange(timestamp_ms))
+            }
+        }
+    }
+}
+
+impl TryFrom<&str> for ApiKeyQuotaWindowKind {
+    type Error = ApiKeyQuotaRollupError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "DAY" => Ok(Self::Day),
+            "MONTH" => Ok(Self::Month),
+            _ => Err(ApiKeyQuotaRollupError::UnknownWindowKind(value.to_string())),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiKeyQuotaRollup {
+    pub api_key_id: i64,
+    pub window_kind: ApiKeyQuotaWindowKind,
+    pub window_start: i64,
+    pub request_count: i64,
+    pub known_token_lower_bound: i64,
+    pub token_usage_gap_count: i64,
+}
+
+impl ApiKeyQuotaRollup {
+    pub fn try_new(
+        api_key_id: i64,
+        window_kind: ApiKeyQuotaWindowKind,
+        window_start: i64,
+        request_count: i64,
+        known_token_lower_bound: i64,
+        token_usage_gap_count: i64,
+    ) -> Result<Self, ApiKeyQuotaRollupError> {
+        if api_key_id <= 0 {
+            return Err(ApiKeyQuotaRollupError::InvalidApiKeyId(api_key_id));
+        }
+        if request_count < 0 || known_token_lower_bound < 0 || token_usage_gap_count < 0 {
+            return Err(ApiKeyQuotaRollupError::NegativeCounter);
+        }
+        if window_kind.window_start(window_start)? != window_start {
+            return Err(ApiKeyQuotaRollupError::MisalignedWindow {
+                kind: window_kind,
+                start: window_start,
+            });
+        }
+        Ok(Self {
+            api_key_id,
+            window_kind,
+            window_start,
+            request_count,
+            known_token_lower_bound,
+            token_usage_gap_count,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum ApiKeyQuotaRollupError {
+    #[error("API key id {0} is invalid")]
+    InvalidApiKeyId(i64),
+    #[error("quota rollup contains a negative counter")]
+    NegativeCounter,
+    #[error("quota window timestamp {0} is outside the supported UTC range")]
+    TimestampOutOfRange(i64),
+    #[error("quota window {kind:?} start {start} is not UTC aligned")]
+    MisalignedWindow {
+        kind: ApiKeyQuotaWindowKind,
+        start: i64,
+    },
+    #[error("unknown quota window kind {0}")]
+    UnknownWindowKind(String),
+    #[error("quota rollup belongs to API key {actual}, expected {expected}")]
+    ApiKeyMismatch { expected: i64, actual: i64 },
+    #[error("quota rollup is outside the requested current window")]
+    UnexpectedWindow,
+    #[error("quota rollup contains a duplicate current window")]
+    DuplicateWindow,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApiKeyGovernanceSnapshot {
@@ -89,7 +218,7 @@ pub(crate) struct ApiKeyActiveRequestLease {
     pub(crate) expires_at_ms: i64,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApiKeyRollupBaseline {
     pub day_bucket: i64,
     pub daily_request_count: i64,
@@ -98,6 +227,58 @@ pub struct ApiKeyRollupBaseline {
     pub month_bucket: i64,
     pub monthly_known_token_lower_bound: i64,
     pub monthly_token_usage_gap_count: i64,
+}
+
+impl ApiKeyRollupBaseline {
+    pub fn for_timestamp(timestamp_ms: i64) -> Result<Self, ApiKeyQuotaRollupError> {
+        Ok(Self {
+            day_bucket: ApiKeyQuotaWindowKind::Day.window_start(timestamp_ms)?,
+            month_bucket: ApiKeyQuotaWindowKind::Month.window_start(timestamp_ms)?,
+            ..Self::default()
+        })
+    }
+
+    pub fn from_rollups<'a>(
+        api_key_id: i64,
+        timestamp_ms: i64,
+        rollups: impl IntoIterator<Item = &'a ApiKeyQuotaRollup>,
+    ) -> Result<Self, ApiKeyQuotaRollupError> {
+        if api_key_id <= 0 {
+            return Err(ApiKeyQuotaRollupError::InvalidApiKeyId(api_key_id));
+        }
+        let mut baseline = Self::for_timestamp(timestamp_ms)?;
+        let mut day_seen = false;
+        let mut month_seen = false;
+        for rollup in rollups {
+            if rollup.api_key_id != api_key_id {
+                return Err(ApiKeyQuotaRollupError::ApiKeyMismatch {
+                    expected: api_key_id,
+                    actual: rollup.api_key_id,
+                });
+            }
+            match rollup.window_kind {
+                ApiKeyQuotaWindowKind::Day if rollup.window_start == baseline.day_bucket => {
+                    if day_seen {
+                        return Err(ApiKeyQuotaRollupError::DuplicateWindow);
+                    }
+                    day_seen = true;
+                    baseline.daily_request_count = rollup.request_count;
+                    baseline.daily_known_token_lower_bound = rollup.known_token_lower_bound;
+                    baseline.daily_token_usage_gap_count = rollup.token_usage_gap_count;
+                }
+                ApiKeyQuotaWindowKind::Month if rollup.window_start == baseline.month_bucket => {
+                    if month_seen {
+                        return Err(ApiKeyQuotaRollupError::DuplicateWindow);
+                    }
+                    month_seen = true;
+                    baseline.monthly_known_token_lower_bound = rollup.known_token_lower_bound;
+                    baseline.monthly_token_usage_gap_count = rollup.token_usage_gap_count;
+                }
+                _ => return Err(ApiKeyQuotaRollupError::UnexpectedWindow),
+            }
+        }
+        Ok(baseline)
+    }
 }
 
 impl ApiKeyRuntimeState {
@@ -151,12 +332,15 @@ impl ApiKeyRuntimeState {
     }
 
     pub fn apply_rollup_baseline(&mut self, baseline: &ApiKeyRollupBaseline) {
-        if self.day_bucket != Some(baseline.day_bucket) {
+        if self
+            .day_bucket
+            .is_none_or(|current| baseline.day_bucket > current)
+        {
             self.day_bucket = Some(baseline.day_bucket);
             self.daily_request_count = baseline.daily_request_count;
             self.daily_known_token_lower_bound = baseline.daily_known_token_lower_bound;
             self.daily_token_usage_gap_count = baseline.daily_token_usage_gap_count;
-        } else {
+        } else if self.day_bucket == Some(baseline.day_bucket) {
             self.daily_request_count = self.daily_request_count.max(baseline.daily_request_count);
             self.daily_known_token_lower_bound = self
                 .daily_known_token_lower_bound
@@ -166,11 +350,14 @@ impl ApiKeyRuntimeState {
                 .max(baseline.daily_token_usage_gap_count);
         }
 
-        if self.month_bucket != Some(baseline.month_bucket) {
+        if self
+            .month_bucket
+            .is_none_or(|current| baseline.month_bucket > current)
+        {
             self.month_bucket = Some(baseline.month_bucket);
             self.monthly_known_token_lower_bound = baseline.monthly_known_token_lower_bound;
             self.monthly_token_usage_gap_count = baseline.monthly_token_usage_gap_count;
-        } else {
+        } else if self.month_bucket == Some(baseline.month_bucket) {
             self.monthly_known_token_lower_bound = self
                 .monthly_known_token_lower_bound
                 .max(baseline.monthly_known_token_lower_bound);
@@ -205,7 +392,6 @@ impl ApiKeyRuntimeState {
                 });
             }
         }
-
         if let Some(limit) = policy.quota_daily_requests {
             if self.daily_request_count >= limit {
                 return Err(ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded {
@@ -215,7 +401,6 @@ impl ApiKeyRuntimeState {
                 });
             }
         }
-
         if let Some(limit) = policy.quota_daily_tokens {
             if self.daily_known_token_lower_bound >= limit {
                 return Err(ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
@@ -225,7 +410,6 @@ impl ApiKeyRuntimeState {
                 });
             }
         }
-
         if let Some(limit) = policy.quota_monthly_tokens {
             if self.monthly_known_token_lower_bound >= limit {
                 return Err(ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
@@ -235,7 +419,6 @@ impl ApiKeyRuntimeState {
                 });
             }
         }
-
         Ok(())
     }
 
@@ -337,15 +520,20 @@ pub fn day_bucket_start(timestamp_ms: i64) -> i64 {
     timestamp_ms.div_euclid(86_400_000) * 86_400_000
 }
 
-pub fn month_bucket_start(timestamp_ms: i64) -> i64 {
+fn checked_month_bucket_start(timestamp_ms: i64) -> Result<i64, ApiKeyQuotaRollupError> {
     let timestamp = Utc
         .timestamp_millis_opt(timestamp_ms)
         .single()
-        .unwrap_or_else(Utc::now);
+        .ok_or(ApiKeyQuotaRollupError::TimestampOutOfRange(timestamp_ms))?;
     Utc.with_ymd_and_hms(timestamp.year(), timestamp.month(), 1, 0, 0, 0)
         .single()
-        .expect("month bucket should be valid")
-        .timestamp_millis()
+        .map(|value| value.timestamp_millis())
+        .ok_or(ApiKeyQuotaRollupError::TimestampOutOfRange(timestamp_ms))
+}
+
+pub fn month_bucket_start(timestamp_ms: i64) -> i64 {
+    checked_month_bucket_start(timestamp_ms)
+        .expect("runtime UTC timestamp should be representable as a quota month")
 }
 
 pub fn retry_after_to_next_minute(timestamp_ms: i64) -> Duration {
@@ -363,20 +551,9 @@ pub fn retry_after_to_next_day(timestamp_ms: i64) -> Duration {
 }
 
 pub fn retry_after_to_next_month(timestamp_ms: i64) -> Duration {
-    let timestamp = Utc
-        .timestamp_millis_opt(timestamp_ms)
-        .single()
-        .unwrap_or_else(Utc::now);
-    let (year, month) = if timestamp.month() == 12 {
-        (timestamp.year().saturating_add(1), 1)
-    } else {
-        (timestamp.year(), timestamp.month() + 1)
-    };
-    let next_month_ms = Utc
-        .with_ymd_and_hms(year, month, 1, 0, 0, 0)
-        .single()
-        .expect("next month boundary should be valid")
-        .timestamp_millis();
+    let next_month_ms = ApiKeyQuotaWindowKind::Month
+        .next_window_start(timestamp_ms)
+        .expect("runtime UTC timestamp should have a following quota month");
     duration_until(timestamp_ms, next_month_ms)
 }
 
@@ -387,7 +564,11 @@ fn duration_until(timestamp_ms: i64, boundary_ms: i64) -> Duration {
 
 #[cfg(test)]
 mod reset_fact_tests {
-    use super::{retry_after_to_next_day, retry_after_to_next_minute, retry_after_to_next_month};
+    use super::{
+        ApiKeyQuotaRollup, ApiKeyQuotaRollupError, ApiKeyQuotaWindowKind, ApiKeyRollupBaseline,
+        ApiKeyRuntimeState, day_bucket_start, month_bucket_start, retry_after_to_next_day,
+        retry_after_to_next_minute, retry_after_to_next_month,
+    };
     use std::time::Duration;
 
     #[test]
@@ -416,5 +597,97 @@ mod reset_fact_tests {
             retry_after_to_next_month(JANUARY_MONTH_END_MS),
             Duration::from_millis(1)
         );
+    }
+
+    #[test]
+    fn quota_windows_are_closed_and_utc_aligned() {
+        const NOW_MS: i64 = 1_744_000_123_456;
+        let day_start = day_bucket_start(NOW_MS);
+        let month_start = month_bucket_start(NOW_MS);
+
+        assert_eq!(
+            ApiKeyQuotaWindowKind::try_from("DAY").unwrap(),
+            ApiKeyQuotaWindowKind::Day
+        );
+        assert_eq!(
+            ApiKeyQuotaWindowKind::try_from("MONTH").unwrap(),
+            ApiKeyQuotaWindowKind::Month
+        );
+        assert!(matches!(
+            ApiKeyQuotaWindowKind::try_from("MINUTE"),
+            Err(ApiKeyQuotaRollupError::UnknownWindowKind(_))
+        ));
+        assert!(
+            ApiKeyQuotaRollup::try_new(7, ApiKeyQuotaWindowKind::Day, day_start, 2, 9, 1).is_ok()
+        );
+        assert!(matches!(
+            ApiKeyQuotaRollup::try_new(7, ApiKeyQuotaWindowKind::Month, month_start + 1, 2, 9, 1,),
+            Err(ApiKeyQuotaRollupError::MisalignedWindow { .. })
+        ));
+    }
+
+    #[test]
+    fn baseline_reconstructs_lower_bounds_and_gaps_for_both_windows() {
+        const NOW_MS: i64 = 1_744_000_123_456;
+        let rows = [
+            ApiKeyQuotaRollup::try_new(
+                7,
+                ApiKeyQuotaWindowKind::Day,
+                day_bucket_start(NOW_MS),
+                3,
+                17,
+                2,
+            )
+            .unwrap(),
+            ApiKeyQuotaRollup::try_new(
+                7,
+                ApiKeyQuotaWindowKind::Month,
+                month_bucket_start(NOW_MS),
+                8,
+                41,
+                4,
+            )
+            .unwrap(),
+        ];
+        let baseline = ApiKeyRollupBaseline::from_rollups(7, NOW_MS, &rows).unwrap();
+
+        assert_eq!(baseline.daily_request_count, 3);
+        assert_eq!(baseline.daily_known_token_lower_bound, 17);
+        assert_eq!(baseline.daily_token_usage_gap_count, 2);
+        assert_eq!(baseline.monthly_known_token_lower_bound, 41);
+        assert_eq!(baseline.monthly_token_usage_gap_count, 4);
+    }
+
+    #[test]
+    fn late_old_bucket_never_rewinds_runtime_baseline() {
+        const NEWER_MS: i64 = 1_746_400_000_000;
+        const OLDER_MS: i64 = 1_744_000_000_000;
+        let mut state = ApiKeyRuntimeState::default();
+        let newer = ApiKeyRollupBaseline {
+            day_bucket: day_bucket_start(NEWER_MS),
+            daily_request_count: 11,
+            daily_known_token_lower_bound: 101,
+            daily_token_usage_gap_count: 3,
+            month_bucket: month_bucket_start(NEWER_MS),
+            monthly_known_token_lower_bound: 303,
+            monthly_token_usage_gap_count: 5,
+        };
+        state.apply_rollup_baseline(&newer);
+        state.apply_rollup_baseline(&ApiKeyRollupBaseline {
+            day_bucket: day_bucket_start(OLDER_MS),
+            daily_request_count: 99,
+            daily_known_token_lower_bound: 999,
+            daily_token_usage_gap_count: 99,
+            month_bucket: month_bucket_start(OLDER_MS),
+            monthly_known_token_lower_bound: 999,
+            monthly_token_usage_gap_count: 99,
+        });
+
+        let snapshot = state.snapshot(7);
+        assert_eq!(snapshot.day_bucket, Some(newer.day_bucket));
+        assert_eq!(snapshot.daily_request_count, 11);
+        assert_eq!(snapshot.daily_known_token_lower_bound, 101);
+        assert_eq!(snapshot.month_bucket, Some(newer.month_bucket));
+        assert_eq!(snapshot.monthly_known_token_lower_bound, 303);
     }
 }

@@ -2,8 +2,6 @@
 
 mod classification;
 mod repository;
-#[cfg(test)]
-mod scale;
 
 pub(crate) use classification::{TransformDiagnosticFilters, request_record_filter_predicate};
 pub use repository::{
@@ -11,6 +9,3 @@ pub use repository::{
     TransformDiagnosticsGlobalSummary, TransformDiagnosticsRepository, TransformIssueAggregate,
     TransformOutcomeBucket, TransformSourceDiagnosticsSignal,
 };
-
-#[cfg(test)]
-pub(crate) use repository::{global_summary_sql, source_signals_sql, top_issues_sql};

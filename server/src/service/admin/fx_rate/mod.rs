@@ -85,8 +85,7 @@ impl From<FxRateRepositoryError> for FxRateAdminError {
             FxRateRepositoryError::SourceRevisionConflict { expected, actual } => {
                 Self::SourceRevisionConflict { expected, actual }
             }
-            FxRateRepositoryError::AutomaticSourceDisabled
-            | FxRateRepositoryError::SourceProviderConflict => Self::SourceStateConflict,
+            FxRateRepositoryError::AutomaticSourceDisabled => Self::SourceStateConflict,
             FxRateRepositoryError::GlobalRateMissing { .. }
             | FxRateRepositoryError::PairMissing { .. }
             | FxRateRepositoryError::Integrity(_)
@@ -119,12 +118,11 @@ pub struct RecordManualFxRateCommand {
 pub struct ConfigureAutomaticFxSourceCommand {
     pub expected_revision: i64,
     pub enabled: bool,
-    pub provider: FxRateProvider,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FxRateFactCursor {
-    pub created_at: i64,
+    pub observed_at: i64,
     pub id: i64,
 }
 
@@ -142,9 +140,6 @@ pub enum FxSourceHealth {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FxSourceStateView {
     pub automatic_enabled: bool,
-    pub active_provider: FxRateProvider,
-    pub pending_provider: Option<FxRateProvider>,
-    pub manual_override: bool,
     pub revision: i64,
     pub last_attempt_at: Option<i64>,
     pub last_success_at: Option<i64>,
@@ -159,6 +154,7 @@ pub struct FxRateStatus {
     pub stale_age_ms: Option<i64>,
     pub latest_fact_id: Option<i64>,
     pub latest_observation_id: Option<i64>,
+    pub latest_source: Option<String>,
     pub source_state: FxSourceStateView,
 }
 
@@ -174,18 +170,17 @@ pub struct FxRateFactView {
     pub rate_denominator: String,
     pub derivation: FxRateDerivation,
     pub parent_fact_ids: Vec<i64>,
-    pub provider_date: String,
-    pub published_at: i64,
-    pub fetched_at: i64,
+    pub provider_date: Option<String>,
+    pub published_at: Option<i64>,
+    pub observed_at: i64,
     pub effective_at: i64,
-    pub created_at: i64,
     pub manual_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FxRateFactPageView {
     pub items: Vec<FxRateFactView>,
-    pub next_cursor_created_at: Option<i64>,
+    pub next_cursor_observed_at: Option<i64>,
     pub next_cursor_id: Option<i64>,
 }
 
@@ -254,6 +249,9 @@ impl FxRateAdminService {
             state,
             latest.as_ref().map(|item| item.fact.id),
             latest.as_ref().map(|item| item.observation.id),
+            latest
+                .as_ref()
+                .map(|item| item.observation.candidate.kind()),
             now,
         ))
     }
@@ -264,7 +262,7 @@ impl FxRateAdminService {
         limit: i64,
     ) -> Result<FxRateFactPageView, FxRateAdminError> {
         let cursor = cursor.map(|cursor| PersistedFxRateFactCursor {
-            created_at: cursor.created_at,
+            observed_at: cursor.observed_at,
             id: cursor.id,
         });
         let FxRateFactListPage { items, next_cursor } =
@@ -274,20 +272,17 @@ impl FxRateAdminService {
                 .into_iter()
                 .map(|item| project_fact(&item.observation, item.fact.id))
                 .collect::<Result<Vec<_>, _>>()?,
-            next_cursor_created_at: next_cursor.map(|cursor| cursor.created_at),
+            next_cursor_observed_at: next_cursor.map(|cursor| cursor.observed_at),
             next_cursor_id: next_cursor.map(|cursor| cursor.id),
         })
     }
 
     pub async fn get_fact(&self, fact_id: i64) -> Result<Option<FxRateFactView>, FxRateAdminError> {
         let database = self.mutation_runner.database();
-        let Some(fact) = FxRateRepository::load_fact(&database, fact_id).await? else {
+        let Some(item) = FxRateRepository::load_fact(&database, fact_id).await? else {
             return Ok(None);
         };
-        let observation = FxRateRepository::load_observation(&database, fact.observation_id)
-            .await?
-            .ok_or(FxRateAdminError::Internal)?;
-        project_fact(&observation, fact.id).map(Some)
+        project_fact(&item.observation, item.fact.id).map(Some)
     }
 
     pub async fn record_manual(
@@ -379,14 +374,13 @@ impl FxRateAdminService {
             .configure_automatic_source(
                 command.expected_revision,
                 command.enabled,
-                command.provider,
                 now,
                 server_local_date,
             )
             .await?;
         let state = final_source_state(&outcome);
         let mut fields = vec![
-            AdminMutationEventField::new("fx_rate_provider", provider_name(command.provider)),
+            AdminMutationEventField::new("fx_rate_provider", provider_name(FxRateProvider::Ecb)),
             AdminMutationEventField::new("revision", state.revision),
         ];
         fields.extend(AdminMutationEventField::optional(
@@ -420,10 +414,7 @@ impl FxRateAdminService {
             .await?;
         let state = refresh_source_state(&outcome).clone();
         let mut fields = vec![
-            AdminMutationEventField::new(
-                "fx_rate_provider",
-                provider_name(state.pending_provider.unwrap_or(state.active_provider)),
-            ),
+            AdminMutationEventField::new("fx_rate_provider", provider_name(FxRateProvider::Ecb)),
             AdminMutationEventField::new("revision", state.revision),
         ];
         fields.extend(AdminMutationEventField::optional(
@@ -454,6 +445,7 @@ impl FxRateAdminService {
                 result.source_state,
                 result.observation.facts.last().map(|fact| fact.id),
                 Some(result.observation.id),
+                Some(result.observation.candidate.kind()),
                 now,
             ),
         })
@@ -497,6 +489,9 @@ impl FxRateAdminService {
                 state,
                 latest.as_ref().map(|item| item.fact.id),
                 latest.as_ref().map(|item| item.observation.id),
+                latest
+                    .as_ref()
+                    .map(|item| item.observation.candidate.kind()),
                 now,
             ),
         })
@@ -533,7 +528,7 @@ fn project_fact(
         observation_id: observation.id,
         observation_kind: observation.candidate.kind(),
         source: match observation.candidate.kind() {
-            FxObservationKind::Automatic => provider_name(observation.database_provider),
+            FxObservationKind::Automatic => provider_name(FxRateProvider::Ecb),
             FxObservationKind::Manual => "manual",
         }
         .to_string(),
@@ -543,11 +538,13 @@ fn project_fact(
         rate_denominator: fact.candidate.ratio().denominator().to_string(),
         derivation: fact.candidate.derivation(),
         parent_fact_ids: fact.parent_fact_ids.clone(),
-        provider_date: fact.provider_date.to_string(),
-        published_at: fact.published_at,
-        fetched_at: observation.fetched_at,
+        provider_date: observation
+            .candidate
+            .provider_date()
+            .map(|date| date.to_string()),
+        published_at: observation.published_at,
+        observed_at: observation.candidate.observed_at_ms(),
         effective_at: fact.effective_at,
-        created_at: fact.created_at,
         manual_reason: observation.manual_reason.clone(),
     })
 }
@@ -556,13 +553,14 @@ fn project_status(
     state: PersistedFxRateSourceState,
     latest_fact_id: Option<i64>,
     latest_observation_id: Option<i64>,
+    latest_kind: Option<FxObservationKind>,
     now: i64,
 ) -> FxRateStatus {
     let now = now.max(0);
     let stale_age_ms = state
         .last_success_at
         .map(|last| if now > last { now - last } else { 0 });
-    let health = if state.manual_override {
+    let health = if latest_kind == Some(FxObservationKind::Manual) {
         FxSourceHealth::ManualOverride
     } else if !state.automatic_enabled {
         FxSourceHealth::Disabled
@@ -587,6 +585,10 @@ fn project_status(
         stale_age_ms,
         latest_fact_id,
         latest_observation_id,
+        latest_source: latest_kind.map(|kind| match kind {
+            FxObservationKind::Automatic => "ecb".to_string(),
+            FxObservationKind::Manual => "manual".to_string(),
+        }),
         source_state: source_state_view(state),
     }
 }
@@ -594,9 +596,6 @@ fn project_status(
 fn source_state_view(state: PersistedFxRateSourceState) -> FxSourceStateView {
     FxSourceStateView {
         automatic_enabled: state.automatic_enabled,
-        active_provider: state.active_provider,
-        pending_provider: state.pending_provider,
-        manual_override: state.manual_override,
         revision: state.revision,
         last_attempt_at: state.last_attempt_at,
         last_success_at: state.last_success_at,

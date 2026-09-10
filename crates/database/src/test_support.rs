@@ -9,15 +9,11 @@ use tempfile::TempDir;
 
 use crate::DatabaseIoConfig;
 use crate::request_diagnostic::{
-    RequestDiagnosticAclRow, RequestDiagnosticBillingRow, RequestDiagnosticEventRow,
-    RequestDiagnosticGovernanceRow, RequestDiagnosticPatchConflictRow,
-    RequestDiagnosticPatchEvaluationRow, RequestDiagnosticPatchLayerRow,
-    RequestDiagnosticPatchRuleRow, RequestDiagnosticProviderKeyRow, RequestDiagnosticSourceRow,
-    RequestDiagnosticTransformIssueRow, RequestDiagnosticTransformSegmentRow,
-    RequestDiagnosticTruncationRow, RequestDiagnosticUsageRow,
+    RequestDiagnosticRow, RequestTransformIssueProjectionRow, RequestTransformSegmentProjectionRow,
 };
-use cyder_domain::enums::{
-    DownstreamProtocol, ExecutionStage, RequestPatchOperation, RequestPatchPlacement,
+use cyder_domain::{
+    enums::{DownstreamProtocol, ExecutionStage, RequestPatchOperation, RequestPatchPlacement},
+    request_evidence::{DiagnosticDetailV3, DiagnosticTimelineError, DiagnosticTimelineV1},
 };
 
 use super::{
@@ -44,194 +40,229 @@ macro_rules! diagnostic_test_view {
     };
 }
 
-diagnostic_test_view!(TestRequestDiagnosticEvent, RequestDiagnosticEventRow, {
-    event_id: i64,
-    request_id: String,
+diagnostic_test_view!(TestRequestDiagnostic, RequestDiagnosticRow, {
     request_record_id: i64,
-    sequence: i32,
-    scope: String,
-    stage: ExecutionStage,
-    kind: String,
-    event_schema_version: i32,
-    occurred_after_ms: i64,
-    summary: String,
-    summary_truncated: bool,
-    summary_original_bytes: i64,
-});
-diagnostic_test_view!(TestRequestDiagnosticSource, RequestDiagnosticSourceRow, {
-    event_id: i64,
-    selected: bool,
-    selection_mode: String,
-    downstream_protocol: DownstreamProtocol,
-    selection_reason: Option<String>,
-    selection_failure: Option<String>,
-    source_id: Option<i64>,
-    total_count: i64,
-    eligible_count: i64,
-    protocol_match_count: i64,
-});
-diagnostic_test_view!(TestRequestDiagnosticAcl, RequestDiagnosticAclRow, {
-    event_id: i64,
-    allowed: bool,
-    decision_origin: String,
-    effect: String,
-    rule_id: Option<i64>,
-    rule_scope: Option<String>,
-});
-diagnostic_test_view!(TestRequestDiagnosticGovernance, RequestDiagnosticGovernanceRow, {
-    event_id: i64,
-    decision: String,
-    dimension: Option<String>,
-    limit_value: Option<i64>,
-    observed_value: Option<i64>,
-    retry_after_ms: Option<i64>,
-    failure_kind: Option<String>,
-});
-diagnostic_test_view!(TestRequestDiagnosticUsage, RequestDiagnosticUsageRow, {
-    event_id: i64,
-    reason: String,
-    affected_fields: i64,
-});
-diagnostic_test_view!(TestRequestDiagnosticBilling, RequestDiagnosticBillingRow, {
-    event_id: i64,
-    reason: String,
+    payload_schema_version: i32,
+    timeline_payload: String,
 });
 diagnostic_test_view!(
-    TestRequestDiagnosticProviderKey,
-    RequestDiagnosticProviderKeyRow,
+    TestRequestTransformSegmentProjection,
+    RequestTransformSegmentProjectionRow,
     {
-        event_id: i64,
-        selected: bool,
-        strategy: String,
-        eligible_count: i64,
-        provider_key_id: Option<i64>,
-        failure_kind: Option<String>,
-    }
-);
-diagnostic_test_view!(
-    TestRequestDiagnosticPatchEvaluation,
-    RequestDiagnosticPatchEvaluationRow,
-    {
-        event_id: i64,
-        source_id: i64,
-        model_id: Option<i64>,
-        suffix: Option<String>,
-        suffix_truncated: Option<bool>,
-        suffix_original_bytes: Option<i64>,
-        executable: bool,
-        relevant_layer_count: i64,
-        applied_count: i64,
-        overridden_count: i64,
-        conflict_count: i64,
-        failure_kind: Option<String>,
-    }
-);
-diagnostic_test_view!(
-    TestRequestDiagnosticPatchLayer,
-    RequestDiagnosticPatchLayerRow,
-    {
-        event_id: i64,
-        variant_id: i64,
-        origin: String,
-        status: String,
-        rule_count: i64,
-        enabled: bool,
-        tombstone: bool,
-    }
-);
-diagnostic_test_view!(TestRequestDiagnosticPatchRule, RequestDiagnosticPatchRuleRow, {
-    event_id: i64,
-    disposition: String,
-    variant_id: i64,
-    rule_id: i64,
-    origin: String,
-    placement: RequestPatchPlacement,
-    target: String,
-    target_truncated: bool,
-    target_original_bytes: i64,
-    action: RequestPatchOperation,
-    application_order: Option<i64>,
-    effective_rule_id: Option<i64>,
-});
-diagnostic_test_view!(
-    TestRequestDiagnosticPatchConflict,
-    RequestDiagnosticPatchConflictRow,
-    {
-        event_id: i64,
-        lower_variant_id: i64,
-        lower_rule_id: i64,
-        lower_origin: String,
-        higher_variant_id: i64,
-        higher_rule_id: i64,
-        higher_origin: String,
-        placement: RequestPatchPlacement,
-        lower_target: String,
-        lower_target_truncated: bool,
-        lower_target_original_bytes: i64,
-        higher_target: String,
-        higher_target_truncated: bool,
-        higher_target_original_bytes: i64,
-        target_relation: String,
-    }
-);
-diagnostic_test_view!(
-    TestRequestDiagnosticTransformSegment,
-    RequestDiagnosticTransformSegmentRow,
-    {
-        event_id: i64,
+        request_record_id: i64,
         segment: String,
-        total_fact_count: i64,
-        internal_retained_count: i64,
-        internal_dropped_count: i64,
-        issue_group_retained_count: i64,
-        omitted_fatal_issue_fact_count: i64,
-        omitted_reject_issue_fact_count: i64,
-        omitted_major_loss_issue_fact_count: i64,
-        omitted_observation_degraded_issue_fact_count: i64,
-        omitted_minor_loss_issue_fact_count: i64,
-        passthrough_count: i64,
-        lossless_count: i64,
-        controlled_loss_minor_count: i64,
-        controlled_loss_major_count: i64,
-        explicit_reject_count: i64,
-        fatal_error_count: i64,
-        observation_degraded_count: i64,
         highest_outcome: String,
     }
 );
 diagnostic_test_view!(
-    TestRequestDiagnosticTransformIssue,
-    RequestDiagnosticTransformIssueRow,
+    TestRequestTransformIssueProjection,
+    RequestTransformIssueProjectionRow,
     {
-        event_id: i64,
+        request_record_id: i64,
         segment: String,
-        phase: String,
-        semantic_unit: String,
+        issue_ordinal: i32,
         outcome: String,
         action: String,
         reason_code: String,
-        occurrence_count: i64,
-        first_internal_sequence: i64,
         failure_origin: Option<String>,
-    }
-);
-diagnostic_test_view!(
-    TestRequestDiagnosticTruncation,
-    RequestDiagnosticTruncationRow,
-    {
-        event_id: i64,
-        event_limit: i64,
-        observed: i64,
-        recorded: i64,
-        omitted: i64,
-        omitted_applied: i64,
-        omitted_overridden: i64,
-        omitted_conflict: i64,
+        occurrence_count: i64,
     }
 );
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticEvent {
+    pub event_id: i64,
+    pub request_id: String,
+    pub request_record_id: i64,
+    pub sequence: i32,
+    pub scope: String,
+    pub stage: ExecutionStage,
+    pub kind: String,
+    pub event_schema_version: i32,
+    pub occurred_after_ms: i64,
+    pub summary: String,
+    pub summary_truncated: bool,
+    pub summary_original_bytes: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticSource {
+    pub event_id: i64,
+    pub selected: bool,
+    pub selection_mode: String,
+    pub downstream_protocol: DownstreamProtocol,
+    pub selection_reason: Option<String>,
+    pub selection_failure: Option<String>,
+    pub source_id: Option<i64>,
+    pub total_count: i64,
+    pub eligible_count: i64,
+    pub protocol_match_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticAcl {
+    pub event_id: i64,
+    pub allowed: bool,
+    pub decision_origin: String,
+    pub effect: String,
+    pub rule_id: Option<i64>,
+    pub rule_scope: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticGovernance {
+    pub event_id: i64,
+    pub decision: String,
+    pub dimension: Option<String>,
+    pub limit_value: Option<i64>,
+    pub observed_value: Option<i64>,
+    pub retry_after_ms: Option<i64>,
+    pub failure_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticUsage {
+    pub event_id: i64,
+    pub reason: String,
+    pub affected_fields: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticBilling {
+    pub event_id: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticProviderKey {
+    pub event_id: i64,
+    pub selected: bool,
+    pub strategy: String,
+    pub eligible_count: i64,
+    pub provider_key_id: Option<i64>,
+    pub failure_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticPatchEvaluation {
+    pub event_id: i64,
+    pub source_id: i64,
+    pub model_id: Option<i64>,
+    pub suffix: Option<String>,
+    pub suffix_truncated: Option<bool>,
+    pub suffix_original_bytes: Option<i64>,
+    pub executable: bool,
+    pub relevant_layer_count: i64,
+    pub applied_count: i64,
+    pub overridden_count: i64,
+    pub conflict_count: i64,
+    pub failure_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticPatchLayer {
+    pub event_id: i64,
+    pub variant_id: i64,
+    pub version_id: i64,
+    pub origin: String,
+    pub status: String,
+    pub rule_count: i64,
+    pub enabled: bool,
+    pub tombstone: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticPatchRule {
+    pub event_id: i64,
+    pub disposition: String,
+    pub variant_id: i64,
+    pub version_id: i64,
+    pub rule_ordinal: u16,
+    pub origin: String,
+    pub placement: RequestPatchPlacement,
+    pub target: String,
+    pub target_truncated: bool,
+    pub target_original_bytes: i64,
+    pub action: RequestPatchOperation,
+    pub application_order: Option<i64>,
+    pub effective_variant_id: Option<i64>,
+    pub effective_version_id: Option<i64>,
+    pub effective_rule_ordinal: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticPatchConflict {
+    pub event_id: i64,
+    pub lower_variant_id: i64,
+    pub lower_version_id: i64,
+    pub lower_rule_ordinal: u16,
+    pub lower_origin: String,
+    pub higher_variant_id: i64,
+    pub higher_version_id: i64,
+    pub higher_rule_ordinal: u16,
+    pub higher_origin: String,
+    pub placement: RequestPatchPlacement,
+    pub lower_target: String,
+    pub lower_target_truncated: bool,
+    pub lower_target_original_bytes: i64,
+    pub higher_target: String,
+    pub higher_target_truncated: bool,
+    pub higher_target_original_bytes: i64,
+    pub target_relation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticTransformSegment {
+    pub event_id: i64,
+    pub segment: String,
+    pub total_fact_count: i64,
+    pub internal_retained_count: i64,
+    pub internal_dropped_count: i64,
+    pub issue_group_retained_count: i64,
+    pub omitted_fatal_issue_fact_count: i64,
+    pub omitted_reject_issue_fact_count: i64,
+    pub omitted_major_loss_issue_fact_count: i64,
+    pub omitted_observation_degraded_issue_fact_count: i64,
+    pub omitted_minor_loss_issue_fact_count: i64,
+    pub passthrough_count: i64,
+    pub lossless_count: i64,
+    pub controlled_loss_minor_count: i64,
+    pub controlled_loss_major_count: i64,
+    pub explicit_reject_count: i64,
+    pub fatal_error_count: i64,
+    pub observation_degraded_count: i64,
+    pub highest_outcome: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticTransformIssue {
+    pub event_id: i64,
+    pub segment: String,
+    pub phase: String,
+    pub semantic_unit: String,
+    pub outcome: String,
+    pub action: String,
+    pub reason_code: String,
+    pub occurrence_count: i64,
+    pub first_internal_sequence: i64,
+    pub failure_origin: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRequestDiagnosticTruncation {
+    pub event_id: i64,
+    pub event_limit: i64,
+    pub observed: i64,
+    pub recorded: i64,
+    pub omitted: i64,
+    pub omitted_applied: i64,
+    pub omitted_overridden: i64,
+    pub omitted_conflict: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestRequestDiagnosticRows {
+    pub diagnostic: TestRequestDiagnostic,
     pub events: Vec<TestRequestDiagnosticEvent>,
     pub sources: Vec<TestRequestDiagnosticSource>,
     pub acls: Vec<TestRequestDiagnosticAcl>,
@@ -246,6 +277,352 @@ pub struct TestRequestDiagnosticRows {
     pub transform_segments: Vec<TestRequestDiagnosticTransformSegment>,
     pub transform_issues: Vec<TestRequestDiagnosticTransformIssue>,
     pub truncations: Vec<TestRequestDiagnosticTruncation>,
+}
+
+impl TestRequestDiagnosticRows {
+    pub(crate) fn try_from_terminal_store(
+        diagnostic: TestRequestDiagnostic,
+    ) -> Result<Self, DiagnosticTimelineError> {
+        let timeline = DiagnosticTimelineV1::decode(
+            u32::try_from(diagnostic.payload_schema_version)
+                .map_err(|_| DiagnosticTimelineError::UnsupportedSchemaVersion)?,
+            &diagnostic.timeline_payload,
+        )?;
+        let mut rows = Self {
+            diagnostic,
+            events: Vec::new(),
+            sources: Vec::new(),
+            acls: Vec::new(),
+            governance: Vec::new(),
+            usage: Vec::new(),
+            billing: Vec::new(),
+            provider_keys: Vec::new(),
+            patch_evaluations: Vec::new(),
+            patch_layers: Vec::new(),
+            patch_rules: Vec::new(),
+            patch_conflicts: Vec::new(),
+            transform_segments: Vec::new(),
+            transform_issues: Vec::new(),
+            truncations: Vec::new(),
+        };
+
+        for event in timeline.events() {
+            let event_id = i64::from(event.sequence());
+            rows.events.push(TestRequestDiagnosticEvent {
+                event_id,
+                request_id: event.request_id().as_str().to_string(),
+                request_record_id: rows.diagnostic.request_record_id,
+                sequence: i32::from(event.sequence()),
+                scope: event.scope().as_str().to_string(),
+                stage: event.stage(),
+                kind: event.kind().as_str().to_string(),
+                event_schema_version: i32::from(event.event_schema_version()),
+                occurred_after_ms: event.occurred_after_ms(),
+                summary: event.summary().value().to_string(),
+                summary_truncated: event.summary().truncated(),
+                summary_original_bytes: count_i64(event.summary().original_bytes())?,
+            });
+            rows.push_detail(event_id, event.detail())?;
+        }
+        Ok(rows)
+    }
+
+    fn push_detail(
+        &mut self,
+        event_id: i64,
+        detail: &DiagnosticDetailV3,
+    ) -> Result<(), DiagnosticTimelineError> {
+        match detail {
+            DiagnosticDetailV3::SourceSelected(detail) => {
+                self.sources.push(TestRequestDiagnosticSource {
+                    event_id,
+                    selected: true,
+                    selection_mode: detail.mode.as_str().to_string(),
+                    downstream_protocol: detail.downstream_protocol,
+                    selection_reason: Some(detail.reason.as_str().to_string()),
+                    selection_failure: None,
+                    source_id: Some(detail.source_id),
+                    total_count: i64::from(detail.total_count),
+                    eligible_count: i64::from(detail.eligible_count),
+                    protocol_match_count: i64::from(detail.protocol_match_count),
+                });
+            }
+            DiagnosticDetailV3::SourceSelectionFailed(detail) => {
+                self.sources.push(TestRequestDiagnosticSource {
+                    event_id,
+                    selected: false,
+                    selection_mode: detail.mode.as_str().to_string(),
+                    downstream_protocol: detail.downstream_protocol,
+                    selection_reason: None,
+                    selection_failure: Some(detail.failure.as_str().to_string()),
+                    source_id: None,
+                    total_count: i64::from(detail.total_count),
+                    eligible_count: i64::from(detail.eligible_count),
+                    protocol_match_count: i64::from(detail.protocol_match_count),
+                });
+            }
+            DiagnosticDetailV3::AclAllowed(detail) | DiagnosticDetailV3::AclDenied(detail) => {
+                self.acls.push(TestRequestDiagnosticAcl {
+                    event_id,
+                    allowed: matches!(
+                        detail.effect,
+                        cyder_domain::request_evidence::AclEffectV1::Allow
+                    ),
+                    decision_origin: detail.origin.as_str().to_string(),
+                    effect: detail.effect.as_str().to_string(),
+                    rule_id: detail.rule_id,
+                    rule_scope: detail.rule_scope.map(|scope| scope.as_str().to_string()),
+                });
+            }
+            DiagnosticDetailV3::GovernanceAdmitted => {
+                self.governance.push(TestRequestDiagnosticGovernance {
+                    event_id,
+                    decision: "ADMITTED".to_string(),
+                    dimension: None,
+                    limit_value: None,
+                    observed_value: None,
+                    retry_after_ms: None,
+                    failure_kind: None,
+                });
+            }
+            DiagnosticDetailV3::GovernanceRejected(detail) => {
+                self.governance.push(TestRequestDiagnosticGovernance {
+                    event_id,
+                    decision: "REJECTED".to_string(),
+                    dimension: Some(detail.dimension.as_str().to_string()),
+                    limit_value: Some(detail.limit),
+                    observed_value: Some(detail.observed),
+                    retry_after_ms: detail.retry_after_ms,
+                    failure_kind: None,
+                });
+            }
+            DiagnosticDetailV3::GovernanceFailed(detail) => {
+                self.governance.push(TestRequestDiagnosticGovernance {
+                    event_id,
+                    decision: "FAILED".to_string(),
+                    dimension: None,
+                    limit_value: None,
+                    observed_value: None,
+                    retry_after_ms: None,
+                    failure_kind: Some(detail.failure.as_str().to_string()),
+                });
+            }
+            DiagnosticDetailV3::UsageObservationDegraded(detail) => {
+                self.usage.push(TestRequestDiagnosticUsage {
+                    event_id,
+                    reason: detail.reason.as_str().to_string(),
+                    affected_fields: i64::from(detail.affected_fields.bits()),
+                });
+            }
+            DiagnosticDetailV3::BillingDecision(detail) => {
+                self.billing.push(TestRequestDiagnosticBilling {
+                    event_id,
+                    reason: detail.reason.as_str().to_string(),
+                });
+            }
+            DiagnosticDetailV3::ProviderKeySelected(detail) => {
+                self.provider_keys.push(TestRequestDiagnosticProviderKey {
+                    event_id,
+                    selected: true,
+                    strategy: detail.strategy.as_str().to_string(),
+                    eligible_count: i64::from(detail.eligible_count),
+                    provider_key_id: Some(detail.provider_key_id),
+                    failure_kind: None,
+                });
+            }
+            DiagnosticDetailV3::ProviderKeySelectionFailed(detail) => {
+                self.provider_keys.push(TestRequestDiagnosticProviderKey {
+                    event_id,
+                    selected: false,
+                    strategy: detail.strategy.as_str().to_string(),
+                    eligible_count: i64::from(detail.eligible_count),
+                    provider_key_id: None,
+                    failure_kind: Some(detail.failure.as_str().to_string()),
+                });
+            }
+            DiagnosticDetailV3::PatchEvaluated(detail) => {
+                let (suffix, suffix_truncated, suffix_original_bytes) =
+                    optional_text(&detail.suffix)?;
+                self.patch_evaluations
+                    .push(TestRequestDiagnosticPatchEvaluation {
+                        event_id,
+                        source_id: detail.source_id,
+                        model_id: detail.model_id,
+                        suffix,
+                        suffix_truncated,
+                        suffix_original_bytes,
+                        executable: detail.executable,
+                        relevant_layer_count: i64::from(detail.relevant_layer_count),
+                        applied_count: i64::from(detail.applied_count),
+                        overridden_count: i64::from(detail.overridden_count),
+                        conflict_count: i64::from(detail.conflict_count),
+                        failure_kind: detail.failure.map(|failure| failure.as_str().to_string()),
+                    });
+            }
+            DiagnosticDetailV3::PatchLayer(detail) => {
+                self.patch_layers.push(TestRequestDiagnosticPatchLayer {
+                    event_id,
+                    variant_id: detail.variant_id,
+                    version_id: detail.version_id,
+                    origin: detail.origin.as_str().to_string(),
+                    status: detail.status.as_str().to_string(),
+                    rule_count: i64::from(detail.rule_count),
+                    enabled: detail.enabled,
+                    tombstone: detail.tombstone,
+                });
+            }
+            DiagnosticDetailV3::PatchRuleApplied(detail) => {
+                self.patch_rules.push(TestRequestDiagnosticPatchRule {
+                    event_id,
+                    disposition: "APPLIED".to_string(),
+                    variant_id: detail.variant_id,
+                    version_id: detail.version_id,
+                    rule_ordinal: detail.rule_ordinal,
+                    origin: detail.origin.as_str().to_string(),
+                    placement: detail.placement,
+                    target: detail.target.value().to_string(),
+                    target_truncated: detail.target.truncated(),
+                    target_original_bytes: count_i64(detail.target.original_bytes())?,
+                    action: detail.action,
+                    application_order: Some(i64::from(detail.application_order)),
+                    effective_variant_id: None,
+                    effective_version_id: None,
+                    effective_rule_ordinal: None,
+                });
+            }
+            DiagnosticDetailV3::PatchRuleOverridden(detail) => {
+                self.patch_rules.push(TestRequestDiagnosticPatchRule {
+                    event_id,
+                    disposition: "OVERRIDDEN".to_string(),
+                    variant_id: detail.variant_id,
+                    version_id: detail.version_id,
+                    rule_ordinal: detail.rule_ordinal,
+                    origin: detail.origin.as_str().to_string(),
+                    placement: detail.placement,
+                    target: detail.target.value().to_string(),
+                    target_truncated: detail.target.truncated(),
+                    target_original_bytes: count_i64(detail.target.original_bytes())?,
+                    action: detail.action,
+                    application_order: None,
+                    effective_variant_id: Some(detail.effective_variant_id),
+                    effective_version_id: Some(detail.effective_version_id),
+                    effective_rule_ordinal: Some(detail.effective_rule_ordinal),
+                });
+            }
+            DiagnosticDetailV3::PatchConflict(detail) => {
+                self.patch_conflicts
+                    .push(TestRequestDiagnosticPatchConflict {
+                        event_id,
+                        lower_variant_id: detail.lower_variant_id,
+                        lower_version_id: detail.lower_version_id,
+                        lower_rule_ordinal: detail.lower_rule_ordinal,
+                        lower_origin: detail.lower_origin.as_str().to_string(),
+                        higher_variant_id: detail.higher_variant_id,
+                        higher_version_id: detail.higher_version_id,
+                        higher_rule_ordinal: detail.higher_rule_ordinal,
+                        higher_origin: detail.higher_origin.as_str().to_string(),
+                        placement: detail.placement,
+                        lower_target: detail.lower_target.value().to_string(),
+                        lower_target_truncated: detail.lower_target.truncated(),
+                        lower_target_original_bytes: count_i64(
+                            detail.lower_target.original_bytes(),
+                        )?,
+                        higher_target: detail.higher_target.value().to_string(),
+                        higher_target_truncated: detail.higher_target.truncated(),
+                        higher_target_original_bytes: count_i64(
+                            detail.higher_target.original_bytes(),
+                        )?,
+                        target_relation: detail.target_relation.as_str().to_string(),
+                    });
+            }
+            DiagnosticDetailV3::TransformSegmentSummarized(detail) => {
+                self.transform_segments
+                    .push(TestRequestDiagnosticTransformSegment {
+                        event_id,
+                        segment: detail.segment.as_str().to_string(),
+                        total_fact_count: count_i64(detail.total_fact_count)?,
+                        internal_retained_count: i64::from(detail.internal_retained_count),
+                        internal_dropped_count: count_i64(detail.internal_dropped_count)?,
+                        issue_group_retained_count: i64::from(detail.issue_group_retained_count),
+                        omitted_fatal_issue_fact_count: count_i64(
+                            detail.omitted_fatal_issue_fact_count,
+                        )?,
+                        omitted_reject_issue_fact_count: count_i64(
+                            detail.omitted_reject_issue_fact_count,
+                        )?,
+                        omitted_major_loss_issue_fact_count: count_i64(
+                            detail.omitted_major_loss_issue_fact_count,
+                        )?,
+                        omitted_observation_degraded_issue_fact_count: count_i64(
+                            detail.omitted_observation_degraded_issue_fact_count,
+                        )?,
+                        omitted_minor_loss_issue_fact_count: count_i64(
+                            detail.omitted_minor_loss_issue_fact_count,
+                        )?,
+                        passthrough_count: count_i64(detail.passthrough_count)?,
+                        lossless_count: count_i64(detail.lossless_count)?,
+                        controlled_loss_minor_count: count_i64(detail.controlled_loss_minor_count)?,
+                        controlled_loss_major_count: count_i64(detail.controlled_loss_major_count)?,
+                        explicit_reject_count: count_i64(detail.explicit_reject_count)?,
+                        fatal_error_count: count_i64(detail.fatal_error_count)?,
+                        observation_degraded_count: count_i64(detail.observation_degraded_count)?,
+                        highest_outcome: evidence_enum(detail.highest_outcome.as_str()),
+                    });
+            }
+            DiagnosticDetailV3::TransformIssueGrouped(detail) => {
+                self.transform_issues
+                    .push(TestRequestDiagnosticTransformIssue {
+                        event_id,
+                        segment: detail.segment.as_str().to_string(),
+                        phase: evidence_enum(detail.phase.as_str()),
+                        semantic_unit: evidence_enum(detail.semantic_unit.as_str()),
+                        outcome: evidence_enum(detail.outcome.as_str()),
+                        action: evidence_enum(detail.action.as_str()),
+                        reason_code: evidence_enum(detail.reason_code.as_str()),
+                        occurrence_count: count_i64(detail.occurrence_count)?,
+                        first_internal_sequence: count_i64(detail.first_internal_sequence)?,
+                        failure_origin: detail
+                            .failure_origin
+                            .map(|origin| evidence_enum(origin.as_str())),
+                    });
+            }
+            DiagnosticDetailV3::CollectionTruncated(detail) => {
+                self.truncations.push(TestRequestDiagnosticTruncation {
+                    event_id,
+                    event_limit: i64::from(detail.limit),
+                    observed: count_i64(detail.observed)?,
+                    recorded: i64::from(detail.recorded),
+                    omitted: count_i64(detail.omitted)?,
+                    omitted_applied: count_i64(detail.omitted_applied)?,
+                    omitted_overridden: count_i64(detail.omitted_overridden)?,
+                    omitted_conflict: count_i64(detail.omitted_conflict)?,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn count_i64(value: impl TryInto<i64>) -> Result<i64, DiagnosticTimelineError> {
+    value
+        .try_into()
+        .map_err(|_| DiagnosticTimelineError::InvalidCollection)
+}
+
+fn evidence_enum(value: &str) -> String {
+    value.to_ascii_uppercase()
+}
+
+fn optional_text(
+    text: &Option<cyder_domain::request_evidence::DiagnosticTextV1>,
+) -> Result<(Option<String>, Option<bool>, Option<i64>), DiagnosticTimelineError> {
+    text.as_ref().map_or(Ok((None, None, None)), |text| {
+        Ok((
+            Some(text.value().to_string()),
+            Some(text.truncated()),
+            Some(count_i64(text.original_bytes())?),
+        ))
+    })
 }
 
 pub(crate) fn test_id_generator() -> &'static Arc<cyder_domain::id::IdGenerator> {
@@ -268,6 +645,7 @@ struct TestDatabaseInner {
     _temp_dir: Option<TempDir>,
     db_url: String,
     runtime: Arc<DatabaseRuntime>,
+    pool_size: u32,
 }
 
 #[derive(QueryableByName)]
@@ -319,6 +697,45 @@ pub struct TestDatabase {
     inner: Arc<TestDatabaseInner>,
 }
 
+#[derive(Clone, Default)]
+pub struct TestQueryCounter {
+    queries: Arc<std::sync::atomic::AtomicU64>,
+    coverage: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl TestQueryCounter {
+    pub fn queries(&self) -> u64 {
+        self.queries.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn covered_connections(&self) -> usize {
+        self.coverage.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+struct TestQueryRegistration(TestQueryCounter);
+
+impl diesel::connection::Instrumentation for TestQueryRegistration {
+    fn on_connection_event(&mut self, event: diesel::connection::InstrumentationEvent<'_>) {
+        if matches!(
+            event,
+            diesel::connection::InstrumentationEvent::StartQuery { .. }
+        ) {
+            self.0
+                .queries
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for TestQueryRegistration {
+    fn drop(&mut self) {
+        self.0
+            .coverage
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub struct TestPostgresAdvisoryLock {
     release: Option<std::sync::mpsc::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
@@ -335,9 +752,7 @@ impl TestPostgresAdvisoryLock {
                 .batch_execute(&format!("SELECT pg_advisory_lock({lock_id});"))
                 .expect("PostgreSQL test advisory lock should acquire");
             let _ = started_tx.send(());
-            release_rx
-                .recv()
-                .expect("PostgreSQL test advisory lock release should arrive");
+            let _ = release_rx.recv();
             connection
                 .batch_execute(&format!("SELECT pg_advisory_unlock({lock_id});"))
                 .expect("PostgreSQL test advisory lock should release");
@@ -428,6 +843,7 @@ impl TestDatabase {
                 _temp_dir: Some(temp_dir),
                 db_url,
                 runtime,
+                pool_size,
             }),
         }
     }
@@ -474,12 +890,51 @@ impl TestDatabase {
                 _temp_dir: None,
                 db_url: database_url.to_string(),
                 runtime,
+                pool_size,
             }),
         }
     }
 
     pub fn runtime(&self) -> Arc<DatabaseRuntime> {
         Arc::clone(&self.inner.runtime)
+    }
+
+    /// Instrument every connection of this isolated test pool, without global hooks.
+    /// Install while idle and assert coverage after each measured operation: a pool
+    /// replacement must invalidate the measurement instead of silently undercounting.
+    pub async fn query_counter(&self) -> TestQueryCounter {
+        use diesel_async::AsyncConnection;
+        use std::sync::atomic::Ordering;
+        let counter = TestQueryCounter::default();
+        let barrier = Arc::new(tokio::sync::Barrier::new(self.inner.pool_size as usize));
+        let results = futures::future::join_all((0..self.inner.pool_size).map(|_| {
+            let barrier = Arc::clone(&barrier);
+            let counter = counter.clone();
+            self.inner
+                .runtime
+                .run_db(DatabaseWorkload::Foreground, move |connection| {
+                    Box::pin(async move {
+                        counter.coverage.fetch_add(1, Ordering::Relaxed);
+                        let registration = TestQueryRegistration(counter);
+                        match connection {
+                            RuntimeConnection::Postgres(connection) => {
+                                connection.set_instrumentation(registration)
+                            }
+                            RuntimeConnection::Sqlite(connection) => {
+                                connection.set_instrumentation(registration)
+                            }
+                        }
+                        barrier.wait().await;
+                        Ok(())
+                    })
+                })
+        }))
+        .await;
+        for result in results {
+            result.expect("test pool instrumentation must cover every connection");
+        }
+        assert_eq!(counter.covered_connections(), self.inner.pool_size as usize);
+        counter
     }
 
     pub fn database_url(&self) -> &str {
@@ -516,6 +971,96 @@ impl TestDatabase {
         .expect("scale fixture blocking task should join");
     }
 
+    /// Seed the immutable identities referenced by the shared terminal Evidence fixture.
+    /// The fixture remains deliberately small and uses the same Root/Version ownership
+    /// graph on SQLite and PostgreSQL.
+    pub async fn seed_terminal_evidence_identity_fixture(&self) {
+        let binary_literal = match self.inner.runtime.backend() {
+            super::runtime::DatabaseBackendKind::Postgres => "decode('01020304', 'hex')",
+            super::runtime::DatabaseBackendKind::Sqlite => "X'01020304'",
+        };
+        self.execute_unbounded_fixture_batch(format!(
+            "BEGIN;
+             INSERT INTO provider (
+                 id, current_version_id, provider_key, current_name, revision,
+                 deleted_at, created_at, updated_at
+             ) VALUES (201, 202, 'provider-key', 'deleted-later-provider', 0, NULL, 1, 1);
+             INSERT INTO upstream_source (
+                 id, provider_id, current_version_id, wire_family, profile_type,
+                 revision, deleted_at, created_at, updated_at
+             ) VALUES (401, 201, 402, 'OPENAI', 'OPENAI', 0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                 id, provider_id, version_no, name, is_enabled,
+                 credential_selection_mode, default_source_id, created_at
+             ) VALUES (202, 201, 1, 'deleted-later-provider', TRUE, 'QUEUE', 401, 1);
+             INSERT INTO upstream_source_version (
+                 id, source_id, version_no, is_enabled, reported_cost_profile,
+                 base_url, use_proxy, chat_completions_enabled,
+                 chat_completions_path_override, embeddings_enabled,
+                 embeddings_path_override, rerank_enabled, rerank_path_override, created_at
+             ) VALUES (
+                 402, 401, 1, TRUE, 'NONE', 'https://upstream.example/v1', FALSE,
+                 TRUE, '/chat/completions', NULL, NULL, NULL, NULL, 1
+             );
+             INSERT INTO provider_credential (
+                 id, provider_id, description, key_prefix, key_last4,
+                 secret_ciphertext, secret_nonce, secret_format_version,
+                 secret_key_fingerprint, secret_hmac, is_enabled, deleted_at,
+                 created_at, updated_at
+             ) VALUES (
+                 501, 201, NULL, 'sk-test', 'test', {binary_literal}, {binary_literal}, 1,
+                 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+                 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+                 TRUE, NULL, 1, 1
+             );
+             INSERT INTO model (
+                 id, provider_id, current_version_id, current_public_name, model_kind,
+                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
+             ) VALUES (301, 201, 302, 'gateway-model', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                 source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES (
+                 302, 301, 201, 1, 'gateway-model', 'upstream-model',
+                 'EXPLICIT', TRUE, TRUE, 1
+             );
+             INSERT INTO model_version_source_binding (
+                 model_version_id, provider_id, source_id, is_default
+             ) VALUES (302, 201, 401, TRUE);
+             INSERT INTO logical_model (
+                 id, current_version_id, current_public_name, model_kind,
+                 description, revision, deleted_at, created_at, updated_at
+             ) VALUES (601, 602, 'public-model', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                 id, logical_model_id, version_no, public_name,
+                 target_model_id, is_enabled, created_at
+             ) VALUES (602, 601, 7, 'public-model', 301, TRUE, 1);
+             INSERT INTO api_key (
+                 id, current_version_id, current_name, description, revision,
+                 deleted_at, created_at, updated_at
+             ) VALUES (101, 102, 'deleted-later-api-key', NULL, 0, NULL, 1, 1);
+             INSERT INTO api_key_version (
+                 id, api_key_id, version_no, name, is_enabled, expires_at,
+                 default_action, rate_limit_rpm, max_concurrent_requests,
+                 quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at
+             ) VALUES (
+                 102, 101, 1, 'deleted-later-api-key', TRUE, NULL,
+                 'ALLOW', NULL, NULL, NULL, NULL, NULL, 1
+             );
+             INSERT INTO api_key_credential (
+                 id, api_key_id, api_key_hash, key_prefix, key_last4,
+                 secret_ciphertext, secret_nonce, secret_format_version,
+                 secret_key_fingerprint, created_at, revoked_at
+             ) VALUES (
+                 103, 101,
+                 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+                 'cyde', 'last', NULL, NULL, NULL, NULL, 1, NULL
+             );
+             COMMIT;"
+        ))
+        .await;
+    }
+
     pub async fn execute_sqlite_batch(&self, statement: impl Into<String>) -> crate::DbResult<()> {
         let statement = statement.into();
         self.inner
@@ -544,63 +1089,26 @@ impl TestDatabase {
 
     pub async fn insert_request_record_fixture(&self, record_id: i64) {
         assert!(record_id > 0 && record_id <= 0xffff_ffff_ffff);
+        self.seed_terminal_evidence_identity_fixture().await;
         let statement = format!(
             "INSERT INTO request_record (
-                record_id, request_id, api_key_id, api_key_name, api_key_prefix,
-                api_key_last4, operation, downstream_protocol, stream_mode,
-                downstream_method, upstream_outcome, status, terminal_stage,
-                visibility, error_code, error_http_status, error_summary,
-                error_summary_truncated, error_summary_original_bytes,
-                received_at, completed_at, total_duration_ms,
-                actual_response_mode
+                record_id, request_id, api_key_id, api_key_version_id,
+                api_key_credential_id, operation, downstream_protocol, upstream_protocol,
+                stream_mode, requested_model_name, requested_model_namespace,
+                requested_model_variant, status, terminal_stage, visibility, error_code,
+                received_at, persisted_at, total_duration_ms,
+                upstream_request_sent_after_ms, first_response_body_after_ms,
+                first_token_after_ms
              ) VALUES (
                 {record_id}, '00000000-0000-0000-0000-{record_id:012x}',
-                1, 'test-key', 'cyde', 'last', 'GENERATION', 'OPENAI',
-                'UNKNOWN', 'POST', 'NOT_DISPATCHED', 'ERROR', 'parse',
-                'not_visible', 'invalid_request_error', 400, 'invalid',
-                FALSE, 7, 100, 110, 10, 'NOT_FORMED'
+                101, 102, 103, 'GENERATION', 'OPENAI', NULL, 'UNKNOWN',
+                'gateway-model', 'PHYSICAL', 'BASE', 'ERROR', 'parse',
+                'not_visible', 'invalid_request_error', 100, 110, 10, NULL, NULL, NULL
              )"
         );
-        self.inner
-            .runtime
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    match connection {
-                        RuntimeConnection::Postgres(connection) => {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::sql_query(statement),
-                                &mut **connection,
-                            )
-                            .await
-                            .map(|_| ())
-                            .map_err(crate::error::PersistenceError::from)
-                        }
-                        RuntimeConnection::Sqlite(connection) => {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::sql_query(statement),
-                                &mut **connection,
-                            )
-                            .await
-                            .map(|_| ())
-                            .map_err(crate::error::PersistenceError::from)
-                        }
-                    }
-                })
-            })
+        self.execute_batch(statement)
             .await
             .expect("RequestRecord repository fixture should insert");
-    }
-
-    pub async fn insert_model_rate_card_binding_fixture(&self, model_id: i64, rate_card_id: i64) {
-        assert!(model_id > 0);
-        assert!(rate_card_id > 0);
-        self.execute_batch(format!(
-            "INSERT INTO model_rate_card_binding (
-                model_id, rate_card_id, revision, created_at, updated_at
-             ) VALUES ({model_id}, {rate_card_id}, 0, 1, 1)"
-        ))
-        .await
-        .expect("model Rate Card binding fixture should insert");
     }
 
     pub async fn execute_batch(&self, statement: impl Into<String>) -> crate::DbResult<()> {
@@ -663,6 +1171,23 @@ impl TestDatabase {
                 .expect("PostgreSQL database size should query")
                 .bytes;
         u64::try_from(bytes).expect("PostgreSQL database size should be non-negative")
+    }
+
+    /// Current `public` relations only. Unlike `pg_database_size`, this does not
+    /// retain bytes from a schema dropped between capacity repetitions.
+    pub fn postgres_public_schema_size_bytes(&self) -> u64 {
+        let mut connection = PgConnection::establish(&self.inner.db_url)
+            .expect("PostgreSQL schema-size connection should establish");
+        let bytes = diesel::sql_query(
+            "SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0)::bigint AS bytes
+               FROM pg_class AS c
+               JOIN pg_namespace AS n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND c.relkind IN ('r', 'm')",
+        )
+        .get_result::<PostgresDatabaseSizeRow>(&mut connection)
+        .expect("PostgreSQL public schema size should query")
+        .bytes;
+        u64::try_from(bytes).expect("PostgreSQL public schema size should be non-negative")
     }
 }
 

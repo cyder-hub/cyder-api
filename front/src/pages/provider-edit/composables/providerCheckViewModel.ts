@@ -1,5 +1,5 @@
 import type { ProviderCheckResponse } from "@/services/types";
-import type { EditingProviderSource, LocalEditableModelItem, LocalProviderApiKeyItem } from "../types";
+import type { EditingProviderSource, LocalEditableModelItem, LocalProviderCredentialItem } from "../types";
 
 export type CheckDialogKind = "model" | "apiKey" | "source";
 
@@ -30,9 +30,9 @@ export function formatCheckSourceEvidence(
   result: ProviderCheckResponse,
 ): string {
   const keyEvidence =
-    result.provider_api_key_id === null
+    result.provider_credential_id === null
       ? "draft"
-      : `key #${result.provider_api_key_id}`;
+      : `credential #${result.provider_credential_id}`;
   return `${result.profile_type} · source #${result.source_id} · ${keyEvidence}`;
 }
 
@@ -86,8 +86,8 @@ export function buildEnabledModelOptions(
 }
 
 export function buildEnabledApiKeyOptions(
-  keys: LocalProviderApiKeyItem[],
-  getLabel: (key: LocalProviderApiKeyItem, index: number) => string,
+  keys: LocalProviderCredentialItem[],
+  getLabel: (key: LocalProviderCredentialItem, index: number) => string,
 ): CheckOption[] {
   return buildCheckOptions(
     keys

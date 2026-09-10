@@ -93,6 +93,9 @@ async fn manager_adjustment_idempotency_negative_balance_currency_gate_and_mutat
         .await
         .unwrap();
     assert!(added.created);
+    assert_eq!(added.receipt.operation_id, operation_id.to_string());
+    assert_eq!(added.receipt.requested_amount_micros, 10);
+    assert_eq!(added.receipt.applied_delta_micros, 10);
     assert_eq!(added.account.available_amount_micros, 10);
     assert_eq!(
         app_state
@@ -118,6 +121,7 @@ async fn manager_adjustment_idempotency_negative_balance_currency_gate_and_mutat
         .await
         .unwrap();
     assert!(!replay.created);
+    assert_eq!(replay.receipt, added.receipt);
     assert!(matches!(
         app_state
             .admin()
@@ -173,6 +177,7 @@ async fn manager_adjustment_idempotency_negative_balance_currency_gate_and_mutat
         .await
         .unwrap();
     assert_eq!(set_zero.account.available_amount_micros, 0);
+    assert_eq!(set_zero.receipt.resulting_available_amount_micros, 0);
     assert!(!set_zero.account.is_negative);
     assert!(matches!(
         app_state
@@ -219,7 +224,6 @@ async fn runtime_in_flight_count_blocks_currency_change_and_is_visible_in_detail
         .unwrap();
     runtime_account.projection.revision = 1;
     runtime_account.projection.available_amount_picos = 1;
-    runtime_account.projection.last_transaction_id = Some(account_id + 1);
     app_state
         .credit_runtime()
         .publish_snapshot(&runtime_account)

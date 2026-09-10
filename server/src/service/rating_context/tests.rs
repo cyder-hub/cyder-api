@@ -2,10 +2,42 @@ use super::*;
 use {
     cyder_database::{
         TestDatabase,
+        model::{ModelVersionedRepository, ModelVersionedWriter},
         provider::{NewProvider, NewUpstreamSource},
+        rate_card::{PricingAdjustmentWriter, RateCardV1Writer},
     },
-    cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType},
+    cyder_domain::{
+        cost::rate_card::{
+            CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1, PricingAdjustmentV1,
+            PricingPayloadV1, RateCardRootV1, RateCardVersionPlanV1, RateCardVersionV1,
+            ValidatedPricingPayloadV1,
+        },
+        enums::{ProviderApiKeyMode, UpstreamProfileType},
+        usage::UsageMeter,
+    },
 };
+
+fn pricing(amount_picos: i64) -> ValidatedPricingPayloadV1 {
+    ValidatedPricingPayloadV1::try_new(
+        ModelKind::Chat,
+        PricingPayloadV1 {
+            standard: Some(PriceProfileV1 {
+                base: PriceBandV1 {
+                    min_total_input_tokens: 0,
+                    items: vec![PriceItemV1 {
+                        meter: UsageMeter::TokenUncachedInput,
+                        amount_picos,
+                        pricing_quantity: 1_000,
+                        charge_trigger: None,
+                    }],
+                },
+                tiers: Vec::new(),
+            }),
+            scheduled: None,
+        },
+    )
+    .unwrap()
+}
 
 async fn seeded_catalog(
     name: &str,
@@ -54,48 +86,89 @@ async fn seeded_catalog(
     let card_id = 62_001;
     let first_version_id = 62_101;
     let second_version_id = 62_102;
-    database
-        .execute_sqlite_batch(format!(
-            "INSERT INTO rate_card (
-                    id, name, name_key, description, model_kind, currency_code,
-                    state, revision, created_at, updated_at
-                 ) VALUES (
-                    {card_id}, 'Rating context', 'rating context', NULL, 'CHAT', 'USD',
-                    'ACTIVE', 0, 1, 1
-                 );
-                 INSERT INTO rate_card_version (
-                    id, rate_card_id, version_number, state, revision, effective_from,
-                    created_at, updated_at
-                 ) VALUES
-                    ({first_version_id}, {card_id}, 1, 'PUBLISHED', 2, 100, 1, 1),
-                    ({second_version_id}, {card_id}, 2, 'PUBLISHED', 3, 200, 1, 1);
-                 INSERT INTO rate_card_price_band (
-                    id, version_id, min_total_input_tokens, created_at, updated_at
-                 ) VALUES
-                    (62101, {first_version_id}, 0, 1, 1),
-                    (62102, {second_version_id}, 0, 1, 1);
-                 INSERT INTO rate_card_price_item (
-                    id, price_band_id, meter, amount_picos, pricing_quantity,
-                    charge_trigger, created_at, updated_at
-                 ) VALUES
-                    (621001, 62101, 'token.uncached_input', 10, 1000, NULL, 1, 1),
-                    (621002, 62102, 'token.uncached_input', 20, 1000, NULL, 1, 1);
-                 INSERT INTO model_rate_card_binding (
-                    model_id, rate_card_id, revision, created_at, updated_at
-                 ) VALUES ({}, {card_id}, 7, 1, 1);
-                 INSERT INTO promotion (
-                    id, name, description, scope, provider_id, model_id,
-                    multiplier_ppm, starts_at, ends_at, revision,
-                    cancelled_at, terminated_at, created_at, updated_at
-                 ) VALUES
-                    (62301, 'Provider promotion', NULL, 'PROVIDER', {provider_id}, NULL,
-                     900000, 100, 500, 4, NULL, NULL, 1, 1),
-                    (62302, 'Model promotion', NULL, 'MODEL', NULL, {},
-                     800000, 200, 400, 5, NULL, NULL, 1, 1);",
-            model.id, model.id,
-        ))
+    RateCardV1Writer::create_root(
+        &runtime,
+        RateCardRootV1 {
+            id: card_id,
+            name_key: "rating context".into(),
+            name: "Rating context".into(),
+            description: None,
+            model_kind: ModelKind::Chat,
+            currency_code: CurrencyCode::parse("USD").unwrap(),
+            archived_at: None,
+            revision: 0,
+            created_at: 1,
+            updated_at: 1,
+        },
+    )
+    .await
+    .unwrap();
+    for (version_id, version_no, effective_from, amount_picos) in [
+        (first_version_id, 1, 100, 10),
+        (second_version_id, 2, 200, 20),
+    ] {
+        let pricing = pricing(amount_picos);
+        RateCardV1Writer::create_version(
+            &runtime,
+            card_id,
+            RateCardVersionPlanV1::Create {
+                expected_revision: version_no - 1,
+                new_revision: version_no,
+                version: RateCardVersionV1 {
+                    id: version_id,
+                    rate_card_id: card_id,
+                    version_no,
+                    effective_from,
+                    pricing_schema_version: 1,
+                    pricing_payload: pricing.canonical().into(),
+                    payload_hash: pricing.digest(),
+                    cancelled_at: None,
+                    cancellation_reason: None,
+                    created_at: effective_from,
+                },
+            },
+        )
         .await
         .unwrap();
+    }
+    let model_aggregate = ModelVersionedRepository::get(&runtime, model.id)
+        .await
+        .unwrap();
+    let governance = model_aggregate
+        .plan_governance_update(
+            model_aggregate.root.revision,
+            cyder_domain::enums::BillingMode::Metered,
+            Some(card_id),
+        )
+        .unwrap();
+    ModelVersionedWriter::commit_governance(
+        &runtime,
+        model.id,
+        governance,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    for (id, factor_ppm, starts_at, ends_at) in
+        [(62_301, 900_000, 100, 200), (62_302, 800_000, 200, 400)]
+    {
+        PricingAdjustmentWriter::create(
+            &runtime,
+            PricingAdjustmentV1 {
+                id,
+                model_id: model.id,
+                name: format!("Adjustment {id}"),
+                description: None,
+                factor_ppm,
+                starts_at,
+                ends_at,
+                stopped_at: None,
+                created_at: starts_at,
+            },
+        )
+        .await
+        .unwrap();
+    }
     let catalog = CatalogService::new(runtime, true).await;
     let cached_model = catalog.get_model_by_id(model.id).await.unwrap().unwrap();
     let target = RatingDispatchTarget {
@@ -115,7 +188,7 @@ async fn seeded_catalog(
 }
 
 #[tokio::test]
-async fn memory_catalog_freezes_binding_version_and_model_over_provider_promotion() {
+async fn memory_catalog_freezes_binding_version_and_pricing_adjustment() {
     let (_database, catalog, target, first_version_id, second_version_id) =
         seeded_catalog("rating-context-memory.sqlite").await;
 
@@ -135,12 +208,12 @@ async fn memory_catalog_freezes_binding_version_and_model_over_provider_promotio
     let before_boundary = before_boundary.snapshot.unwrap();
     assert_eq!(before_boundary.state(), RatingContextState::Resolved);
     assert_eq!(before_boundary.pricing_at(), 199);
-    assert_eq!(before_boundary.binding().unwrap().revision(), 7);
+    assert_eq!(before_boundary.binding().unwrap().revision(), 1);
     assert_eq!(
         before_boundary.version().unwrap().version_id(),
         first_version_id
     );
-    assert_eq!(before_boundary.promotion().unwrap().id(), 62_301);
+    assert_eq!(before_boundary.adjustment().unwrap().id(), 62_301);
 
     let at_boundary = resolve_dispatch_rating_context(&catalog, target, 200).await;
     assert!(at_boundary.failure.is_none());
@@ -150,16 +223,16 @@ async fn memory_catalog_freezes_binding_version_and_model_over_provider_promotio
         at_boundary.version().unwrap().version_id(),
         second_version_id
     );
-    assert_eq!(at_boundary.promotion().unwrap().id(), 62_302);
+    assert_eq!(at_boundary.adjustment().unwrap().id(), 62_302);
     assert_eq!(
         before_boundary.version().unwrap().version_id(),
         first_version_id,
         "a previously frozen request must not drift across a Version boundary",
     );
     assert_eq!(
-        before_boundary.promotion().unwrap().id(),
+        before_boundary.adjustment().unwrap().id(),
         62_301,
-        "a previously frozen request must not drift across a Promotion boundary",
+        "a previously frozen request must not drift across a Pricing Adjustment boundary",
     );
 }
 
@@ -192,7 +265,7 @@ async fn configuration_gaps_are_distinct_from_cache_and_snapshot_failures() {
         missing_version.state(),
         RatingContextState::MissingEffectiveVersion
     );
-    assert_eq!(missing_version.binding().unwrap().revision(), 7);
+    assert_eq!(missing_version.binding().unwrap().revision(), 1);
 
     let mut corrupt = catalog
         .get_published_rate_card_version(second_version_id)
@@ -221,7 +294,7 @@ async fn configuration_gaps_are_distinct_from_cache_and_snapshot_failures() {
 
     let broken_catalog = CatalogService::new(database.runtime(), true).await;
     database
-        .execute_sqlite_batch("DROP TABLE rate_card_price_item;")
+        .execute_sqlite_batch("DROP TABLE rate_card_version;")
         .await
         .unwrap();
     let store_failure = resolve_dispatch_rating_context(&broken_catalog, target, 250).await;

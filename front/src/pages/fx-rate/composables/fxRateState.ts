@@ -116,8 +116,8 @@ export function derivationLabelKey(derivation: FxRateDerivation): string {
       return "fxRatePage.derivation.DIRECT";
     case "INVERSE":
       return "fxRatePage.derivation.INVERSE";
-    case "TRIANGULATED":
-      return "fxRatePage.derivation.TRIANGULATED";
+    case "CROSS":
+      return "fxRatePage.derivation.CROSS";
   }
 }
 

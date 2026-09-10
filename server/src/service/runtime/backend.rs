@@ -296,7 +296,7 @@ impl RuntimeStateBackendBundle {
             state_ttl,
         );
         api_key_runtime_store
-            .cutover_retired_v3_namespace()
+            .cutover_retired_v4_namespace()
             .await
             .map_err(|error| RuntimeStateBackendError::RedisUnavailable(error.to_string()))?;
         log_backend_selected(&status);

@@ -315,10 +315,10 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
 
     let migrations = [
         include_str!(
-            "../../../crates/database/migrations/sqlite/2026-08-19-090000_reliable_evidence_writer/up.sql"
+            "../../../crates/database/migrations/sqlite_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"
         ),
         include_str!(
-            "../../../crates/database/migrations/postgres/2026-08-19-090000_reliable_evidence_writer/up.sql"
+            "../../../crates/database/migrations/postgres_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"
         ),
     ];
     for forbidden in [
@@ -330,63 +330,51 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
             migrations
                 .iter()
                 .all(|migration| !migration.to_ascii_lowercase().contains(forbidden)),
-            "R4.2 migrations must not create {forbidden}"
+            "terminal baseline must not create {forbidden}"
         );
     }
 }
 
 #[test]
-fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed() {
+fn transform_diagnostic_timeline_uses_one_bounded_canonical_payload_and_query_projections() {
     let sqlite_migration = include_str!(
-        "../../../crates/database/migrations/sqlite/2026-08-20-090000_transform_evidence_v2/up.sql"
+        "../../../crates/database/migrations/sqlite_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"
     );
     let postgres_migration = include_str!(
-        "../../../crates/database/migrations/postgres/2026-08-20-090000_transform_evidence_v2/up.sql"
+        "../../../crates/database/migrations/postgres_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"
     );
     let migrations = [sqlite_migration, postgres_migration];
 
     for table in [
-        "request_diagnostic_event",
-        "request_diagnostic_source",
-        "request_diagnostic_acl",
-        "request_diagnostic_governance",
-        "request_diagnostic_provider_key",
-        "request_diagnostic_patch_evaluation",
-        "request_diagnostic_patch_layer",
-        "request_diagnostic_patch_rule",
-        "request_diagnostic_patch_conflict",
-        "request_diagnostic_transform_segment",
-        "request_diagnostic_transform_issue",
-        "request_diagnostic_truncation",
+        "request_diagnostic",
+        "request_transform_segment_projection",
+        "request_transform_issue_projection",
     ] {
         assert!(
             migrations
                 .iter()
                 .all(|migration| migration.contains(&format!("CREATE TABLE {table}"))),
-            "both R4.4 migrations must create typed relation {table}"
+            "both terminal baselines must create {table}"
         );
     }
     for migration in migrations {
         let migration = migration.to_ascii_lowercase();
-        for forbidden in [
-            "context_json",
-            "details_json",
-            "payload_json",
-            " jsonb",
-            "request_body",
-            "response_body",
-            "api_key_value",
-            "provider_credential",
-            "value_json",
-            "raw_error",
+        for retired in [
+            "create table request_diagnostic_event",
+            "create table request_diagnostic_source",
+            "create table request_diagnostic_patch_rule",
+            "create table request_diagnostic_transform_issue",
         ] {
             assert!(
-                !migration.contains(forbidden),
-                "R4.4 relational migration must not contain {forbidden}"
+                !migration.contains(retired),
+                "terminal baseline must not restore {retired}"
             );
         }
-        assert!(migration.contains("sequence between 1 and 128"));
-        assert!(migration.contains("on delete cascade"));
+        assert!(migration.contains("timeline_payload"));
+        assert!(migration.contains("payload_schema_version"));
+        assert!(migration.contains("262144"));
+        assert!(migration.contains("request_transform_segment_projection"));
+        assert!(migration.contains("request_transform_issue_projection"));
     }
 
     let diagnostics_api = include_str!("../service/admin/request_record/diagnostic.rs");
@@ -396,14 +384,15 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         include_str!("../../../crates/domain/src/request_evidence/diagnostic/detail.rs"),
         include_str!("../../../crates/domain/src/request_evidence/diagnostic/event.rs"),
         include_str!("../../../crates/domain/src/request_evidence/diagnostic/collector.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/diagnostic/timeline.rs"),
         include_str!("../../../crates/domain/src/request_evidence/envelope.rs"),
         include_str!("../../../crates/database/src/request_diagnostic/mod.rs"),
-        include_str!("../../../crates/database/src/request_diagnostic/mapping.rs"),
-        include_str!("../../../crates/database/src/request_diagnostic/reconstruction.rs"),
+        include_str!("../../../crates/database/src/request_record/diagnostic.rs"),
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV11"));
+    assert!(production.contains("EvidenceEnvelopeV12"));
+    assert!(production.contains("DiagnosticTimelineV1"));
     assert!(!production.contains("struct EvidenceEnvelopeV2 {"));
     assert!(!production.contains("struct EvidenceEnvelopeV1 {"));
     assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V3: usize = 128"));
@@ -412,8 +401,7 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         include_str!("../controller/request_record/mod.rs")
             .contains("/request-records/{request_id}/diagnostics")
     );
-    assert!(!production.contains("serde_json::Value"));
-    assert!(!production.contains("HashMap<String"));
+    assert!(production.contains("MAX_DIAGNOSTIC_PAYLOAD_BYTES"));
 
     for forbidden in [
         "TransformEvidence",

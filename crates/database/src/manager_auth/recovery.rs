@@ -2,12 +2,10 @@ use diesel::prelude::*;
 
 use super::credential::{ManagerCredentialRepositoryError, manager_credential_storage_error};
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
-use cyder_domain::auth::MANAGER_ID;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagerTotpRecoveryCode {
     pub code_id: String,
-    pub manager_id: i64,
     pub code_verifier: String,
     pub created_at: i64,
 }
@@ -29,7 +27,6 @@ macro_rules! recovery_code_model {
             #[diesel(primary_key(code_id))]
             pub(crate) struct ManagerTotpRecoveryCodeDb {
                 pub(crate) code_id: String,
-                pub(crate) manager_id: i64,
                 pub(crate) code_verifier: String,
                 pub(crate) created_at: i64,
             }
@@ -38,7 +35,6 @@ macro_rules! recovery_code_model {
             #[diesel(table_name = manager_totp_recovery_code)]
             pub(crate) struct NewManagerTotpRecoveryCodeDb {
                 pub(crate) code_id: String,
-                pub(crate) manager_id: i64,
                 pub(crate) code_verifier: String,
                 pub(crate) created_at: i64,
             }
@@ -47,7 +43,6 @@ macro_rules! recovery_code_model {
                 pub(crate) fn from_db(self) -> ManagerTotpRecoveryCode {
                     ManagerTotpRecoveryCode {
                         code_id: self.code_id,
-                        manager_id: self.manager_id,
                         code_verifier: self.code_verifier,
                         created_at: self.created_at,
                     }
@@ -58,7 +53,6 @@ macro_rules! recovery_code_model {
                 pub(crate) fn from_new(value: &NewManagerTotpRecoveryCode) -> Self {
                     Self {
                         code_id: value.code_id.clone(),
-                        manager_id: MANAGER_ID,
                         code_verifier: value.code_verifier.clone(),
                         created_at: value.created_at,
                     }
@@ -90,7 +84,6 @@ impl ManagerTotpRecoveryCode {
                     async_db_execute!(connection as conn, {
                         let query = manager_totp_recovery_code::table
                             .filter(manager_totp_recovery_code::dsl::code_id.eq(&code_id_value))
-                            .filter(manager_totp_recovery_code::dsl::manager_id.eq(MANAGER_ID))
                             .select(ManagerTotpRecoveryCodeDb::as_select());
                         diesel_async::RunQueryDsl::first::<ManagerTotpRecoveryCodeDb>(
                             query,
@@ -116,7 +109,6 @@ impl ManagerTotpRecoveryCode {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         let query = manager_totp_recovery_code::table
-                            .filter(manager_totp_recovery_code::dsl::manager_id.eq(MANAGER_ID))
                             .order(manager_totp_recovery_code::dsl::code_id.asc())
                             .select(ManagerTotpRecoveryCodeDb::as_select());
                         diesel_async::RunQueryDsl::load::<ManagerTotpRecoveryCodeDb>(

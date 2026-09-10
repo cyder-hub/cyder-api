@@ -17,7 +17,7 @@ test("provider checks use one dialog, enabled automatic candidates, and impact p
     readSource("src/pages/provider-edit/ProviderEditPage.vue"),
     readSource("src/pages/provider-edit/composables/useProviderCheck.ts"),
     readSource("src/pages/provider-edit/components/ProviderModelList.vue"),
-    readSource("src/pages/provider-edit/components/ProviderApiKeyList.vue"),
+    readSource("src/pages/provider-edit/components/ProviderCredentialList.vue"),
     readSource("src/pages/provider-edit/components/ProviderSourceList.vue"),
     readSource("src/services/providers.ts"),
     readSource("src/pages/provider-edit/components/ProviderCheckDialog.vue"),
@@ -57,24 +57,24 @@ test("provider checks use one dialog, enabled automatic candidates, and impact p
   assert.match(sourceState, /impactUnavailable/);
 });
 
-test("Provider Key rows and Record Detail expose the same durable Provider Key ID", async () => {
+test("Provider Credential rows and Record Detail expose the durable credential ID", async () => {
   const [keys, detail] = await Promise.all([
-    readSource("src/pages/provider-edit/components/ProviderApiKeyList.vue"),
+    readSource("src/pages/provider-edit/components/ProviderCredentialList.vue"),
     readSource("src/pages/record/components/RecordOverviewPanel.vue"),
   ]);
 
   assert.match(keys, /keyItem\.id/);
   assert.match(keys, /providerEditPage\.credentials\.keyId/);
   assert.match(keys, /font-mono/);
-  assert.match(detail, /source\.provider_key\.id/);
-  assert.match(detail, /providerKeyId/);
-  assert.match(detail, /providerKeyMask/);
+  assert.match(detail, /source\.provider_credential\.id/);
+  assert.match(detail, /providerCredentialId/);
+  assert.match(detail, /providerCredentialMask/);
 });
 
 test("credential secrets are opaque text while dialog cleanup and reveal governance remain", async () => {
   const [form, key, secretState, security] = await Promise.all([
     readSource("src/pages/provider-edit/components/ProviderBaseInfoForm.vue"),
-    readSource("src/pages/provider-edit/components/ProviderApiKeyList.vue"),
+    readSource("src/pages/provider-edit/components/ProviderCredentialList.vue"),
     readSource("src/pages/provider-edit/composables/useProviderCredentialSecretState.ts"),
     readSource("tests/sensitive-command-totp.test.mjs"),
   ]);
@@ -84,7 +84,8 @@ test("credential secrets are opaque text while dialog cleanup and reveal governa
   assert.doesNotMatch(form, /vertexPlaceholder|vertexHelp/);
   assert.doesNotMatch(key, /isVertex|vertexInvalid|JSON\.parse/);
   assert.match(secretState, /clearDialog/);
-  assert.match(security, /ProviderApiKeyList\.vue/);
+  assert.match(security, /ProviderCredentialList\.vue/);
+  assert.doesNotMatch(key, /replaceProviderCredential|openReplace|\/replace/);
   assert.match(security, /runWithSecretGovernanceReauth/);
 });
 

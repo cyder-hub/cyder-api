@@ -14,11 +14,10 @@ const MODEL_KINDS = new Set<ModelKind>(["CHAT", "EMBEDDING", "RERANK"]);
 const CARD_STATES = new Set<CardState>(["ACTIVE", "ARCHIVED"]);
 const BINDING_STATES = new Set<RateCardBindingState>(["BOUND", "UNBOUND"]);
 const VERSION_FEATURES = new Set<RateCardVersionFeature>([
-  "HAS_DRAFT",
   "HAS_CURRENT",
   "HAS_FUTURE",
   "HAS_HISTORY",
-  "NO_PUBLISHED",
+  "NO_VERSION",
 ]);
 
 function first(value: RouteQueryValue): string | undefined {
@@ -113,7 +112,6 @@ export function buildRateCardStatusTokens(
   ];
   if (card.current_version) tokens.push({ key: "current", tone: "success" });
   if (card.next_future_version) tokens.push({ key: "future", tone: "neutral" });
-  if (card.draft) tokens.push({ key: "draft", tone: "warning" });
   for (const warning of card.warnings) {
     const key = `warning.${warning}`;
     if (!tokens.some((token) => token.key === key)) {

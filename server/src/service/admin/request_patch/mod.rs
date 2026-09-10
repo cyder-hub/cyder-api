@@ -345,8 +345,8 @@ impl RequestPatchAdminService {
                     &RequestPatchVariantInput {
                         source_id: aggregate.variant.source_id,
                         model_id: aggregate.variant.model_id,
-                        suffix: aggregate.variant.suffix.clone(),
-                        enabled: aggregate.variant.enabled,
+                        suffix: aggregate.variant.current_suffix.clone(),
+                        enabled: aggregate.variant.is_enabled,
                         expose_in_models: aggregate.variant.expose_in_models,
                         rules: Vec::new(),
                     },
@@ -591,8 +591,8 @@ impl RequestPatchAdminService {
                     &RequestPatchVariantInput {
                         source_id: aggregate.variant.source_id,
                         model_id: aggregate.variant.model_id,
-                        suffix: aggregate.variant.suffix.clone(),
-                        enabled: aggregate.variant.enabled,
+                        suffix: aggregate.variant.current_suffix.clone(),
+                        enabled: aggregate.variant.is_enabled,
                         expose_in_models: aggregate.variant.expose_in_models,
                         rules: Vec::new(),
                     },
@@ -755,8 +755,8 @@ fn input_from_aggregate(
     RequestPatchVariantInput {
         source_id: aggregate.variant.source_id,
         model_id: aggregate.variant.model_id,
-        suffix: aggregate.variant.suffix.clone(),
-        enabled: aggregate.variant.enabled,
+        suffix: aggregate.variant.current_suffix.clone(),
+        enabled: aggregate.variant.is_enabled,
         expose_in_models: aggregate.variant.expose_in_models,
         rules: Vec::new(),
     }

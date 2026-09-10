@@ -18,23 +18,7 @@ impl CreditReplenishmentRepository {
             .run_domain_error(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
                     credit_plan_transaction!(connection as conn, {
-                        if backend == DatabaseBackendKind::Sqlite {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    credit_replenishment_plan::table
-                                        .filter(credit_replenishment_plan::dsl::id.eq(plan_id)),
-                                )
-                                .set(
-                                    credit_replenishment_plan::dsl::updated_at
-                                        .eq(credit_replenishment_plan::dsl::updated_at),
-                                ),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| {
-                                db_error("acquire SQLite timezone writer lock", source)
-                            })?;
-                        }
+                        acquire_sqlite_account_writer_for_plan!(conn, backend, plan_id);
                         let initial =
                             diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanRowDb>(
                                 credit_replenishment_plan::table
@@ -51,6 +35,8 @@ impl CreditReplenishmentRepository {
                             .ok_or(CreditReplenishmentRepositoryError::PlanIdNotFound(plan_id))?;
                         let account =
                             lock_account_row_for_cycle!(conn, backend, initial.credit_account_id);
+                        let _projection =
+                            lock_balance_row_for_cycle!(conn, backend, initial.credit_account_id);
                         let mut plan = lock_plan_row_for_cycle!(conn, backend, plan_id);
                         if now_ms < account.created_at || now_ms < plan.created_at {
                             return Err(CreditReplenishmentRepositoryError::Validation(
@@ -59,6 +45,11 @@ impl CreditReplenishmentRepository {
                         }
                         if account.status != CreditAccountStatus::Open {
                             if plan.enabled || plan.next_scheduled_at.is_some() {
+                                plan.revision = plan.revision.checked_add(1).ok_or(
+                                    CreditReplenishmentRepositoryError::Validation(
+                                        "plan revision overflow",
+                                    ),
+                                )?;
                                 plan.enabled = false;
                                 plan.next_scheduled_at = None;
                                 plan.updated_at = now_ms.max(plan.updated_at);
@@ -68,6 +59,7 @@ impl CreditReplenishmentRepository {
                                             .filter(credit_replenishment_plan::dsl::id.eq(plan_id)),
                                     )
                                     .set((
+                                        credit_replenishment_plan::dsl::revision.eq(plan.revision),
                                         credit_replenishment_plan::dsl::enabled.eq(false),
                                         credit_replenishment_plan::dsl::next_scheduled_at
                                             .eq(None::<i64>),
@@ -97,15 +89,7 @@ impl CreditReplenishmentRepository {
                         if scheduled_at <= now_ms {
                             return Ok(VersionServerTimezoneOutcome::Due);
                         }
-                        let versions = load_plan_versions!(conn, plan_id);
-                        let latest = versions
-                            .iter()
-                            .max_by_key(|version| version.version)
-                            .ok_or_else(|| {
-                                CreditReplenishmentRepositoryError::Integrity(
-                                    "replenishment plan has no latest version".to_string(),
-                                )
-                            })?;
+                        let latest = load_latest_plan_version!(conn, plan_id);
                         if latest.timezone == timezone.name() {
                             return Ok(VersionServerTimezoneOutcome::Unchanged);
                         }
@@ -119,11 +103,12 @@ impl CreditReplenishmentRepository {
                         let version = CreditReplenishmentPlanVersionRow {
                             id: id_generator.generate_id(),
                             plan_id,
-                            version: latest.version.checked_add(1).ok_or(
+                            version_no: latest.version_no.checked_add(1).ok_or(
                                 CreditReplenishmentRepositoryError::Validation(
                                     "plan version overflow",
                                 ),
                             )?,
+                            schema_version: CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION as i16,
                             mode: latest.mode,
                             amount_picos: latest.amount_picos,
                             cap_amount_picos: latest.cap_amount_picos,

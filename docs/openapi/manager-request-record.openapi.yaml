@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager RequestRecord Living Contract
   version: 1.0.0-pre.9
-  description: Immutable RequestRecord overview with trusted UsageFact evidence, append-only CostFact history and idempotent synchronous rerating, bounded typed Diagnostic V3 timeline, safe typed request/response Artifact v4 access, and low-cardinality Evidence/Artifact runtime projections for the single-manager gateway.
+  description: Immutable RequestRecord overview with trusted UsageFact evidence, one immutable CostFact per request, bounded typed Diagnostic timeline, safe typed request/response Artifact access, and low-cardinality Evidence/Artifact runtime projections for the single-manager gateway.
 servers:
   - url: /
 security:
@@ -58,7 +58,7 @@ paths:
         - { name: provider_id, in: query, schema: { type: integer, format: int64 } }
         - { name: model_id, in: query, schema: { type: integer, format: int64 } }
         - { name: source_id, in: query, schema: { type: integer, format: int64 } }
-        - { name: provider_key_id, in: query, schema: { type: integer, format: int64 } }
+        - { name: provider_credential_id, in: query, schema: { type: integer, format: int64 } }
         - { name: logical_model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: requested_model_namespace, in: query, schema: { $ref: "#/components/schemas/RequestedModelNamespace" } }
         - { name: requested_model_variant, in: query, schema: { $ref: "#/components/schemas/RequestedModelVariant" } }
@@ -69,7 +69,7 @@ paths:
         - { name: upstream_protocol, in: query, schema: { $ref: "#/components/schemas/UpstreamProtocol" } }
         - { name: transform_outcome, in: query, description: Request-level most severe Transform result; when transform_segment is supplied, the selected segment result instead., schema: { $ref: "#/components/schemas/TransformDiagnosticOutcome" } }
         - { name: transform_segment, in: query, description: Restricts Transform outcome classification and any supplied Issue tuple filters to this segment., schema: { $ref: "#/components/schemas/TransformSegment" } }
-        - { name: transform_issue_outcome, in: query, description: Persisted Issue outcome. Normal summary-only outcomes and EVIDENCE_INCOMPLETE are invalid., schema: { $ref: "#/components/schemas/TransformIssueOutcome" } }
+        - { name: transform_issue_outcome, in: query, description: Persisted final Timeline Issue projection outcome., schema: { $ref: "#/components/schemas/TransformIssueOutcome" } }
         - { name: transform_action, in: query, description: Issue action; combined Issue filters must match the same grouped Issue row., schema: { $ref: "#/components/schemas/TransformAction" } }
         - { name: transform_reason_code, in: query, description: Issue reason code; combined Issue filters must match the same grouped Issue row., schema: { $ref: "#/components/schemas/TransformReasonCode" } }
         - { name: transform_failure_origin, in: query, description: Non-null Issue failure origin; rows with null origin do not match when this filter is supplied., schema: { $ref: "#/components/schemas/TransformFailureOrigin" } }
@@ -119,7 +119,7 @@ paths:
       - $ref: "#/components/parameters/RequestId"
     get:
       operationId: getRequestRecordCostFacts
-      description: Returns the request's single immutable local CostFact with every line, issue, and frozen pricing snapshot, the request-level reported-cost evidence, and a typed comparison. Requests without a CostFact return local=null. No query parameters are accepted.
+      description: Returns the request's single immutable local CostFact with its selected Band, adjustment math, ordered lines and issues, the independent reported-cost evidence, and a typed comparison. Requests without a CostFact return local=null. No query parameters are accepted.
       x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515]
       responses:
         "200":
@@ -316,19 +316,16 @@ components:
     CreditSettlement:
       type: object
       additionalProperties: false
-      required: [id, api_key_id, credit_account_id, fx_rate_fact_id, status, source_currency, source_amount_picos, account_currency, converted_amount_picos, credit_transaction_id, unknown_exposure_delta, failure_reason, created_at]
+      required: [request_record_id, schema_version, api_key_id, credit_account_id, fx_rate_fact_id, status, account_currency, converted_amount_picos, failure_reason, created_at]
       properties:
-        id: { type: integer, format: int64, minimum: 1 }
+        request_record_id: { type: integer, format: int64, minimum: 1 }
+        schema_version: { type: integer, minimum: 1 }
         api_key_id: { type: integer, format: int64, minimum: 1 }
         credit_account_id: { type: integer, format: int64, minimum: 1 }
         fx_rate_fact_id: { type: integer, format: int64, minimum: 1 }
         status: { type: string, enum: [SETTLED, PARTIALLY_SETTLED, UNSETTLED] }
-        source_currency: { type: [string, "null"], pattern: "^[A-Z]{3}$" }
-        source_amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
         account_currency: { type: string, enum: [CNY, USD] }
         converted_amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
-        credit_transaction_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        unknown_exposure_delta: { type: integer, format: int64, minimum: 0 }
         failure_reason: { type: [string, "null"], maxLength: 64 }
         created_at: { type: integer, format: int64, minimum: 0 }
     LocalCostFact:
@@ -341,10 +338,10 @@ components:
     CostFact:
       type: object
       additionalProperties: false
-      required: [schema_version, engine_version, billing_mode, non_billable_reason, status, context, calculated, known_subtotal, lines, issues, input_fingerprint]
+      required: [schema_version, engine_version, billing_mode, non_billable_reason, status, context, calculated, known_subtotal, selected_band, adjustment_math, lines, issues, input_fingerprint]
       properties:
         schema_version: { type: integer, const: 2 }
-        engine_version: { type: integer, const: 1 }
+        engine_version: { type: integer, const: 2 }
         billing_mode: { type: string, enum: [FREE, METERED] }
         non_billable_reason: { type: [string, "null"], enum: [MODEL_FREE, COUNT_TOKENS, null] }
         status: { type: string, enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE] }
@@ -359,6 +356,14 @@ components:
         known_subtotal:
           oneOf:
             - { $ref: "#/components/schemas/MoneyPicos" }
+            - { type: "null" }
+        selected_band:
+          oneOf:
+            - { $ref: "#/components/schemas/SelectedCostBand" }
+            - { type: "null" }
+        adjustment_math:
+          oneOf:
+            - { $ref: "#/components/schemas/CostAdjustmentMath" }
             - { type: "null" }
         lines:
           type: array
@@ -379,10 +384,27 @@ components:
       type: string
       enum: [token.uncached_input, token.cache_write, token.cache_read, token.output, request.count, image.input_count, image.output_count]
     ChargeTrigger: { type: string, enum: [UPSTREAM_SUCCESS, UPSTREAM_DISPATCHED] }
+    SelectedPriceProfile: { type: string, enum: [STANDARD, PERIODIC_ALTERNATE] }
+    SelectedCostBand:
+      type: object
+      additionalProperties: false
+      required: [profile, band_ordinal, band]
+      properties:
+        profile: { $ref: "#/components/schemas/SelectedPriceProfile" }
+        band_ordinal: { type: integer, minimum: 0 }
+        band: { $ref: "#/components/schemas/FrozenPriceBand" }
+    CostAdjustmentMath:
+      type: object
+      additionalProperties: false
+      required: [factor_ppm, unadjusted_subtotal_picos, adjusted_subtotal_picos]
+      properties:
+        factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
+        unadjusted_subtotal_picos: { type: integer, format: int64, minimum: 0 }
+        adjusted_subtotal_picos: { type: integer, format: int64, minimum: 0 }
     CostFactLine:
       type: object
       additionalProperties: false
-      required: [ordinal, meter, usage_quantity, usage_source, band_min_total_input_tokens, band_is_tier, quoted_amount_picos, pricing_quantity, charge_trigger, trigger_matched, tou_weekday, tou_start_minute, tou_end_minute, tou_multiplier_ppm, promotion_multiplier_ppm, currency, amount_picos]
+      required: [ordinal, meter, usage_quantity, usage_source, price_profile, band_ordinal, band_min_total_input_tokens, price_item_ordinal, quoted_amount_picos, pricing_quantity, charge_trigger, trigger_matched, adjustment_factor_ppm, currency, unadjusted_amount_picos, amount_picos]
       properties:
         ordinal: { type: integer, minimum: 0 }
         meter: { $ref: "#/components/schemas/UsageMeter" }
@@ -391,8 +413,10 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/UsageEvidenceSource" }
             - { type: "null" }
+        price_profile: { $ref: "#/components/schemas/SelectedPriceProfile" }
+        band_ordinal: { type: integer, minimum: 0 }
         band_min_total_input_tokens: { type: integer, format: int64, minimum: 0 }
-        band_is_tier: { type: boolean }
+        price_item_ordinal: { type: integer, minimum: 0, maximum: 6 }
         quoted_amount_picos: { type: integer, format: int64, minimum: 0 }
         pricing_quantity: { type: integer, format: int64, minimum: 1 }
         charge_trigger:
@@ -400,17 +424,14 @@ components:
             - { $ref: "#/components/schemas/ChargeTrigger" }
             - { type: "null" }
         trigger_matched: { type: [boolean, "null"] }
-        tou_weekday: { type: [integer, "null"], minimum: 1, maximum: 7 }
-        tou_start_minute: { type: [integer, "null"], minimum: 0, maximum: 1439 }
-        tou_end_minute: { type: [integer, "null"], minimum: 1, maximum: 1440 }
-        tou_multiplier_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
-        promotion_multiplier_ppm: { type: integer, format: int64, minimum: 0, maximum: 1000000 }
+        adjustment_factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
         currency: { $ref: "#/components/schemas/CurrencyCode" }
+        unadjusted_amount_picos: { type: integer, format: int64, minimum: 0 }
         amount_picos: { type: integer, format: int64, minimum: 0 }
     CostFactIssue:
       type: object
       additionalProperties: false
-      required: [ordinal, code, meter, rule_id, safe_message]
+      required: [ordinal, code, meter, price_profile, band_ordinal, price_item_ordinal, safe_message]
       properties:
         ordinal: { type: integer, minimum: 0 }
         code: { type: string, enum: [MISSING_BINDING, MISSING_EFFECTIVE_VERSION, MISSING_USAGE, MISSING_PRICE, TIER_BASIS_UNAVAILABLE, OVERFLOW, CONTEXT_RESOLUTION_FAILED, INTERNAL_RATING_FAILURE] }
@@ -418,12 +439,17 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/UsageMeter" }
             - { type: "null" }
-        rule_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        price_profile:
+          oneOf:
+            - { $ref: "#/components/schemas/SelectedPriceProfile" }
+            - { type: "null" }
+        band_ordinal: { type: [integer, "null"], minimum: 0 }
+        price_item_ordinal: { type: [integer, "null"], minimum: 0, maximum: 6 }
         safe_message: { type: [string, "null"], maxLength: 512 }
     RatingContextSnapshot:
       type: object
       additionalProperties: false
-      required: [pricing_at, provider_id, model_id, upstream_source_id, binding, version, promotion, state]
+      required: [pricing_at, provider_id, model_id, upstream_source_id, binding, version, adjustment, selected_profile, state]
       properties:
         pricing_at: { type: integer, format: int64, minimum: 0 }
         provider_id: { type: integer, format: int64, minimum: 1 }
@@ -437,9 +463,13 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/RateCardVersionSnapshot" }
             - { type: "null" }
-        promotion:
+        adjustment:
           oneOf:
-            - { $ref: "#/components/schemas/PromotionSnapshot" }
+            - { $ref: "#/components/schemas/PricingAdjustmentSnapshot" }
+            - { type: "null" }
+        selected_profile:
+          oneOf:
+            - { $ref: "#/components/schemas/SelectedPriceProfile" }
             - { type: "null" }
         state: { type: string, enum: [RESOLVED, MISSING_BINDING, MISSING_EFFECTIVE_VERSION, RESOLUTION_FAILED] }
     RateCardBindingSnapshot:
@@ -453,31 +483,14 @@ components:
     RateCardVersionSnapshot:
       type: object
       additionalProperties: false
-      required: [rate_card_id, version_id, version_number, revision, model_kind, currency, effective_from, config]
+      required: [rate_card_id, version_id, version_number, model_kind, currency, effective_from]
       properties:
         rate_card_id: { type: integer, format: int64, minimum: 1 }
         version_id: { type: integer, format: int64, minimum: 1 }
         version_number: { type: integer, format: int64, minimum: 1 }
-        revision: { type: integer, format: int64, minimum: 0 }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         currency: { $ref: "#/components/schemas/CurrencyCode" }
         effective_from: { type: integer, format: int64, minimum: 0 }
-        config: { $ref: "#/components/schemas/FrozenRateCardConfig" }
-    FrozenRateCardConfig:
-      type: object
-      additionalProperties: false
-      required: [effective_from, base, tiers, tou_windows]
-      properties:
-        effective_from: { type: integer, format: int64, minimum: 0 }
-        base: { $ref: "#/components/schemas/FrozenPriceBand" }
-        tiers:
-          type: array
-          maxItems: 32
-          items: { $ref: "#/components/schemas/FrozenPriceBand" }
-        tou_windows:
-          type: array
-          maxItems: 64
-          items: { $ref: "#/components/schemas/FrozenTouWindow" }
     FrozenPriceBand:
       type: object
       additionalProperties: false
@@ -501,44 +514,16 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/ChargeTrigger" }
             - { type: "null" }
-    FrozenTouWindow:
+    PricingAdjustmentSnapshot:
       type: object
       additionalProperties: false
-      required: [weekday, start_minute, end_minute, multiplier_ppm]
-      properties:
-        weekday: { type: integer, minimum: 1, maximum: 7 }
-        start_minute: { type: integer, minimum: 0, maximum: 1439 }
-        end_minute: { type: integer, minimum: 1, maximum: 1440 }
-        multiplier_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
-    PromotionSnapshot:
-      type: object
-      additionalProperties: false
-      required: [id, revision, target, multiplier, starts_at, ends_at, cancelled_at, terminated_at]
+      required: [id, model_id, factor_ppm, starts_at, effective_end]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
-        revision: { type: integer, format: int64, minimum: 0 }
-        target: { $ref: "#/components/schemas/PromotionTargetSnapshot" }
-        multiplier: { type: string, pattern: "^(0(?:\\.[0-9]{1,6})?|1(?:\\.0{1,6})?)$" }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
         starts_at: { type: integer, format: int64, minimum: 0 }
-        ends_at: { type: [integer, "null"], format: int64, minimum: 0 }
-        cancelled_at: { type: [integer, "null"], format: int64, minimum: 0 }
-        terminated_at: { type: [integer, "null"], format: int64, minimum: 0 }
-    PromotionTargetSnapshot:
-      oneOf:
-        - type: object
-          additionalProperties: false
-          required: [scope, provider_id]
-          properties:
-            scope: { type: string, const: PROVIDER }
-            provider_id: { type: integer, format: int64, minimum: 1 }
-        - type: object
-          additionalProperties: false
-          required: [scope, model_id]
-          properties:
-            scope: { type: string, const: MODEL }
-            model_id: { type: integer, format: int64, minimum: 1 }
-      discriminator:
-        propertyName: scope
+        effective_end: { type: integer, format: int64, minimum: 1 }
     ReportedCostEvidence:
       type: object
       additionalProperties: false
@@ -643,7 +628,7 @@ components:
     EvidenceGapReasonCounts:
       type: object
       additionalProperties: false
-      required: [freeze_invalid, canonical_encoding_failed, envelope_exceeds_buffer_budget, buffer_budget_exhausted, admission_waiters_full, admission_timeout, writer_not_accepting, retry_exhausted, permanent_persistence_error, conflicting_terminal, record_without_receipt, worker_panicked, admission_task_unavailable]
+      required: [freeze_invalid, canonical_encoding_failed, envelope_exceeds_buffer_budget, buffer_budget_exhausted, admission_waiters_full, admission_timeout, writer_not_accepting, retry_exhausted, permanent_persistence_error, conflicting_terminal, record_without_detail, worker_panicked, admission_task_unavailable]
       properties:
         freeze_invalid: { type: integer, minimum: 0 }
         canonical_encoding_failed: { type: integer, minimum: 0 }
@@ -655,7 +640,7 @@ components:
         retry_exhausted: { type: integer, minimum: 0 }
         permanent_persistence_error: { type: integer, minimum: 0 }
         conflicting_terminal: { type: integer, minimum: 0 }
-        record_without_receipt: { type: integer, minimum: 0 }
+        record_without_detail: { type: integer, minimum: 0 }
         worker_panicked: { type: integer, minimum: 0 }
         admission_task_unavailable: { type: integer, minimum: 0 }
     RequestArtifactRuntimeEnvelope:
@@ -774,33 +759,7 @@ components:
     UpstreamProfileType: { type: string, enum: [OPENAI, OPENAI_COMPATIBLE, GEMINI, VERTEX, ANTHROPIC, RESPONSES, GEMINI_OPENAI] }
     NullableString: { type: [string, "null"] }
     NullableInt64: { type: [integer, "null"], format: int64 }
-    ApiKeySnapshot:
-      type: object
-      additionalProperties: false
-      required: [id, name, key_prefix, key_last4]
-      properties:
-        id: { type: integer, format: int64 }
-        name: { type: string }
-        key_prefix: { type: string }
-        key_last4: { type: string }
-    ProviderSnapshot:
-      type: object
-      additionalProperties: false
-      required: [id, provider_key, name]
-      properties:
-        id: { type: integer, format: int64 }
-        provider_key: { type: string }
-        name: { type: string }
-    ModelSnapshot:
-      type: object
-      additionalProperties: false
-      required: [id, name, real_model_name, model_kind]
-      properties:
-        id: { type: integer, format: int64 }
-        name: { type: string }
-        real_model_name: { type: string }
-        model_kind: { $ref: "#/components/schemas/ModelKind" }
-    ProviderKeySnapshot:
+    HistoricalCredential:
       type: object
       additionalProperties: false
       required: [id, key_prefix, key_last4]
@@ -808,7 +767,38 @@ components:
         id: { type: integer, format: int64 }
         key_prefix: { type: string }
         key_last4: { type: string }
-    UrlMetadata:
+    HistoricalApiKey:
+      type: object
+      additionalProperties: false
+      required: [id, version_id, version_no, name, credential]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
+        name: { type: string, minLength: 1 }
+        credential: { $ref: "#/components/schemas/HistoricalCredential" }
+    HistoricalProvider:
+      type: object
+      additionalProperties: false
+      required: [id, version_id, version_no, provider_key, name]
+      properties:
+        id: { type: integer, format: int64 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
+        provider_key: { type: string }
+        name: { type: string }
+    HistoricalModel:
+      type: object
+      additionalProperties: false
+      required: [id, version_id, version_no, public_name, upstream_model_name, model_kind]
+      properties:
+        id: { type: integer, format: int64 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
+        public_name: { type: string }
+        upstream_model_name: { type: string }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+    RequestTargetMetadata:
       type: object
       additionalProperties: false
       required: [value, truncated, original_bytes]
@@ -816,43 +806,44 @@ components:
         value: { type: string }
         truncated: { type: boolean }
         original_bytes: { type: integer, format: int64, minimum: 0 }
-    SourceSnapshotSummary:
+    HistoricalSourceSummary:
       type: object
       additionalProperties: false
-      required: [id, profile_type, upstream_protocol, selection_reason, provider_key]
+      required: [id, version_id, version_no, profile_type, upstream_protocol]
       properties:
         id: { type: integer, format: int64 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
         profile_type: { $ref: "#/components/schemas/UpstreamProfileType" }
         upstream_protocol: { $ref: "#/components/schemas/UpstreamProtocol" }
-        selection_reason: { type: string }
-        provider_key: { oneOf: [{ $ref: "#/components/schemas/ProviderKeySnapshot" }, { type: "null" }] }
-    SourceSnapshot:
+    HistoricalSource:
       type: object
       additionalProperties: false
-      required: [id, profile_type, upstream_protocol, selection_reason, provider_key, base_url]
+      required: [id, version_id, version_no, profile_type, upstream_protocol, selection_reason, provider_credential]
       properties:
         id: { type: integer, format: int64 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
         profile_type: { $ref: "#/components/schemas/UpstreamProfileType" }
         upstream_protocol: { $ref: "#/components/schemas/UpstreamProtocol" }
-        selection_reason: { type: string }
-        provider_key: { oneOf: [{ $ref: "#/components/schemas/ProviderKeySnapshot" }, { type: "null" }] }
-        base_url: { oneOf: [{ $ref: "#/components/schemas/UrlMetadata" }, { type: "null" }] }
-    TargetSnapshotSummary:
+        selection_reason: { $ref: "#/components/schemas/NullableString" }
+        provider_credential: { oneOf: [{ $ref: "#/components/schemas/HistoricalCredential" }, { type: "null" }] }
+    HistoricalTargetSummary:
       type: object
       additionalProperties: false
       required: [provider, model, source]
       properties:
-        provider: { $ref: "#/components/schemas/ProviderSnapshot" }
-        model: { $ref: "#/components/schemas/ModelSnapshot" }
-        source: { oneOf: [{ $ref: "#/components/schemas/SourceSnapshotSummary" }, { type: "null" }] }
-    TargetSnapshot:
+        provider: { $ref: "#/components/schemas/HistoricalProvider" }
+        model: { $ref: "#/components/schemas/HistoricalModel" }
+        source: { oneOf: [{ $ref: "#/components/schemas/HistoricalSourceSummary" }, { type: "null" }] }
+    HistoricalTarget:
       type: object
       additionalProperties: false
       required: [provider, model, source]
       properties:
-        provider: { $ref: "#/components/schemas/ProviderSnapshot" }
-        model: { $ref: "#/components/schemas/ModelSnapshot" }
-        source: { oneOf: [{ $ref: "#/components/schemas/SourceSnapshot" }, { type: "null" }] }
+        provider: { $ref: "#/components/schemas/HistoricalProvider" }
+        model: { $ref: "#/components/schemas/HistoricalModel" }
+        source: { oneOf: [{ $ref: "#/components/schemas/HistoricalSource" }, { type: "null" }] }
     RequestedModelNamespace:
       type: string
       enum: [DIRECT, LOGICAL, UNKNOWN]
@@ -869,28 +860,29 @@ components:
         full_name: { $ref: "#/components/schemas/NullableString" }
         base_name: { $ref: "#/components/schemas/NullableString" }
         suffix: { $ref: "#/components/schemas/NullableString" }
-    LogicalModelSnapshot:
+    HistoricalLogicalModel:
       type: object
       additionalProperties: false
-      required: [id, name_snapshot, revision, exists]
+      required: [id, version_id, version_no, public_name, exists]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
-        name_snapshot: { type: string, minLength: 1 }
-        revision: { type: integer, format: int64, minimum: 0 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_no: { type: integer, format: int64, minimum: 1 }
+        public_name: { type: string, minLength: 1 }
         exists: { type: boolean }
     RequestRecordListItem:
       type: object
       additionalProperties: false
-      required: [identity, request, requested_model, logical_model, target, outcome, timing, usage]
+      required: [identity, api_key, request, requested_model, logical_model, target, outcome, timing, usage]
       properties:
         identity:
           type: object
           additionalProperties: false
-          required: [request_id, client_request_id, api_key]
+          required: [request_id, client_request_id]
           properties:
             request_id: { $ref: "#/components/schemas/RequestId" }
             client_request_id: { $ref: "#/components/schemas/NullableString" }
-            api_key: { $ref: "#/components/schemas/ApiKeySnapshot" }
+        api_key: { $ref: "#/components/schemas/HistoricalApiKey" }
         request:
           type: object
           additionalProperties: false
@@ -900,12 +892,12 @@ components:
             downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
             stream_mode: { $ref: "#/components/schemas/RequestStreamMode" }
         requested_model: { $ref: "#/components/schemas/RequestedModelIdentity" }
-        logical_model: { oneOf: [{ $ref: "#/components/schemas/LogicalModelSnapshot" }, { type: "null" }] }
-        target: { oneOf: [{ $ref: "#/components/schemas/TargetSnapshotSummary" }, { type: "null" }] }
+        logical_model: { oneOf: [{ $ref: "#/components/schemas/HistoricalLogicalModel" }, { type: "null" }] }
+        target: { oneOf: [{ $ref: "#/components/schemas/HistoricalTargetSummary" }, { type: "null" }] }
         outcome:
           type: object
           additionalProperties: false
-          required: [status, terminal_stage, visibility, error_code, error_http_status, upstream_http_status, actual_response_mode, downstream_http_status]
+          required: [status, terminal_stage, visibility, error_code, error_http_status, upstream_http_status, upstream_outcome, actual_response_mode, downstream_http_status]
           properties:
             status: { $ref: "#/components/schemas/RequestRecordStatus" }
             terminal_stage: { $ref: "#/components/schemas/ExecutionStage" }
@@ -913,6 +905,7 @@ components:
             error_code: { $ref: "#/components/schemas/NullableString" }
             error_http_status: { type: [integer, "null"], format: int32 }
             upstream_http_status: { type: [integer, "null"], format: int32 }
+            upstream_outcome: { type: string, enum: [NOT_DISPATCHED, SUCCEEDED, FAILED, INDETERMINATE] }
             actual_response_mode: { $ref: "#/components/schemas/ActualResponseMode" }
             downstream_http_status: { type: [integer, "null"], format: int32, minimum: 100, maximum: 599 }
         timing:
@@ -956,40 +949,39 @@ components:
     RequestRecordDetail:
       type: object
       additionalProperties: false
-      required: [identity, request, requested_model, logical_model, target, upstream, outcome, timing, usage_fact]
+      required: [identity, api_key, request, requested_model, logical_model, target, upstream, outcome, timing, evidence, usage_fact]
       properties:
         identity:
           type: object
           additionalProperties: false
-          required: [request_id, client_request_id, api_key, client_ip]
+          required: [request_id, client_request_id, client_ip]
           properties:
             request_id: { $ref: "#/components/schemas/RequestId" }
             client_request_id: { $ref: "#/components/schemas/NullableString" }
-            api_key: { $ref: "#/components/schemas/ApiKeySnapshot" }
             client_ip: { $ref: "#/components/schemas/NullableString" }
+        api_key: { $ref: "#/components/schemas/HistoricalApiKey" }
         request:
           type: object
           additionalProperties: false
-          required: [operation, downstream_protocol, stream_mode, downstream_method, downstream_request_url]
+          required: [operation, downstream_protocol, stream_mode, method, route_id]
           properties:
             operation: { $ref: "#/components/schemas/RequestOperation" }
             downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
             stream_mode: { $ref: "#/components/schemas/RequestStreamMode" }
-            downstream_method: { type: string }
-            downstream_request_url: { oneOf: [{ $ref: "#/components/schemas/UrlMetadata" }, { type: "null" }] }
+            method: { type: string, enum: [GET, POST] }
+            route_id: { type: string }
         requested_model: { $ref: "#/components/schemas/RequestedModelIdentity" }
-        logical_model: { oneOf: [{ $ref: "#/components/schemas/LogicalModelSnapshot" }, { type: "null" }] }
-        target: { oneOf: [{ $ref: "#/components/schemas/TargetSnapshot" }, { type: "null" }] }
+        logical_model: { oneOf: [{ $ref: "#/components/schemas/HistoricalLogicalModel" }, { type: "null" }] }
+        target: { oneOf: [{ $ref: "#/components/schemas/HistoricalTarget" }, { type: "null" }] }
         upstream:
-          oneOf:
-            - type: object
-              additionalProperties: false
-              required: [upstream_method, upstream_request_url, upstream_http_status]
-              properties:
-                upstream_method: { $ref: "#/components/schemas/NullableString" }
-                upstream_request_url: { oneOf: [{ $ref: "#/components/schemas/UrlMetadata" }, { type: "null" }] }
-                upstream_http_status: { type: [integer, "null"], format: int32 }
-            - { type: "null" }
+          type: object
+          additionalProperties: false
+          required: [protocol, outcome, request_target, http_status]
+          properties:
+            protocol: { oneOf: [{ $ref: "#/components/schemas/UpstreamProtocol" }, { type: "null" }] }
+            outcome: { type: string, enum: [NOT_DISPATCHED, SUCCEEDED, FAILED, INDETERMINATE] }
+            request_target: { oneOf: [{ $ref: "#/components/schemas/RequestTargetMetadata" }, { type: "null" }] }
+            http_status: { type: [integer, "null"], format: int32, minimum: 100, maximum: 599 }
         outcome:
           type: object
           additionalProperties: false
@@ -1010,18 +1002,25 @@ components:
         timing:
           type: object
           additionalProperties: false
-          required: [received_at, completed_at, persisted_at, total_duration_ms, upstream_request_sent_after_ms, upstream_response_headers_after_ms, upstream_first_body_chunk_after_ms, first_response_body_after_ms, first_token_after_ms, max_upstream_response_idle_ms]
+          required: [received_at, completed_at, persisted_at, total_duration_ms, upstream_request_sent_at, upstream_request_sent_after_ms, upstream_response_headers_after_ms, upstream_first_body_chunk_after_ms, first_response_body_after_ms, first_token_after_ms, max_upstream_response_idle_ms]
           properties:
             received_at: { type: integer, format: int64 }
             completed_at: { type: integer, format: int64 }
             persisted_at: { type: integer, format: int64 }
             total_duration_ms: { type: integer, format: int64, minimum: 0 }
+            upstream_request_sent_at: { $ref: "#/components/schemas/NullableInt64" }
             upstream_request_sent_after_ms: { $ref: "#/components/schemas/NullableInt64" }
             upstream_response_headers_after_ms: { $ref: "#/components/schemas/NullableInt64" }
             upstream_first_body_chunk_after_ms: { $ref: "#/components/schemas/NullableInt64" }
             first_response_body_after_ms: { $ref: "#/components/schemas/NullableInt64" }
             first_token_after_ms: { $ref: "#/components/schemas/NullableInt64" }
             max_upstream_response_idle_ms: { $ref: "#/components/schemas/NullableInt64" }
+        evidence:
+          type: object
+          additionalProperties: false
+          required: [schema_version]
+          properties:
+            schema_version: { type: integer, minimum: 1 }
         usage_fact:
           oneOf: [{ $ref: "#/components/schemas/UsageFact" }, { type: "null" }]
     UsageBillability: { type: string, enum: [BILLABLE, NOT_BILLABLE] }
@@ -1292,9 +1291,9 @@ components:
     TransformSegment: { type: string, enum: [REQUEST, NON_STREAM_RESPONSE, STREAM_RESPONSE] }
     TransformSegmentStatus: { type: string, enum: [NOT_REACHED, NOT_REQUIRED, OBSERVED, EVIDENCE_INCOMPLETE] }
     TransformPhase: { type: string, enum: [REQUEST_DECODE, REQUEST_ENCODE, RESPONSE_OBSERVE, RESPONSE_DECODE, RESPONSE_ENCODE, STREAM_DECODE, STREAM_ENCODE] }
-    TransformDiagnosticOutcome: { type: string, enum: [FATAL_ERROR, EXPLICIT_REJECT, CONTROLLED_LOSS_MAJOR, EVIDENCE_INCOMPLETE, OBSERVATION_DEGRADED, CONTROLLED_LOSS_MINOR, LOSSLESS, PASSTHROUGH, NOT_REQUIRED] }
+    TransformDiagnosticOutcome: { type: string, enum: [FAILED, LOSSY, EXACT] }
     TransformOutcome: { type: string, enum: [PASSTHROUGH, LOSSLESS, CONTROLLED_LOSS_MINOR, CONTROLLED_LOSS_MAJOR, EXPLICIT_REJECT, FATAL_ERROR, OBSERVATION_DEGRADED] }
-    TransformIssueOutcome: { type: string, enum: [CONTROLLED_LOSS_MINOR, CONTROLLED_LOSS_MAJOR, EXPLICIT_REJECT, FATAL_ERROR, OBSERVATION_DEGRADED] }
+    TransformIssueOutcome: { type: string, enum: [FAILED, LOSSY] }
     TransformAction: { type: string, enum: [PASS_THROUGH, SEND, DROP, SYNTHESIZE, REJECT, TERMINATE] }
     TransformFailureOrigin: { type: string, enum: [DOWNSTREAM_INPUT, TARGET_CAPABILITY, UPSTREAM_PAYLOAD, TARGET_ENCODING, INTERNAL_INVARIANT] }
     TransformSemanticUnit:

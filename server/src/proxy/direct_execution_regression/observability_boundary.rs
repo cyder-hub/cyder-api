@@ -431,7 +431,8 @@ fn r83_corrupted_persisted_observability_header_patch_fails_before_dispatch() {
                 .expect("safe Header Patch should save");
             RequestPatchVariantRepository::replace_rule_target_for_test(
                 &router.app_state.database(),
-                variant.rules[0].id,
+                variant.variant.id,
+                i64::from(variant.rules[0].ordinal),
                 "TrAcEpArEnT".to_string(),
             )
             .await
@@ -452,11 +453,11 @@ fn r83_corrupted_persisted_observability_header_patch_fails_before_dispatch() {
                 .await
                 .expect("corrupted Patch response should be readable");
             assert!(upstream.requests().await.is_empty());
-            let record = router.wait_for_record(RequestRecordStatus::Error).await;
-            assert!(matches!(
-                record.terminal_stage,
-                ExecutionStage::Capability | ExecutionStage::Patch
-            ));
+            let record = router
+                .wait_for_record_without_source(RequestRecordStatus::Error)
+                .await;
+            assert_eq!(record.terminal_stage, ExecutionStage::Capability);
+            assert_eq!(record.error_code.as_deref(), Some("server_error"));
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },

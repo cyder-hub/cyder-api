@@ -179,6 +179,7 @@ impl RouterFixture {
         } else {
             create_test_app_state(context).await
         };
+        let model_name = format!("{model_name}-{nonce}");
         let bootstrapped = app_state
             .admin()
             .provider
@@ -203,7 +204,7 @@ impl RouterFixture {
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
                 api_key: PROVIDER_SECRET.to_string(),
                 api_key_description: Some("direct execution regression".to_string()),
-                model_name: model_name.to_string(),
+                model_name,
                 real_model_name: Some(UPSTREAM_MODEL.to_string()),
                 model_kind,
                 billing_mode: cyder_domain::enums::BillingMode::Free,
@@ -295,11 +296,34 @@ impl RouterFixture {
         base_url: &str,
         profile_type: UpstreamProfileType,
     ) -> i64 {
-        let fence = self
+        let old_source_id = self.current_default_source_id().await;
+        let preview = self
             .app_state
-            .catalog()
-            .begin_models_catalog_mutation()
-            .await;
+            .admin()
+            .provider
+            .preview_source_impact(self.provider_id, old_source_id, SourceImpactAction::Delete)
+            .await
+            .expect("original default Source deletion should preview");
+        let contract_version = preview
+            .public_name_impact
+            .as_ref()
+            .expect("Source deletion preview must include public-name impact")
+            .contract_version();
+        let state_fingerprint = preview
+            .state_fingerprint
+            .expect("Source deletion preview must include a fingerprint");
+        self.app_state
+            .admin()
+            .provider
+            .apply_source_deletion(
+                self.provider_id,
+                old_source_id,
+                contract_version,
+                state_fingerprint,
+            )
+            .await
+            .expect("original default Source should be retired");
+
         let endpoint = match &profile_type {
             UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
             UpstreamProfileType::Vertex => format!(
@@ -307,67 +331,63 @@ impl RouterFixture {
             ),
             _ => format!("{base_url}/v1"),
         };
-        let now = chrono::Utc::now().timestamp_millis();
-        let source = cyder_database::provider::UpstreamSourceRepository::create(
-            &self.app_state.database(),
-            &NewUpstreamSource {
-                id: crate::service::id_generator::generate_id(),
-                provider_id: self.provider_id,
-                profile_type: profile_type.clone(),
-                base_url: endpoint,
-                use_proxy: false,
-                is_enabled: true,
-                is_default: false,
-                created_at: now,
-                updated_at: now,
-                ..NewUpstreamSource::test_defaults(profile_type)
-            },
-        )
-        .await
-        .expect("replacement Source should be created");
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &self.app_state.database(),
-            self.source_id,
-            self.provider_id,
-            &UpdateUpstreamSourceData {
-                base_url: None,
-                use_proxy: None,
-                is_enabled: Some(false),
-                is_default: Some(false),
-                updated_at: now.saturating_add(1),
-                ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("original Source should be disabled");
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &self.app_state.database(),
-            source.id,
-            self.provider_id,
-            &UpdateUpstreamSourceData {
-                base_url: None,
-                use_proxy: None,
-                is_enabled: Some(true),
-                is_default: Some(true),
-                updated_at: now.saturating_add(1),
-                ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("replacement Source should become default");
-        self.app_state
-            .catalog()
-            .finish_models_catalog_mutation_committed(
-                fence,
-                crate::service::catalog::ModelsCatalogCommittedResource::new(
-                    "upstream_source",
-                    source.id,
-                    None,
-                ),
+        let source = self
+            .app_state
+            .admin()
+            .provider
+            .create_source(
+                self.provider_id,
+                UpstreamSourceCreateInput {
+                    profile_type,
+                    reported_cost_profile: ReportedCostProfile::None,
+                    base_url: Some(endpoint),
+                    use_proxy: false,
+                    chat_completions_enabled: None,
+                    chat_completions_path_override: None,
+                    embeddings_enabled: None,
+                    embeddings_path_override: None,
+                    rerank_enabled: None,
+                    rerank_path_override: None,
+                    is_enabled: true,
+                    is_default: false,
+                },
             )
             .await
-            .expect("Source replacement should publish through the Models Catalog fence");
+            .expect("replacement Source should be created");
+        let provider = cyder_database::provider::ProviderVersionedRepository::get(
+            &self.app_state.database(),
+            self.provider_id,
+        )
+        .await
+        .expect("Provider aggregate should reload before selecting replacement Source");
+        self.app_state
+            .admin()
+            .provider
+            .update_provider(
+                self.provider_id,
+                ProviderUpdateInput {
+                    expected_revision: provider.root.revision,
+                    name: provider.current.name,
+                    is_enabled: None,
+                    provider_api_key_mode: None,
+                    default_source_id: Some(Some(source.id)),
+                },
+            )
+            .await
+            .expect("replacement Source should become Provider default");
         source.id
+    }
+
+    async fn current_default_source_id(&self) -> i64 {
+        cyder_database::provider::ProviderVersionedRepository::get(
+            &self.app_state.database(),
+            self.provider_id,
+        )
+        .await
+        .expect("Provider aggregate should load")
+        .current
+        .default_source_id
+        .expect("Provider fixture should have a default Source")
     }
 
     async fn replace_default_openai_profile_in_place(
@@ -379,37 +399,9 @@ impl RouterFixture {
             UpstreamProfileType::Openai
             | UpstreamProfileType::OpenaiCompatible
             | UpstreamProfileType::GeminiOpenai => {}
-            _ => panic!("in-place replacement is only for the unique OpenAI wire family"),
+            _ => panic!("replacement is only for the unique OpenAI wire family"),
         }
-        let fence = self
-            .app_state
-            .catalog()
-            .begin_models_catalog_mutation()
-            .await;
-        let endpoint = format!("{base_url}/v1");
-        let now = chrono::Utc::now().timestamp_millis();
-        cyder_database::provider::UpstreamSourceRepository::replace_profile_for_test(
-            &self.app_state.database(),
-            self.source_id,
-            profile_type,
-            endpoint,
-            now,
-        )
-        .await
-        .expect("OpenAI wire Profile should update in place");
-        self.app_state
-            .catalog()
-            .finish_models_catalog_mutation_committed(
-                fence,
-                crate::service::catalog::ModelsCatalogCommittedResource::new(
-                    "upstream_source",
-                    self.source_id,
-                    None,
-                ),
-            )
-            .await
-            .expect("in-place Source Profile replacement should publish through the Catalog fence");
-        self.source_id
+        self.replace_default_source_profile(base_url, profile_type).await
     }
 
     async fn replace_default_gemini_profile_in_place(
@@ -419,70 +411,69 @@ impl RouterFixture {
     ) -> i64 {
         match profile_type {
             UpstreamProfileType::Gemini | UpstreamProfileType::Vertex => {}
-            _ => panic!("in-place replacement is only for the unique Gemini wire family"),
+            _ => panic!("replacement is only for the unique Gemini wire family"),
         }
-        let fence = self
-            .app_state
-            .catalog()
-            .begin_models_catalog_mutation()
-            .await;
-        let endpoint = match &profile_type {
-            UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
-            UpstreamProfileType::Vertex => format!(
-                "{base_url}/v1/projects/project-fixture/locations/us-central1/publishers/google/models"
-            ),
-            _ => unreachable!(),
-        };
-        let now = chrono::Utc::now().timestamp_millis();
-        cyder_database::provider::UpstreamSourceRepository::replace_profile_for_test(
-            &self.app_state.database(),
-            self.source_id,
-            profile_type,
-            endpoint,
-            now,
-        )
-        .await
-        .expect("Gemini wire Profile should update in place");
-        self.app_state
-            .catalog()
-            .finish_models_catalog_mutation_committed(
-                fence,
-                crate::service::catalog::ModelsCatalogCommittedResource::new(
-                    "upstream_source",
-                    self.source_id,
-                    None,
-                ),
-            )
-            .await
-            .expect("Gemini wire Profile replacement should publish through the Catalog fence");
-        self.source_id
+        self.replace_default_source_profile(base_url, profile_type).await
     }
 
-    async fn prepare_cached_vertex_credential(&self, access_token: &str) {
+    async fn prepare_cached_vertex_credential(&self, access_token: &str) -> i64 {
+        let key_id = self.replace_provider_secret(
+            r#"{"client_email":"svc@example.com","token_uri":"https://oauth2.googleapis.com/token","private_key_id":"fixture-key","private_key":"not-used-with-cached-token"}"#,
+        ).await;
+        cache_vertex_token_for_test(key_id, access_token);
+        key_id
+    }
+
+    async fn current_source_revision(&self, source_id: i64) -> i64 {
+        cyder_database::provider::ProviderVersionedRepository::get(
+            &self.app_state.database(),
+            self.provider_id,
+        )
+        .await
+        .expect("Provider aggregate should load")
+        .sources
+        .into_iter()
+        .find(|source| source.root.id == source_id)
+        .expect("Source should belong to Provider")
+        .root
+        .revision
+    }
+
+    async fn set_provider_default_source(&self, source_id: i64) {
+        let provider = cyder_database::provider::ProviderVersionedRepository::get(
+            &self.app_state.database(),
+            self.provider_id,
+        )
+        .await
+        .expect("Provider aggregate should load");
         self.app_state
             .admin()
             .provider
-            .replace_provider_api_key(
+            .update_provider(
                 self.provider_id,
-                self.provider_key_id,
-                ReplaceProviderApiKeyInput {
-                    api_key: r#"{"client_email":"svc@example.com","token_uri":"https://oauth2.googleapis.com/token","private_key_id":"fixture-key","private_key":"not-used-with-cached-token"}"#
-                        .to_string(),
+                ProviderUpdateInput {
+                    expected_revision: provider.root.revision,
+                    name: provider.current.name,
+                    is_enabled: None,
+                    provider_api_key_mode: None,
+                    default_source_id: Some(Some(source_id)),
                 },
             )
             .await
-            .expect("Vertex service account fixture should replace provider credential");
-        cache_vertex_token_for_test(self.provider_key_id, access_token);
+            .expect("Provider default Source should update with CAS");
     }
 
     async fn update_source_operation(&self, update: UpdateUpstreamSourceData) {
+        let source_id = self.current_default_source_id().await;
+        let expected_revision = self.current_source_revision(source_id).await;
         self.app_state
             .admin()
             .provider
             .update_source(
                 self.provider_id,
-                self.source_id,
+                source_id,
                 UpstreamSourceUpdateInput {
+                    expected_revision,
                     reported_cost_profile: update.reported_cost_profile,
                     base_url: update.base_url.map(Some),
                     use_proxy: update.use_proxy,
@@ -493,7 +484,6 @@ impl RouterFixture {
                     rerank_enabled: update.rerank_enabled,
                     rerank_path_override: update.rerank_path_override,
                     is_enabled: update.is_enabled,
-                    is_default: update.is_default,
                 },
             )
             .await
@@ -501,18 +491,70 @@ impl RouterFixture {
     }
 
     async fn update_source_operation_unchecked_for_test(&self, update: UpdateUpstreamSourceData) {
+        let source_id = self.current_default_source_id().await;
         let database = self.app_state.database();
-        self.run_models_catalog_fixture_mutation(
-            "upstream_source",
-            self.source_id,
-            cyder_database::provider::UpstreamSourceRepository::update(
-                &database,
-                self.source_id,
-                self.provider_id,
-                &update,
-            ),
+        let aggregate = cyder_database::provider::ProviderVersionedRepository::get(
+            &database,
+            self.provider_id,
         )
-        .await;
+        .await
+        .expect("Provider aggregate should load for the invalid fixture");
+        let source = aggregate
+            .sources
+            .into_iter()
+            .find(|source| source.root.id == source_id)
+            .expect("invalid fixture Source should belong to Provider");
+        let draft = SourceVersionDraft {
+            is_enabled: update.is_enabled.unwrap_or(source.current.is_enabled),
+            reported_cost_profile: update
+                .reported_cost_profile
+                .unwrap_or(source.current.reported_cost_profile),
+            base_url: update.base_url.unwrap_or(source.current.base_url),
+            use_proxy: update.use_proxy.unwrap_or(source.current.use_proxy),
+            chat_completions_enabled: update
+                .chat_completions_enabled
+                .or(source.current.chat_completions_enabled),
+            chat_completions_path_override: update
+                .chat_completions_path_override
+                .unwrap_or(source.current.chat_completions_path_override),
+            embeddings_enabled: update.embeddings_enabled.or(source.current.embeddings_enabled),
+            embeddings_path_override: update
+                .embeddings_path_override
+                .unwrap_or(source.current.embeddings_path_override),
+            rerank_enabled: update.rerank_enabled.or(source.current.rerank_enabled),
+            rerank_path_override: update
+                .rerank_path_override
+                .unwrap_or(source.current.rerank_path_override),
+        };
+        let fence = self
+            .app_state
+            .catalog()
+            .begin_models_catalog_mutation()
+            .await;
+        cyder_database::provider::ProviderVersionedRepository::append_source_version_unchecked_for_test(
+            &database,
+            self.provider_id,
+            source_id,
+            crate::service::id_generator::generate_id(),
+            update.updated_at,
+            draft,
+        )
+        .await
+        .expect("invalid Source Version fixture should append immutably");
+        let error = self
+            .app_state
+            .catalog()
+            .finish_models_catalog_mutation_committed(
+                fence,
+                crate::service::catalog::ModelsCatalogCommittedResource::new(
+                    "upstream_source",
+                    source_id,
+                    None,
+                ),
+            )
+            .await
+            .expect_err("terminal Models Catalog must reject the invalid Source Version");
+        assert!(error.committed);
     }
 
     async fn update_model_unchecked_for_test(&self, update: UpdateModelData) {
@@ -525,17 +567,32 @@ impl RouterFixture {
         .await;
     }
 
-    async fn hard_delete_source_unchecked_for_test(&self) {
-        let database = self.app_state.database();
-        self.run_models_catalog_fixture_mutation(
-            "upstream_source",
-            self.source_id,
-            cyder_database::provider::UpstreamSourceRepository::hard_delete_for_test(
-                &database,
-                self.source_id,
-            ),
-        )
-        .await;
+    async fn retire_default_source_for_test(&self) {
+        let source_id = self.current_default_source_id().await;
+        let preview = self
+            .app_state
+            .admin()
+            .provider
+            .preview_source_impact(self.provider_id, source_id, SourceImpactAction::Delete)
+            .await
+            .expect("Source retirement should preview");
+        self.app_state
+            .admin()
+            .provider
+            .apply_source_deletion(
+                self.provider_id,
+                source_id,
+                preview
+                    .public_name_impact
+                    .as_ref()
+                    .expect("Source retirement preview should include public-name impact")
+                    .contract_version(),
+                preview
+                    .state_fingerprint
+                    .expect("Source retirement preview should include a fingerprint"),
+            )
+            .await
+            .expect("Source retirement should commit through the terminal contract");
     }
 
     async fn run_models_catalog_fixture_mutation<T, E, Fut>(
@@ -577,52 +634,56 @@ impl RouterFixture {
         is_enabled: Option<bool>,
         is_direct_access_enabled: Option<bool>,
     ) -> Result<cyder_domain::model::Model, crate::service::admin::model::ModelAdminError> {
-        let model = self
-            .app_state
-            .admin()
-            .model
-            .get_model_detail(self.model_id)
-            .await?
-            .model;
+        let model = cyder_database::model::ModelVersionedRepository::get(
+            &self.app_state.database(),
+            self.model_id,
+        )
+        .await
+        .map_err(|error| crate::service::admin::model::ModelAdminError::Invariant(
+            Some(error.to_string()),
+        ))?;
         self.app_state
             .admin()
             .model
             .update_model(
                 self.model_id,
                 UpdateModelInput {
-                    model_name: model.model_name,
-                    real_model_name: model.real_model_name,
-                    billing_mode: billing_mode.unwrap_or(model.billing_mode),
-                    is_enabled: is_enabled.unwrap_or(model.is_enabled),
-                    is_direct_access_enabled: is_direct_access_enabled
-                        .unwrap_or(model.is_direct_access_enabled),
+                    expected_revision: model.root.revision,
+                    public_name: model.current.public_name,
+                    upstream_model_name: model.current.upstream_model_name,
+                    billing_mode: billing_mode.unwrap_or(model.root.billing_mode),
+                    is_enabled: is_enabled.unwrap_or(model.current.is_enabled),
+                    direct_access_enabled: is_direct_access_enabled
+                        .unwrap_or(model.current.direct_access_enabled),
                 },
             )
             .await
     }
 
-    async fn update_model_real_name(
+    async fn update_model_upstream_name(
         &self,
-        real_model_name: Option<String>,
+        upstream_model_name: String,
     ) -> Result<cyder_domain::model::Model, crate::service::admin::model::ModelAdminError> {
-        let model = self
-            .app_state
-            .admin()
-            .model
-            .get_model_detail(self.model_id)
-            .await?
-            .model;
+        let model = cyder_database::model::ModelVersionedRepository::get(
+            &self.app_state.database(),
+            self.model_id,
+        )
+        .await
+        .map_err(|error| crate::service::admin::model::ModelAdminError::Invariant(
+            Some(error.to_string()),
+        ))?;
         self.app_state
             .admin()
             .model
             .update_model(
                 self.model_id,
                 UpdateModelInput {
-                    model_name: model.model_name,
-                    real_model_name,
-                    billing_mode: model.billing_mode,
-                    is_enabled: model.is_enabled,
-                    is_direct_access_enabled: model.is_direct_access_enabled,
+                    expected_revision: model.root.revision,
+                    public_name: model.current.public_name,
+                    upstream_model_name,
+                    billing_mode: model.root.billing_mode,
+                    is_enabled: model.current.is_enabled,
+                    direct_access_enabled: model.current.direct_access_enabled,
                 },
             )
             .await
@@ -651,6 +712,29 @@ impl RouterFixture {
             None,
             Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
             None,
+        )
+        .await
+    }
+
+    pub(super) async fn send_with_downstream_key(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        downstream_key: &str,
+    ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer_and_headers_and_key(
+            fixture,
+            stream,
+            body,
+            &self.requested_model(),
+            SocketAddr::from(([127, 0, 0, 1], 3027)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            None,
+            None,
+            None,
+            downstream_key,
         )
         .await
     }
@@ -916,6 +1000,37 @@ impl RouterFixture {
         observer: Option<crate::logging::TestEventObserver>,
         extra_headers: Option<&HeaderMap>,
     ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer_and_headers_and_key(
+            fixture,
+            stream,
+            body,
+            requested_model,
+            peer_addr,
+            forwarded,
+            resolver,
+            cancellation,
+            observer,
+            extra_headers,
+            &self.downstream_key,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_client_identity_for_model_and_observer_and_headers_and_key(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        requested_model: &str,
+        peer_addr: SocketAddr,
+        forwarded: Option<&str>,
+        resolver: Arc<ClientIdentityResolver>,
+        cancellation: Option<ProxyCancellationContext>,
+        observer: Option<crate::logging::TestEventObserver>,
+        extra_headers: Option<&HeaderMap>,
+        downstream_key: &str,
+    ) -> Response<Body> {
         let path_template = if stream {
             &fixture.downstream_stream_path
         } else {
@@ -929,14 +1044,14 @@ impl RouterFixture {
             .header(&X_CLIENT_REQUEST_ID, DIRECT_CLIENT_REQUEST_ID);
         match fixture.downstream_auth {
             DownstreamAuth::Bearer => {
-                builder = builder.header("authorization", format!("Bearer {}", self.downstream_key))
+                builder = builder.header("authorization", format!("Bearer {downstream_key}"))
             }
-            DownstreamAuth::XApiKey => builder = builder.header("x-api-key", &self.downstream_key),
+            DownstreamAuth::XApiKey => builder = builder.header("x-api-key", downstream_key),
             DownstreamAuth::GeminiQuery => {
                 let separator = if uri.contains('?') { '&' } else { '?' };
                 uri.push(separator);
                 uri.push_str("key=");
-                uri.push_str(&self.downstream_key);
+                uri.push_str(downstream_key);
             }
         }
         let mut request = builder
@@ -1270,7 +1385,7 @@ impl RouterFixture {
     }
 
     async fn wait_for_record(&self, expected: RequestRecordStatus) -> RequestRecordRow {
-        self.wait_for_record_for_source(self.source_id, expected)
+        self.wait_for_record_for_source(self.current_default_source_id().await, expected)
             .await
     }
 
@@ -1329,12 +1444,7 @@ impl RouterFixture {
                 assert_eq!(record.source_id, Some(source_id));
                 assert!(record.source_profile_type.is_some());
                 if expected == RequestRecordStatus::Success {
-                    assert!(record.source_base_url.is_some());
-                }
-                if let Some(endpoint) = record.source_base_url.as_deref() {
-                    assert!(!endpoint.contains('@'));
-                    assert!(!endpoint.contains('?'));
-                    assert!(!endpoint.contains('#'));
+                    assert!(record.upstream_request_target.is_some());
                 }
                 assert!(matches!(
                     record.source_selection_reason.as_deref(),
@@ -1387,24 +1497,33 @@ impl RouterFixture {
         }
     }
 
-    async fn replace_provider_secret(&self, secret: &str) {
+    async fn replace_provider_secret(&self, secret: &str) -> i64 {
         self.app_state
             .admin()
             .provider
-            .replace_provider_api_key(
+            .update_provider_credential(
                 self.provider_id,
                 self.provider_key_id,
-                ReplaceProviderApiKeyInput {
-                    api_key: secret.to_string(),
+                UpdateProviderCredentialInput {
+                    description: Some("retired direct execution fixture credential".to_string()),
+                    is_enabled: false,
                 },
             )
             .await
-            .expect("recipe Provider credential should be replaced");
+            .expect("previous Provider credential should be disabled");
         self.app_state
-            .catalog()
-            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .admin()
+            .provider
+            .create_provider_credential(
+                self.provider_id,
+                CreateProviderCredentialInput {
+                    api_key: secret.to_string(),
+                    description: Some("direct execution fixture credential".to_string()),
+                },
+            )
             .await
-            .expect("recipe Provider credential replacement should invalidate catalog");
+            .expect("rotated Provider credential should be created")
+            .id
     }
 
     async fn corrupt_provider_secret_ciphertext(&self) {
@@ -1485,18 +1604,26 @@ async fn assert_initial_cost_evidence(
     let reported =
         ReportedCostEvidenceRepository::load(&app_state.database(), record.internal_record_id())
             .await
-            .expect("reported cost evidence should load")
-            .expect("a dispatched request must persist one reported-cost observation");
-    assert_eq!(
-        reported.evidence.profile(),
-        expected_reported_profile,
-        "{case_name}: reported producer profile"
-    );
-    assert_eq!(
-        reported.evidence.state(),
-        expected_reported_state,
-        "{case_name}: reported producer state"
-    );
+            .expect("reported cost evidence should load");
+    if expected_reported_profile == ReportedCostProfile::None {
+        assert_eq!(expected_reported_state, ReportedCostState::Absent);
+        assert!(
+            reported.is_none(),
+            "{case_name}: an unprofiled Source must not invent reported-cost evidence"
+        );
+    } else {
+        let reported = reported.expect("a profiled request must persist reported-cost evidence");
+        assert_eq!(
+            reported.evidence.profile(),
+            expected_reported_profile,
+            "{case_name}: reported producer profile"
+        );
+        assert_eq!(
+            reported.evidence.state(),
+            expected_reported_state,
+            "{case_name}: reported producer state"
+        );
+    }
     let projection = CostAnalysisRepository::load_projection(
         &app_state.database(),
         record.internal_record_id(),
@@ -1515,22 +1642,26 @@ async fn assert_initial_cost_evidence(
         .as_str()
         .unwrap()
         .to_string();
-    let expected_reported_state = serde_json::to_value(expected_reported_state)
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string();
+    let expected_reported_state = if expected_reported_profile == "NONE" {
+        "NOT_CONFIGURED".to_string()
+    } else {
+        serde_json::to_value(expected_reported_state)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
     assert_eq!(
         projection.parent.rating_status.as_deref(),
         Some(expected_rating_status.as_str()),
         "{case_name}: projected rating status"
     );
     assert_eq!(
-        projection.parent.reported_profile, expected_reported_profile,
+        projection.measure.reported_profile, expected_reported_profile,
         "{case_name}: projected reported profile"
     );
     assert_eq!(
-        projection.parent.reported_state, expected_reported_state,
+        projection.measure.reported_state, expected_reported_state,
         "{case_name}: projected reported state"
     );
 }
@@ -1571,10 +1702,12 @@ async fn assert_pre_dispatch_has_no_cost_evidence(
     .expect("pre-dispatch terminal request must still have a coverage projection");
     assert!(!projection.parent.upstream_dispatched, "{case_name}");
     assert_eq!(projection.parent.rating_status, None, "{case_name}");
-    assert_eq!(projection.usage.usage_billability, None, "{case_name}");
-    assert_eq!(projection.parent.reported_profile, "NONE", "{case_name}");
-    assert_eq!(projection.parent.reported_state, "ABSENT", "{case_name}");
-    assert!(projection.gaps.is_empty(), "{case_name}");
+    assert_eq!(projection.parent.usage_billability, None, "{case_name}");
+    assert_eq!(projection.measure.reported_profile, "NONE", "{case_name}");
+    assert_eq!(
+        projection.measure.reported_state, "NOT_CONFIGURED",
+        "{case_name}"
+    );
 }
 
 async fn wait_for_evidence_writer_gauges(

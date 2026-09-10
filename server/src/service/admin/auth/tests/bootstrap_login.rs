@@ -492,10 +492,10 @@ async fn app_state_builds_when_manager_credential_is_uninitialized_or_corrupt() 
 
     let corrupt_db = TestDatabase::new_sqlite_default("app-state-auth-corrupt.sqlite").await;
     (async {
-        ManagerCredential::insert_once(
+        ManagerCredential::insert_unchecked_for_test(
             &corrupt_db,
             NewManagerCredential {
-                password_verifier: "not-a-phc".to_string(),
+                password_verifier: "not-a-phc-but-long-enough".to_string(),
                 credential_epoch: uuid::Uuid::new_v4().to_string(),
                 now: 1,
             },
@@ -522,14 +522,15 @@ async fn app_state_builds_when_manager_credential_is_uninitialized_or_corrupt() 
             .bootstrap(INITIAL_PASSWORD)
             .await
             .expect("valid credential fixture should bootstrap");
-        corrupt_epoch_db
+        let rejected = corrupt_epoch_db
             .execute_sqlite_batch("UPDATE manager_credential SET credential_epoch = 'not-a-uuid'")
             .await
-            .expect("corrupt epoch fixture should persist");
+            .expect_err("terminal schema should reject a corrupt credential epoch");
+        assert!(format!("{rejected:?}").contains("credential_epoch"));
         let app_state = create_test_app_state(corrupt_epoch_db.clone()).await;
         assert_eq!(
             app_state.admin().auth.bootstrap_status(),
-            Err(super::BootstrapStatusError::Unavailable)
+            Ok(BootstrapStatus::Ready)
         );
         assert!(
             app_state.max_body_size() > 0,

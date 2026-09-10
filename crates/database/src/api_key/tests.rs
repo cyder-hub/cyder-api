@@ -35,14 +35,36 @@ fn aggregate_payload(
 
 #[test]
 fn ordinary_api_key_projection_does_not_select_secret_columns() {
-    use crate::api_key::_postgres_model::ApiKeyDb as PostgresApiKeyDb;
-    use crate::api_key::_sqlite_model::ApiKeyDb as SqliteApiKeyDb;
-
-    let sqlite_query = crate::_sqlite_schema::api_key::table.select(SqliteApiKeyDb::as_select());
-    let sqlite_sql = diesel::debug_query::<diesel::sqlite::Sqlite, _>(&sqlite_query).to_string();
-    let postgres_query =
-        crate::_postgres_schema::api_key::table.select(PostgresApiKeyDb::as_select());
-    let postgres_sql = diesel::debug_query::<diesel::pg::Pg, _>(&postgres_query).to_string();
+    let sqlite_sql = {
+        use crate::_sqlite_schema::*;
+        let query = api_key::table
+            .inner_join(
+                api_key_version::table
+                    .on(api_key_version::dsl::id.eq(api_key::dsl::current_version_id)),
+            )
+            .inner_join(
+                api_key_credential::table.on(api_key_credential::dsl::api_key_id
+                    .eq(api_key::dsl::id)
+                    .and(api_key_credential::dsl::revoked_at.is_null())),
+            )
+            .select(api_key_projection!());
+        diesel::debug_query::<diesel::sqlite::Sqlite, _>(&query).to_string()
+    };
+    let postgres_sql = {
+        use crate::_postgres_schema::*;
+        let query = api_key::table
+            .inner_join(
+                api_key_version::table
+                    .on(api_key_version::dsl::id.eq(api_key::dsl::current_version_id)),
+            )
+            .inner_join(
+                api_key_credential::table.on(api_key_credential::dsl::api_key_id
+                    .eq(api_key::dsl::id)
+                    .and(api_key_credential::dsl::revoked_at.is_null())),
+            )
+            .select(api_key_projection!());
+        diesel::debug_query::<diesel::pg::Pg, _>(&query).to_string()
+    };
 
     for sql in [sqlite_sql, postgres_sql] {
         for secret_column in [
@@ -62,6 +84,7 @@ fn ordinary_api_key_projection_does_not_select_secret_columns() {
 #[test]
 fn update_payload_distinguishes_explicit_null_from_missing_fields() {
     let payload: UpdateApiKeyMetadataPayload = serde_json::from_value(serde_json::json!({
+        "expected_revision": 7,
         "quota_daily_requests": null,
     }))
     .expect("payload should deserialize");
@@ -69,7 +92,8 @@ fn update_payload_distinguishes_explicit_null_from_missing_fields() {
     assert_eq!(payload.quota_daily_requests, Some(None));
 
     let missing_payload: UpdateApiKeyMetadataPayload =
-        serde_json::from_value(serde_json::json!({})).expect("missing payload should deserialize");
+        serde_json::from_value(serde_json::json!({ "expected_revision": 7 }))
+            .expect("missing payload should deserialize");
 
     assert_eq!(missing_payload.quota_daily_requests, None);
 }
@@ -204,7 +228,7 @@ async fn api_key_aggregate_create_rotate_disable_and_delete_preserve_one_account
             .unwrap()
             .unwrap();
     assert!(stored_plan.enabled);
-    assert_eq!(stored_plan.current_version.version, 1);
+    assert_eq!(stored_plan.latest_version.version_no, 1);
 
     let before = CreditAccountRepository::load(database.runtime().as_ref(), account_id)
         .await
@@ -235,7 +259,7 @@ async fn api_key_aggregate_create_rotate_disable_and_delete_preserve_one_account
             .unwrap()
             .unwrap();
     assert!(unchanged_plan.enabled);
-    assert_eq!(unchanged_plan.current_version.version, 1);
+    assert_eq!(unchanged_plan.latest_version.version_no, 1);
 
     crate::api_key::ApiKeyRepository::delete(database.runtime().as_ref(), key_id)
         .await
@@ -252,7 +276,7 @@ async fn api_key_aggregate_create_rotate_disable_and_delete_preserve_one_account
             .unwrap()
             .unwrap();
     assert!(!disabled_plan.enabled);
-    assert_eq!(disabled_plan.current_version.version, 1);
+    assert_eq!(disabled_plan.latest_version.version_no, 1);
 }
 
 #[tokio::test]
@@ -260,24 +284,35 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
     let database = TestDatabase::new_sqlite_default("r51-api-key-logical-acl.sqlite").await;
     database
         .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
-             ) VALUES
-                (101, 'r51-acl-provider', 'R5.1 ACL Provider', 'QUEUE', TRUE, NULL, 1, 1);
+            "BEGIN;
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
+             ) VALUES (101, 1101, 'r51-acl-provider', 'R5.1 ACL Provider', 0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES (1101, 101, 1, 'R5.1 ACL Provider', TRUE, 'QUEUE', NULL, 1);
              INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled, deleted_at,
-                created_at, updated_at
-             ) VALUES
-                (201, 101, 'r51-acl-model', NULL, 'CHAT',
-                 'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
+             ) VALUES (201, 101, 1201, 'r51-acl-model', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES (
+                1201, 201, 101, 1, 'r51-acl-model', 'r51-acl-model',
+                'INHERIT_ALL', TRUE, TRUE, 1
+             );
              INSERT INTO logical_model (
-                id, name, description, model_kind, target_model_id,
-                is_enabled, revision, deleted_at, created_at, updated_at
-             ) VALUES
-                (301, 'r51-acl-logical', NULL, 'CHAT', 201,
-                 TRUE, 0, NULL, 1, 1);",
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (301, 1301, 'r51-acl-logical', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id,
+                is_enabled, created_at
+             ) VALUES (1301, 301, 1, 'r51-acl-logical', 201, TRUE, 1);
+             COMMIT;",
         )
         .await;
 
@@ -289,7 +324,7 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
             provider_id: Some(101),
             model_id: None,
             logical_model_id: None,
-            priority: 10,
+            priority: 1,
             is_enabled: Some(true),
             description: Some("provider".to_string()),
         },
@@ -297,10 +332,10 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
             id: None,
             effect: Action::Deny,
             scope: RuleScope::Model,
-            provider_id: Some(101),
+            provider_id: None,
             model_id: Some(201),
             logical_model_id: None,
-            priority: 20,
+            priority: 2,
             is_enabled: Some(true),
             description: Some("physical".to_string()),
         },
@@ -311,7 +346,7 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
             provider_id: None,
             model_id: None,
             logical_model_id: Some(301),
-            priority: 30,
+            priority: 3,
             is_enabled: Some(true),
             description: Some("logical".to_string()),
         },
@@ -352,7 +387,7 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
         .collect::<Vec<_>>(),
         [
             (RuleScope::Provider, Some(101), None, None),
-            (RuleScope::Model, Some(101), Some(201), None),
+            (RuleScope::Model, None, Some(201), None),
             (RuleScope::LogicalModel, None, None, Some(301)),
         ]
     );
@@ -368,7 +403,7 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
                 provider_id: None,
                 model_id: None,
                 logical_model_id: Some(301),
-                priority: 5,
+                priority: 1,
                 is_enabled: Some(false),
                 description: Some("replacement".to_string()),
             }]),
@@ -430,10 +465,11 @@ async fn duplicate_secret_rolls_back_the_entire_second_credit_aggregate() {
 async fn missing_hash_error_does_not_echo_authentication_material() {
     let database = crate::TestDatabase::new_sqlite_default("api-key-hash-error.sqlite").await;
     let hash = "f".repeat(64);
-    let error = crate::api_key::ApiKeyRepository::get_by_hash(database.runtime().as_ref(), &hash)
+    let missing = crate::api_key::ApiKeyRepository::get_by_hash(database.runtime().as_ref(), &hash)
         .await
-        .expect_err("hash should not exist");
-    let debug = format!("{error:?}");
+        .expect("missing hash lookup should remain a successful query");
+    assert!(missing.is_none());
+    let debug = format!("{missing:?}");
     assert!(!debug.contains(&hash));
     assert!(!debug.contains("api_key_hash="));
 }
@@ -442,32 +478,43 @@ async fn missing_hash_error_does_not_echo_authentication_material() {
 async fn r54_availability_catalog_list_retains_disabled_and_expired_but_excludes_deleted_keys() {
     let database =
         crate::TestDatabase::new_sqlite_default("r54-api-key-availability-catalog.sqlite").await;
-    database
-        .execute_unbounded_fixture_batch(
-            "INSERT INTO api_key (
-                id, api_key_hash, key_prefix, key_last4, name, default_action,
-                is_enabled, expires_at, created_at, updated_at, deleted_at
-             ) VALUES
-                (95401, 'r54-active-hash', 'active', '5401', 'r54-active', 'ALLOW',
-                 TRUE, NULL, 1, 1, NULL),
-                (95402, 'r54-disabled-hash', 'disable', '5402', 'r54-disabled', 'DENY',
-                 FALSE, NULL, 1, 1, NULL),
-                (95403, 'r54-expired-hash', 'expired', '5403', 'r54-expired', 'ALLOW',
-                 TRUE, 1, 1, 1, NULL),
-                (95404, 'r54-deleted-hash', 'deleted', '5404', 'r54-deleted', 'ALLOW',
-                 TRUE, NULL, 1, 2, 2);",
-        )
-        .await;
+    let mut active = aggregate_payload("r54-active", 0, None);
+    active.default_action = Some(Action::Allow);
+    let active = ApiKeyRepository::create_test_aggregate(database.runtime().as_ref(), &active)
+        .await
+        .unwrap();
+    let mut disabled = aggregate_payload("r54-disabled", 0, None);
+    disabled.default_action = Some(Action::Deny);
+    disabled.is_enabled = Some(false);
+    ApiKeyRepository::create_test_aggregate(database.runtime().as_ref(), &disabled)
+        .await
+        .unwrap();
+    let mut expired = aggregate_payload("r54-expired", 0, None);
+    expired.expires_at = Some(1);
+    ApiKeyRepository::create_test_aggregate(database.runtime().as_ref(), &expired)
+        .await
+        .unwrap();
+    let deleted = ApiKeyRepository::create_test_aggregate(
+        database.runtime().as_ref(),
+        &aggregate_payload("r54-deleted", 0, None),
+    )
+    .await
+    .unwrap();
+    ApiKeyRepository::delete(database.runtime().as_ref(), deleted.detail.id)
+        .await
+        .unwrap();
 
     let undeleted = ApiKeyRepository::list_all_undeleted(database.runtime().as_ref())
         .await
         .unwrap();
+    let mut undeleted_names = undeleted
+        .iter()
+        .map(|api_key| api_key.name.as_str())
+        .collect::<Vec<_>>();
+    undeleted_names.sort_unstable();
     assert_eq!(
-        undeleted
-            .iter()
-            .map(|api_key| api_key.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["r54-expired", "r54-disabled", "r54-active"]
+        undeleted_names,
+        vec!["r54-active", "r54-disabled", "r54-expired"]
     );
     assert_eq!(
         ApiKeyRepository::list_all_active(database.runtime().as_ref())
@@ -478,4 +525,5 @@ async fn r54_availability_catalog_list_retains_disabled_and_expired_but_excludes
             .collect::<Vec<_>>(),
         vec!["r54-active"]
     );
+    assert!(active.detail.is_enabled);
 }

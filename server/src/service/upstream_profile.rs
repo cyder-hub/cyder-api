@@ -229,6 +229,7 @@ mod tests {
     fn source(profile_type: UpstreamProfileType) -> CacheUpstreamSource {
         CacheUpstreamSource {
             id: 1,
+            version_id: 10,
             profile_type,
             reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
             base_url: "https://relay.example/prefix/".to_string(),

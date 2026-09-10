@@ -14,10 +14,8 @@ use tokio::time::{Instant, timeout_at};
 
 use {
     cyder_domain::cost::rate_card::CurrencyCode,
-    cyder_domain::enums::{FxRateDerivation, FxRateProvider},
-    cyder_domain::fx::{
-        FxFactCandidate, FxObservationCandidate, FxRatePair, FxRatio, triangulate_common_base,
-    },
+    cyder_domain::enums::FxRateProvider,
+    cyder_domain::fx::{FxObservationCandidate, FxRatio},
 };
 
 use super::super::provider::{FxProviderError, FxProviderObservation, FxRateProviderAdapter};
@@ -267,33 +265,21 @@ pub(crate) fn parse_ecb_csv(
         .last_key_value()
         .ok_or(FxProviderError::InvalidCsv)?;
     let mut legs = BTreeMap::<CurrencyCode, FxRatio>::new();
-    for (currency, ratio) in raw_legs {
-        let currency = CurrencyCode::parse(currency).map_err(|_| FxProviderError::InvalidCsv)?;
-        legs.insert(currency, *ratio);
+    for currency in ["CNY", "USD", "JPY", "GBP"] {
+        let ratio = raw_legs
+            .get(currency)
+            .copied()
+            .ok_or(FxProviderError::MissingAccountTarget)?;
+        legs.insert(
+            CurrencyCode::parse(currency).expect("closed FX currency belongs to ISO registry"),
+            ratio,
+        );
     }
-    let cny = CurrencyCode::parse("CNY").expect("CNY is in the frozen ISO registry");
-    let usd = CurrencyCode::parse("USD").expect("USD is in the frozen ISO registry");
-    if !legs.contains_key(&cny) || !legs.contains_key(&usd) {
-        return Err(FxProviderError::MissingAccountTarget);
-    }
-    let facts = build_facts(&legs, &cny, &usd)?;
-    let candidate = FxObservationCandidate::automatic(
-        FxRateProvider::Ecb,
-        *provider_date,
-        server_local_date,
-        fetched_at,
-        facts,
-    )
-    .map_err(|_| FxProviderError::InvalidObservation)?;
-    let source_fingerprint = normalized_fingerprint(*provider_date, &legs);
-    let raw_sha256 = format!("{:x}", Sha256::digest(body));
-    FxProviderObservation::try_new(
-        candidate,
-        fetched_at,
-        fetched_at,
-        source_fingerprint,
-        Some(raw_sha256),
-    )
+    let candidate =
+        FxObservationCandidate::ecb(*provider_date, server_local_date, fetched_at, &legs)
+            .map_err(|_| FxProviderError::InvalidObservation)?;
+    let raw_sha256 = Sha256::digest(body).into();
+    FxProviderObservation::try_new(candidate, fetched_at, fetched_at, raw_sha256)
 }
 
 fn validate_headers(
@@ -338,78 +324,6 @@ fn parse_decimal_ratio(value: &str) -> Result<FxRatio, FxProviderError> {
     FxRatio::try_new(numerator, denominator).map_err(|_| FxProviderError::InvalidRate)
 }
 
-fn build_facts(
-    legs: &BTreeMap<CurrencyCode, FxRatio>,
-    cny: &CurrencyCode,
-    usd: &CurrencyCode,
-) -> Result<Vec<FxFactCandidate>, FxProviderError> {
-    let eur = CurrencyCode::parse("EUR").expect("EUR is in the frozen ISO registry");
-    let mut facts = Vec::with_capacity(legs.len() * 4);
-    let mut direct_ordinals = BTreeMap::<CurrencyCode, u16>::new();
-    for (currency, ratio) in legs {
-        let ordinal = u16::try_from(facts.len()).map_err(|_| FxProviderError::ResponseLimit)?;
-        direct_ordinals.insert(currency.clone(), ordinal);
-        facts.push(
-            FxFactCandidate::try_new(
-                FxRatePair::try_new(eur.clone(), currency.clone())
-                    .map_err(|_| FxProviderError::InvalidObservation)?,
-                *ratio,
-                FxRateDerivation::Direct,
-                vec![],
-            )
-            .map_err(|_| FxProviderError::InvalidObservation)?,
-        );
-    }
-    for (currency, ratio) in legs {
-        facts.push(
-            FxFactCandidate::try_new(
-                FxRatePair::try_new(currency.clone(), eur.clone())
-                    .map_err(|_| FxProviderError::InvalidObservation)?,
-                ratio.inverse(),
-                FxRateDerivation::Inverse,
-                vec![direct_ordinals[currency]],
-            )
-            .map_err(|_| FxProviderError::InvalidObservation)?,
-        );
-    }
-    for (source, source_ratio) in legs {
-        for target in [cny, usd] {
-            if source == target {
-                continue;
-            }
-            let target_ratio = legs[target];
-            let ratio = triangulate_common_base(*source_ratio, target_ratio)
-                .map_err(|_| FxProviderError::InvalidRate)?;
-            facts.push(
-                FxFactCandidate::try_new(
-                    FxRatePair::try_new(source.clone(), target.clone())
-                        .map_err(|_| FxProviderError::InvalidObservation)?,
-                    ratio,
-                    FxRateDerivation::Triangulated,
-                    vec![direct_ordinals[source], direct_ordinals[target]],
-                )
-                .map_err(|_| FxProviderError::InvalidObservation)?,
-            );
-        }
-    }
-    Ok(facts)
-}
-
-fn normalized_fingerprint(
-    provider_date: NaiveDate,
-    legs: &BTreeMap<CurrencyCode, FxRatio>,
-) -> String {
-    let mut canonical = format!("ecb-observation:v1\nprovider-date:{provider_date}\n");
-    for (currency, ratio) in legs {
-        canonical.push_str(&format!(
-            "EUR/{currency}:{}/{}\n",
-            ratio.numerator(),
-            ratio.denominator()
-        ));
-    }
-    format!("{:x}", Sha256::digest(canonical.as_bytes()))
-}
-
 #[cfg(test)]
 mod tests {
     use tokio::{
@@ -419,7 +333,7 @@ mod tests {
 
     use super::*;
 
-    const OFFICIAL_SHAPE: &str = "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-21,7.8624\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-24,7.8414\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-08-21,1.1699\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-08-24,1.1664\n";
+    const OFFICIAL_SHAPE: &str = "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-21,7.8624\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-24,7.8414\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-08-21,1.1699\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-08-24,1.1664\nEXR.D.JPY.EUR.SP00.A,D,JPY,EUR,SP00,A,2026-08-24,171.23\nEXR.D.GBP.EUR.SP00.A,D,GBP,EUR,SP00,A,2026-08-24,0.85\n";
 
     fn local_date() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 8, 25).unwrap()
@@ -433,7 +347,7 @@ mod tests {
             candidate.provider_date(),
             Some(NaiveDate::from_ymd_opt(2026, 8, 24).unwrap())
         );
-        assert_eq!(candidate.facts().len(), 6);
+        assert_eq!(candidate.facts().len(), 10);
         let usd_cny = candidate
             .facts()
             .iter()
@@ -441,13 +355,16 @@ mod tests {
                 fact.pair().base().as_str() == "USD" && fact.pair().quote().as_str() == "CNY"
             })
             .unwrap();
-        assert_eq!(usd_cny.derivation(), FxRateDerivation::Triangulated);
+        assert_eq!(
+            usd_cny.derivation(),
+            cyder_domain::enums::FxRateDerivation::Cross
+        );
         assert_eq!(usd_cny.ratio(), FxRatio::try_new(78_414, 11_664).unwrap());
     }
 
     #[test]
     fn parser_accepts_reordered_fields_and_rejects_invalid_rows_and_limits() {
-        let reordered = "OBS_VALUE,TIME_PERIOD,EXR_SUFFIX,EXR_TYPE,CURRENCY_DENOM,CURRENCY,FREQ,KEY\n7.8414,2026-08-24,A,SP00,EUR,CNY,D,EXR.D.CNY.EUR.SP00.A\n1.1664,2026-08-24,A,SP00,EUR,USD,D,EXR.D.USD.EUR.SP00.A\n";
+        let reordered = "OBS_VALUE,TIME_PERIOD,EXR_SUFFIX,EXR_TYPE,CURRENCY_DENOM,CURRENCY,FREQ,KEY\n7.8414,2026-08-24,A,SP00,EUR,CNY,D,EXR.D.CNY.EUR.SP00.A\n1.1664,2026-08-24,A,SP00,EUR,USD,D,EXR.D.USD.EUR.SP00.A\n171.23,2026-08-24,A,SP00,EUR,JPY,D,EXR.D.JPY.EUR.SP00.A\n0.85,2026-08-24,A,SP00,EUR,GBP,D,EXR.D.GBP.EUR.SP00.A\n";
         assert!(parse_ecb_csv(reordered.as_bytes(), 1, local_date()).is_ok());
         for invalid in [
             "",
@@ -462,6 +379,15 @@ mod tests {
             parse_ecb_csv(missing_usd.as_bytes(), 1, local_date()),
             Err(FxProviderError::MissingAccountTarget)
         ));
+
+        let with_irrelevant_currency =
+            format!("{OFFICIAL_SHAPE}EXR.D.CHF.EUR.SP00.A,D,CHF,EUR,SP00,A,2026-08-24,0.95\n");
+        let base = parse_ecb_csv(OFFICIAL_SHAPE.as_bytes(), 1, local_date()).unwrap();
+        let extra = parse_ecb_csv(with_irrelevant_currency.as_bytes(), 2, local_date()).unwrap();
+        assert_eq!(
+            base.candidate().business_sha256(),
+            extra.candidate().business_sha256()
+        );
 
         let header = "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
         let code = |index: usize| {

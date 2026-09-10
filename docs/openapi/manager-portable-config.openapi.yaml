@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Portable Config Living Contract
-  version: 1.0.0-pre.1
-  description: Strict Portable Config 1.0 Inspect, Export, Status, and stateless Import Preview/Apply operations for the single-manager gateway. Apply is idempotent across a lost response and reports whether a process restart is required.
+  version: 1.0.0-pre.2
+  description: Strict Container V1 inspection, Resource V2 export, status, and stateless Resource V1/V2 import Preview/Apply operations for the single-manager gateway. Resource V1 is a temporary upgrade reader; Resource V2 is the current writer and both use Container V1. Apply is idempotent across a lost response and requires a process restart.
 servers:
   - url: /
 security:
@@ -40,7 +40,7 @@ paths:
   /ai/manager/api/portable-config/export:
     post:
       operationId: exportPortableConfig
-      description: Revalidates secret-governance authorization, snapshots the current configuration, and returns one encrypted V1 .cyderpc package.
+      description: Revalidates secret-governance authorization, snapshots the current configuration, and returns one encrypted Resource V2 .cyderpc package in Container V1.
       x-cyder-error-codes: [1491, 1541, 1548, 1549, 1550, 1551, 1558, 1560, 1561]
       requestBody:
         required: true
@@ -69,7 +69,7 @@ paths:
   /ai/manager/api/portable-config/import/preview:
     post:
       operationId: previewPortableConfigImport
-      description: Revalidates secret-governance authorization, decrypts and deeply validates the submitted V1 package, checks target configuration eligibility, and returns a stateless safe plan. The client must replay the same file and expected values for Apply.
+      description: Revalidates secret-governance authorization, dispatches and deeply validates a Resource V1 or V2 package, checks target configuration eligibility, and returns a stateless safe plan. The client must replay the same file and expected values for Apply.
       x-cyder-error-codes: [1491, 1541, 1542, 1543, 1544, 1545, 1546, 1547, 1548, 1550, 1551, 1552, 1553, 1554, 1558, 1561, 1562]
       requestBody:
         required: true
@@ -121,7 +121,7 @@ paths:
                   description: NFC-normalized passphrase; accepted only as a multipart text field and never echoed.
                 preview_contract_version:
                   type: string
-                  const: "1"
+                  const: "2"
                 manifest_id:
                   type: string
                   pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -165,7 +165,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/InspectEnvelope" }
     ExportSuccess:
-      description: Encrypted Portable Config 1.0 package.
+      description: Encrypted Container V1 package containing Resource V2.
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
         Content-Type:
@@ -310,7 +310,7 @@ components:
       required: [container_version, resource_schema_version, exported_at, applied_at, modules, inserted]
       properties:
         container_version: { type: integer, const: 1 }
-        resource_schema_version: { type: integer, const: 1 }
+        resource_schema_version: { type: integer, enum: [1, 2] }
         exported_at: { type: integer, minimum: 0, format: int64 }
         applied_at: { type: integer, minimum: 0, format: int64 }
         modules: { $ref: "#/components/schemas/PortableConfigSafeModuleSummary" }
@@ -318,13 +318,13 @@ components:
     PortableConfigSafeInsertSummary:
       type: object
       additionalProperties: false
-      required: [providers, sources, provider_credentials, physical_models, source_selections, logical_models, patch_variants, patch_rules, rate_cards, rate_versions, price_bands, price_items, time_windows, model_bindings, promotions, api_keys, skipped_existing, skipped_expired]
+      required: [providers, sources, provider_credentials, physical_models, source_bindings, logical_models, patch_variants, patch_rules, rate_cards, rate_versions, price_bands, price_items, time_windows, model_rate_card_bindings, pricing_adjustments, api_keys, skipped_existing, skipped_expired]
       properties:
         providers: { type: integer, minimum: 0, format: uint64 }
         sources: { type: integer, minimum: 0, format: uint64 }
         provider_credentials: { type: integer, minimum: 0, format: uint64 }
         physical_models: { type: integer, minimum: 0, format: uint64 }
-        source_selections: { type: integer, minimum: 0, format: uint64 }
+        source_bindings: { type: integer, minimum: 0, format: uint64 }
         logical_models: { type: integer, minimum: 0, format: uint64 }
         patch_variants: { type: integer, minimum: 0, format: uint64 }
         patch_rules: { type: integer, minimum: 0, format: uint64 }
@@ -333,8 +333,8 @@ components:
         price_bands: { type: integer, minimum: 0, format: uint64 }
         price_items: { type: integer, minimum: 0, format: uint64 }
         time_windows: { type: integer, minimum: 0, format: uint64 }
-        model_bindings: { type: integer, minimum: 0, format: uint64 }
-        promotions: { type: integer, minimum: 0, format: uint64 }
+        model_rate_card_bindings: { type: integer, minimum: 0, format: uint64 }
+        pricing_adjustments: { type: integer, minimum: 0, format: uint64 }
         api_keys: { type: integer, minimum: 0, format: uint64 }
         skipped_existing: { type: integer, minimum: 0, format: uint64 }
         skipped_expired: { type: integer, minimum: 0, format: uint64 }
@@ -343,7 +343,7 @@ components:
       additionalProperties: false
       required: [preview_contract_version, manifest_id, package_digest, plan_fingerprint]
       properties:
-        preview_contract_version: { type: string, const: "1" }
+        preview_contract_version: { type: string, const: "2" }
         manifest_id: { type: string, format: uuid }
         package_digest: { type: string, pattern: "^[0-9a-f]{64}$" }
         plan_fingerprint: { type: string, pattern: "^[0-9a-f]{64}$" }
@@ -359,7 +359,7 @@ components:
       additionalProperties: false
       required: [preview_contract_version, state, manifest_id, package_digest, plan_fingerprint, configuration_target_eligibility, modules, details, key_plan, dispositions, reset_warnings]
       properties:
-        preview_contract_version: { type: integer, const: 1 }
+        preview_contract_version: { type: integer, const: 2 }
         state: { type: string, const: READY_TO_APPLY }
         manifest_id: { type: string, format: uuid }
         package_digest:
@@ -381,13 +381,13 @@ components:
     PortableConfigSafeModuleSummary:
       type: object
       additionalProperties: false
-      required: [providers, sources, provider_credentials, physical_models, source_selections, logical_models, patch_variants, patch_rules, rate_cards, rate_versions, price_bands, price_items, time_windows, model_bindings, promotions, api_keys]
+      required: [providers, sources, provider_credentials, physical_models, source_bindings, logical_models, patch_variants, patch_rules, rate_cards, rate_versions, price_bands, price_items, time_windows, model_rate_card_bindings, pricing_adjustments, api_keys]
       properties:
         providers: { type: integer, minimum: 0, format: uint64 }
         sources: { type: integer, minimum: 0, format: uint64 }
         provider_credentials: { type: integer, minimum: 0, format: uint64 }
         physical_models: { type: integer, minimum: 0, format: uint64 }
-        source_selections: { type: integer, minimum: 0, format: uint64 }
+        source_bindings: { type: integer, minimum: 0, format: uint64 }
         logical_models: { type: integer, minimum: 0, format: uint64 }
         patch_variants: { type: integer, minimum: 0, format: uint64 }
         patch_rules: { type: integer, minimum: 0, format: uint64 }
@@ -396,13 +396,13 @@ components:
         price_bands: { type: integer, minimum: 0, format: uint64 }
         price_items: { type: integer, minimum: 0, format: uint64 }
         time_windows: { type: integer, minimum: 0, format: uint64 }
-        model_bindings: { type: integer, minimum: 0, format: uint64 }
-        promotions: { type: integer, minimum: 0, format: uint64 }
+        model_rate_card_bindings: { type: integer, minimum: 0, format: uint64 }
+        pricing_adjustments: { type: integer, minimum: 0, format: uint64 }
         api_keys: { type: integer, minimum: 0, format: uint64 }
     PortableConfigSafePreviewDetails:
       type: object
       additionalProperties: false
-      required: [providers, physical_models, logical_models, patch_variants, rate_cards, model_bindings, promotions, downstream_api_keys]
+      required: [providers, physical_models, logical_models, patch_variants, rate_cards, model_rate_card_bindings, pricing_adjustments, downstream_api_keys]
       properties:
         providers:
           type: array
@@ -419,24 +419,24 @@ components:
         rate_cards:
           type: array
           items: { $ref: "#/components/schemas/PortableConfigSafeRateCardPreview" }
-        model_bindings:
+        model_rate_card_bindings:
           type: array
           items: { $ref: "#/components/schemas/PortableConfigSafeModelRateCardBindingPreview" }
-        promotions:
+        pricing_adjustments:
           type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafePromotionPreview" }
+          items: { $ref: "#/components/schemas/PortableConfigSafePricingAdjustmentPreview" }
         downstream_api_keys:
           type: array
           items: { $ref: "#/components/schemas/PortableConfigSafeDownstreamApiKeyPreview" }
     PortableConfigSafeProviderPreview:
       type: object
       additionalProperties: false
-      required: [provider_key, name, is_enabled, provider_api_key_mode, sources, credentials]
+      required: [provider_key, name, is_enabled, credential_selection_mode, sources, credentials]
       properties:
         provider_key: { type: string }
         name: { type: string }
         is_enabled: { type: boolean }
-        provider_api_key_mode: { type: string, enum: [QUEUE, RANDOM] }
+        credential_selection_mode: { type: string, enum: [QUEUE, RANDOM] }
         sources:
           type: array
           items: { $ref: "#/components/schemas/PortableConfigSafeSourcePreview" }
@@ -446,7 +446,7 @@ components:
     PortableConfigSafeSourcePreview:
       type: object
       additionalProperties: false
-      required: [profile_type, reported_cost_profile, is_enabled, is_default, chat_completions_enabled, embeddings_enabled, rerank_enabled, physical_model_dependencies, patch_variant_dependencies, credential_binding]
+      required: [profile_type, reported_cost_profile, is_enabled, is_default, chat_completions_enabled, embeddings_enabled, rerank_enabled, physical_model_dependencies, patch_variant_dependencies]
       properties:
         profile_type: { type: string }
         reported_cost_profile: { type: string }
@@ -457,7 +457,6 @@ components:
         rerank_enabled: { type: boolean, nullable: true }
         physical_model_dependencies: { type: integer, minimum: 0, format: uint64 }
         patch_variant_dependencies: { type: integer, minimum: 0, format: uint64 }
-        credential_binding: { type: string, enum: [PROVIDER_POOL, PROVIDER_POOL_MAPPED_SOURCE_REFERENCE] }
     PortableConfigSafeProviderCredentialPreview:
       type: object
       additionalProperties: false
@@ -470,35 +469,35 @@ components:
     PortableConfigSafePhysicalModelPreview:
       type: object
       additionalProperties: false
-      required: [model_name, real_model_name, provider_key, model_kind, source_selection_mode, billing_mode, is_enabled, is_direct_access_enabled, source_selection_count, default_source_selection_count]
+      required: [public_name, upstream_model_name, provider_key, model_kind, source_selection_mode, billing_mode, is_enabled, direct_access_enabled, source_binding_count, default_source_binding_count]
       properties:
-        model_name: { type: string }
-        real_model_name: { type: string, nullable: true }
+        public_name: { type: string }
+        upstream_model_name: { type: string }
         provider_key: { type: string }
         model_kind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
         source_selection_mode: { type: string, enum: [INHERIT_ALL, EXPLICIT] }
         billing_mode: { type: string, enum: [FREE, METERED] }
         is_enabled: { type: boolean }
-        is_direct_access_enabled: { type: boolean }
-        source_selection_count: { type: integer, minimum: 0, format: uint64 }
-        default_source_selection_count: { type: integer, minimum: 0, format: uint64 }
+        direct_access_enabled: { type: boolean }
+        source_binding_count: { type: integer, minimum: 0, format: uint64 }
+        default_source_binding_count: { type: integer, minimum: 0, format: uint64 }
     PortableConfigSafeLogicalModelPreview:
       type: object
       additionalProperties: false
-      required: [name, description, model_kind, target_model_name, is_enabled]
+      required: [public_name, description, model_kind, target_model_public_name, is_enabled]
       properties:
-        name: { type: string }
+        public_name: { type: string }
         description: { type: string, nullable: true }
         model_kind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
-        target_model_name: { type: string }
+        target_model_public_name: { type: string }
         is_enabled: { type: boolean }
     PortableConfigSafePatchVariantPreview:
       type: object
       additionalProperties: false
-      required: [source_profile_type, model_name, suffix, is_enabled, expose_in_models, rule_count]
+      required: [source_profile_type, model_public_name, suffix, is_enabled, expose_in_models, rule_count]
       properties:
         source_profile_type: { type: string }
-        model_name: { type: string, nullable: true }
+        model_public_name: { type: string, nullable: true }
         suffix: { type: string, nullable: true }
         is_enabled: { type: boolean }
         expose_in_models: { type: boolean }
@@ -506,46 +505,45 @@ components:
     PortableConfigSafeRateCardPreview:
       type: object
       additionalProperties: false
-      required: [name, name_key, description, model_kind, currency_code, state, versions]
+      required: [name, name_key, description, model_kind, currency_code, archived, versions]
       properties:
         name: { type: string }
         name_key: { type: string }
         description: { type: string, nullable: true }
         model_kind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
         currency_code: { type: string }
-        state: { type: string, enum: [ACTIVE, ARCHIVED] }
+        archived: { type: boolean }
         versions:
           type: array
           items: { $ref: "#/components/schemas/PortableConfigSafeRateVersionPreview" }
     PortableConfigSafeRateVersionPreview:
       type: object
       additionalProperties: false
-      required: [version_number, state, effective_from, price_band_count, price_item_count, time_window_count]
+      required: [version_no, effective_from, price_band_count, price_item_count, time_window_count]
       properties:
-        version_number: { type: integer, format: int64 }
-        state: { type: string, enum: [DRAFT, PUBLISHED, CANCELLED] }
-        effective_from: { type: integer, format: int64, nullable: true }
+        version_no: { type: integer, format: int64, minimum: 1 }
+        effective_from: { type: integer, format: int64, minimum: 0 }
         price_band_count: { type: integer, minimum: 0, format: uint64 }
         price_item_count: { type: integer, minimum: 0, format: uint64 }
         time_window_count: { type: integer, minimum: 0, format: uint64 }
     PortableConfigSafeModelRateCardBindingPreview:
       type: object
       additionalProperties: false
-      required: [model_name, rate_card_name]
+      required: [model_public_name, rate_card_name]
       properties:
-        model_name: { type: string }
+        model_public_name: { type: string }
         rate_card_name: { type: string }
-    PortableConfigSafePromotionPreview:
+    PortableConfigSafePricingAdjustmentPreview:
       type: object
       additionalProperties: false
-      required: [name, scope, status, target, starts_at, ends_at]
+      required: [name, status, target, starts_at, ends_at, factor_ppm]
       properties:
         name: { type: string }
-        scope: { type: string, enum: [PROVIDER, MODEL] }
-        status: { type: string, enum: [FUTURE, ACTIVE, ENDED, CANCELLED, TERMINATED] }
+        status: { type: string, enum: [FUTURE, ACTIVE, ENDED, STOPPED] }
         target: { type: string }
         starts_at: { type: integer, format: int64 }
-        ends_at: { type: integer, format: int64, nullable: true }
+        ends_at: { type: integer, format: int64 }
+        factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
     PortableConfigSafeDownstreamApiKeyPreview:
       type: object
       additionalProperties: false
@@ -597,7 +595,7 @@ components:
           required: [container, resource_schema]
           properties:
             container: { type: integer, const: 1 }
-            resource_schema: { type: integer, const: 1 }
+            resource_schema: { type: integer, enum: [1, 2] }
         exported_at: { type: integer, minimum: 0, format: int64 }
         modules:
           type: array
@@ -638,12 +636,16 @@ components:
     PhysicalModelModule:
       type: object
       additionalProperties: false
-      required: [module, schema_version, physical_models, source_selections]
+      required: [module, schema_version, physical_models]
+      oneOf:
+        - required: [source_selections]
+        - required: [source_bindings]
       properties:
         module: { type: string, const: PHYSICAL_MODEL }
         schema_version: { type: integer, const: 1 }
         physical_models: { type: integer, minimum: 0, format: uint64 }
         source_selections: { type: integer, minimum: 0, format: uint64 }
+        source_bindings: { type: integer, minimum: 0, format: uint64 }
     LogicalModelModule:
       type: object
       additionalProperties: false
@@ -664,7 +666,10 @@ components:
     CostConfigurationModule:
       type: object
       additionalProperties: false
-      required: [module, schema_version, rate_cards, rate_versions, price_bands, price_items, time_windows, model_bindings, promotions]
+      required: [module, schema_version, rate_cards, rate_versions, price_bands, price_items, time_windows]
+      oneOf:
+        - required: [model_bindings, promotions]
+        - required: [model_rate_card_bindings, pricing_adjustments]
       properties:
         module: { type: string, const: COST_CONFIGURATION }
         schema_version: { type: integer, const: 1 }
@@ -675,6 +680,8 @@ components:
         time_windows: { type: integer, minimum: 0, format: uint64 }
         model_bindings: { type: integer, minimum: 0, format: uint64 }
         promotions: { type: integer, minimum: 0, format: uint64 }
+        model_rate_card_bindings: { type: integer, minimum: 0, format: uint64 }
+        pricing_adjustments: { type: integer, minimum: 0, format: uint64 }
     DownstreamApiKeyModule:
       type: object
       additionalProperties: false

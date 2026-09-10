@@ -237,6 +237,7 @@ impl AppLifecycle {
         Ok(permission)
     }
 
+    #[cfg(test)]
     pub(crate) async fn wait_for_proxy_requests_idle(&self) {
         loop {
             let notified = self.request_idle.notified();

@@ -1,16 +1,15 @@
 import { request } from "./http";
 import type {
-  ProviderApiKeyReveal,
-  ProviderApiKeySummary,
+  ProviderCredentialReveal,
+  ProviderCredentialSummary,
   ProviderBase,
   ProviderBootstrapPayload,
   ProviderBootstrapResponse,
   ProviderCheckPayload,
   ProviderCheckResponse,
   ProviderCreatePayload,
-  ProviderKeyPayload,
-  ProviderKeyReplacePayload,
-  ProviderKeyUpdatePayload,
+  ProviderCredentialCreatePayload,
+  ProviderCredentialUpdatePayload,
   ProviderListItem,
   LifecycleApplyPayload,
   LifecycleApplyResult,
@@ -122,48 +121,40 @@ export function previewProviderSourceImpact(
   );
 }
 
-export function createProviderKey(
+export function createProviderCredential(
   id: number | string,
-  payload: ProviderKeyPayload,
-): Promise<ProviderApiKeySummary> {
-  return request.post(`/ai/manager/api/provider/${id}/provider_keys`, payload);
+  payload: ProviderCredentialCreatePayload,
+): Promise<ProviderCredentialSummary> {
+  return request.post(`/ai/manager/api/provider/${id}/credentials`, payload);
 }
 
-export function getProviderKeys(id: number | string): Promise<ProviderApiKeySummary[]> {
-  return request.get(`/ai/manager/api/provider/${id}/provider_keys`);
+export function getProviderCredentials(id: number | string): Promise<ProviderCredentialSummary[]> {
+  return request.get(`/ai/manager/api/provider/${id}/credentials`);
 }
 
-export function updateProviderKey(
+export function updateProviderCredential(
   id: number | string,
-  keyId: number | string,
-  payload: ProviderKeyUpdatePayload,
-): Promise<ProviderApiKeySummary> {
-  return request.put(`/ai/manager/api/provider/${id}/provider_keys/${keyId}`, payload);
+  credentialId: number | string,
+  payload: ProviderCredentialUpdatePayload,
+): Promise<ProviderCredentialSummary> {
+  return request.put(`/ai/manager/api/provider/${id}/credentials/${credentialId}`, payload);
 }
 
-export function replaceProviderKey(
+export function revealProviderCredential(
   id: number | string,
-  keyId: number | string,
-  payload: ProviderKeyReplacePayload,
-): Promise<ProviderApiKeySummary> {
-  return request.post(`/ai/manager/api/provider/${id}/provider_keys/${keyId}/replace`, payload);
-}
-
-export function revealProviderKey(
-  id: number | string,
-  keyId: number | string,
-): Promise<ProviderApiKeyReveal> {
+  credentialId: number | string,
+): Promise<ProviderCredentialReveal> {
   return request.post(
-    `/ai/manager/api/provider/${id}/provider_keys/${keyId}/reveal`,
+    `/ai/manager/api/provider/${id}/credentials/${credentialId}/reveal`,
   );
 }
 
-export function deleteProviderKey(
+export function deleteProviderCredential(
   id: number | string,
-  keyId: number | string,
+  credentialId: number | string,
 ): Promise<void> {
   return request.delete(
-    `/ai/manager/api/provider/${id}/provider_keys/${keyId}`,
+    `/ai/manager/api/provider/${id}/credentials/${credentialId}`,
   );
 }
 

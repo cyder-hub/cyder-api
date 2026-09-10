@@ -387,7 +387,7 @@ mod tests {
                 ManagerCredential {
                     manager_id: MANAGER_ID,
                     manager_subject: MANAGER_SUBJECT.to_string(),
-                    password_verifier: "not-a-phc".to_string(),
+                    password_verifier: "not-a-phc-but-long-enough".to_string(),
                     credential_epoch: Uuid::new_v4().to_string(),
                     totp_secret_ciphertext: None,
                     totp_secret_nonce: None,

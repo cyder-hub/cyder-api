@@ -1,6 +1,7 @@
 use super::*;
+use cyder_domain::enums::{ActualResponseMode, UpstreamOutcome};
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ErrorFacts, ModelSnapshot, ProviderKeySnapshot, ProviderSnapshot,
+    ApiKeySnapshot, ErrorFacts, ModelSnapshot, ProviderCredentialSnapshot, ProviderSnapshot,
     RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSelectionReason,
     SourceSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
 };
@@ -10,6 +11,7 @@ pub fn success_record_fixture(request_id: &str, received_at: i64) -> DomainReque
     let timing = RequestTiming::try_new(RequestTimingInput {
         received_at,
         total_duration_ms: 50,
+        upstream_request_sent_at: Some(received_at + 10),
         upstream_request_sent_after_ms: Some(10),
         upstream_response_headers_after_ms: Some(20),
         upstream_first_body_chunk_after_ms: Some(25),
@@ -23,6 +25,8 @@ pub fn success_record_fixture(request_id: &str, received_at: i64) -> DomainReque
         client_request_id: Some(format!("client-{request_id}")),
         api_key: ApiKeySnapshot {
             id: 101,
+            version_id: 102,
+            credential_id: 103,
             name: "deleted-later-api-key".to_string(),
             key_prefix: "cyde".to_string(),
             key_last4: "last".to_string(),
@@ -40,22 +44,25 @@ pub fn success_record_fixture(request_id: &str, received_at: i64) -> DomainReque
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
                 id: 201,
+                version_id: 202,
                 provider_key: "provider-key".to_string(),
                 name: "deleted-later-provider".to_string(),
             },
             model: ModelSnapshot {
                 id: 301,
+                version_id: 302,
                 name: "gateway-model".to_string(),
                 real_model_name: "upstream-model".to_string(),
                 model_kind: ModelKind::Chat,
             },
             source: Some(SourceSnapshot {
                 id: 401,
+                version_id: 402,
                 profile_type: UpstreamProfileType::Openai,
                 base_url: normalize_url("https://upstream.example/v1"),
                 upstream_protocol: UpstreamProtocol::Openai,
                 selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_key: Some(ProviderKeySnapshot {
+                provider_credential: Some(ProviderCredentialSnapshot {
                     id: 501,
                     key_prefix: "sk-test".to_string(),
                     key_last4: "test".to_string(),
@@ -85,6 +92,8 @@ pub fn models_list_record_fixture(request_id: &str, received_at: i64) -> DomainR
         client_request_id: None,
         api_key: ApiKeySnapshot {
             id: 101,
+            version_id: 102,
+            credential_id: 103,
             name: "deleted-later-api-key".to_string(),
             key_prefix: "cyde".to_string(),
             key_last4: "last".to_string(),
@@ -108,6 +117,7 @@ pub fn models_list_record_fixture(request_id: &str, received_at: i64) -> DomainR
         timing: RequestTiming::try_new(RequestTimingInput {
             received_at,
             total_duration_ms: 25,
+            upstream_request_sent_at: None,
             upstream_request_sent_after_ms: None,
             upstream_response_headers_after_ms: None,
             upstream_first_body_chunk_after_ms: None,
@@ -127,6 +137,8 @@ pub fn parse_error_record_fixture(request_id: &str, received_at: i64) -> DomainR
         client_request_id: Some("parse-error-client".to_string()),
         api_key: ApiKeySnapshot {
             id: 101,
+            version_id: 102,
+            credential_id: 103,
             name: "deleted-later-api-key".to_string(),
             key_prefix: "cyde".to_string(),
             key_last4: "last".to_string(),
@@ -162,6 +174,7 @@ pub fn parse_error_record_fixture(request_id: &str, received_at: i64) -> DomainR
         timing: RequestTiming::try_new(RequestTimingInput {
             received_at,
             total_duration_ms: 10,
+            upstream_request_sent_at: None,
             upstream_request_sent_after_ms: None,
             upstream_response_headers_after_ms: None,
             upstream_first_body_chunk_after_ms: None,

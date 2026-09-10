@@ -19,6 +19,7 @@ fn materializer_target(
     };
     let source = Arc::new(CacheUpstreamSource {
         id: 11,
+        version_id: 110,
         profile_type,
         reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
         base_url: base_url.to_string(),
@@ -35,6 +36,7 @@ fn materializer_target(
     ExecutionTarget {
         provider: Arc::new(CacheProvider {
             id: 7,
+            version_id: 70,
             provider_key: "provider".to_string(),
             name: "Provider".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
@@ -43,6 +45,7 @@ fn materializer_target(
         }),
         model: Arc::new(CacheModel {
             id: 9,
+            version_id: 90,
             provider_id: 7,
             model_name: "public-model".to_string(),
             real_model_name: Some("upstream-model".to_string()),
@@ -81,6 +84,7 @@ fn headers_with_unsupported_observability_values() -> HeaderMap {
 fn gemini_source(base_url: &str, profile_type: UpstreamProfileType) -> CacheUpstreamSource {
     CacheUpstreamSource {
         id: 1,
+        version_id: 10,
         profile_type,
         reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
         base_url: base_url.to_string(),

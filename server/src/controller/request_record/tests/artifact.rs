@@ -70,6 +70,7 @@ async fn artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_bod
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-artifact-metadata.sqlite")
             .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "0a1cc9e5-12f7-45eb-a020-71a0b742fef0";
     let downstream = Bytes::from_static(br#"{"model":"safe"}"#);
@@ -182,6 +183,7 @@ async fn artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_bod
 async fn artifact_runtime_projection_is_frozen_low_cardinality_and_rejects_queries() {
     let database =
         TestDatabase::new_sqlite_default("request-artifact-runtime-projection.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
 
     let response = send(&app_state, "/request-artifacts/runtime").await;
@@ -238,6 +240,7 @@ async fn artifact_runtime_projection_is_frozen_low_cardinality_and_rejects_queri
 async fn evidence_runtime_projection_is_bounded_low_cardinality_and_rejects_queries() {
     let database =
         TestDatabase::new_sqlite_default("request-evidence-runtime-projection.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let sequence = app_state.evidence_writer().allocate_submission_sequence();
     let request_id = RequestRecordId::parse("3a1cc9e5-12f7-45eb-a020-71a0b742fef3")
@@ -294,7 +297,7 @@ async fn evidence_runtime_projection_is_bounded_low_cardinality_and_rejects_quer
             "worker_panics",
         ]
     );
-    assert_eq!(data["evidence_schema_version"], 12);
+    assert_eq!(data["evidence_schema_version"], 13);
     assert_eq!(data["lifecycle"], "OPEN");
     assert_eq!(data["accepting"], true);
     assert_eq!(data["degraded"], true);
@@ -331,6 +334,7 @@ async fn evidence_runtime_projection_is_bounded_low_cardinality_and_rejects_quer
 async fn artifact_content_always_streams_stored_gzip_with_safe_headers() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-artifact-content.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "2a1cc9e5-12f7-45eb-a020-71a0b742fef2";
     let body = Bytes::from(
@@ -453,6 +457,7 @@ async fn artifact_content_always_streams_stored_gzip_with_safe_headers() {
 async fn artifact_content_keeps_source_encoding_opaque_and_never_replays_it() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-artifact-opaque.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "3a1cc9e5-12f7-45eb-a020-71a0b742fef3";
     let opaque = Bytes::from_static(b"already-content-encoded-by-client");
@@ -488,6 +493,7 @@ async fn artifact_content_keeps_source_encoding_opaque_and_never_replays_it() {
 async fn partial_response_metadata_and_content_expose_complete_atomic_prefix() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-artifact-partial.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "3b1cc9e5-12f7-45eb-a020-71a0b742fef3";
     let upstream = Bytes::from_static(b"data: upstream-prefix\n\n");
@@ -553,6 +559,7 @@ async fn partial_response_metadata_and_content_expose_complete_atomic_prefix() {
 async fn artifact_content_maps_all_preflight_failures_to_numeric_safe_errors() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-artifact-errors.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let stage_request_id = "4a1cc9e5-12f7-45eb-a020-71a0b742fef4";
     RequestRecordRepository::insert(
@@ -833,6 +840,7 @@ async fn artifact_content_maps_all_preflight_failures_to_numeric_safe_errors() {
 async fn first_corrupt_artifact_read_is_an_incomplete_200_and_future_reads_are_1306() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-artifact-corrupt.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "9a1cc9e5-12f7-45eb-a020-71a0b742fef9";
     let manifests = persist_artifact_record(

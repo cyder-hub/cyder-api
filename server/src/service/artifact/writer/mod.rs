@@ -81,6 +81,7 @@ impl ArtifactWriterBackendInput for Arc<cyder_object_store::ObjectStore> {
 }
 
 impl ArtifactWriter {
+    #[cfg(test)]
     pub(crate) async fn start(
         backend: impl ArtifactWriterBackendInput,
         config: RequestArtifactConfig,

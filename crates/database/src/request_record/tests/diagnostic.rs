@@ -3,6 +3,7 @@ use super::*;
 #[tokio::test]
 async fn sqlite_diagnostics_query_reconstructs_the_bounded_ordered_typed_union() {
     let database = TestDatabase::new_sqlite_default("diagnostics-query-reconstruct.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let request_id = "0b1cc9e5-12f7-45eb-a020-71a0b742fef0";
     let full_envelope = full_diagnostic_envelope(success_record(request_id, 1_700_000_000_900));
     RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &full_envelope)
@@ -26,7 +27,10 @@ async fn sqlite_diagnostics_query_reconstructs_the_bounded_ordered_typed_union()
             terminal_stage: ExecutionStage::DownstreamSend,
         }
     );
-    assert_eq!(timeline.events.len(), MAX_DIAGNOSTIC_EVENTS_V3);
+    assert_eq!(
+        timeline.events.len(),
+        full_envelope.diagnostic_events().len()
+    );
     assert!(timeline.has_truncation);
     for (index, (event, domain_event)) in timeline
         .events

@@ -29,6 +29,7 @@ use super::{
 pub(crate) struct CostAnalysisDimensionValue {
     pub(crate) id: i64,
     pub(crate) snapshot_label: String,
+    pub(crate) event_key: (i64, i64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +61,7 @@ pub(crate) struct CostAnalysisKernelRow {
     pub(crate) source: Option<CostAnalysisDimensionValue>,
     pub(crate) requested_model_namespace: RequestedModelNamespace,
     pub(crate) logical_model_id: Option<i64>,
-    pub(crate) logical_model_name_snapshot: Option<String>,
+    pub(crate) logical_model_public_name: Option<String>,
     pub(crate) usage_billability: Option<UsageBillability>,
     pub(crate) rating_status: Option<RatingStatus>,
     pub(crate) local_currency_code: Option<CurrencyCode>,
@@ -139,6 +140,13 @@ struct TopAccumulator {
     known: CheckedPicoAccumulator,
 }
 
+#[derive(Clone, Debug)]
+struct DimensionTopAccumulator {
+    latest_event_key: (i64, i64),
+    snapshot_label: String,
+    totals: TopAccumulator,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum LogicalTopKey {
     LogicalModel(i64),
@@ -186,10 +194,10 @@ pub(crate) struct CostAnalysisAccumulator {
     usage_meters: [UsageAccumulator; 7],
     usage_details: [UsageAccumulator; 3],
     trend: Vec<TrendAccumulator>,
-    provider_top: BTreeMap<(String, i64), TopAccumulator>,
-    model_top: BTreeMap<(String, i64), TopAccumulator>,
-    api_key_top: BTreeMap<(String, i64), TopAccumulator>,
-    source_top: BTreeMap<(String, i64), TopAccumulator>,
+    provider_top: BTreeMap<i64, DimensionTopAccumulator>,
+    model_top: BTreeMap<i64, DimensionTopAccumulator>,
+    api_key_top: BTreeMap<i64, DimensionTopAccumulator>,
+    source_top: BTreeMap<i64, DimensionTopAccumulator>,
     logical_top: BTreeMap<LogicalTopKey, TopAccumulator>,
     logical_labels: BTreeMap<i64, LatestLogicalLabel>,
     gaps: BTreeMap<(CostAnalysisGapCode, Option<UsageMeter>), u64>,
@@ -520,14 +528,14 @@ fn validate_kernel_row(
     match row.requested_model_namespace {
         RequestedModelNamespace::Logical => match (
             row.logical_model_id,
-            row.logical_model_name_snapshot.as_deref(),
+            row.logical_model_public_name.as_deref(),
         ) {
             (Some(_), Some(label)) if !label.is_empty() => {}
             (None, None) => {}
             _ => return Err(CostAnalysisError::ProjectionIntegrity),
         },
         RequestedModelNamespace::Direct | RequestedModelNamespace::Unknown => {
-            if row.logical_model_id.is_some() || row.logical_model_name_snapshot.is_some() {
+            if row.logical_model_id.is_some() || row.logical_model_public_name.is_some() {
                 return Err(CostAnalysisError::ProjectionIntegrity);
             }
         }
@@ -672,7 +680,7 @@ fn finish_trend(
 }
 
 fn fold_top(
-    target: &mut BTreeMap<(String, i64), TopAccumulator>,
+    target: &mut BTreeMap<i64, DimensionTopAccumulator>,
     dimension: Option<&CostAnalysisDimensionValue>,
     row: &CostAnalysisKernelRow,
     known: Option<(KnownCostContributionKind, i64)>,
@@ -681,15 +689,23 @@ fn fold_top(
         return Ok(());
     };
     let accumulator = target
-        .entry((dimension.snapshot_label.clone(), dimension.id))
-        .or_default();
-    increment(&mut accumulator.request_count)?;
+        .entry(dimension.id)
+        .or_insert_with(|| DimensionTopAccumulator {
+            latest_event_key: dimension.event_key,
+            snapshot_label: dimension.snapshot_label.clone(),
+            totals: TopAccumulator::default(),
+        });
+    if dimension.event_key > accumulator.latest_event_key {
+        accumulator.latest_event_key = dimension.event_key;
+        accumulator.snapshot_label = dimension.snapshot_label.clone();
+    }
+    increment(&mut accumulator.totals.request_count)?;
     if row.rating_status == Some(RatingStatus::Rated) {
-        increment(&mut accumulator.rated_request_count)?;
+        increment(&mut accumulator.totals.rated_request_count)?;
     }
     if let Some((_, amount)) = known {
-        accumulator.known.add(amount).map_err(money_error)?;
-        increment(&mut accumulator.known_value_count)?;
+        accumulator.totals.known.add(amount).map_err(money_error)?;
+        increment(&mut accumulator.totals.known_value_count)?;
     }
     Ok(())
 }
@@ -697,12 +713,14 @@ fn fold_top(
 fn finish_top(
     output: &mut Vec<CostAnalysisTopRow>,
     dimension: CostAnalysisTopDimension,
-    values: BTreeMap<(String, i64), TopAccumulator>,
+    values: BTreeMap<i64, DimensionTopAccumulator>,
     top_n: u16,
 ) -> Result<(), CostAnalysisError> {
     let mut rows = values
         .into_iter()
-        .map(|((snapshot_label, id), accumulator)| {
+        .map(|(id, accumulator)| {
+            let snapshot_label = accumulator.snapshot_label;
+            let accumulator = accumulator.totals;
             let known_cost_micros = accumulator.known.finalize_micros().map_err(money_error)?;
             Ok(match dimension {
                 CostAnalysisTopDimension::Provider => CostAnalysisTopRow::Provider {
@@ -780,7 +798,7 @@ fn fold_logical_top(
         RequestedModelNamespace::Logical => match row.logical_model_id {
             Some(id) => {
                 let snapshot_label = row
-                    .logical_model_name_snapshot
+                    .logical_model_public_name
                     .as_ref()
                     .filter(|label| !label.is_empty())
                     .ok_or(CostAnalysisError::ProjectionIntegrity)?;
@@ -956,6 +974,7 @@ mod tests {
         CostAnalysisDimensionValue {
             id,
             snapshot_label: label.into(),
+            event_key: (0, id),
         }
     }
 
@@ -970,7 +989,7 @@ mod tests {
             source: Some(dimension(20, "Source")),
             requested_model_namespace: RequestedModelNamespace::Direct,
             logical_model_id: None,
-            logical_model_name_snapshot: None,
+            logical_model_public_name: None,
             usage_billability: Some(UsageBillability::Billable),
             rating_status: Some(RatingStatus::Rated),
             local_currency_code: Some(currency("USD")),
@@ -1245,12 +1264,12 @@ mod tests {
         let mut logical_old = row(1, start + 1_000);
         logical_old.requested_model_namespace = RequestedModelNamespace::Logical;
         logical_old.logical_model_id = Some(7);
-        logical_old.logical_model_name_snapshot = Some("Logical Old".into());
+        logical_old.logical_model_public_name = Some("Logical Old".into());
 
         let mut logical_renamed = row(2, start + 2_000);
         logical_renamed.requested_model_namespace = RequestedModelNamespace::Logical;
         logical_renamed.logical_model_id = Some(7);
-        logical_renamed.logical_model_name_snapshot = Some("Logical Renamed".into());
+        logical_renamed.logical_model_public_name = Some("Logical Renamed".into());
         logical_renamed.calculated_amount_picos = Some(4_000_000);
         logical_renamed.provider = Some(dimension(2, "Switched Provider"));
         logical_renamed.model = Some(dimension(11, "Switched Model"));
@@ -1258,7 +1277,7 @@ mod tests {
         let mut logical_same_time_winner = row(3, start + 2_000);
         logical_same_time_winner.requested_model_namespace = RequestedModelNamespace::Logical;
         logical_same_time_winner.logical_model_id = Some(7);
-        logical_same_time_winner.logical_model_name_snapshot = Some("Logical Tie Winner".into());
+        logical_same_time_winner.logical_model_public_name = Some("Logical Tie Winner".into());
         logical_same_time_winner.rating_status = Some(RatingStatus::Unrated);
         logical_same_time_winner.calculated_amount_picos = None;
 
@@ -1279,7 +1298,7 @@ mod tests {
         let mut deleted = row(8, start + 7_000);
         deleted.requested_model_namespace = RequestedModelNamespace::Logical;
         deleted.logical_model_id = Some(8);
-        deleted.logical_model_name_snapshot = Some("Deleted Logical".into());
+        deleted.logical_model_public_name = Some("Deleted Logical".into());
 
         let rows = vec![
             logical_old,
@@ -1385,7 +1404,7 @@ mod tests {
         for value in &mut baseline {
             value.requested_model_namespace = RequestedModelNamespace::Direct;
             value.logical_model_id = None;
-            value.logical_model_name_snapshot = None;
+            value.logical_model_public_name = None;
         }
         let baseline = aggregate_cost_analysis(
             &baseline,
@@ -1433,6 +1452,46 @@ mod tests {
                 .unwrap(),
             response
         );
+    }
+
+    #[test]
+    fn physical_rename_uses_last_interval_request_without_splitting_the_root() {
+        let start = 1_700_060_000_000;
+        let mut old = row(1, start + 1_000);
+        old.provider = Some(CostAnalysisDimensionValue {
+            id: 7,
+            snapshot_label: "Old Provider".into(),
+            event_key: (old.cost_event_at, old.request_record_id),
+        });
+        let mut renamed = row(2, start + 2_000);
+        renamed.provider = Some(CostAnalysisDimensionValue {
+            id: 7,
+            snapshot_label: "Renamed Provider".into(),
+            event_key: (renamed.cost_event_at, renamed.request_record_id),
+        });
+        let response = aggregate_cost_analysis(
+            &[renamed, old],
+            scope(start, start + 60_000, Some("USD")),
+            freshness(start),
+            CostAnalysisTimezone::parse("UTC").unwrap(),
+            CostAnalysisInterval::Minute,
+            5,
+        )
+        .unwrap();
+        let providers = response
+            .top
+            .into_iter()
+            .filter_map(|row| match row {
+                CostAnalysisTopRow::Provider {
+                    id,
+                    snapshot_label,
+                    request_count,
+                    ..
+                } => Some((id, snapshot_label, request_count)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(providers, vec![(7, "Renamed Provider".into(), 2)]);
     }
 
     #[test]

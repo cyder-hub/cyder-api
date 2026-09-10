@@ -105,13 +105,14 @@ export function useModelEdit(
         sourceConfigExplain.value = null;
         editingData.value = {
           id: detail.model.id,
+          revision: detail.model.revision,
           provider_id: detail.model.provider_id,
-          model_name: detail.model.model_name,
-          real_model_name: detail.model.real_model_name ?? "",
+          public_name: detail.model.public_name,
+          upstream_model_name: detail.model.upstream_model_name,
           model_kind: detail.model.model_kind,
           billing_mode: detail.model.billing_mode,
           is_enabled: detail.model.is_enabled,
-          is_direct_access_enabled: detail.model.is_direct_access_enabled,
+          direct_access_enabled: detail.model.direct_access_enabled,
         };
       }
     } catch (error: unknown) {
@@ -175,17 +176,19 @@ export function useModelEdit(
   const handleSaveModel = async (): Promise<boolean> => {
     if (!editingData.value || isSaving.value) return false;
 
-    if (!editingData.value.model_name.trim()) {
+    if (!editingData.value.public_name.trim()) {
       toastController.warn(t("modelEditPage.alert.nameRequired"));
       return false;
     }
 
     const payload = {
-      model_name: editingData.value.model_name,
-      real_model_name: editingData.value.real_model_name || null,
+      expected_revision: editingData.value.revision,
+      public_name: editingData.value.public_name,
+      upstream_model_name:
+        editingData.value.upstream_model_name || editingData.value.public_name,
       billing_mode: editingData.value.billing_mode,
       is_enabled: editingData.value.is_enabled,
-      is_direct_access_enabled: editingData.value.is_direct_access_enabled,
+      direct_access_enabled: editingData.value.direct_access_enabled,
     };
 
     isSaving.value = true;
@@ -208,12 +211,13 @@ export function useModelEdit(
       modelDetail.value = reloaded;
       editingData.value = {
         ...editingData.value,
-        model_name: reloaded.model.model_name,
-        real_model_name: reloaded.model.real_model_name ?? "",
+        revision: reloaded.model.revision,
+        public_name: reloaded.model.public_name,
+        upstream_model_name: reloaded.model.upstream_model_name,
         model_kind: reloaded.model.model_kind,
         billing_mode: reloaded.model.billing_mode,
         is_enabled: reloaded.model.is_enabled,
-        is_direct_access_enabled: reloaded.model.is_direct_access_enabled,
+        direct_access_enabled: reloaded.model.direct_access_enabled,
       };
       toastController.success(t("modelEditPage.alert.updateSuccess"));
       void Promise.all([

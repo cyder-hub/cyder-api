@@ -20,8 +20,8 @@
       <MobileCrudCard
         v-for="(model, index) in editingData.models"
         :key="index"
-        :title="model.model_name || $t('providerEditPage.placeholderModelId')"
-        :description="model.real_model_name || '-'"
+        :title="model.public_name || $t('providerEditPage.placeholderModelId')"
+        :description="model.upstream_model_name || '-'"
       >
         <div class="space-y-3">
           <div class="space-y-1.5">
@@ -29,7 +29,7 @@
               {{ $t("providerEditPage.tableHeaderModelId") }}
             </Label>
             <Input
-              v-model="model.model_name"
+              v-model="model.public_name"
               :placeholder="$t('providerEditPage.placeholderModelId')"
               class="font-mono text-sm"
             />
@@ -64,11 +64,11 @@
               {{ $t("providerEditPage.tableHeaderMappedModelId") }}
             </Label>
             <Input
-              :model-value="model.real_model_name ?? ''"
+              :model-value="model.upstream_model_name ?? ''"
               :placeholder="$t('providerEditPage.placeholderMappedModelId')"
               class="font-mono text-sm"
               @update:model-value="
-                (v: string | number) => (model.real_model_name = String(v).trim() || null)
+                (v: string | number) => (model.upstream_model_name = String(v).trim() || null)
               "
             />
           </div>
@@ -212,16 +212,16 @@
         class="grid grid-cols-[1fr_1fr_1fr_2fr_auto_auto] items-center gap-4 border-b border-gray-100 px-4 py-3 last:border-0 transition-colors hover:bg-gray-50/50"
       >
         <Input
-          v-model="model.model_name"
+          v-model="model.public_name"
           :placeholder="$t('providerEditPage.placeholderModelId')"
           class="h-8 font-mono text-sm"
         />
         <Input
-          :model-value="model.real_model_name ?? ''"
+          :model-value="model.upstream_model_name ?? ''"
           :placeholder="$t('providerEditPage.placeholderMappedModelId')"
           class="h-8 font-mono text-sm"
           @update:model-value="
-            (v: string | number) => (model.real_model_name = String(v).trim() || null)
+            (v: string | number) => (model.upstream_model_name = String(v).trim() || null)
           "
         />
         <div class="space-y-2">
@@ -349,7 +349,7 @@
   />
   <QuickPublishDialog
     v-model:open="quickPublishOpen"
-    :model-name="quickPublishModel?.model_name ?? ''"
+    :model-name="quickPublishModel?.public_name ?? ''"
     :pending="quickPublishPending"
     :error="quickPublishError"
     @submit="submitQuickPublish"
@@ -449,15 +449,16 @@ const applyReloadedModel = (
   detail: ModelDetailResponse,
 ) => {
   Object.assign(model, {
-    model_name: detail.model.model_name,
-    real_model_name: detail.model.real_model_name,
+    revision: detail.model.revision,
+    public_name: detail.model.public_name,
+    upstream_model_name: detail.model.upstream_model_name,
     model_kind: detail.model.model_kind,
     billing_mode: detail.model.billing_mode,
     persisted_billing_mode: detail.model.billing_mode,
     billing_readiness: detail.billing_readiness,
     source_config: detail.source_config,
     is_enabled: detail.model.is_enabled,
-    is_direct_access_enabled: detail.model.is_direct_access_enabled,
+    is_direct_access_enabled: detail.model.direct_access_enabled,
   });
 };
 
@@ -466,30 +467,32 @@ const handleModelSheetSaved = (savedModel: EditingModelData) => {
   if (!model) return;
 
   Object.assign(model, {
-    model_name: savedModel.model_name,
-    real_model_name: savedModel.real_model_name,
+    revision: savedModel.revision,
+    public_name: savedModel.public_name,
+    upstream_model_name: savedModel.upstream_model_name,
     model_kind: savedModel.model_kind,
     billing_mode: savedModel.billing_mode,
     persisted_billing_mode: savedModel.billing_mode,
     billing_readiness: savedModel.billing_readiness,
     source_config: savedModel.source_config,
     is_enabled: savedModel.is_enabled,
-    is_direct_access_enabled: savedModel.is_direct_access_enabled,
+    is_direct_access_enabled: savedModel.direct_access_enabled,
   });
 };
 
 const handleCreateModelSaved = (savedModel: EditingModelData) => {
   const model: EditingProviderData["models"][number] = {
     id: savedModel.id,
-    model_name: savedModel.model_name,
-    real_model_name: savedModel.real_model_name || null,
+    revision: savedModel.revision,
+    public_name: savedModel.public_name,
+    upstream_model_name: savedModel.upstream_model_name,
     model_kind: savedModel.model_kind,
     billing_mode: savedModel.billing_mode,
     persisted_billing_mode: savedModel.billing_mode,
     billing_readiness: savedModel.billing_readiness,
     source_config: savedModel.source_config,
     is_enabled: savedModel.is_enabled,
-    is_direct_access_enabled: savedModel.is_direct_access_enabled,
+    is_direct_access_enabled: savedModel.direct_access_enabled,
     isEditing: false,
     checkStatus: "unchecked",
   };
@@ -516,7 +519,7 @@ const handleSaveSingleModel = async (index: number) => {
   }
 
   const modelItem = data.models[index];
-  if (!modelItem.model_name.trim()) {
+  if (!modelItem.public_name.trim()) {
     toastController.warn(
       $t("providerEditPage.alert.modelIdRequiredWithIndex", {
         index: index + 1,
@@ -526,11 +529,13 @@ const handleSaveSingleModel = async (index: number) => {
   }
 
   const payload = {
-    model_name: modelItem.model_name.trim(),
-    real_model_name: modelItem.real_model_name?.trim() || null,
+    expected_revision: modelItem.revision,
+    public_name: modelItem.public_name.trim(),
+    upstream_model_name:
+      modelItem.upstream_model_name?.trim() || modelItem.public_name.trim(),
     billing_mode: modelItem.billing_mode,
     is_enabled: modelItem.is_enabled,
-    is_direct_access_enabled: modelItem.is_direct_access_enabled,
+    direct_access_enabled: modelItem.is_direct_access_enabled,
   };
 
   try {
@@ -570,7 +575,7 @@ const handleDeleteModel = async (index: number) => {
       if (currentIndex >= 0) data.models.splice(currentIndex, 1);
     };
     await lifecycle.show({
-      title: $t("lifecycle.deleteModel.title", { name: modelItem.model_name }),
+      title: $t("lifecycle.deleteModel.title", { name: modelItem.public_name }),
       description: $t("lifecycle.deleteModel.description"),
       confirmLabel: $t("lifecycle.deleteModel.confirm"),
       preview: () => modelService.previewModelDeletion(modelItem.id!),
@@ -609,20 +614,20 @@ async function submitQuickPublish(name: string | undefined): Promise<void> {
     );
     if (outcome.outcome === "CREATED") {
       quickPublishOpen.value = false;
-      toastController.success($t("lifecycle.quickPublish.created", { name: outcome.logical_model.name }));
+      toastController.success($t("lifecycle.quickPublish.created", { name: outcome.logical_model.public_name }));
       await refreshLifecycleStores();
       return;
     }
     if (outcome.outcome === "UNCHANGED") {
       quickPublishOpen.value = false;
-      toastController.info($t("lifecycle.quickPublish.unchanged", { name: outcome.logical_model.name }));
+      toastController.info($t("lifecycle.quickPublish.unchanged", { name: outcome.logical_model.public_name }));
       await refreshLifecycleStores();
       return;
     }
 
     quickPublishOpen.value = false;
     await lifecycle.show({
-      title: $t("lifecycle.switch.title", { name: outcome.logical_model.name }),
+      title: $t("lifecycle.switch.title", { name: outcome.logical_model.public_name }),
       description: $t("lifecycle.switch.description"),
       confirmLabel: $t("lifecycle.switch.confirm"),
       preview: () =>
@@ -637,7 +642,7 @@ async function submitQuickPublish(name: string | undefined): Promise<void> {
           preview,
         ),
       onApplied: () => {
-        toastController.success($t("lifecycle.switch.success", { name: outcome.logical_model.name }));
+        toastController.success($t("lifecycle.switch.success", { name: outcome.logical_model.public_name }));
       },
     });
   } catch (error) {

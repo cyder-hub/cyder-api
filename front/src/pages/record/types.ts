@@ -26,7 +26,7 @@ export interface RecordFilters {
   provider_id: string;
   model_id: string;
   source_id: string;
-  provider_key_id: string;
+  provider_credential_id: string;
   logical_model_id: string;
   requested_model_namespace: AllValue | RequestedModelNamespace;
   requested_model_variant: AllValue | RequestedModelVariant;

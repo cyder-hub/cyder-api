@@ -213,31 +213,87 @@ async fn configure_metered_ready_router(
         })
         .await
         .expect("direct metered FX should publish");
-    router
+    let card = router
+        .app_state
+        .admin()
+        .rate_card
+        .create(CreateRateCardInput {
+            name: format!("direct-metered-{}", router.model_id),
+            description: Some("direct metered settlement fixture".to_string()),
+            model_kind: ModelKind::Chat,
+            currency_code: "USD".to_string(),
+        })
+        .await
+        .expect("direct metered Rate Card Root should create");
+    let card = router
+        .app_state
+        .admin()
+        .rate_card
+        .create_version_effective_now_for_test(
+            card.summary.id,
+            card.summary.revision,
+            PRICING_SCHEMA_VERSION,
+            PricingPayloadV1 {
+                standard: Some(PriceProfileV1 {
+                    base: PriceBandV1 {
+                        min_total_input_tokens: 0,
+                        items: [
+                            UsageMeter::TokenUncachedInput,
+                            UsageMeter::TokenOutput,
+                            UsageMeter::TokenCacheWrite,
+                            UsageMeter::TokenCacheRead,
+                        ]
+                        .into_iter()
+                        .map(|meter| PriceItemV1 {
+                            meter,
+                            amount_picos: 1_000_000_000_000,
+                            pricing_quantity: 1,
+                            charge_trigger: None,
+                        })
+                        .collect(),
+                    },
+                    tiers: Vec::new(),
+                }),
+                scheduled: None,
+            },
+        )
+        .await
+        .expect("direct metered Rate Card Version should create");
+    assert!(
+        card.summary.current_version.is_some(),
+        "direct metered fixture must publish a current Rate Card Version"
+    );
+    let model = cyder_database::model::ModelVersionedRepository::get(
+        &router.app_state.database(),
+        router.model_id,
+    )
+    .await
+    .expect("direct metered Model should load");
+    let mutation = router
         .app_state
         .admin()
         .model
-        .quick_create_rate_card_and_bind(QuickCreateRateCardAndBindCommand {
-            model_id: router.model_id,
-            expected_binding: BindingExpectation::Unbound,
-            name: format!("direct-metered-{}", router.model_id),
-            description: Some("direct metered settlement fixture".to_string()),
-            currency_code: "USD".to_string(),
-            uncached_input_amount_picos: 1_000_000_000_000,
-            output_amount_picos: 1_000_000_000_000,
-            cache_write_amount_picos: Some(1_000_000_000_000),
-            cache_read_amount_picos: Some(1_000_000_000_000),
-        })
+        .update_rate_card_governance(
+            router.model_id,
+            model.root.revision,
+            cyder_domain::enums::BillingMode::Metered,
+            Some(card.summary.id),
+        )
         .await
         .expect("direct metered Rate Card should bind");
-    router
-        .update_model_runtime_fields(
-            Some(cyder_domain::enums::BillingMode::Metered),
-            None,
-            None,
-        )
-    .await
-    .expect("direct metered billing mode should update");
+    assert!(
+        mutation.warnings.is_empty(),
+        "direct metered fixture must be ready before it returns: {:?}",
+        mutation.warnings
+    );
+    assert!(
+        mutation
+            .rate_card
+            .as_ref()
+            .and_then(|summary| summary.current_version.as_ref())
+            .is_some(),
+        "direct metered fixture binding must expose a current Rate Card Version"
+    );
     CreditAccountRepository::load(&router.app_state.database(), account.id)
         .await
         .unwrap()
@@ -257,8 +313,11 @@ async fn assert_metered_terminal_settlement_applied(
     .expect("terminal metered CreditSettlement should load")
     .expect("every dispatched metered terminal should have one CreditSettlement");
     assert_eq!(settlement.credit_account_id, before.id);
+    let is_unsettled = settlement.status
+        == cyder_domain::enums::CreditSettlementStatus::Unsettled;
+    assert_eq!(settlement.converted_amount_picos.is_none(), is_unsettled);
+    assert_eq!(settlement.failure_reason.is_some(), is_unsettled);
     let converted = settlement.converted_amount_picos.unwrap_or_default();
-    assert_eq!(settlement.credit_transaction_id.is_some(), converted > 0);
 
     let after = CreditAccountRepository::load(&router.app_state.database(), before.id)
         .await
@@ -275,7 +334,10 @@ async fn assert_metered_terminal_settlement_applied(
     );
     assert_eq!(
         after.projection.unknown_exposure_count,
-        before.projection.unknown_exposure_count + settlement.unknown_exposure_delta,
+        before.projection.unknown_exposure_count
+            + u64::from(
+                settlement.status != cyder_domain::enums::CreditSettlementStatus::Settled,
+            ),
     );
 
     let deadline = Instant::now() + WAIT_TIMEOUT;

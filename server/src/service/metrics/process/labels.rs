@@ -1,8 +1,10 @@
+#[cfg(test)]
+use cyder_domain::enums::ProxyErrorCode;
 use cyder_domain::{
     cost::rating::RatingStatus,
     enums::{
-        BillingMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
-        RequestRecordStatus, UpstreamProtocol,
+        BillingMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestRecordStatus,
+        UpstreamProtocol,
     },
     request_evidence::{
         GovernanceDimensionV1, GovernanceFailureKindV1, TransformOutcomeKind, TransformSegmentV3,
@@ -63,9 +65,6 @@ pub(crate) enum RecordingComponent {
     Cost,
     Governance,
     Transform,
-    EvidenceWriter,
-    ArtifactWriter,
-    DatabaseRuntime,
     MetricsReconciliation,
 }
 
@@ -79,9 +78,6 @@ impl RecordingComponent {
             Self::Cost => "cost",
             Self::Governance => "governance",
             Self::Transform => "transform",
-            Self::EvidenceWriter => "evidence_writer",
-            Self::ArtifactWriter => "artifact_writer",
-            Self::DatabaseRuntime => "database_runtime",
             Self::MetricsReconciliation => "metrics_reconciliation",
         }
     }
@@ -296,6 +292,7 @@ pub(super) const fn execution_stage(value: ExecutionStage) -> &'static str {
     value.as_str()
 }
 
+#[cfg(test)]
 pub(super) const fn proxy_error_code(value: Option<ProxyErrorCode>) -> &'static str {
     match value {
         Some(value) => value.as_str(),

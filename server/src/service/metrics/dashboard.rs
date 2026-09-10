@@ -12,7 +12,7 @@ use cyder_database::stat::{
     get_today_request_record_stats, start_of_today_timestamp_ms,
 };
 
-use super::service::MetricsService;
+use super::{service::MetricsService, types::MetricsScopeType};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MetricsDashboardTodayStats {
@@ -120,7 +120,7 @@ impl MetricsService {
             self.database(),
             start_time_ms,
             end_time_ms,
-            Some("global"),
+            Some(MetricsScopeType::Global.as_str()),
             Some("global"),
         )
         .await?;
@@ -139,7 +139,7 @@ impl MetricsService {
             success_count: global.success_count,
             error_count: global.error_count + global.cancelled_count,
             success_rate: calculate_success_rate(global.request_count, global.success_count),
-            usage: global.usage_aggregate()?,
+            usage: global.usage,
             avg_time_to_first_response_body_ms: average_or_none(
                 global.time_to_first_response_body_sum_ms,
                 global.time_to_first_response_body_count,
@@ -156,21 +156,21 @@ impl MetricsService {
                 self.database(),
                 start_time_ms,
                 end_time_ms,
-                "provider",
+                MetricsScopeType::Provider.as_str(),
             )
             .await?,
             active_model_count: active_scope_count(
                 self.database(),
                 start_time_ms,
                 end_time_ms,
-                "model",
+                MetricsScopeType::Model.as_str(),
             )
             .await?,
             active_api_key_count: active_scope_count(
                 self.database(),
                 start_time_ms,
                 end_time_ms,
-                "api_key",
+                MetricsScopeType::ApiKey.as_str(),
             )
             .await?,
         })

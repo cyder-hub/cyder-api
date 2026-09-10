@@ -36,11 +36,10 @@ use {
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
     cyder_domain::request_evidence::{
         ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
-        ArtifactKindV4, ArtifactStorageBackendV4, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12,
+        ArtifactKindV4, ArtifactStorageBackendV4, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V13,
         EvidenceGapReason, RequestRecordId, TransformAction, TransformFailureOrigin,
-        TransformReasonCode, TransformSegmentV3,
+        TransformProjectionOutcome, TransformReasonCode, TransformSegmentV3,
     },
-    cyder_domain::transform_diagnostics::{TransformDiagnosticOutcome, TransformIssueOutcome},
 };
 
 use super::error::ManagerApiError;

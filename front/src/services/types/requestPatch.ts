@@ -19,8 +19,10 @@ export interface RequestPatchVariant {
   id: number;
   source_id: number;
   model_id: number | null;
-  suffix: string | null;
-  enabled: boolean;
+  current_version_id: number;
+  current_suffix: string | null;
+  revision: number;
+  is_enabled: boolean;
   expose_in_models: boolean;
   deleted_at: number | null;
   created_at: number;
@@ -28,8 +30,8 @@ export interface RequestPatchVariant {
 }
 
 export interface RequestPatchRule {
-  id: number;
-  variant_id: number;
+  version_id: number;
+  ordinal: number;
   placement: RequestPatchPlacement;
   target: string;
   operation: RequestPatchOperation;
@@ -110,8 +112,13 @@ export type RequestPatchMutationClassification =
 
 export type RequestPatchMutationPreviewPayload =
   | { operation: "CREATE"; input: RequestPatchVariantInput }
-  | { operation: "REPLACE"; variant_id: number; input: RequestPatchVariantInput }
-  | { operation: "DELETE"; variant_id: number };
+  | {
+      operation: "REPLACE";
+      variant_id: number;
+      expected_revision: number;
+      input: RequestPatchVariantInput;
+    }
+  | { operation: "DELETE"; variant_id: number; expected_revision: number };
 
 export type RequestPatchMutationApplyPayload =
   | {
@@ -124,6 +131,7 @@ export type RequestPatchMutationApplyPayload =
   | {
       operation: "REPLACE";
       variant_id: number;
+      expected_revision: number;
       input: RequestPatchVariantInput;
       contract_version: 1;
       state_fingerprint: string;
@@ -131,6 +139,7 @@ export type RequestPatchMutationApplyPayload =
   | {
       operation: "DELETE";
       variant_id: number;
+      expected_revision: number;
       contract_version: 1;
       state_fingerprint: string;
     };
@@ -145,6 +154,7 @@ export interface RequestPatchMutationPreview {
 export interface RequestPatchLayerState {
   origin: RequestPatchVariantOrigin;
   variant_id: number | null;
+  version_id: number | null;
   enabled: boolean;
   rule_count: number;
   expose_in_models: boolean;
@@ -158,15 +168,17 @@ export interface RequestPatchEffectiveRule {
   operation: RequestPatchOperation;
   value_json: string | null;
   source_variant_id: number;
-  source_rule_id: number;
+  source_version_id: number;
+  source_rule_ordinal: number;
   source_origin: RequestPatchVariantOrigin;
-  overridden_rule_ids: number[];
+  overridden_rules: RequestPatchRuleIdentity[];
   description: string | null;
 }
 
 export interface RequestPatchExplainRule {
-  id: number;
   variant_id: number;
+  version_id: number;
+  ordinal: number;
   placement: RequestPatchPlacement;
   target: string;
   operation: RequestPatchOperation;
@@ -180,20 +192,30 @@ export interface RequestPatchExplainEntry {
   rule: RequestPatchExplainRule;
   origin: RequestPatchVariantOrigin;
   status: RequestPatchExplainStatus;
-  effective_rule_id: number | null;
-  conflict_with_rule_ids: number[];
+  effective_rule: RequestPatchRuleIdentity | null;
+  conflict_with_rules: RequestPatchRuleIdentity[];
   message: string | null;
 }
 
 export interface RequestPatchConflict {
   lower_priority_variant_id: number;
+  lower_priority_version_id: number;
+  lower_priority_rule_ordinal: number;
   higher_priority_variant_id: number;
+  higher_priority_version_id: number;
+  higher_priority_rule_ordinal: number;
   lower_priority_origin: RequestPatchVariantOrigin;
   higher_priority_origin: RequestPatchVariantOrigin;
   placement: RequestPatchPlacement;
   lower_priority_target: string;
   higher_priority_target: string;
   reason: string;
+}
+
+export interface RequestPatchRuleIdentity {
+  variant_id: number;
+  version_id: number;
+  rule_ordinal: number;
 }
 
 export interface RequestPatchEvaluation {

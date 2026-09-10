@@ -231,6 +231,7 @@ impl TaskSummary {
         Some(summary)
     }
 
+    #[cfg(test)]
     pub(crate) const fn classified(self) -> usize {
         self.disabled + self.running + self.degraded + self.failed + self.stopping + self.stopped
     }
@@ -865,10 +866,6 @@ impl std::fmt::Debug for TaskReporter {
 }
 
 impl TaskReporter {
-    pub(crate) const fn task_id(&self) -> TaskId {
-        self.task_id
-    }
-
     pub(crate) fn entered_run_body(&self) -> bool {
         self.supervisor.report_entered(self.task_id)
     }
@@ -995,6 +992,7 @@ impl SupervisedTaskHandle {
         self.abort_handle.abort();
     }
 
+    #[cfg(test)]
     pub(super) async fn join(self) {
         if self.observer.await.is_err() {
             self.terminal_guard

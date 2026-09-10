@@ -31,7 +31,6 @@ use crate::{
 use cyder_database::TestDatabase;
 use cyder_database::metrics::MetricUsageAggregate;
 use cyder_database::stat::DashboardOverviewStats as DbDashboardOverviewStats;
-use cyder_domain::enums::FxRateProvider;
 use cyder_domain::enums::UpstreamProfileType;
 use serde_json::to_value;
 
@@ -53,7 +52,7 @@ fn sample_runtime_item(
         source_is_enabled: true,
         source_is_default: true,
         enabled_model_count: 1,
-        enabled_provider_key_count: 1,
+        enabled_provider_credential_count: 1,
         runtime_level,
         runtime_state_backend_degraded: false,
         runtime_state_backend_error: None,
@@ -278,8 +277,8 @@ fn dashboard_overview_stats_serializes_api_key_counts() {
         enabled_provider_count: 1,
         model_count: 2,
         enabled_model_count: 2,
-        provider_key_count: 3,
-        enabled_provider_key_count: 2,
+        provider_credential_count: 3,
+        enabled_provider_credential_count: 2,
         api_key_count: 4,
         enabled_api_key_count: 3,
     }))
@@ -304,11 +303,9 @@ fn dashboard_fx_signal_is_actionable_and_excludes_provider_error_details() {
         stale_age_ms: Some(42),
         latest_fact_id: Some(7),
         latest_observation_id: Some(8),
+        latest_source: Some("ecb".to_string()),
         source_state: FxSourceStateView {
             automatic_enabled: true,
-            active_provider: FxRateProvider::Ecb,
-            pending_provider: None,
-            manual_override: false,
             revision: 3,
             last_attempt_at: Some(10),
             last_success_at: Some(9),
@@ -332,11 +329,9 @@ fn dashboard_fx_signal_is_actionable_and_excludes_provider_error_details() {
         stale_age_ms: Some(1),
         latest_fact_id: Some(7),
         latest_observation_id: Some(8),
+        latest_source: Some("ecb".to_string()),
         source_state: FxSourceStateView {
             automatic_enabled: true,
-            active_provider: FxRateProvider::Ecb,
-            pending_provider: None,
-            manual_override: false,
             revision: 3,
             last_attempt_at: Some(10),
             last_success_at: Some(9),
@@ -413,7 +408,7 @@ async fn dashboard_embeds_fixed_one_hour_transform_summary_with_shared_end_time(
         data["transform_diagnostics"]["outcomes"]
             .as_array()
             .map(Vec::len),
-        Some(9)
+        Some(3)
     );
     app_state.shutdown_persistence().await;
 }

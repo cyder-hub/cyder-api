@@ -2,11 +2,12 @@ use super::*;
 
 #[derive(Debug, Clone)]
 pub struct UpdateModelInput {
-    pub model_name: String,
-    pub real_model_name: Option<String>,
+    pub expected_revision: i64,
+    pub public_name: String,
+    pub upstream_model_name: String,
     pub billing_mode: BillingMode,
     pub is_enabled: bool,
-    pub is_direct_access_enabled: bool,
+    pub direct_access_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,74 +57,32 @@ pub struct ModelSourceExplain {
     pub protocols: Vec<ModelSourceProtocolExplain>,
 }
 
-#[derive(Debug, Clone)]
-pub struct SetModelRateCardCommand {
-    pub model_id: i64,
-    pub rate_card_id: i64,
-    pub expected_binding: BindingExpectation,
-    pub allow_no_effective_version: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct UnbindModelRateCardCommand {
-    pub model_id: i64,
-    pub expected_binding: BindingExpectation,
-}
-
-#[derive(Debug, Clone)]
-pub struct QuickCreateRateCardAndBindCommand {
-    pub model_id: i64,
-    pub expected_binding: BindingExpectation,
-    pub name: String,
-    pub description: Option<String>,
-    pub currency_code: String,
-    pub uncached_input_amount_picos: i64,
-    pub output_amount_picos: i64,
-    pub cache_write_amount_picos: Option<i64>,
-    pub cache_read_amount_picos: Option<i64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PublishRateCardDraftAndBindCommand {
-    pub model_id: i64,
-    pub rate_card_id: i64,
-    pub expected_card_revision: i64,
-    pub expected_draft_revision: i64,
-    pub expected_binding: BindingExpectation,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ModelRateCardWarning {
     NoEffectiveVersion,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ModelRateCardBindingSummary {
-    pub rate_card_id: i64,
-    pub revision: i64,
+    ArchivedBinding,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelRateCardMutationResult {
     pub model_id: i64,
-    pub previous_rate_card_id: Option<i64>,
-    pub binding: Option<ModelRateCardBindingSummary>,
-    pub binding_changed: bool,
+    pub revision: i64,
+    pub current_rate_card_id: Option<i64>,
     pub warnings: Vec<ModelRateCardWarning>,
-    pub rate_card: Option<RateCardDetail>,
+    pub rate_card: Option<crate::service::admin::rate_card::RateCardSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelRateCardSummary {
     pub rate_card_id: i64,
-    pub binding_revision: i64,
+    pub model_revision: i64,
     pub name: String,
     pub currency_code: String,
-    pub state: cyder_domain::cost::rate_card::CardState,
-    pub current_version: Option<RateCardVersionSummary>,
-    pub next_future_version: Option<RateCardVersionSummary>,
-    pub warnings: Vec<RateCardWarning>,
+    pub state: crate::service::admin::rate_card::CardState,
+    pub current_version: Option<crate::service::admin::rate_card::RateCardVersionSummary>,
+    pub next_future_version: Option<crate::service::admin::rate_card::RateCardVersionSummary>,
+    pub warnings: Vec<crate::service::admin::rate_card::RateCardWarning>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -162,46 +121,16 @@ pub async fn load_cache_model_snapshots(
     database: &DatabaseRuntime,
     models: &[Model],
 ) -> Result<HashMap<i64, CacheModel>, ModelAdminError> {
-    let model_ids = models.iter().map(|model| model.id).collect::<Vec<_>>();
-    let bindings_by_model =
-        ModelSourceBindingRepository::list_visible_by_model_ids(database, &model_ids).await?;
-    let rate_card_bindings =
-        RateCardRepository::load_bindings_for_models(database, &model_ids).await?;
-    Ok(models
-        .iter()
-        .map(|model| {
-            let source_bindings = bindings_by_model
-                .get(&model.id)
-                .into_iter()
-                .flatten()
-                .map(|binding| CacheModelSourceBinding {
-                    source_id: binding.source_id,
-                    is_default: binding.is_default,
-                })
-                .collect();
-            (
-                model.id,
-                CacheModel {
-                    id: model.id,
-                    provider_id: model.provider_id,
-                    model_name: model.model_name.clone(),
-                    real_model_name: model.real_model_name.clone(),
-                    model_kind: model.model_kind,
-                    billing_mode: model.billing_mode,
-                    source_selection_mode: model.source_selection_mode.clone(),
-                    source_bindings,
-                    rate_card_binding: rate_card_bindings.get(&model.id).map(|binding| {
-                        crate::service::cache::types::CacheModelRateCardBinding {
-                            rate_card_id: binding.rate_card_id,
-                            revision: binding.revision.get(),
-                        }
-                    }),
-                    is_enabled: model.is_enabled,
-                    is_direct_access_enabled: model.is_direct_access_enabled,
-                },
-            )
-        })
-        .collect())
+    let requested = models.iter().map(|model| model.id).collect::<BTreeSet<_>>();
+    Ok(
+        cyder_database::model::ModelVersionedRepository::list(database)
+            .await
+            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?
+            .into_iter()
+            .filter(|model| requested.contains(&model.root.id))
+            .map(|model| (model.root.id, CacheModel::from_versioned(&model)))
+            .collect(),
+    )
 }
 
 pub async fn load_model_source_config_summaries(
@@ -217,6 +146,8 @@ pub async fn load_model_source_config_summaries(
         .map(|owner| Model {
             id: owner.model_id,
             provider_id: owner.provider_id,
+            current_version_id: 0,
+            revision: 0,
             model_name: String::new(),
             real_model_name: None,
             model_kind: owner.model_kind,
@@ -230,10 +161,11 @@ pub async fn load_model_source_config_summaries(
         })
         .collect::<Vec<_>>();
     let snapshots = load_cache_model_snapshots(database, &models).await?;
-    let providers = cyder_database::provider::ProviderRepository::list_all(database)
-        .await?
+    let providers = cyder_database::provider::ProviderVersionedRepository::list(database)
+        .await
+        .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?
         .into_iter()
-        .map(|aggregate| (aggregate.id, CacheProvider::from(aggregate)))
+        .map(|aggregate| (aggregate.root.id, CacheProvider::from(&aggregate)))
         .collect::<HashMap<_, _>>();
 
     owners

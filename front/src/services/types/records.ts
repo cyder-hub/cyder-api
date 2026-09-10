@@ -46,60 +46,60 @@ export type TimeoutPhase =
   | "first_byte"
   | "response_idle"
   | "total";
-export interface ApiKeySnapshot {
+export interface HistoricalCredential {
   id: number;
-  name: string;
   key_prefix: string;
   key_last4: string;
 }
 
-export interface ProviderSnapshot {
+export interface HistoricalApiKey {
   id: number;
+  version_id: number;
+  version_no: number;
+  name: string;
+  credential: HistoricalCredential;
+}
+
+export interface HistoricalProvider {
+  id: number;
+  version_id: number;
+  version_no: number;
   provider_key: string;
   name: string;
 }
 
-export interface ModelSnapshot {
+export interface HistoricalModel {
   id: number;
-  name: string;
-  real_model_name: string;
+  version_id: number;
+  version_no: number;
+  public_name: string;
+  upstream_model_name: string;
   model_kind: ModelKind;
 }
 
-export interface ProviderKeySnapshot {
+export interface HistoricalSourceSummary {
   id: number;
-  key_prefix: string;
-  key_last4: string;
-}
-
-export interface UrlMetadata {
-  value: string;
-  truncated: boolean;
-  original_bytes: number;
-}
-
-export interface SourceSnapshotSummary {
-  id: number;
+  version_id: number;
+  version_no: number;
   profile_type: UpstreamProfileType;
   upstream_protocol: UpstreamProtocol;
-  selection_reason: string;
-  provider_key: ProviderKeySnapshot | null;
 }
 
-export interface SourceSnapshot extends SourceSnapshotSummary {
-  base_url: UrlMetadata | null;
+export interface HistoricalSource extends HistoricalSourceSummary {
+  selection_reason: string | null;
+  provider_credential: HistoricalCredential | null;
 }
 
-export interface TargetSnapshotSummary {
-  provider: ProviderSnapshot;
-  model: ModelSnapshot;
-  source: SourceSnapshotSummary | null;
+export interface HistoricalTargetSummary {
+  provider: HistoricalProvider;
+  model: HistoricalModel;
+  source: HistoricalSourceSummary | null;
 }
 
-export interface TargetSnapshot {
-  provider: ProviderSnapshot;
-  model: ModelSnapshot;
-  source: SourceSnapshot | null;
+export interface HistoricalTarget {
+  provider: HistoricalProvider;
+  model: HistoricalModel;
+  source: HistoricalSource | null;
 }
 
 export interface RequestedModelIdentity {
@@ -110,10 +110,11 @@ export interface RequestedModelIdentity {
   suffix: string | null;
 }
 
-export interface RequestLogicalModelSnapshot {
+export interface HistoricalLogicalModel {
   id: number;
-  name_snapshot: string;
-  revision: number;
+  version_id: number;
+  version_no: number;
+  public_name: string;
   exists: boolean;
 }
 
@@ -121,16 +122,16 @@ export interface RequestRecordListItem {
   identity: {
     request_id: string;
     client_request_id: string | null;
-    api_key: ApiKeySnapshot;
   };
+  api_key: HistoricalApiKey;
   request: {
     operation: RequestOperation;
     downstream_protocol: DownstreamProtocol;
     stream_mode: RequestStreamMode;
   };
   requested_model: RequestedModelIdentity;
-  logical_model: RequestLogicalModelSnapshot | null;
-  target: TargetSnapshotSummary | null;
+  logical_model: HistoricalLogicalModel | null;
+  target: HistoricalTargetSummary | null;
   outcome: {
     status: RequestRecordStatus;
     terminal_stage: ExecutionStage;
@@ -138,6 +139,7 @@ export interface RequestRecordListItem {
     error_code: string | null;
     error_http_status: number | null;
     upstream_http_status: number | null;
+    upstream_outcome: "NOT_DISPATCHED" | "SUCCEEDED" | "FAILED" | "INDETERMINATE";
     actual_response_mode: ActualResponseMode;
     downstream_http_status: number | null;
   };
@@ -163,21 +165,29 @@ export interface RequestRecordListPage {
 }
 
 export interface RequestRecordDetail {
-  identity: RequestRecordListItem["identity"] & {
+  identity: {
+    request_id: string;
+    client_request_id: string | null;
     client_ip: string | null;
   };
+  api_key: HistoricalApiKey;
   request: RequestRecordListItem["request"] & {
-    downstream_method: string;
-    downstream_request_url: UrlMetadata | null;
+    method: "GET" | "POST";
+    route_id: string;
   };
   requested_model: RequestedModelIdentity;
-  logical_model: RequestLogicalModelSnapshot | null;
-  target: TargetSnapshot | null;
+  logical_model: HistoricalLogicalModel | null;
+  target: HistoricalTarget | null;
   upstream: {
-    upstream_method: string | null;
-    upstream_request_url: UrlMetadata | null;
-    upstream_http_status: number | null;
-  } | null;
+    protocol: UpstreamProtocol | null;
+    outcome: "NOT_DISPATCHED" | "SUCCEEDED" | "FAILED" | "INDETERMINATE";
+    request_target: {
+      value: string;
+      truncated: boolean;
+      original_bytes: number;
+    } | null;
+    http_status: number | null;
+  };
   outcome: {
     status: RequestRecordStatus;
     terminal_stage: ExecutionStage;
@@ -197,12 +207,16 @@ export interface RequestRecordDetail {
     completed_at: number;
     persisted_at: number;
     total_duration_ms: number;
+    upstream_request_sent_at: number | null;
     upstream_request_sent_after_ms: number | null;
     upstream_response_headers_after_ms: number | null;
     upstream_first_body_chunk_after_ms: number | null;
     first_response_body_after_ms: number | null;
     first_token_after_ms: number | null;
     max_upstream_response_idle_ms: number | null;
+  };
+  evidence: {
+    schema_version: number;
   };
   usage_fact: RequestUsageFact | null;
 }
@@ -220,7 +234,7 @@ export interface EvidenceGapReasonCounts {
   retry_exhausted: number;
   permanent_persistence_error: number;
   conflicting_terminal: number;
-  record_without_receipt: number;
+  record_without_detail: number;
   worker_panicked: number;
   admission_task_unavailable: number;
 }
@@ -506,6 +520,7 @@ export interface PatchEvaluatedDiagnosticDetail {
 
 export interface PatchLayerDiagnosticDetail {
   variant_id: number;
+  version_id: number;
   origin: PatchVariantOrigin;
   status: PatchLayerStatus;
   rule_count: number;
@@ -515,7 +530,8 @@ export interface PatchLayerDiagnosticDetail {
 
 export interface PatchRuleDiagnosticDetailCommon {
   variant_id: number;
-  rule_id: number;
+  version_id: number;
+  rule_ordinal: number;
   origin: PatchVariantOrigin;
   placement: PatchPlacement;
   target: string;
@@ -531,15 +547,19 @@ export interface PatchRuleAppliedDiagnosticDetail
 
 export interface PatchRuleOverriddenDiagnosticDetail
   extends PatchRuleDiagnosticDetailCommon {
-  effective_rule_id: number;
+  effective_variant_id: number;
+  effective_version_id: number;
+  effective_rule_ordinal: number;
 }
 
 export interface PatchConflictDiagnosticDetail {
   lower_variant_id: number;
-  lower_rule_id: number;
+  lower_version_id: number;
+  lower_rule_ordinal: number;
   lower_origin: PatchVariantOrigin;
   higher_variant_id: number;
-  higher_rule_id: number;
+  higher_version_id: number;
+  higher_rule_ordinal: number;
   higher_origin: PatchVariantOrigin;
   placement: "BODY";
   lower_target: string;
@@ -582,28 +602,16 @@ export type TransformOutcome =
   | "FATAL_ERROR"
   | "OBSERVATION_DEGRADED";
 export const TRANSFORM_DIAGNOSTIC_OUTCOMES = [
-  "FATAL_ERROR",
-  "EXPLICIT_REJECT",
-  "CONTROLLED_LOSS_MAJOR",
-  "EVIDENCE_INCOMPLETE",
-  "OBSERVATION_DEGRADED",
-  "CONTROLLED_LOSS_MINOR",
-  "LOSSLESS",
-  "PASSTHROUGH",
-  "NOT_REQUIRED",
+  "FAILED",
+  "LOSSY",
+  "EXACT",
 ] as const;
 export type TransformDiagnosticOutcome =
   (typeof TRANSFORM_DIAGNOSTIC_OUTCOMES)[number];
-export type TransformIssueOutcome = Exclude<
-  TransformOutcome,
-  "PASSTHROUGH" | "LOSSLESS"
->;
+export type TransformIssueOutcome = Exclude<TransformDiagnosticOutcome, "EXACT">;
 export const TRANSFORM_ISSUE_OUTCOMES = [
-  "FATAL_ERROR",
-  "EXPLICIT_REJECT",
-  "CONTROLLED_LOSS_MAJOR",
-  "OBSERVATION_DEGRADED",
-  "CONTROLLED_LOSS_MINOR",
+  "FAILED",
+  "LOSSY",
 ] as const satisfies readonly TransformIssueOutcome[];
 export const TRANSFORM_ACTIONS = [
   "PASS_THROUGH",
@@ -750,7 +758,6 @@ export interface TransformSourceDiagnosticsSignal {
   classified_request_count: number;
   not_reached_request_count: number;
   attention_request_count: number;
-  evidence_incomplete_request_count: number;
   highest_attention_outcome: TransformDiagnosticOutcome | null;
   highest_attention_request_count: number;
 }
@@ -933,7 +940,7 @@ export interface RequestRecordListParams {
   provider_id?: number;
   model_id?: number;
   source_id?: number;
-  provider_key_id?: number;
+  provider_credential_id?: number;
   logical_model_id?: number;
   requested_model_namespace?: RequestedModelNamespace;
   requested_model_variant?: RequestedModelVariant;

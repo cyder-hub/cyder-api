@@ -2,7 +2,6 @@ import { request } from "./http";
 import type {
   FxRateFact,
   FxRateFactPage,
-  FxRateProvider,
   FxRateStatus,
   FxRefreshResult,
   ManualFxRatePayload,
@@ -14,13 +13,13 @@ export function getFxRateStatus(): Promise<FxRateStatus> {
 }
 
 export function getFxRateFacts(
-  cursor: { createdAt: number; id: number } | null = null,
+  cursor: { observedAt: number; id: number } | null = null,
   limit = 50,
 ): Promise<FxRateFactPage> {
   return request.get("/ai/manager/api/fx-rates/facts", {
     params: {
       ...(cursor
-        ? { cursor_created_at: cursor.createdAt, cursor_id: cursor.id }
+        ? { cursor_observed_at: cursor.observedAt, cursor_id: cursor.id }
         : {}),
       limit,
     },
@@ -40,12 +39,10 @@ export function recordManualFxRate(
 export function configureAutomaticFxSource(
   expectedRevision: number,
   enabled: boolean,
-  provider: FxRateProvider = "ECB",
 ): Promise<FxRefreshResult> {
   return request.put("/ai/manager/api/fx-rates/automatic-source", {
     expected_revision: expectedRevision,
     enabled,
-    provider,
   });
 }
 

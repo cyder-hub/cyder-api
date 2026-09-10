@@ -101,15 +101,36 @@ test("adjustment intent IDs are UUIDs and remain caller-owned across a retry", (
     }).amount_micros,
     0,
   );
+  assert.throws(
+    () =>
+      buildCreditAdjustmentPayload({
+        operationId: operationId.toUpperCase(),
+        operation: "ADD",
+        amount: "1",
+        reason: "bad ID",
+      }),
+    /OPERATION_ID_INVALID/,
+  );
+  assert.throws(
+    () =>
+      buildCreditAdjustmentPayload({
+        operationId,
+        operation: "ADD",
+        amount: "1",
+        reason: "界".repeat(501),
+      }),
+    /REASON_TOO_LONG/,
+  );
 });
 
 test("API key credit UI uses server contracts, keyset pagination, conflict reload, and exact Record cost links", async () => {
-  const [service, edit, adjustment, state, panel] = await Promise.all([
+  const [service, edit, adjustment, state, panel, types] = await Promise.all([
     readSource("src/services/creditAccounts.ts"),
     readSource("src/pages/api-key/composables/useApiKeyGovernance.ts"),
     readSource("src/pages/api-key/components/CreditAdjustmentDialog.vue"),
     readSource("src/pages/api-key/composables/useCreditAccount.ts"),
     readSource("src/pages/api-key/components/ApiKeyCreditPanel.vue"),
+    readSource("src/services/types/creditAccounts.ts"),
   ]);
 
   assert.match(service, /cursor_created_at/);
@@ -122,10 +143,26 @@ test("API key credit UI uses server contracts, keyset pagination, conflict reloa
   assert.match(adjustment, /props\.intentResetToken/);
   assert.match(state, /isCreditRevisionConflict\(error\)/);
   assert.match(state, /await loadAccount\(accountId\)/);
+  assert.match(panel, /lastAdjustment\.receipt\.balance_revision/);
+  assert.match(panel, /lastAdjustment\.receipt\.applied_delta_micros/);
+  assert.match(panel, /account\.balance_revision/);
   assert.match(panel, /buildRecordCostLocation\(transaction\.request_id\)/);
   assert.match(panel, /replenishment_timezone/);
   assert.match(panel, /transactions\.loadMore/);
   assert.doesNotMatch(panel, /rerate|re-rate/i);
+  assert.match(types, /balance_revision: number/);
+  assert.match(types, /version_id: number/);
+  assert.match(types, /version_no: number/);
+  assert.match(types, /schema_version: number/);
+  assert.match(types, /manager_operation_id: string \| null/);
+  assert.match(types, /receipt: CreditAdjustmentReceipt/);
+
+  const accountRepository = await readSource(
+    "../crates/database/src/credit_account/account.rs",
+  );
+  assert.match(accountRepository, /credit_adjustment_receipt::dsl::reason/);
+  assert.match(accountRepository, /eq_any\(&operation_ids\)/);
+  assert.doesNotMatch(accountRepository, /credit_transaction::dsl::reason/);
 });
 
 test("English and Chinese copy covers zero, negative, plans, and transactions", async () => {

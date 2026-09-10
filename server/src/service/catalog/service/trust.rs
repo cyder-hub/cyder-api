@@ -650,14 +650,16 @@ impl CatalogService {
         )
         .await
         {
-            Ok(row) if row.id == api_key_id => Some(self.load_cache_api_key(row).await.map_err(
-                |source| CatalogSyncError {
-                    stage: CatalogSyncStage::Load,
-                    committed,
-                    source,
-                },
-            )?),
-            Ok(row) => {
+            Ok(Some(row)) if row.id == api_key_id => Some(
+                self.load_cache_api_key(row)
+                    .await
+                    .map_err(|source| CatalogSyncError {
+                        stage: CatalogSyncStage::Load,
+                        committed,
+                        source,
+                    })?,
+            ),
+            Ok(Some(row)) => {
                 return Err(CatalogSyncError {
                     stage: CatalogSyncStage::Load,
                     committed,
@@ -667,7 +669,7 @@ impl CatalogService {
                     )),
                 });
             }
-            Err(PersistenceError::NotFound(_)) => None,
+            Ok(None) | Err(PersistenceError::NotFound(_)) => None,
             Err(error) => {
                 return Err(CatalogSyncError {
                     stage: CatalogSyncStage::Load,

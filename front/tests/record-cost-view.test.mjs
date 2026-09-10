@@ -35,7 +35,7 @@ const costView = (requestId, withLocal = true) => ({
         created_at: 1,
         fact: {
           schema_version: 2,
-          engine_version: 1,
+          engine_version: 2,
           status: "RATED",
           billing_mode: "METERED",
           non_billable_reason: null,
@@ -92,6 +92,21 @@ test("all five CostFact statuses and global runtime attention have explicit sema
   assert.equal(evidenceRuntimeNeedsAttention(runtime()), false);
   assert.equal(evidenceRuntimeNeedsAttention(runtime({ gap_total: 1 })), true);
   assert.equal(evidenceRuntimeNeedsAttention(runtime({ accepting: false })), true);
+});
+
+test("terminal CostFact DTO exposes stable profile-band-item references without legacy rules", async () => {
+  const [types, panel] = await Promise.all([
+    readSource("src/services/types/costFacts.ts"),
+    readSource("src/pages/record/components/RecordCostPanel.vue"),
+  ]);
+  assert.match(types, /price_profile: SelectedPriceProfile/);
+  assert.match(types, /band_ordinal: number/);
+  assert.match(types, /price_item_ordinal: number/);
+  assert.match(types, /engine_version: 2/);
+  assert.doesNotMatch(types, /band_is_tier|rule_id|promotion/);
+  assert.match(panel, /selected_band\.band\.min_total_input_tokens/);
+  assert.match(panel, /adjustment_math\.unadjusted_subtotal_picos/);
+  assert.match(panel, /line\.price_profile.*line\.band_ordinal.*line\.price_item_ordinal/s);
 });
 
 test("CostFact failures retain server diagnostics", () => {
@@ -169,13 +184,11 @@ test("Record Cost panel is lazy, responsive, server-authoritative, and single-fa
   assert.match(panel, /comparison\.difference_ratio/);
   assert.match(panel, /comparison\.reason/);
   assert.match(panel, /runtime\.globalHelp/);
-  assert.match(panel, /settlementSourceAmount/);
   assert.match(panel, /settlementAccountAmount/);
-  assert.match(panel, /unknown_exposure_delta/);
   assert.match(panel, /name: 'ApiKey'/);
   assert.match(panel, /name: 'FxRate'/);
   assert.match(panel, /v-if="!view\.settlement"/);
-  assert.doesNotMatch(panel, /unknown_exposure_delta\s*\?\?\s*0/);
+  assert.doesNotMatch(panel, /unknown_exposure_delta|settlementSourceAmount/);
   assert.match(panel, /grid-cols-1/);
   assert.doesNotMatch(panel, /rerate|revision|history|\.reduce\(|calculated\s*[+\-*/]/i);
   assert.match(state, /AbortController/);

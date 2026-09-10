@@ -171,7 +171,7 @@ impl From<PortableConfigExportError> for PortableConfigHttpError {
                 PortableConfigExportErrorKind::SecretUnavailable
             }
             PortableConfigExportError::DomainValue
-            | PortableConfigExportError::ManifestInvalid
+            | PortableConfigExportError::ManifestInvalid(_)
             | PortableConfigExportError::CountOverflow => {
                 PortableConfigExportErrorKind::ManifestInvalid
             }

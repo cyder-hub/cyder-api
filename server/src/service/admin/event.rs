@@ -78,20 +78,15 @@ const MODEL_SOURCE_FIELDS: &[&str] = &[
     "source_selection_mode",
     "binding_count",
 ];
-const MODEL_RATE_CARD_FIELDS: &[&str] = &[
-    "action",
-    "model_id",
-    "binding_changed",
-    "no_effective_version_warning",
-];
-const PROMOTION_FIELDS: &[&str] = &["action", "promotion_id", "revision", "target_scope"];
+const MODEL_RATE_CARD_FIELDS: &[&str] = &["action", "model_id", "revision", "billing_mode"];
+const PRICING_ADJUSTMENT_FIELDS: &[&str] = &["action", "pricing_adjustment_id", "model_id"];
 const PROVIDER_FIELDS: &[&str] = &["action", "provider_id", "is_enabled", "source_count"];
 const PROVIDER_BOOTSTRAP_FIELDS: &[&str] = &[
     "action",
     "provider_id",
     "is_enabled",
     "source_count",
-    "provider_api_key_id",
+    "provider_credential_id",
     "model_id",
     "check_performed",
 ];
@@ -104,9 +99,13 @@ const PROVIDER_SOURCE_FIELDS: &[&str] = &[
     "is_enabled",
     "is_default",
 ];
-const PROVIDER_API_KEY_FIELDS: &[&str] =
-    &["action", "provider_id", "provider_api_key_id", "is_enabled"];
-const RATE_CARD_FIELDS: &[&str] = &["action", "rate_card_id", "card_revision", "immediate"];
+const PROVIDER_CREDENTIAL_FIELDS: &[&str] = &[
+    "action",
+    "provider_id",
+    "provider_credential_id",
+    "is_enabled",
+];
+const RATE_CARD_FIELDS: &[&str] = &["action", "rate_card_id", "revision"];
 const SOURCE_REQUEST_PATCH_FIELDS: &[&str] = &["upstream_source_id", "variant_id", "rule_count"];
 const MODEL_SOURCE_REQUEST_PATCH_FIELDS: &[&str] =
     &["upstream_source_id", "model_id", "variant_id", "rule_count"];
@@ -191,29 +190,17 @@ fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
                 require_target_identity: false,
             }
         }
-        "manager.model_rate_card_bound"
-        | "manager.model_rate_card_unbound"
-        | "manager.model_rate_card_quick_created_and_bound"
-        | "manager.model_rate_card_draft_published_and_bound" => AdminMutationEventSchema {
+        "manager.model_rate_card_updated" => AdminMutationEventSchema {
             required_fields: MODEL_RATE_CARD_FIELDS,
-            optional_fields: &[
-                "previous_rate_card_id",
-                "rate_card_id",
-                "binding_revision",
-                "card_revision",
-                "version_id",
-                "version_revision",
-                "effective_from",
-            ],
+            optional_fields: &["previous_rate_card_id", "current_rate_card_id"],
             require_target_identity: false,
         },
-        "manager.promotion_created"
-        | "manager.promotion_updated"
-        | "manager.promotion_cancelled"
-        | "manager.promotion_terminated" => AdminMutationEventSchema {
-            required_fields: PROMOTION_FIELDS,
-            optional_fields: &["provider_id", "model_id"],
-            require_target_identity: true,
+        "manager.pricing_adjustment_created"
+        | "manager.pricing_adjustment_stopped"
+        | "manager.pricing_adjustment_deleted" => AdminMutationEventSchema {
+            required_fields: PRICING_ADJUSTMENT_FIELDS,
+            optional_fields: &["starts_at", "ends_at", "stopped_at", "factor_ppm"],
+            require_target_identity: false,
         },
         "manager.provider_created" | "manager.provider_updated" | "manager.provider_deleted" => {
             AdminMutationEventSchema {
@@ -234,34 +221,22 @@ fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
             optional_fields: &[],
             require_target_identity: false,
         },
-        "manager.provider_api_key_created"
-        | "manager.provider_api_key_updated"
-        | "manager.provider_api_key_deleted"
-        | "manager.provider_api_key_replaced"
-        | "manager.provider_api_key_revealed" => AdminMutationEventSchema {
-            required_fields: PROVIDER_API_KEY_FIELDS,
+        "manager.provider_credential_created"
+        | "manager.provider_credential_updated"
+        | "manager.provider_credential_deleted"
+        | "manager.provider_credential_revealed" => AdminMutationEventSchema {
+            required_fields: PROVIDER_CREDENTIAL_FIELDS,
             optional_fields: &[],
             require_target_identity: false,
         },
         "manager.rate_card_created"
         | "manager.rate_card_metadata_updated"
         | "manager.rate_card_archived"
-        | "manager.rate_card_restored"
-        | "manager.rate_card_draft_replaced"
-        | "manager.rate_card_draft_created"
-        | "manager.rate_card_draft_discarded"
-        | "manager.rate_card_version_published"
+        | "manager.rate_card_version_created"
         | "manager.rate_card_version_cancelled"
-        | "manager.rate_card_copied"
         | "manager.rate_card_deleted" => AdminMutationEventSchema {
             required_fields: RATE_CARD_FIELDS,
-            optional_fields: &[
-                "version_id",
-                "version_revision",
-                "effective_from",
-                "before_state",
-                "after_state",
-            ],
+            optional_fields: &["version_id", "version_no", "effective_from", "payload_hash"],
             require_target_identity: false,
         },
         "manager.source_request_patch_variant_created"
@@ -468,19 +443,6 @@ mod tests {
             duplicate.validate(),
             Err(("duplicate_field", Some("revision")))
         );
-
-        let ambiguous = AdminMutationEvent::with_fields(
-            "manager.promotion_created",
-            [
-                AdminMutationEventField::new("action", "create"),
-                AdminMutationEventField::new("promotion_id", 1),
-                AdminMutationEventField::new("revision", 0),
-                AdminMutationEventField::new("target_scope", "PROVIDER"),
-                AdminMutationEventField::new("provider_id", 7),
-                AdminMutationEventField::new("model_id", 8),
-            ],
-        );
-        assert_eq!(ambiguous.validate(), Err(("invalid_target_identity", None)));
 
         assert_eq!(
             AdminMutationEvent::new("manager.unregistered").validate(),

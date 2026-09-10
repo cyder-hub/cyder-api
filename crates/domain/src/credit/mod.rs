@@ -2,6 +2,7 @@
 //!
 //! This module intentionally has no SQL, HTTP, cache, or worker dependencies.
 
+mod ledger;
 mod money;
 mod plan;
 mod schedule;
@@ -18,19 +19,28 @@ pub use crate::enums::{
     CreditReplenishmentInterval, CreditReplenishmentMode, CreditSettlementStatus,
     CreditTransactionKind,
 };
+pub use ledger::{
+    CreditAdjustmentPlan, CreditAdjustmentReceiptFact, CreditLedgerEntry, CreditLedgerError,
+    CreditSettlementProjectionEntry, MAX_CREDIT_REASON_SCALARS, RebuiltCreditBalanceProjection,
+    adjustment_transaction_kind, canonical_credit_reason, parse_credit_operation_id,
+    rebuild_credit_balance,
+};
 pub use money::{
     CreditAdjustmentOperation, CreditAdjustmentOutcome, CreditAmountError, CreditBalanceProjection,
     MAX_MANAGER_AMOUNT_MICROS, ManagerAmountMicros,
 };
 pub use plan::{
-    CreditReplenishmentPlanPayload, CreditReplenishmentPlanValidationError,
-    ValidatedCreditReplenishmentPlan,
+    CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION, CreditReplenishmentPlanPayload,
+    CreditReplenishmentPlanValidationError, ValidatedCreditReplenishmentPlan,
 };
 pub use schedule::{
     CreditCycleBoundary, CreditReplenishmentTerms, CreditScheduleError, cycle_containing,
     next_cycle,
 };
-pub use settlement::{BillingContract, SettlementBasis, SettlementContractError};
+pub use settlement::{
+    BillingContract, CREDIT_SETTLEMENT_SCHEMA_VERSION, CreditSettlementFailureReason,
+    SettlementBasis, SettlementContractError,
+};
 pub use settlement::{
     CreditProjectionMutationDraft, CreditSettlementDraft, CreditTransactionDraft,
     TerminalCreditSettlementDraft,

@@ -59,7 +59,7 @@ fn recovery_codes(prefix: char, now: i64) -> Vec<NewManagerTotpRecoveryCode> {
     (0..RECOVERY_CODE_COUNT)
         .map(|index| NewManagerTotpRecoveryCode {
             code_id: format!("{prefix}{index:03}"),
-            code_verifier: format!("verifier-{prefix}-{index}"),
+            code_verifier: format!("$argon2id$v=19$m=8,t=1,p=1$fixture${prefix}{index:03}verifier"),
             created_at: now,
         })
         .collect()
@@ -91,8 +91,7 @@ async fn assert_lifecycle_state_unchanged(
         .expect("session should load")
         .expect("session should remain");
     assert_eq!(
-        serde_json::to_value(&session).expect("session should serialize"),
-        serde_json::to_value(expected_session).expect("expected session should serialize"),
+        session, *expected_session,
         "session mutation must roll back"
     );
     let active = ManagerAuthInstance::list_active_instances(database, now)
@@ -319,10 +318,8 @@ async fn manager_totp_lifecycle_transactions_replace_codes_epochs_and_sessions_a
     .await
     .expect("enrollment transaction should succeed");
     assert_eq!(enrolled.revoked_sessions, 1);
-    assert_eq!(
-        ManagerTotpRecoveryCode::list(&runtime).await.unwrap().len(),
-        10
-    );
+    let enrolled_codes = ManagerTotpRecoveryCode::list(&runtime).await.unwrap();
+    assert_eq!(enrolled_codes.len(), 10);
     assert_eq!(
         ManagerAuthInstance::get_instance(&runtime, old_session.id)
             .await
@@ -359,7 +356,7 @@ async fn manager_totp_lifecycle_transactions_replace_codes_epochs_and_sessions_a
         &runtime,
         replaced_epoch,
         "B000",
-        "verifier-B-0",
+        &replacement_codes[0].code_verifier,
         1_030,
         "totp_recovery_started",
     )
@@ -375,7 +372,7 @@ async fn manager_totp_lifecycle_transactions_replace_codes_epochs_and_sessions_a
             &runtime,
             replaced_epoch,
             "B000",
-            "verifier-B-0",
+            &replacement_codes[0].code_verifier,
             1_031,
             "totp_recovery_started",
         )
@@ -658,7 +655,7 @@ async fn manager_totp_lifecycle_rolls_back_at_every_sqlite_write_boundary() {
         &runtime,
         enabled_epoch,
         "F000",
-        "verifier-F-0",
+        &baseline_codes[0].code_verifier,
         1_200,
         "totp_recovery_started",
     )
@@ -734,10 +731,8 @@ async fn postgres_manager_totp_repository_matches_sqlite_contract() {
     .await
     .expect("postgres enrollment should succeed");
     assert_eq!(enrolled.revoked_sessions, 1);
-    assert_eq!(
-        ManagerTotpRecoveryCode::list(&runtime).await.unwrap().len(),
-        10
-    );
+    let postgres_enrolled_codes = ManagerTotpRecoveryCode::list(&runtime).await.unwrap();
+    assert_eq!(postgres_enrolled_codes.len(), 10);
     ManagerCredential::advance_totp_step_if_newer(&runtime, enabled_epoch, 101, 2_020)
         .await
         .expect("postgres step CAS should advance");
@@ -750,7 +745,7 @@ async fn postgres_manager_totp_repository_matches_sqlite_contract() {
         &runtime,
         enabled_epoch,
         "H000",
-        "verifier-H-0",
+        &postgres_enrolled_codes[0].code_verifier,
         2_030,
         "totp_recovery_started",
     )
@@ -768,7 +763,7 @@ async fn postgres_manager_totp_repository_matches_sqlite_contract() {
         ExpectedManagerTotpState::Enabled,
         replaced_epoch,
         totp_secret(102, 2_040),
-        recovery_codes('I', 2_040),
+        recovery_codes('J', 2_040),
         new_session("postgres-replaced", replaced_epoch, 2_040),
         2_040,
         "totp_recovery_completed",

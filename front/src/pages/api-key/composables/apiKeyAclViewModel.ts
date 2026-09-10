@@ -17,14 +17,14 @@ export function aclRuleTarget(
   logicalModelById: Map<number, LogicalModelDetail>,
   t: TranslateFn,
 ) {
-  if (rule.scope === "PROVIDER") {
+  if (rule.target_kind === "PROVIDER") {
     return providerNameById.get(rule.provider_id ?? -1) ?? t("common.notAvailable");
   }
-  if (rule.scope === "LOGICAL_MODEL") {
+  if (rule.target_kind === "LOGICAL_MODEL") {
     const logicalModel = logicalModelById.get(rule.logical_model_id ?? -1);
     return logicalModel
       ? t("apiKeyPage.rule.logicalTarget", {
-          name: logicalModel.logical_model.name,
+          name: logicalModel.logical_model.public_name,
           id: logicalModel.logical_model.id,
         })
       : t("apiKeyPage.rule.logicalMissing", {
@@ -39,11 +39,11 @@ export function logicalAclRuleSummary(
   logicalModelById: Map<number, LogicalModelDetail>,
   t: TranslateFn,
 ): string | null {
-  if (rule.scope !== "LOGICAL_MODEL") return null;
+  if (rule.target_kind !== "LOGICAL_MODEL") return null;
   const logicalModel = logicalModelById.get(rule.logical_model_id ?? -1);
   if (!logicalModel) return null;
   return t("apiKeyPage.rule.logicalSummary", {
-    target: `${logicalModel.target.provider.provider_key}/${logicalModel.target.model_name}`,
+    target: `${logicalModel.target.provider.provider_key}/${logicalModel.target.public_name}`,
     status: t(
       logicalModel.logical_model.is_enabled
         ? "apiKeyPage.rule.logicalEnabled"

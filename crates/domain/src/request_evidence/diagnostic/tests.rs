@@ -2,6 +2,7 @@ use super::*;
 
 use crate::{
     enums::{DownstreamProtocol, ExecutionStage, RequestPatchOperation, RequestPatchPlacement},
+    payload::{BoundedPayload, PayloadKind},
     {
         request_evidence::RequestRecordId,
         usage::{UsageFieldSet, UsageIssueReason},
@@ -17,7 +18,8 @@ fn collector() -> DiagnosticCollectorV3 {
 fn applied(index: usize) -> PatchRuleAppliedDetailV1 {
     PatchRuleAppliedDetailV1 {
         variant_id: 10,
-        rule_id: index as i64 + 1,
+        version_id: 100,
+        rule_ordinal: index as u16 + 1,
         origin: PatchVariantOriginV1::SourceBase,
         placement: RequestPatchPlacement::Body,
         target: DiagnosticTextV1::new(&format!("field.{index}")),
@@ -29,22 +31,27 @@ fn applied(index: usize) -> PatchRuleAppliedDetailV1 {
 fn overridden(index: usize) -> PatchRuleOverriddenDetailV1 {
     PatchRuleOverriddenDetailV1 {
         variant_id: 20,
-        rule_id: index as i64 + 1_000,
+        version_id: 200,
+        rule_ordinal: index as u16 + 1,
         origin: PatchVariantOriginV1::ModelBase,
         placement: RequestPatchPlacement::Query,
         target: DiagnosticTextV1::new(&format!("query-{index}")),
         action: RequestPatchOperation::Remove,
-        effective_rule_id: 99,
+        effective_variant_id: 21,
+        effective_version_id: 210,
+        effective_rule_ordinal: 1,
     }
 }
 
 fn conflict(index: usize) -> PatchConflictDetailV1 {
     PatchConflictDetailV1 {
         lower_variant_id: 30,
-        lower_rule_id: index as i64 + 2_000,
+        lower_version_id: 300,
+        lower_rule_ordinal: index as u16 + 1,
         lower_origin: PatchVariantOriginV1::SourceBase,
         higher_variant_id: 31,
-        higher_rule_id: index as i64 + 3_000,
+        higher_version_id: 310,
+        higher_rule_ordinal: index as u16 + 1,
         higher_origin: PatchVariantOriginV1::ModelBase,
         placement: RequestPatchPlacement::Body,
         lower_target: DiagnosticTextV1::new("body.parent"),
@@ -128,6 +135,7 @@ fn validation_rejects_mismatched_or_invalid_typed_combinations() {
             0,
             DiagnosticDetailV3::PatchLayer(PatchLayerDetailV1 {
                 variant_id: 1,
+                version_id: 10,
                 origin: PatchVariantOriginV1::SourceBase,
                 status: PatchLayerStatusV1::Dormant,
                 rule_count: 0,
@@ -322,6 +330,7 @@ fn full_contract_budget_is_partitioned_and_caps_at_128() {
                 3,
                 DiagnosticDetailV3::PatchLayer(PatchLayerDetailV1 {
                     variant_id,
+                    version_id: variant_id + 100,
                     origin: PatchVariantOriginV1::SourceBase,
                     status: PatchLayerStatusV1::Effective,
                     rule_count: 1,
@@ -368,18 +377,18 @@ fn full_contract_budget_is_partitioned_and_caps_at_128() {
         .unwrap();
 
     let events = collector.into_events();
-    assert_eq!(events.len(), MAX_DIAGNOSTIC_EVENTS_V3);
+    assert_eq!(events.len(), MAX_DIAGNOSTIC_EVENTS_V3 - 2);
     assert_eq!(
-        events[127].kind(),
+        events.last().expect("truncation event").kind(),
         DiagnosticEventKindV3::CollectionTruncated
     );
-    assert_eq!(events[127].sequence(), 128);
+    assert_eq!(events.last().expect("truncation event").sequence(), 126);
     assert_eq!(
         events
             .iter()
             .filter(|event| event.kind() == DiagnosticEventKindV3::TransformIssueGrouped)
             .count(),
-        66
+        64
     );
     assert_eq!(
         events
@@ -435,4 +444,17 @@ fn public_shapes_have_no_payload_secret_value_description_or_raw_error_fields() 
             "forbidden field: {forbidden}"
         );
     }
+}
+
+#[test]
+fn maximum_diagnostic_contract_fits_the_total_payload_budget() {
+    let request_id = RequestRecordId::parse(REQUEST_ID).unwrap();
+    let events = DiagnosticCollectorV3::full_contract_for_test(
+        request_id,
+        &"界".repeat(MAX_DIAGNOSTIC_TEXT_BYTES_V1),
+    )
+    .into_events();
+    assert_eq!(events.len(), MAX_DIAGNOSTIC_EVENTS_V3 - 2);
+    let payload = BoundedPayload::try_encode(PayloadKind::Diagnostic, &events).unwrap();
+    assert!(payload.len() <= MAX_DIAGNOSTIC_PAYLOAD_BYTES);
 }

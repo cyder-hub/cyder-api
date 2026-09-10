@@ -1,29 +1,23 @@
 use chrono::NaiveDate;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
 use super::error::PersistenceError;
-use {
-    crate::schema::db_enum::{DbFxRateProvider, DbNullableFxRateProvider},
-    cyder_domain::cost::rate_card::CurrencyCode,
-    cyder_domain::enums::{FxObservationKind, FxRateDerivation, FxRateProvider},
-    cyder_domain::fx::{
+use cyder_domain::{
+    cost::rate_card::CurrencyCode,
+    enums::{FxObservationKind, FxRateDerivation, FxRateProvider},
+    fx::{
         FxCandidateError, FxFactCandidate, FxObservationCandidate, FxRatePair, FxRatio,
-        FxRatioError,
+        FxRatioError, MAX_FX_FACTS_PER_OBSERVATION, SUPPORTED_FX_CURRENCIES,
     },
 };
 
-mod mapping;
 mod repository;
 
-#[cfg(test)]
-use mapping::fact_fingerprint;
-use mapping::{validate_fact_count, validate_sha256};
-
 pub const FX_OBSERVATION_QUERY_COUNT: usize = 2;
-pub const FX_SAME_CURRENCY_RESOLVE_QUERY_COUNT: usize = 2;
-pub const FX_PAIR_RESOLVE_QUERY_COUNT: usize = 3;
-pub const MAX_FX_FACTS_PER_OBSERVATION: usize = 1_024;
+pub const FX_SAME_CURRENCY_RESOLVE_QUERY_COUNT: usize = 1;
+pub const FX_PAIR_RESOLVE_QUERY_COUNT: usize = 1;
 pub const MAX_FX_FACT_LIST_LIMIT: i64 = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,8 +25,7 @@ pub struct FxAutomaticObservationInput {
     candidate: FxObservationCandidate,
     published_at: i64,
     effective_at: i64,
-    source_fingerprint: String,
-    raw_sha256: Option<String>,
+    raw_sha256: [u8; 32],
 }
 
 impl FxAutomaticObservationInput {
@@ -40,29 +33,22 @@ impl FxAutomaticObservationInput {
         candidate: FxObservationCandidate,
         published_at: i64,
         effective_at: i64,
-        source_fingerprint: impl Into<String>,
-        raw_sha256: Option<String>,
+        raw_sha256: [u8; 32],
     ) -> Result<Self, FxRateRepositoryError> {
         if candidate.kind() != FxObservationKind::Automatic
+            || candidate.facts().len() != MAX_FX_FACTS_PER_OBSERVATION
             || published_at < 0
             || published_at > candidate.observed_at_ms()
             || effective_at < 0
         {
             return Err(FxRateRepositoryError::InvalidObservation(
-                "automatic observation timestamps or source shape are invalid",
+                "automatic observation timestamps or graph are invalid",
             ));
-        }
-        validate_fact_count(candidate.facts().len())?;
-        let source_fingerprint = source_fingerprint.into();
-        validate_sha256("source fingerprint", &source_fingerprint)?;
-        if let Some(raw_sha256) = &raw_sha256 {
-            validate_sha256("raw response fingerprint", raw_sha256)?;
         }
         Ok(Self {
             candidate,
             published_at,
             effective_at,
-            source_fingerprint,
             raw_sha256,
         })
     }
@@ -74,7 +60,6 @@ impl FxAutomaticObservationInput {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FxManualObservationInput {
-    operation_id: Uuid,
     candidate: FxObservationCandidate,
     reason: String,
 }
@@ -88,35 +73,28 @@ impl FxManualObservationInput {
         observed_at: i64,
         server_local_date: NaiveDate,
     ) -> Result<Self, FxRateRepositoryError> {
-        if observed_at < 0 {
-            return Err(FxRateRepositoryError::InvalidObservation(
-                "manual observation time is invalid",
-            ));
-        }
         let reason = reason.into().trim().to_string();
-        if !(1..=500).contains(&reason.chars().count()) {
+        if observed_at < 0 || !(1..=500).contains(&reason.chars().count()) {
             return Err(FxRateRepositoryError::InvalidObservation(
-                "manual reason must contain between 1 and 500 Unicode scalars",
+                "manual observation time or reason is invalid",
             ));
         }
-        let direct =
-            FxFactCandidate::try_new(pair.clone(), ratio, FxRateDerivation::Direct, Vec::new())?;
-        let inverse = FxFactCandidate::try_new(
-            pair.inverse(),
-            ratio.inverse(),
-            FxRateDerivation::Inverse,
-            vec![0],
-        )?;
-        let candidate = FxObservationCandidate::manual_with_facts(
+        let mut digest = Sha256::new();
+        digest.update(b"cyder.fx-manual-operation.v1\0");
+        digest.update(operation_id.as_bytes());
+        let operation_sha256 = digest.finalize().into();
+        let candidate = FxObservationCandidate::manual(
             server_local_date,
             observed_at,
-            vec![direct, inverse],
+            pair,
+            ratio,
+            operation_sha256,
         )?;
-        Ok(Self {
-            operation_id,
-            candidate,
-            reason,
-        })
+        Ok(Self { candidate, reason })
+    }
+
+    pub fn candidate(&self) -> &FxObservationCandidate {
+        &self.candidate
     }
 }
 
@@ -124,37 +102,25 @@ impl FxManualObservationInput {
 pub struct PersistedFxRateFact {
     pub id: i64,
     pub observation_id: i64,
+    pub ordinal: u16,
     pub candidate: FxFactCandidate,
     pub parent_fact_ids: Vec<i64>,
-    pub provider_date: NaiveDate,
-    pub published_at: i64,
     pub effective_at: i64,
-    pub fingerprint: String,
-    pub created_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistedFxRateObservation {
     pub id: i64,
     pub candidate: FxObservationCandidate,
-    pub database_provider: FxRateProvider,
-    pub database_provider_date: NaiveDate,
-    pub published_at: i64,
-    pub fetched_at: i64,
-    pub effective_at: i64,
-    pub identity_fingerprint: String,
-    pub raw_sha256: Option<String>,
+    pub published_at: Option<i64>,
+    pub raw_sha256: Option<[u8; 32]>,
     pub manual_reason: Option<String>,
-    pub created_at: i64,
     pub facts: Vec<PersistedFxRateFact>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistedFxRateSourceState {
     pub automatic_enabled: bool,
-    pub active_provider: FxRateProvider,
-    pub pending_provider: Option<FxRateProvider>,
-    pub manual_override: bool,
     pub revision: i64,
     pub last_attempt_at: Option<i64>,
     pub last_success_at: Option<i64>,
@@ -171,7 +137,7 @@ pub struct AppendFxObservationResult {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FxRateFactCursor {
-    pub created_at: i64,
+    pub observed_at: i64,
     pub id: i64,
 }
 
@@ -196,12 +162,11 @@ pub struct FxRateSnapshot {
     pub observation_id: i64,
     pub derivation: Option<FxRateDerivation>,
     pub readiness_anchor_only: bool,
-    pub provider: FxRateProvider,
-    pub provider_date: NaiveDate,
-    pub published_at: i64,
-    pub fetched_at: i64,
+    pub provider: Option<FxRateProvider>,
+    pub provider_date: Option<NaiveDate>,
+    pub published_at: Option<i64>,
+    pub observed_at: i64,
     pub effective_at: i64,
-    pub created_at: i64,
 }
 
 impl FxRateSnapshot {
@@ -224,8 +189,6 @@ pub enum FxRateRepositoryError {
     SourceRevisionConflict { expected: i64, actual: i64 },
     #[error("automatic FX source is disabled")]
     AutomaticSourceDisabled,
-    #[error("FX provider does not match the active or pending source")]
-    SourceProviderConflict,
     #[error("FX fact cursor does not identify a persisted fact")]
     CursorNotFound,
     #[error("no persisted FX fact is available at pricing time {pricing_at}")]
@@ -252,6 +215,8 @@ pub enum FxRateRepositoryError {
     Persistence(#[from] PersistenceError),
 }
 
+pub struct FxRateRepository;
+
 impl From<diesel::result::Error> for FxRateRepositoryError {
     fn from(source: diesel::result::Error) -> Self {
         db_error("transaction", source)
@@ -265,8 +230,3 @@ fn db_error(operation: &'static str, source: diesel::result::Error) -> FxRateRep
 fn integrity(message: impl Into<String>) -> FxRateRepositoryError {
     FxRateRepositoryError::Integrity(message.into())
 }
-
-pub struct FxRateRepository;
-
-#[cfg(test)]
-mod tests;

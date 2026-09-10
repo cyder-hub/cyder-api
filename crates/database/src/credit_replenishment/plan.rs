@@ -22,10 +22,14 @@ impl CreditReplenishmentRepository {
                 Box::pin(async move {
                     credit_plan_transaction!(connection as conn, {
                         let _account = lock_account!(conn, backend, account_id);
+                        let _projection = lock_balance_row_for_cycle!(conn, backend, account_id);
                         let (existing, latest_version) = load_plan_rows!(conn, account_id);
-                        let (plan, version_number, effective_from) = if let Some(mut plan) =
-                            existing
-                        {
+                        let (plan, version_no, effective_from) = if let Some(mut plan) = existing {
+                            if now_ms < plan.created_at {
+                                return Err(CreditReplenishmentRepositoryError::Validation(
+                                    "plan mutation timestamp precedes plan creation",
+                                ));
+                            }
                             if plan.revision != expected_revision {
                                 return Err(CreditReplenishmentRepositoryError::RevisionConflict {
                                     expected: expected_revision,
@@ -81,7 +85,7 @@ impl CreditReplenishmentRepository {
                             })?;
                             (
                                 plan,
-                                latest.version.checked_add(1).ok_or(
+                                latest.version_no.checked_add(1).ok_or(
                                     CreditReplenishmentRepositoryError::Validation(
                                         "plan version overflow",
                                     ),
@@ -116,7 +120,8 @@ impl CreditReplenishmentRepository {
                         let version = CreditReplenishmentPlanVersionRow {
                             id: id_generator.generate_id(),
                             plan_id: plan.id,
-                            version: version_number,
+                            version_no,
+                            schema_version: validated.schema_version as i16,
                             mode: validated.mode,
                             amount_picos: validated.amount_picos,
                             cap_amount_picos: validated.cap_amount_picos,
@@ -156,6 +161,7 @@ impl CreditReplenishmentRepository {
                 Box::pin(async move {
                     credit_plan_transaction!(connection as conn, {
                         let _account = lock_account!(conn, backend, account_id);
+                        let _projection = lock_balance_row_for_cycle!(conn, backend, account_id);
                         let (plan, version) = load_plan_rows!(conn, account_id);
                         let mut plan = plan
                             .ok_or(CreditReplenishmentRepositoryError::PlanNotFound(account_id))?;
@@ -164,6 +170,11 @@ impl CreditReplenishmentRepository {
                                 "replenishment plan is missing its version".to_string(),
                             )
                         })?;
+                        if now_ms < plan.created_at {
+                            return Err(CreditReplenishmentRepositoryError::Validation(
+                                "plan mutation timestamp precedes plan creation",
+                            ));
+                        }
                         if plan.revision != expected_revision {
                             return Err(CreditReplenishmentRepositoryError::RevisionConflict {
                                 expected: expected_revision,

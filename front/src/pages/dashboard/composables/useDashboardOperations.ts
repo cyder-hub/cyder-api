@@ -24,19 +24,11 @@ export interface UseDashboardOperationsOptions {
 
 export function transformOutcomeBadgeClass(outcome: TransformDiagnosticOutcome) {
   switch (outcome) {
-    case "FATAL_ERROR":
-    case "EXPLICIT_REJECT":
+    case "FAILED":
       return "border-red-200 bg-red-50 text-red-700 hover:bg-red-50";
-    case "CONTROLLED_LOSS_MAJOR":
+    case "LOSSY":
       return "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-50";
-    case "EVIDENCE_INCOMPLETE":
-      return "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-50";
-    case "OBSERVATION_DEGRADED":
-    case "CONTROLLED_LOSS_MINOR":
-      return "border-yellow-200 bg-yellow-50 text-yellow-800 hover:bg-yellow-50";
-    case "LOSSLESS":
-    case "PASSTHROUGH":
-    case "NOT_REQUIRED":
+    case "EXACT":
       return "border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-50";
   }
 }

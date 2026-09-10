@@ -250,13 +250,13 @@ async function reviewRename(name: string): Promise<void> {
       renameDetail.value = current;
       renameExpectedRevision.value = current.logical_model.revision;
       return logicalModelService.previewLogicalModelRename(id, {
-        name: renameName.value,
+        public_name: renameName.value,
         expected_revision: renameExpectedRevision.value,
       });
     },
     apply: (preview) =>
       logicalModelService.applyLogicalModelRename(id, {
-        name: renameName.value,
+        public_name: renameName.value,
         expected_revision: renameExpectedRevision.value,
         contract_version: preview.impact.contract_version,
         state_fingerprint: preview.state_fingerprint,
@@ -291,7 +291,7 @@ async function previewTargetSwitch(targetModelId: number): Promise<void> {
   if (!detail) return;
   switchOpen.value = false;
   await lifecycle.show({
-    title: t("lifecycle.switch.title", { name: detail.logical_model.name }),
+    title: t("lifecycle.switch.title", { name: detail.logical_model.public_name }),
     description: t("lifecycle.switch.description"),
     confirmLabel: t("lifecycle.switch.confirm"),
     preview: () =>
@@ -307,7 +307,7 @@ async function previewTargetSwitch(targetModelId: number): Promise<void> {
       ),
     onApplied: () => {
       toastController.success(
-        t("lifecycle.switch.success", { name: detail.logical_model.name }),
+        t("lifecycle.switch.success", { name: detail.logical_model.public_name }),
       );
       switchDetail.value = null;
     },
@@ -316,7 +316,7 @@ async function previewTargetSwitch(targetModelId: number): Promise<void> {
 
 async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
   await lifecycle.show({
-    title: t("lifecycle.deleteLogical.title", { name: item.logical_model.name }),
+    title: t("lifecycle.deleteLogical.title", { name: item.logical_model.public_name }),
     description: t("lifecycle.deleteLogical.description"),
     confirmLabel: t("lifecycle.deleteLogical.confirm"),
     preview: () =>
@@ -328,7 +328,7 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
       }),
     onApplied: () => {
       toastController.success(
-        t("lifecycle.deleteLogical.success", { name: item.logical_model.name }),
+        t("lifecycle.deleteLogical.success", { name: item.logical_model.public_name }),
       );
     },
   });

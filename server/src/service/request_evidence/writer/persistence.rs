@@ -141,8 +141,8 @@ pub(super) async fn process_submission(
                     EvidenceConflictKind::ConflictingTerminal => {
                         EvidenceGapReason::ConflictingTerminal
                     }
-                    EvidenceConflictKind::RecordWithoutReceipt => {
-                        EvidenceGapReason::RecordWithoutReceipt
+                    EvidenceConflictKind::RecordWithoutDetail => {
+                        EvidenceGapReason::RecordWithoutDetail
                     }
                 };
                 submission.complete(

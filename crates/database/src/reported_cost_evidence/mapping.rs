@@ -1,24 +1,37 @@
+use cyder_domain::cost::rating::{
+    REPORTED_COST_EVIDENCE_PAYLOAD_SCHEMA_VERSION_V1, decode_reported_cost_evidence_payload,
+    encode_reported_cost_evidence_payload,
+};
+
 use super::*;
+
+const REPORTED_COST_EVIDENCE_SCHEMA_VERSION: i16 = 1;
+const REPORTED_COST_CURRENCY: &str = "USD";
 
 pub(crate) fn encode_row(
     request_record_id: i64,
     evidence: &ReportedCostEvidence,
-) -> ReportedCostEvidenceRow {
-    let details = evidence.details();
-    ReportedCostEvidenceRow {
-        request_record_id,
-        profile: encode_profile(evidence.profile()).to_string(),
-        state: encode_state(evidence.state()).to_string(),
-        amount_picos: evidence.amount().map(ReportedUsdAmount::amount_picos),
-        raw_scalar: evidence.raw_scalar().map(str::to_string),
-        json_path: evidence.json_path().map(str::to_string),
-        details_json: details.map(|value| value.json().to_string()),
-        details_original_size_bytes: details.map(ReportedCostDetails::original_size_bytes),
-        details_sha256: details.map(|value| value.sha256().as_hex()),
-        details_truncated: details.is_some_and(ReportedCostDetails::truncated),
-        error_code: evidence.error_code().map(str::to_string),
-        observed_at: evidence.observed_at(),
+) -> Result<ReportedCostEvidenceRow, ReportedCostEvidenceRepositoryError> {
+    if request_record_id <= 0 {
+        return Err(ReportedCostEvidenceRepositoryError::RequestRecordNotFound(
+            request_record_id,
+        ));
     }
+    let evidence_payload = encode_reported_cost_evidence_payload(evidence)?;
+    Ok(ReportedCostEvidenceRow {
+        request_record_id,
+        schema_version: REPORTED_COST_EVIDENCE_SCHEMA_VERSION,
+        profile: encode_profile(evidence.profile())?.to_string(),
+        state: encode_state(evidence.state()).to_string(),
+        currency_code: REPORTED_COST_CURRENCY.to_string(),
+        amount_picos: evidence.amount().map(ReportedUsdAmount::amount_picos),
+        observed_at: evidence.observed_at(),
+        evidence_payload_schema_version: i16::try_from(
+            REPORTED_COST_EVIDENCE_PAYLOAD_SCHEMA_VERSION_V1,
+        )
+        .expect("reported cost payload schema version fits SMALLINT"),
+        evidence_payload,
+    })
 }
 
 pub(crate) fn decode_row(
@@ -27,6 +40,12 @@ pub(crate) fn decode_row(
     if row.request_record_id <= 0 {
         return Err(integrity("invalid RequestRecord identity"));
     }
+    if row.schema_version != REPORTED_COST_EVIDENCE_SCHEMA_VERSION {
+        return Err(integrity("unsupported reported cost evidence schema"));
+    }
+    if row.currency_code != REPORTED_COST_CURRENCY {
+        return Err(integrity("invalid reported cost evidence currency"));
+    }
     let profile = decode_profile(&row.profile)?;
     let state = decode_state(&row.state)?;
     let amount = row
@@ -34,57 +53,33 @@ pub(crate) fn decode_row(
         .map(ReportedUsdAmount::from_picos)
         .transpose()
         .map_err(|_| integrity("negative reported cost amount"))?;
-    let details_fields_present = [
-        row.details_json.is_some(),
-        row.details_original_size_bytes.is_some(),
-        row.details_sha256.is_some(),
-    ];
-    let details = if details_fields_present.iter().all(|present| *present) {
-        let fingerprint = cyder_domain::cost::rating::RatingFingerprint::parse_hex(
-            row.details_sha256.as_deref().unwrap(),
-        )
-        .map_err(|_| integrity("invalid reported cost details SHA-256"))?;
-        let details = ReportedCostDetails::try_new(
-            row.details_json.as_deref().unwrap(),
-            row.details_original_size_bytes.unwrap(),
-            fingerprint,
-        )?;
-        if details.truncated() != row.details_truncated {
-            return Err(integrity("reported cost details truncation flag mismatch"));
-        }
-        Some(details)
-    } else if details_fields_present.iter().all(|present| !*present) && !row.details_truncated {
-        None
-    } else {
-        return Err(integrity("partial reported cost details metadata"));
-    };
-    let evidence = ReportedCostEvidence::try_new(
+    let payload_schema_version = u16::try_from(row.evidence_payload_schema_version)
+        .map_err(|_| integrity("negative reported cost payload schema"))?;
+    let evidence = decode_reported_cost_evidence_payload(
+        payload_schema_version,
+        &row.evidence_payload,
         profile,
         state,
         amount,
-        row.raw_scalar,
-        row.json_path,
-        details,
-        row.error_code,
         row.observed_at,
-    )
-    .map_err(|error| integrity(format!("reported cost evidence failed validation: {error}")))?;
+    )?;
     Ok(PersistedReportedCostEvidence {
         request_record_id: row.request_record_id,
         evidence,
     })
 }
 
-fn encode_profile(value: ReportedCostProfile) -> &'static str {
+fn encode_profile(
+    value: ReportedCostProfile,
+) -> Result<&'static str, ReportedCostEvidenceRepositoryError> {
     match value {
-        ReportedCostProfile::None => "NONE",
-        ReportedCostProfile::OpenrouterUsageCostUsd => "OPENROUTER_USAGE_COST_USD",
+        ReportedCostProfile::None => Err(ReportedCostPayloadError::UnconfiguredProfile.into()),
+        ReportedCostProfile::OpenrouterUsageCostUsd => Ok("OPENROUTER_USAGE_COST_USD"),
     }
 }
 
 fn decode_profile(value: &str) -> Result<ReportedCostProfile, ReportedCostEvidenceRepositoryError> {
     match value {
-        "NONE" => Ok(ReportedCostProfile::None),
         "OPENROUTER_USAGE_COST_USD" => Ok(ReportedCostProfile::OpenrouterUsageCostUsd),
         _ => Err(integrity("invalid reported cost profile")),
     }

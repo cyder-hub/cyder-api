@@ -1,22 +1,6 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::{VersionPhase, VersionState};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RateCardRevisionTarget {
-    Card(i64),
-    Draft(i64),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RateCardMissingTarget {
-    Card(i64),
-    Version(i64),
-    Draft(i64),
-    Model(i64),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishedTimelineEntry {
     pub rate_card_id: i64,
@@ -49,24 +33,6 @@ pub fn resolve_published_version(
             rate_card_id,
             pricing_at,
         })
-}
-
-pub fn derive_version_phase(
-    state: VersionState,
-    version_id: i64,
-    effective_from: Option<i64>,
-    current_version_id: Option<i64>,
-    now: i64,
-) -> VersionPhase {
-    match state {
-        VersionState::Draft => VersionPhase::Draft,
-        VersionState::Cancelled => VersionPhase::Cancelled,
-        VersionState::Published if effective_from.is_some_and(|at| at > now) => {
-            VersionPhase::Future
-        }
-        VersionState::Published if current_version_id == Some(version_id) => VersionPhase::Current,
-        VersionState::Published => VersionPhase::Historical,
-    }
 }
 
 #[cfg(test)]
@@ -112,29 +78,5 @@ mod tests {
             resolve_published_version(2, &timeline, 1_000),
             Err(PublishedVersionResolutionError::NoEffectiveVersion { .. })
         ));
-    }
-
-    #[test]
-    fn phase_derivation_keeps_cancelled_and_future_out_of_current() {
-        assert_eq!(
-            derive_version_phase(VersionState::Draft, 1, None, None, 100),
-            VersionPhase::Draft
-        );
-        assert_eq!(
-            derive_version_phase(VersionState::Cancelled, 2, Some(50), Some(2), 100),
-            VersionPhase::Cancelled
-        );
-        assert_eq!(
-            derive_version_phase(VersionState::Published, 3, Some(101), Some(2), 100),
-            VersionPhase::Future
-        );
-        assert_eq!(
-            derive_version_phase(VersionState::Published, 2, Some(50), Some(2), 100),
-            VersionPhase::Current
-        );
-        assert_eq!(
-            derive_version_phase(VersionState::Published, 1, Some(10), Some(2), 100),
-            VersionPhase::Historical
-        );
     }
 }

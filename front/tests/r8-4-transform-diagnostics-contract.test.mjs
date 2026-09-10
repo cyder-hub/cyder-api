@@ -25,15 +25,9 @@ const WINDOW = { window_start: 1_788_288_000_000, window_end: 1_788_291_600_000 
 
 test("Transform diagnostics closed enums match the backend read contract", () => {
   assert.deepEqual(TRANSFORM_DIAGNOSTIC_OUTCOMES, [
-    "FATAL_ERROR",
-    "EXPLICIT_REJECT",
-    "CONTROLLED_LOSS_MAJOR",
-    "EVIDENCE_INCOMPLETE",
-    "OBSERVATION_DEGRADED",
-    "CONTROLLED_LOSS_MINOR",
-    "LOSSLESS",
-    "PASSTHROUGH",
-    "NOT_REQUIRED",
+    "FAILED",
+    "LOSSY",
+    "EXACT",
   ]);
   assert.deepEqual(TRANSFORM_SEGMENTS, [
     "REQUEST",
@@ -41,11 +35,8 @@ test("Transform diagnostics closed enums match the backend read contract", () =>
     "STREAM_RESPONSE",
   ]);
   assert.deepEqual(TRANSFORM_ISSUE_OUTCOMES, [
-    "FATAL_ERROR",
-    "EXPLICIT_REJECT",
-    "CONTROLLED_LOSS_MAJOR",
-    "OBSERVATION_DEGRADED",
-    "CONTROLLED_LOSS_MINOR",
+    "FAILED",
+    "LOSSY",
   ]);
   assert.equal(TRANSFORM_ACTIONS.length, 6);
   assert.equal(TRANSFORM_FAILURE_ORIGINS.length, 5);
@@ -57,9 +48,9 @@ test("Transform diagnostics closed enums match the backend read contract", () =>
 
 test("all six filters round-trip, use the first duplicate, and serialize to service params", () => {
   const parsed = parseRecordRouteState({
-    transform_outcome: ["EVIDENCE_INCOMPLETE", "FATAL_ERROR"],
+    transform_outcome: ["LOSSY", "FAILED"],
     transform_segment: ["STREAM_RESPONSE", "REQUEST"],
-    transform_issue_outcome: ["CONTROLLED_LOSS_MAJOR", "FATAL_ERROR"],
+    transform_issue_outcome: ["LOSSY", "FAILED"],
     transform_action: ["DROP", "TERMINATE"],
     transform_reason_code: ["UNSUPPORTED_CONTENT", "SOURCE_DECODE_FAILED"],
     transform_failure_origin: ["TARGET_CAPABILITY", "UPSTREAM_PAYLOAD"],
@@ -74,18 +65,18 @@ test("all six filters round-trip, use the first duplicate, and serialize to serv
       transform_failure_origin: parsed.filters.transform_failure_origin,
     },
     {
-      transform_outcome: "EVIDENCE_INCOMPLETE",
+      transform_outcome: "LOSSY",
       transform_segment: "STREAM_RESPONSE",
-      transform_issue_outcome: "CONTROLLED_LOSS_MAJOR",
+      transform_issue_outcome: "LOSSY",
       transform_action: "DROP",
       transform_reason_code: "UNSUPPORTED_CONTENT",
       transform_failure_origin: "TARGET_CAPABILITY",
     },
   );
   const params = buildRecordListParams(parsed.filters);
-  assert.equal(params.transform_outcome, "EVIDENCE_INCOMPLETE");
+  assert.equal(params.transform_outcome, "LOSSY");
   assert.equal(params.transform_segment, "STREAM_RESPONSE");
-  assert.equal(params.transform_issue_outcome, "CONTROLLED_LOSS_MAJOR");
+  assert.equal(params.transform_issue_outcome, "LOSSY");
   assert.equal(params.transform_action, "DROP");
   assert.equal(params.transform_reason_code, "UNSUPPORTED_CONTENT");
   assert.equal(params.transform_failure_origin, "TARGET_CAPABILITY");

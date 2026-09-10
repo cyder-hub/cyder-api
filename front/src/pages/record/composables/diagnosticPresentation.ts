@@ -134,6 +134,7 @@ export const diagnosticFields = (
     case "PATCH_LAYER":
       return [
         idField("variantId", event.detail.variant_id),
+        idField("versionId", event.detail.version_id),
         enumField("origin", event.detail.origin),
         enumField("status", event.detail.status),
         field("ruleCount", event.detail.rule_count),
@@ -143,7 +144,8 @@ export const diagnosticFields = (
     case "PATCH_RULE_APPLIED":
       return [
         idField("variantId", event.detail.variant_id),
-        idField("ruleId", event.detail.rule_id),
+        idField("versionId", event.detail.version_id),
+        field("ruleOrdinal", event.detail.rule_ordinal),
         enumField("origin", event.detail.origin),
         enumField("placement", event.detail.placement),
         field("target", event.detail.target, { mono: true }),
@@ -155,22 +157,27 @@ export const diagnosticFields = (
     case "PATCH_RULE_OVERRIDDEN":
       return [
         idField("variantId", event.detail.variant_id),
-        idField("ruleId", event.detail.rule_id),
+        idField("versionId", event.detail.version_id),
+        field("ruleOrdinal", event.detail.rule_ordinal),
         enumField("origin", event.detail.origin),
         enumField("placement", event.detail.placement),
         field("target", event.detail.target, { mono: true }),
         field("targetTruncated", event.detail.target_truncated),
         field("targetOriginalBytes", event.detail.target_original_bytes, { mono: true }),
         enumField("action", event.detail.action),
-        idField("effectiveRuleId", event.detail.effective_rule_id),
+        idField("effectiveVariantId", event.detail.effective_variant_id),
+        idField("effectiveVersionId", event.detail.effective_version_id),
+        field("effectiveRuleOrdinal", event.detail.effective_rule_ordinal),
       ];
     case "PATCH_CONFLICT":
       return [
         idField("lowerVariantId", event.detail.lower_variant_id),
-        idField("lowerRuleId", event.detail.lower_rule_id),
+        idField("lowerVersionId", event.detail.lower_version_id),
+        field("lowerRuleOrdinal", event.detail.lower_rule_ordinal),
         enumField("lowerOrigin", event.detail.lower_origin),
         idField("higherVariantId", event.detail.higher_variant_id),
-        idField("higherRuleId", event.detail.higher_rule_id),
+        idField("higherVersionId", event.detail.higher_version_id),
+        field("higherRuleOrdinal", event.detail.higher_rule_ordinal),
         enumField("higherOrigin", event.detail.higher_origin),
         enumField("placement", event.detail.placement),
         field("lowerTarget", event.detail.lower_target, { mono: true }),

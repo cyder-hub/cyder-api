@@ -50,10 +50,6 @@ impl ShutdownDeadlines {
         self.force_cancel
     }
 
-    pub(super) fn elapsed(self, now: Instant) -> Duration {
-        now.saturating_duration_since(self.started_at)
-    }
-
     pub(super) fn remaining(self, now: Instant) -> Duration {
         self.global.checked_duration_since(now).unwrap_or_default()
     }

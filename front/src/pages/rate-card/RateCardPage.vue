@@ -47,11 +47,10 @@ const bindingState = ref<RateCardBindingState | "ALL">("ALL");
 const versionFeatures = ref<RateCardVersionFeature[]>([]);
 
 const featureOptions: RateCardVersionFeature[] = [
-  "HAS_DRAFT",
   "HAS_CURRENT",
   "HAS_FUTURE",
   "HAS_HISTORY",
-  "NO_PUBLISHED",
+  "NO_VERSION",
 ];
 
 const page = computed(() => store.filters.page ?? 1);

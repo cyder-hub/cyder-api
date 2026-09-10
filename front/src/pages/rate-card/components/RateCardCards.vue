@@ -16,8 +16,8 @@ const emit = defineEmits<{
 function versionLabel(version: RateCardVersionSummary | null): string {
   if (!version) return "—";
   return version.effective_from
-    ? `v${version.version_number} · ${formatTimestamp(version.effective_from)}`
-    : `v${version.version_number}`;
+    ? `v${version.version_no} · ${formatTimestamp(version.effective_from)}`
+    : `v${version.version_no}`;
 }
 </script>
 

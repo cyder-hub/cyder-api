@@ -28,10 +28,12 @@ main composes DatabaseRuntime, AppState, routers, the owned HTTP runtime, and bo
   must not depend on Diesel, database schema, Tokio, application configuration,
   service, controller, proxy, or transform code.
 - `cyder-domain::portable_config::v1` owns the frozen, database-independent
-  Portable Config V1 wire/semantic contract, strict validation, reference
-  graph, and compatibility dispositions. It is a long-lived reader contract;
-  it must not depend on database rows/schema, Manager DTOs, or current writer
-  shapes.
+  Portable Resource V1 wire/semantic contract, strict validation, reference
+  graph, and compatibility dispositions. It is the temporary reader bridge for
+  this upgrade and must not depend on database rows/schema, Manager DTOs, or
+  current writer shapes. Removing that reader after the administrator's real
+  V1 recovery is a separate change; Container V1 remains because Resource V2
+  packages still use it.
 - `cyder-database` maps domain contracts to SQLite/PostgreSQL and owns Diesel
   adapters/schema, transactions, repositories, migrations, database runtime,
   and startup DB access. Its optional `test-support` feature is never enabled
@@ -75,10 +77,10 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | Path | Owner and responsibility |
 | --- | --- |
 | `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
-| `crates/domain/src/portable_config/v1` | Frozen Portable Config V1 Manifest/Module/Resource wire contracts, semantic model, strict parser-facing validation, references/counts and golden fixture; no database/schema/Manager dependency |
+| `crates/domain/src/portable_config/v1`, `crates/domain/src/portable_config/v2` | Frozen Resource V1 recovery reader plus current Resource V2 writer/reader contracts, validation, import plans, references/counts and golden fixtures; no database/schema/Manager dependency |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, Portable Config snapshot/eligibility/apply adapters, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
-| `crates/database/migrations` | Four embedded SQLite/PostgreSQL clean/upgrade migration histories owned by `cyder-database` |
-| `crates/database/tests` | Focused R7.2—R7.6 clean/populated migration integration contracts; PostgreSQL cases use dedicated test databases |
+| `crates/database/migrations` | One terminal baseline for each of SQLite and PostgreSQL; archived migration versions have no executable SQL and exist only for startup recognition/rejection |
+| `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, reported-cost wire observation, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
 | `crates/object-store/src` | `cyder-object-store`: generic byte-transparent Local/S3 transport facade, safe Local implementation, S3 conditional/multipart/scan/probe behavior, and redacted errors |
@@ -106,6 +108,13 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/proxy/runtime/log_writer` | Terminal RequestRecord/evidence projection into the evidence service |
 | `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, and the real-wire Provider Source Check adapter |
 | `server/src/controller/portable_config` | Strict Manager Portable Config routes, multipart/body limits, secret-governance reauthentication boundary, no-store/download headers, stable error mapping, and safe Inspect/Preview/Apply/Status DTO adaptation |
+
+The terminal relational baseline contains 51 business tables on both SQLite
+and PostgreSQL. Every table has at most 32 columns, and Diesel uses only its
+default `32-column-tables` support. Root/Version/Credential ownership, typed
+immutable Evidence, and narrow rebuildable projections replace the retired
+wide tables; startup accepts an empty target or the exact current baseline and
+rejects old, unknown, or partial schemas before writing.
 
 ## Runtime entry points
 
@@ -143,7 +152,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
    remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
-   at most one `EvidenceEnvelopeV12` to the bounded writer.
+   at most one `EvidenceEnvelopeV13` to the bounded writer.
 6. `service/lifecycle` owns task registration, execution-state supervision,
    critical-fault notification, periodic workers, and the ordered drain of
    workers, analysis rebuilds, request cleanup, Artifact work, evidence
@@ -251,10 +260,8 @@ termination grace remains R9.6's responsibility and must exceed the application
 deadline.
 
 R9.3 added no route, Manager/UI action, Prometheus series, Redis key, retry, or
-fallback path. Its only authorized schema change is the paired SQLite/
-PostgreSQL migration that admits `gateway_shutdown_error` in the existing
-RequestRecord cancellation CHECK; it adds no table, column, or index. R9.4 and
-later release work remain separate.
+fallback path. The terminal baseline retains `gateway_shutdown_error` in the
+RequestRecord cancellation CHECK; archived upgrade SQL is no longer executed.
 
 ## Current-process metrics boundary
 
@@ -265,6 +272,13 @@ in-flight state, and entity budgets; the exporter never reads or replays
 database rollups. The existing `MetricsService`, its reconciliation worker, and
 Manager historical metrics remain the sole owners of persistent historical
 aggregation.
+
+Persistent Metrics uses one idempotency marker plus Request, Usage, and HTTP
+rollup tables. Every bucket is exactly 60 seconds; `metrics.rollup_bucket_seconds`
+accepts only `60`. Repair deletes markers and all three rollup kinds for a
+complete minute, then reloads RequestRecord and UsageFact in bounded batches
+before reingesting that minute. It does not create a configurable bucket family
+or replay database history into Prometheus.
 
 The outer protocol surface records request start and in-flight state. The
 existing `RequestObservationContext` completion CAS records one terminal
@@ -329,14 +343,16 @@ from it by the `compatibility_matrix` binary.
 
 ## Historical Transform diagnostics read boundary
 
-R8.4 productizes the existing immutable RequestRecord and Diagnostic Event V3
+The terminal schema exposes immutable RequestRecord and Diagnostic V3
 Transform facts as one historical read contract. `cyder-domain` owns the closed
 read outcome, segment status, explicit severity, and pure request/segment
-classifier. `cyder-database::transform_diagnostics` owns the equivalent SQL
-classification, the fixed-window global and per-Source aggregates, Top Issue
-grouping, and the predicates reused by RequestRecord list filtering. The
-existing single-request Transform and Timeline readers consume the same domain
-classifier and remain the sole owners of diagnostic detail.
+classifier. Atomic Evidence persistence writes the typed Diagnostic payload and
+its narrow `request_transform_segment_projection` and
+`request_transform_issue_projection` children. The database Transform reader
+owns equivalent classification, fixed-window global and per-Source aggregates,
+Top Issue grouping, and the predicates reused by RequestRecord list filtering.
+The single-request Transform and Timeline readers remain the sole owners of
+diagnostic detail.
 
 The read model distinguishes same-wire `NOT_REQUIRED`, observed normal
 `LOSSLESS`/`PASSTHROUGH`, five persisted issue outcomes, and inferred
@@ -356,23 +372,23 @@ Manager authentication and `Cache-Control: no-store` boundary, and query
 failure fails the owning response safely rather than fabricating empty or
 healthy data.
 
-The SQLite/PostgreSQL implementation reads the facts directly through bounded
-RequestRecord scans and indexed Diagnostic joins. It adds only symmetric query
-indexes: there is no Transform projection table, cache, worker, rollup, writer,
-new endpoint, or new page. Current Provider/Model configuration cannot
+The SQLite/PostgreSQL implementation uses bounded RequestRecord scans and the
+two indexed Transform projections. Those children are written only as part of
+the immutable Evidence transaction; there is no independent Transform cache,
+worker, rollup, endpoint, or page. Current Provider/Model configuration cannot
 reinterpret historical rows, and this read path is not used by Proxy execution,
 Evidence finalization, Prometheus, or readiness.
 
 ## Current evidence and cost boundary
 
-`EvidenceEnvelopeV12` is the current immutable write contract. Its canonical
+`EvidenceEnvelopeV13` is the current immutable write contract. Its canonical
 digest covers the RequestRecord, including an optional frozen Logical Model
 ID/name/revision snapshot; optional UsageFact, billing/rating context, CostFact,
 credit settlement/transaction/projection, and reported-cost evidence; the
 ordered Diagnostic Event V3 set; and up to four initial Artifact V4 manifests.
-Receipt schema v12 and all relational facts commit atomically. The independent
-V11 canonical/hash contract remains fixed for historical verification and is
-not recomputed through V12.
+Receipt schema v13 and all relational facts commit atomically. The independent
+V11/V12 canonical/hash contracts remain fixed for historical verification and
+are not recomputed through V13.
 
 Logical Model is a public-name and authorization aggregate, not a second
 execution, pricing, or metering layer. R5.1—R5.4 support base CRUD, quick
@@ -418,17 +434,18 @@ name, base identity, suffix, physical target, Selected Source, and evaluated
 Patch plan. Logical ACL applies once to the family; Provider/Model ACL is not
 stacked onto it. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
-retain the full public identity and existing Evidence V12 records both public
+retain the full public identity and existing Evidence V13 records both public
 and physical facts.
 
 R5.4 preserves requested Logical identity as immutable request-time evidence:
 the RequestRecord owns the Logical ID/name/revision, exact requested name,
 namespace, variant, and suffix alongside the physical Provider/Model/Source.
-Three potentially wide URL triplets live in the immutable, cascading
-`request_record_url_snapshot` one-to-one child, keeping the main RequestRecord
-at 57 columns. Cost Analysis copies only immutable request/usage evidence into
-rebuildable main/usage/gap projections (48/25/7 columns). It can filter by
-current Logical ID, exact historical name, or namespace and group into tagged
+Terminal persistence splits immutable request identity from wide timing, URL,
+outcome and error facts through the one-to-one `request_record_detail`; the
+retired `request_record_url_snapshot` no longer exists. Cost Analysis copies
+only immutable request/usage evidence into narrow rebuildable request and
+measure projections. It can filter by current Logical ID, exact historical
+name, or namespace and group into tagged
 Logical buckets, but it does not introduce Logical pricing, rerating, runtime
 health, Dashboard rollups, or an implicit rebuild. Schema upgrade clears the
 projections and marks an explicit rebuild-required state while UsageFact,
@@ -451,9 +468,10 @@ DTOs into these contracts.
   `crates/database/src/schema/sqlite.rs` are generated
   Diesel schema assets; review their generator/input changes instead of applying
   ordinary hand-written file-size rules.
-- `crates/database/src/migration_smoke_tests.rs` is the frozen historical
-  migration corpus. New behavior tests belong with the owning repository or in
-  focused integration tests; do not expand this file by default.
+- `crates/database/src/migration_smoke_tests.rs` verifies empty terminal
+  initialization, same-version restart, and non-destructive rejection of old,
+  unknown, or partial schemas. New repository behavior tests belong with the
+  owning repository or in focused integration tests.
 - `db_object!` expands dual-backend model modules. Its generated module
   visibility is an accepted macro boundary; do not add warning suppressions or
   broaden hand-written APIs to hide generated `unreachable_pub` noise.

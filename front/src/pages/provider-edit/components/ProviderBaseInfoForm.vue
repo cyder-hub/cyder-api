@@ -64,9 +64,9 @@
         </div>
 
         <div v-if="editingData.id" class="space-y-1.5">
-          <Label for="provider_api_key_mode" class="text-gray-700">{{ $t("providerEditPage.labelApiKeyMode") }}</Label>
-          <Select v-model="editingData.provider_api_key_mode">
-            <SelectTrigger id="provider_api_key_mode" class="w-full">
+          <Label for="credential_selection_mode" class="text-gray-700">{{ $t("providerEditPage.labelApiKeyMode") }}</Label>
+          <Select v-model="editingData.credential_selection_mode">
+            <SelectTrigger id="credential_selection_mode" class="w-full">
               <SelectValue :placeholder="$t('providerEditPage.placeholderApiKeyMode')" />
             </SelectTrigger>
             <SelectContent>
@@ -96,7 +96,7 @@
             {{ $t("providerEditPage.quickStart.labelModelName") }}
             <span class="ml-0.5 text-red-500">*</span>
           </Label>
-          <Input id="provider_bootstrap_model_name" v-model="quickStart.model_name" class="font-mono text-sm" />
+          <Input id="provider_bootstrap_public_name" v-model="quickStart.public_name" class="font-mono text-sm" />
         </div>
 
         <div v-if="!editingData.id" class="space-y-1.5">
@@ -479,7 +479,7 @@ const handleBootstrap = async (saveAndTest: boolean) => {
     toastController.warn($t("providerEditPage.alert.apiKeyRequired"));
     return;
   }
-  if (!quickStart.model_name.trim()) {
+  if (!quickStart.public_name.trim()) {
     toastController.warn($t("providerEditPage.alert.modelNameRequired"));
     return;
   }
@@ -527,7 +527,7 @@ const handleBootstrap = async (saveAndTest: boolean) => {
       }),
     );
   } finally {
-    payload.api_key = "";
+    payload.credential_secret = "";
     quickStart.api_key = "";
     isSubmitting.value = false;
     pendingAction.value = null;
@@ -555,7 +555,7 @@ const handleUpdateProvider = async () => {
     data.name = updated.name;
     data.provider_key = updated.provider_key;
     data.is_enabled = updated.is_enabled;
-    data.provider_api_key_mode = updated.provider_api_key_mode;
+    data.credential_selection_mode = updated.credential_selection_mode;
     data.upstream_sources = updated.upstream_sources.map((source) => ({ ...source }));
     syncProviderBootstrapFormState(quickStart, data);
 

@@ -30,37 +30,60 @@ async fn fixture(name: &str) -> Fixture {
     let database = TestDatabase::new_sqlite_default(name).await;
     database
         .execute_unbounded_fixture_batch(format!(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
-             ) VALUES
-                (10, 'lifecycle-provider', 'Lifecycle Provider', 'QUEUE', TRUE, NULL, 1, 1);
+            "BEGIN;
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
+             ) VALUES (10, 10010, 'lifecycle-provider', 'Lifecycle Provider', 0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES (10010, 10, 1, 'Lifecycle Provider', TRUE, 'QUEUE', NULL, 1);
              INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled,
-                is_direct_access_enabled, deleted_at, created_at, updated_at
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
              ) VALUES
-                (20, 10, 'physical-a', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 TRUE, TRUE, NULL, 1, 1),
-                (21, 10, 'physical-b', NULL, 'CHAT', 'INHERIT_ALL', 'FREE',
-                 TRUE, TRUE, NULL, 1, 1);
+                (20, 10, 10020, 'physical-a', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1),
+                (21, 10, 10021, 'physical-b', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES
+                (10020, 20, 10, 1, 'physical-a', 'physical-a', 'INHERIT_ALL', TRUE, TRUE, 1),
+                (10021, 21, 10, 1, 'physical-b', 'physical-b', 'INHERIT_ALL', TRUE, TRUE, 1);
              INSERT INTO logical_model (
-                id, name, description, model_kind, target_model_id,
-                is_enabled, revision, deleted_at, created_at, updated_at
-             ) VALUES
-                (40, 'PublicChat', NULL, 'CHAT', 20, TRUE, 0, NULL, 1, 1);
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (40, 10040, 'PublicChat', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id, is_enabled, created_at
+             ) VALUES (10040, 40, 1, 'PublicChat', 20, TRUE, 1);
              INSERT INTO api_key (
-                id, api_key_hash, key_prefix, key_last4, name, default_action,
-                is_enabled, created_at, updated_at
+                id, current_version_id, current_name, description, revision,
+                deleted_at, created_at, updated_at
              ) VALUES
-                ({FIRST_KEY_ID}, '{FIRST_KEY_HASH}', 'first', '0501', 'First Key', 'DENY', TRUE, 1, 1),
-                ({SECOND_KEY_ID}, '{SECOND_KEY_HASH}', 'second', '0502', 'Second Key', 'DENY', TRUE, 1, 1);
-             INSERT INTO api_key_acl_rule (
-                id, api_key_id, effect, scope, logical_model_id, priority,
-                is_enabled, created_at, updated_at
+                ({FIRST_KEY_ID}, 10501, 'First Key', NULL, 0, NULL, 1, 1),
+                ({SECOND_KEY_ID}, 10502, 'Second Key', NULL, 0, NULL, 1, 1);
+             INSERT INTO api_key_version (
+                id, api_key_id, version_no, name, is_enabled, expires_at,
+                default_action, rate_limit_rpm, max_concurrent_requests,
+                quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at
              ) VALUES
-                (5001, {FIRST_KEY_ID}, 'ALLOW', 'LOGICAL_MODEL', 40, 0, TRUE, 1, 1),
-                (5002, {SECOND_KEY_ID}, 'ALLOW', 'LOGICAL_MODEL', 40, 0, FALSE, 1, 1);"
+                (10501, {FIRST_KEY_ID}, 1, 'First Key', TRUE, NULL, 'DENY', NULL, NULL, NULL, NULL, NULL, 1),
+                (10502, {SECOND_KEY_ID}, 1, 'Second Key', TRUE, NULL, 'DENY', NULL, NULL, NULL, NULL, NULL, 1);
+             INSERT INTO api_key_credential (
+                id, api_key_id, api_key_hash, key_prefix, key_last4, secret_ciphertext,
+                secret_nonce, secret_format_version, secret_key_fingerprint, created_at, revoked_at
+             ) VALUES
+                (11501, {FIRST_KEY_ID}, '{FIRST_KEY_HASH}', 'first', '0501', NULL, NULL, NULL, NULL, 1, NULL),
+                (11502, {SECOND_KEY_ID}, '{SECOND_KEY_HASH}', 'second', '0502', NULL, NULL, NULL, NULL, 1, NULL);
+             INSERT INTO api_key_version_acl_rule (
+                api_key_version_id, rule_order, is_enabled, effect, target_kind,
+                provider_id, model_id, logical_model_id, note
+             ) VALUES
+                (10501, 1, TRUE, 'ALLOW', 'LOGICAL_MODEL', NULL, NULL, 40, NULL),
+                (10502, 1, FALSE, 'ALLOW', 'LOGICAL_MODEL', NULL, NULL, 40, NULL);
+             COMMIT;"
         ))
         .await;
     let models_cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
@@ -332,7 +355,8 @@ async fn committed_models_and_acl_failures_return_receipt_and_stay_fail_closed()
         .await
         .unwrap()
         .unwrap();
-    assert!(healed_key.acl_rules.is_empty());
+    assert_eq!(healed_key.acl_rules.len(), 1);
+    assert!(!healed_key.acl_rules[0].is_enabled);
     assert_eq!(
         fixture.catalog.models_catalog_trust_state_for_test().await,
         "trusted"

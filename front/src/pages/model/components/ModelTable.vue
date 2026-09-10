@@ -43,10 +43,10 @@
             </div>
           </TableCell>
           <TableCell class="font-mono text-sm text-gray-800">
-            {{ model.model_name }}
+            {{ model.public_name }}
           </TableCell>
           <TableCell class="font-mono text-sm text-gray-700">
-            {{ model.real_model_name || t("common.notAvailable") }}
+            {{ model.upstream_model_name || t("common.notAvailable") }}
           </TableCell>
           <TableCell>
             <Badge variant="outline" class="font-mono text-[11px]">

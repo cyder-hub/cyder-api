@@ -137,13 +137,13 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
         send_direct(&app_state, Method::GET, "/fx-rates/facts?limit=1", None).await;
     assert_eq!(status, StatusCode::OK, "{facts}");
     assert_eq!(facts["data"]["items"].as_array().unwrap().len(), 1);
-    let cursor_created_at = facts["data"]["next_cursor_created_at"].as_i64().unwrap();
+    let cursor_observed_at = facts["data"]["next_cursor_observed_at"].as_i64().unwrap();
     let cursor_id = facts["data"]["next_cursor_id"].as_i64().unwrap();
     let (status, second_page) = send_direct(
         &app_state,
         Method::GET,
         &format!(
-            "/fx-rates/facts?limit=1&cursor_created_at={cursor_created_at}&cursor_id={cursor_id}"
+            "/fx-rates/facts?limit=1&cursor_observed_at={cursor_observed_at}&cursor_id={cursor_id}"
         ),
         None,
     )
@@ -156,7 +156,7 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
     let (status, body) = send_direct(
         &app_state,
         Method::GET,
-        "/fx-rates/facts?cursor_created_at=1&cursor_id=9223372036854775807",
+        "/fx-rates/facts?cursor_observed_at=1&cursor_id=9223372036854775807",
         None,
     )
     .await;
@@ -185,8 +185,7 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
         "/fx-rates/automatic-source",
         Some(json!({
             "expected_revision": revision,
-            "enabled": false,
-            "provider": "ECB"
+            "enabled": false
         })),
     )
     .await;
@@ -198,8 +197,7 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
         "/fx-rates/automatic-source",
         Some(json!({
             "expected_revision": revision + 1,
-            "enabled": false,
-            "provider": "ECB"
+            "enabled": false
         })),
     )
     .await;

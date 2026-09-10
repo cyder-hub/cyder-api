@@ -1,6 +1,7 @@
 use std::{fmt, str::FromStr};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Timelike, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
@@ -12,13 +13,13 @@ use crate::{
 pub use crate::enums::ReportedCostProfile;
 
 use super::RatingFingerprint;
-use crate::cost::{
-    promotion::{PromotionSnapshot, PromotionTarget},
-    rate_card::{ChargeTrigger, CurrencyCode, RateCardConfigCandidate, ValidatedPublishedConfig},
+use crate::cost::rate_card::{
+    ChargeTrigger, CurrencyCode, DaySelectorV1, PriceProfileV1, PricingAdjustmentV1,
+    PricingPayloadV1, ValidatedPricingPayloadV1,
 };
 
 pub const COST_FACT_SCHEMA_VERSION: u16 = 2;
-pub const RATING_ENGINE_VERSION: u16 = 1;
+pub const RATING_ENGINE_VERSION: u16 = 2;
 pub(super) const MAX_RATING_ISSUE_MESSAGE_CHARS: usize = 512;
 pub const MAX_REPORTED_COST_RAW_SCALAR_CHARS: usize = 128;
 pub const MAX_REPORTED_COST_ERROR_CODE_CHARS: usize = 64;
@@ -351,6 +352,13 @@ pub enum RatingContextState {
     ResolutionFailed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SelectedPriceProfile {
+    Standard,
+    PeriodicAlternate,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct RateCardBindingSnapshot {
     model_id: i64,
@@ -394,11 +402,10 @@ pub struct RateCardVersionSnapshot {
     rate_card_id: i64,
     version_id: i64,
     version_number: i64,
-    revision: i64,
     model_kind: ModelKind,
     currency: CurrencyCode,
     effective_from: i64,
-    config: RateCardConfigCandidate,
+    pricing: PricingPayloadV1,
 }
 
 impl RateCardVersionSnapshot {
@@ -407,34 +414,27 @@ impl RateCardVersionSnapshot {
         rate_card_id: i64,
         version_id: i64,
         version_number: i64,
-        revision: i64,
         model_kind: ModelKind,
         currency: CurrencyCode,
         effective_from: i64,
-        config: RateCardConfigCandidate,
+        pricing: ValidatedPricingPayloadV1,
     ) -> Result<Self, CostFactValidationError> {
         validate_positive_id(rate_card_id, "rate_card_id")?;
         validate_positive_id(version_id, "version_id")?;
         validate_positive_id(version_number, "version_number")?;
-        if revision < 0 {
-            return Err(CostFactValidationError::InvalidRevision("version_revision"));
-        }
         validate_timestamp(effective_from)?;
-        let config = ValidatedPublishedConfig::try_new(model_kind, config)
+        let pricing = ValidatedPricingPayloadV1::try_new(model_kind, pricing.payload().clone())
             .map_err(|_| CostFactValidationError::InvalidRateCardSnapshot)?
-            .into_config();
-        if config.effective_from != Some(effective_from) {
-            return Err(CostFactValidationError::InvalidRateCardSnapshot);
-        }
+            .payload()
+            .clone();
         Ok(Self {
             rate_card_id,
             version_id,
             version_number,
-            revision,
             model_kind,
             currency,
             effective_from,
-            config,
+            pricing,
         })
     }
 
@@ -450,10 +450,6 @@ impl RateCardVersionSnapshot {
         self.version_number
     }
 
-    pub const fn revision(&self) -> i64 {
-        self.revision
-    }
-
     pub const fn model_kind(&self) -> ModelKind {
         self.model_kind
     }
@@ -466,8 +462,91 @@ impl RateCardVersionSnapshot {
         self.effective_from
     }
 
-    pub fn config(&self) -> &RateCardConfigCandidate {
-        &self.config
+    pub fn pricing(&self) -> &PricingPayloadV1 {
+        &self.pricing
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PricingAdjustmentSnapshot {
+    id: i64,
+    model_id: i64,
+    factor_ppm: i64,
+    starts_at: i64,
+    effective_end: i64,
+}
+
+impl PricingAdjustmentSnapshot {
+    pub fn try_new(
+        value: &PricingAdjustmentV1,
+        model_id: i64,
+        pricing_at: i64,
+    ) -> Result<Self, CostFactValidationError> {
+        value
+            .validate()
+            .map_err(|_| CostFactValidationError::InvalidAdjustmentSnapshot)?;
+        if value.model_id != model_id
+            || pricing_at < value.starts_at
+            || pricing_at >= value.effective_end()
+        {
+            return Err(CostFactValidationError::InvalidAdjustmentSnapshot);
+        }
+        Ok(Self {
+            id: value.id,
+            model_id,
+            factor_ppm: value.factor_ppm,
+            starts_at: value.starts_at,
+            effective_end: value.effective_end(),
+        })
+    }
+
+    pub const fn id(self) -> i64 {
+        self.id
+    }
+
+    pub const fn factor_ppm(self) -> i64 {
+        self.factor_ppm
+    }
+
+    pub const fn model_id(self) -> i64 {
+        self.model_id
+    }
+
+    pub const fn starts_at(self) -> i64 {
+        self.starts_at
+    }
+
+    pub const fn effective_end(self) -> i64 {
+        self.effective_end
+    }
+
+    pub fn try_restore(
+        id: i64,
+        model_id: i64,
+        factor_ppm: i64,
+        starts_at: i64,
+        effective_end: i64,
+        pricing_at: i64,
+    ) -> Result<Self, CostFactValidationError> {
+        validate_positive_id(id, "pricing_adjustment_id")?;
+        validate_positive_id(model_id, "model_id")?;
+        validate_timestamp(starts_at)?;
+        validate_timestamp(effective_end)?;
+        validate_timestamp(pricing_at)?;
+        if !(0..=10_000_000).contains(&factor_ppm)
+            || starts_at >= effective_end
+            || pricing_at < starts_at
+            || pricing_at >= effective_end
+        {
+            return Err(CostFactValidationError::InvalidAdjustmentSnapshot);
+        }
+        Ok(Self {
+            id,
+            model_id,
+            factor_ppm,
+            starts_at,
+            effective_end,
+        })
     }
 }
 
@@ -479,7 +558,8 @@ pub struct RatingContextSnapshot {
     upstream_source_id: i64,
     binding: Option<RateCardBindingSnapshot>,
     version: Option<RateCardVersionSnapshot>,
-    promotion: Option<PromotionSnapshot>,
+    adjustment: Option<PricingAdjustmentSnapshot>,
+    selected_profile: Option<SelectedPriceProfile>,
     state: RatingContextState,
 }
 
@@ -492,7 +572,7 @@ impl RatingContextSnapshot {
         upstream_source_id: i64,
         binding: Option<RateCardBindingSnapshot>,
         version: Option<RateCardVersionSnapshot>,
-        promotion: Option<PromotionSnapshot>,
+        adjustment: Option<PricingAdjustmentSnapshot>,
         state: RatingContextState,
     ) -> Result<Self, CostFactValidationError> {
         validate_timestamp(pricing_at)?;
@@ -513,33 +593,30 @@ impl RatingContextSnapshot {
                 }
             }
             RatingContextState::MissingBinding => {
-                if binding.is_some() || version.is_some() || promotion.is_some() {
+                if binding.is_some() || version.is_some() || adjustment.is_some() {
                     return Err(CostFactValidationError::InvalidContextState);
                 }
             }
             RatingContextState::MissingEffectiveVersion => {
-                if binding.is_none() || version.is_some() || promotion.is_some() {
+                if binding.is_none() || version.is_some() || adjustment.is_some() {
                     return Err(CostFactValidationError::InvalidContextState);
                 }
             }
             RatingContextState::ResolutionFailed => {
-                if version.is_some() || promotion.is_some() {
+                if version.is_some() || adjustment.is_some() {
                     return Err(CostFactValidationError::InvalidContextState);
                 }
             }
         }
-        if let Some(promotion) = &promotion {
-            let target_matches = match promotion.target() {
-                PromotionTarget::Provider { provider_id: id } => id == provider_id,
-                PromotionTarget::Model { model_id: id } => id == model_id,
-            };
-            if state != RatingContextState::Resolved
-                || !promotion.is_effective_at(pricing_at)
-                || !target_matches
-            {
-                return Err(CostFactValidationError::InvalidPromotionSnapshot);
-            }
+        if adjustment.is_some_and(|adjustment| {
+            state != RatingContextState::Resolved || adjustment.model_id != model_id
+        }) {
+            return Err(CostFactValidationError::InvalidAdjustmentSnapshot);
         }
+        let selected_profile = version
+            .as_ref()
+            .map(|version| select_price_profile(version.pricing(), pricing_at))
+            .transpose()?;
         Ok(Self {
             pricing_at,
             provider_id,
@@ -547,7 +624,8 @@ impl RatingContextSnapshot {
             upstream_source_id,
             binding,
             version,
-            promotion,
+            adjustment,
+            selected_profile,
             state,
         })
     }
@@ -576,12 +654,88 @@ impl RatingContextSnapshot {
         self.version.as_ref()
     }
 
-    pub fn promotion(&self) -> Option<&PromotionSnapshot> {
-        self.promotion.as_ref()
+    pub const fn adjustment(&self) -> Option<PricingAdjustmentSnapshot> {
+        self.adjustment
+    }
+
+    pub const fn selected_profile(&self) -> Option<SelectedPriceProfile> {
+        self.selected_profile
+    }
+
+    pub fn price_profile(&self) -> Option<&PriceProfileV1> {
+        let version = self.version.as_ref()?;
+        match (version.pricing(), self.selected_profile?) {
+            (
+                PricingPayloadV1 {
+                    standard: Some(profile),
+                    scheduled: None,
+                },
+                SelectedPriceProfile::Standard,
+            ) => Some(profile),
+            (
+                PricingPayloadV1 {
+                    standard: None,
+                    scheduled: Some(scheduled),
+                },
+                SelectedPriceProfile::Standard,
+            ) => Some(&scheduled.default_profile),
+            (
+                PricingPayloadV1 {
+                    standard: None,
+                    scheduled: Some(scheduled),
+                },
+                SelectedPriceProfile::PeriodicAlternate,
+            ) => Some(&scheduled.alternate_profile),
+            _ => None,
+        }
     }
 
     pub const fn state(&self) -> RatingContextState {
         self.state
+    }
+}
+
+fn select_price_profile(
+    pricing: &PricingPayloadV1,
+    pricing_at: i64,
+) -> Result<SelectedPriceProfile, CostFactValidationError> {
+    if pricing.standard.is_some() && pricing.scheduled.is_none() {
+        return Ok(SelectedPriceProfile::Standard);
+    }
+    let scheduled = pricing
+        .scheduled
+        .as_ref()
+        .filter(|_| pricing.standard.is_none())
+        .ok_or(CostFactValidationError::InvalidRateCardSnapshot)?;
+    let timezone = scheduled
+        .timezone
+        .parse::<Tz>()
+        .map_err(|_| CostFactValidationError::InvalidRateCardSnapshot)?;
+    let utc = DateTime::<Utc>::from_timestamp_millis(pricing_at)
+        .ok_or(CostFactValidationError::InvalidTimestamp)?;
+    let local = utc.with_timezone(&timezone);
+    let weekday = i16::try_from(local.weekday().number_from_monday())
+        .map_err(|_| CostFactValidationError::InvalidRateCardSnapshot)?;
+    let minute = i16::try_from(local.hour() * 60 + local.minute())
+        .map_err(|_| CostFactValidationError::InvalidRateCardSnapshot)?;
+    let alternate = scheduled.windows.iter().any(|window| {
+        window.start_minute <= minute
+            && minute < window.end_minute
+            && selector_contains(&window.day_selector, weekday)
+    });
+    Ok(if alternate {
+        SelectedPriceProfile::PeriodicAlternate
+    } else {
+        SelectedPriceProfile::Standard
+    })
+}
+
+fn selector_contains(selector: &DaySelectorV1, weekday: i16) -> bool {
+    match selector {
+        DaySelectorV1::EveryDay => true,
+        DaySelectorV1::Weekdays => weekday <= 5,
+        DaySelectorV1::Weekends => weekday >= 6,
+        DaySelectorV1::ExplicitDays { weekdays } => weekdays.contains(&weekday),
     }
 }
 
@@ -612,54 +766,38 @@ pub struct CostFactLine {
     pub meter: UsageMeter,
     pub usage_quantity: Option<i64>,
     pub usage_source: Option<UsageEvidenceSource>,
+    pub price_profile: SelectedPriceProfile,
+    pub band_ordinal: i16,
     pub band_min_total_input_tokens: i64,
-    pub band_is_tier: bool,
+    pub price_item_ordinal: i16,
     pub quoted_amount_picos: i64,
     pub pricing_quantity: i64,
     pub charge_trigger: Option<ChargeTrigger>,
     pub trigger_matched: Option<bool>,
-    pub tou_weekday: Option<i16>,
-    pub tou_start_minute: Option<i16>,
-    pub tou_end_minute: Option<i16>,
-    pub tou_multiplier_ppm: i64,
-    pub promotion_multiplier_ppm: i64,
+    pub adjustment_factor_ppm: i64,
     pub currency: CurrencyCode,
+    pub unadjusted_amount_picos: i64,
     pub amount_picos: i64,
 }
 
 impl CostFactLine {
     pub fn validate(&self) -> Result<(), CostFactValidationError> {
         if self.ordinal < 0
+            || self.band_ordinal < 0
+            || self.price_item_ordinal < 0
             || self.usage_quantity.is_some_and(|value| value < 0)
             || self.band_min_total_input_tokens < 0
             || self.quoted_amount_picos < 0
             || self.pricing_quantity <= 0
+            || self.unadjusted_amount_picos < 0
             || self.amount_picos < 0
-            || !(0..=1_000_000).contains(&self.promotion_multiplier_ppm)
-            || self.tou_multiplier_ppm < 0
+            || !(0..=10_000_000).contains(&self.adjustment_factor_ppm)
         {
             return Err(CostFactValidationError::InvalidLine);
         }
         if self.usage_quantity.is_some() != self.usage_source.is_some()
             || self.usage_source == Some(UsageEvidenceSource::Unavailable)
             || self.charge_trigger.is_some() != self.trigger_matched.is_some()
-        {
-            return Err(CostFactValidationError::InvalidLine);
-        }
-        let tou_fields = [
-            self.tou_weekday.is_some(),
-            self.tou_start_minute.is_some(),
-            self.tou_end_minute.is_some(),
-        ];
-        if tou_fields.iter().any(|value| *value) && !tou_fields.iter().all(|value| *value) {
-            return Err(CostFactValidationError::InvalidLine);
-        }
-        if let (Some(weekday), Some(start_minute), Some(end_minute)) =
-            (self.tou_weekday, self.tou_start_minute, self.tou_end_minute)
-            && (!(1..=7).contains(&weekday)
-                || !(0..1_440).contains(&start_minute)
-                || !(1..=1_440).contains(&end_minute)
-                || start_minute >= end_minute)
         {
             return Err(CostFactValidationError::InvalidLine);
         }
@@ -672,7 +810,9 @@ pub struct CostFactIssue {
     pub ordinal: i16,
     pub code: RatingIssueCode,
     pub meter: Option<UsageMeter>,
-    pub rule_id: Option<i64>,
+    pub price_profile: Option<SelectedPriceProfile>,
+    pub band_ordinal: Option<i16>,
+    pub price_item_ordinal: Option<i16>,
     pub safe_message: Option<String>,
 }
 
@@ -681,10 +821,29 @@ impl CostFactIssue {
         ordinal: i16,
         code: RatingIssueCode,
         meter: Option<UsageMeter>,
-        rule_id: Option<i64>,
+        price_profile: Option<SelectedPriceProfile>,
+        band_ordinal: Option<i16>,
+        price_item_ordinal: Option<i16>,
         safe_message: Option<String>,
     ) -> Result<Self, CostFactValidationError> {
-        if ordinal < 0 || rule_id.is_some_and(|value| value <= 0) {
+        if ordinal < 0
+            || band_ordinal.is_some_and(|value| value < 0)
+            || price_item_ordinal.is_some_and(|value| value < 0)
+            || [
+                price_profile.is_some(),
+                band_ordinal.is_some(),
+                price_item_ordinal.is_some(),
+            ]
+            .iter()
+            .any(|present| *present)
+                != [
+                    price_profile.is_some(),
+                    band_ordinal.is_some(),
+                    price_item_ordinal.is_some(),
+                ]
+                .iter()
+                .all(|present| *present)
+        {
             return Err(CostFactValidationError::InvalidIssue);
         }
         if safe_message.as_ref().is_some_and(|value| {
@@ -697,7 +856,9 @@ impl CostFactIssue {
             ordinal,
             code,
             meter,
-            rule_id,
+            price_profile,
+            band_ordinal,
+            price_item_ordinal,
             safe_message,
         })
     }
@@ -893,8 +1054,8 @@ pub enum CostFactValidationError {
     InvalidContextState,
     #[error("rating context snapshot identities or effective time are inconsistent")]
     InvalidContextSnapshot,
-    #[error("promotion snapshot does not match the request target or pricing time")]
-    InvalidPromotionSnapshot,
+    #[error("pricing adjustment snapshot does not match the request target or pricing time")]
+    InvalidAdjustmentSnapshot,
     #[error("money amount must be non-negative")]
     NegativeAmount,
     #[error("cost fact status and amount nullability are inconsistent")]
@@ -937,34 +1098,39 @@ fn validate_timestamp(value: i64) -> Result<(), CostFactValidationError> {
 mod tests {
     use super::*;
     use crate::cost::{
-        rate_card::{PriceBandCandidate, PriceItemCandidate},
+        rate_card::{PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1},
         rating::{RatingFingerprintInput, rating_input_fingerprint},
     };
 
     fn context(state: RatingContextState) -> RatingContextSnapshot {
         let binding = RateCardBindingSnapshot::try_new(2, 0, 9).unwrap();
+        let pricing = ValidatedPricingPayloadV1::try_new(
+            ModelKind::Chat,
+            PricingPayloadV1 {
+                standard: Some(PriceProfileV1 {
+                    base: PriceBandV1 {
+                        min_total_input_tokens: 0,
+                        items: vec![PriceItemV1 {
+                            meter: UsageMeter::RequestCount,
+                            amount_picos: 5,
+                            pricing_quantity: 1,
+                            charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
+                        }],
+                    },
+                    tiers: vec![],
+                }),
+                scheduled: None,
+            },
+        )
+        .unwrap();
         let version = RateCardVersionSnapshot::try_new(
             9,
             10,
             1,
-            0,
             ModelKind::Chat,
             CurrencyCode::parse("USD").unwrap(),
             1_000,
-            RateCardConfigCandidate {
-                effective_from: Some(1_000),
-                base: Some(PriceBandCandidate {
-                    min_total_input_tokens: 0,
-                    items: vec![PriceItemCandidate {
-                        meter: UsageMeter::RequestCount,
-                        amount_picos: 5,
-                        pricing_quantity: 1,
-                        charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
-                    }],
-                }),
-                tiers: vec![],
-                tou_windows: vec![],
-            },
+            pricing,
         )
         .unwrap();
         let (binding, version) = match state {
@@ -995,6 +1161,8 @@ mod tests {
             0,
             RatingIssueCode::MissingUsage,
             Some(UsageMeter::TokenOutput),
+            None,
+            None,
             None,
             Some("usage unavailable".to_string()),
         )
@@ -1152,7 +1320,7 @@ mod tests {
     }
 
     #[test]
-    fn context_requires_coherent_binding_version_and_effective_promotion() {
+    fn context_requires_coherent_binding_version_and_effective_adjustment() {
         assert_eq!(
             context(RatingContextState::Resolved).state(),
             RatingContextState::Resolved
@@ -1299,6 +1467,8 @@ mod tests {
                     RatingIssueCode::MissingPrice,
                     None,
                     None,
+                    None,
+                    None,
                     Some("safe A".to_string()),
                 )
                 .unwrap(),
@@ -1318,6 +1488,8 @@ mod tests {
                     RatingIssueCode::MissingPrice,
                     None,
                     None,
+                    None,
+                    None,
                     Some("safe B".to_string()),
                 )
                 .unwrap(),
@@ -1330,6 +1502,8 @@ mod tests {
             CostFactIssue::try_new(
                 0,
                 RatingIssueCode::MissingPrice,
+                None,
+                None,
                 None,
                 None,
                 Some("x".repeat(513))

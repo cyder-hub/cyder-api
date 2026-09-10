@@ -1,7 +1,9 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::usage::UsageIssueReason;
+
+pub use crate::payload::MAX_DIAGNOSTIC_PAYLOAD_BYTES;
 
 pub const DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3: u16 = 3;
 pub const MAX_DIAGNOSTIC_EVENTS_V3: usize = 128;
@@ -11,20 +13,23 @@ pub(crate) const MAX_CORE_DIAGNOSTIC_EVENTS_V3: usize = 4;
 pub(crate) const MAX_PATCH_EVALUATION_EVENTS_V3: usize = 1;
 pub(crate) const MAX_PATCH_LAYER_EVENTS_V3: usize = 4;
 pub(crate) const MAX_PATCH_DETAIL_EVENTS_V3: usize = 44;
-pub(crate) const MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V3: usize = 33;
+pub(crate) const MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V3: usize = 32;
 pub(crate) const MAX_TRANSFORM_EVENTS_PER_SEGMENT_V3: usize = 34;
 pub(crate) const MAX_TRANSFORM_SEGMENTS_V3: usize = 2;
-pub(crate) const MAX_TRANSFORM_EVENTS_V3: usize = 68;
+pub(crate) const MAX_TRANSFORM_EVENTS_V3: usize = 66;
 pub(crate) const MAX_USAGE_EVENTS_V3: usize = UsageIssueReason::ALL.len();
 
 pub(super) const MAX_RECORDED_DECISION_EVENTS_V3: usize = MAX_DIAGNOSTIC_EVENTS_V3 - 1;
-const _: [(); MAX_DIAGNOSTIC_EVENTS_V3] = [(); MAX_CORE_DIAGNOSTIC_EVENTS_V3
-    + MAX_PATCH_EVALUATION_EVENTS_V3
-    + MAX_PATCH_LAYER_EVENTS_V3
-    + MAX_PATCH_DETAIL_EVENTS_V3
-    + MAX_TRANSFORM_EVENTS_V3
-    + MAX_USAGE_EVENTS_V3
-    + 1];
+const _: () = assert!(
+    MAX_CORE_DIAGNOSTIC_EVENTS_V3
+        + MAX_PATCH_EVALUATION_EVENTS_V3
+        + MAX_PATCH_LAYER_EVENTS_V3
+        + MAX_PATCH_DETAIL_EVENTS_V3
+        + MAX_TRANSFORM_EVENTS_V3
+        + MAX_USAGE_EVENTS_V3
+        + 1
+        <= MAX_DIAGNOSTIC_EVENTS_V3
+);
 const _: [(); MAX_TRANSFORM_EVENTS_V3] =
     [(); MAX_TRANSFORM_SEGMENTS_V3 * (MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V3 + 1)];
 
@@ -39,7 +44,7 @@ pub(super) fn invalid(field: &'static str, reason: &'static str) -> DiagnosticVa
     DiagnosticValidationError { field, reason }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticTextV1 {
     value: String,
     truncated: bool,
@@ -114,7 +119,7 @@ impl DiagnosticTextV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticSummaryV1(DiagnosticTextV1);
 
 impl DiagnosticSummaryV1 {
@@ -138,7 +143,7 @@ impl DiagnosticSummaryV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DiagnosticScopeV3 {
     Source,
@@ -168,7 +173,7 @@ impl DiagnosticScopeV3 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DiagnosticEventKindV3 {
     SourceSelected,

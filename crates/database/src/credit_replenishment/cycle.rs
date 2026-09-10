@@ -32,23 +32,7 @@ impl CreditReplenishmentRepository {
             .run_domain_error(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
                     credit_plan_transaction!(connection as conn, {
-                        if backend == DatabaseBackendKind::Sqlite {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    credit_replenishment_plan::table
-                                        .filter(credit_replenishment_plan::dsl::id.eq(plan_id)),
-                                )
-                                .set(
-                                    credit_replenishment_plan::dsl::updated_at
-                                        .eq(credit_replenishment_plan::dsl::updated_at),
-                                ),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| {
-                                db_error("acquire SQLite cycle writer lock", source)
-                            })?;
-                        }
+                        acquire_sqlite_account_writer_for_plan!(conn, backend, plan_id);
                         let initial = diesel_async::RunQueryDsl::first::<
                             CreditReplenishmentPlanRowDb,
                         >(
@@ -64,6 +48,9 @@ impl CreditReplenishmentRepository {
                         .ok_or(CreditReplenishmentRepositoryError::PlanIdNotFound(plan_id))?;
                         let account =
                             lock_account_row_for_cycle!(conn, backend, initial.credit_account_id);
+                        let mut projection = decode_projection_for_cycle(
+                            lock_balance_row_for_cycle!(conn, backend, initial.credit_account_id),
+                        )?;
                         let mut plan = lock_plan_row_for_cycle!(conn, backend, plan_id);
                         if plan.credit_account_id != account.id {
                             return Err(CreditReplenishmentRepositoryError::Integrity(
@@ -77,6 +64,11 @@ impl CreditReplenishmentRepository {
                         }
                         if account.status != CreditAccountStatus::Open {
                             if plan.enabled || plan.next_scheduled_at.is_some() {
+                                plan.revision = plan.revision.checked_add(1).ok_or(
+                                    CreditReplenishmentRepositoryError::Validation(
+                                        "plan revision overflow",
+                                    ),
+                                )?;
                                 plan.enabled = false;
                                 plan.next_scheduled_at = None;
                                 plan.updated_at = now_ms.max(plan.updated_at);
@@ -86,6 +78,7 @@ impl CreditReplenishmentRepository {
                                             .filter(credit_replenishment_plan::dsl::id.eq(plan.id)),
                                     )
                                     .set((
+                                        credit_replenishment_plan::dsl::revision.eq(plan.revision),
                                         credit_replenishment_plan::dsl::enabled.eq(false),
                                         credit_replenishment_plan::dsl::next_scheduled_at
                                             .eq(None::<i64>),
@@ -114,10 +107,32 @@ impl CreditReplenishmentRepository {
                                 next_scheduled_at: scheduled_at,
                             });
                         }
-                        let versions = load_plan_versions!(conn, plan_id);
-                        let version = applicable_version(&versions, scheduled_at)?.clone();
+                        let version = load_applicable_plan_version!(conn, plan_id, scheduled_at);
                         let boundary = boundary_for_version(&version, scheduled_at)?;
-                        let next_scheduled_at = next_schedule_after(&versions, &boundary)?;
+                        let calendar_next_scheduled_at = next_cycle(&boundary)?.scheduled_at_ms;
+                        let next_version_effective_from = diesel_async::RunQueryDsl::first::<i64>(
+                            credit_replenishment_plan_version::table
+                                .filter(credit_replenishment_plan_version::dsl::plan_id.eq(plan_id))
+                                .filter(
+                                    credit_replenishment_plan_version::dsl::effective_from
+                                        .gt(scheduled_at),
+                                )
+                                .order(credit_replenishment_plan_version::dsl::effective_from.asc())
+                                .select(credit_replenishment_plan_version::dsl::effective_from),
+                            &mut *conn,
+                        )
+                        .await
+                        .optional()
+                        .map_err(|source| {
+                            db_error("load next replenishment version boundary", source)
+                        })?;
+                        let next_scheduled_at = next_version_effective_from
+                            .map_or(calendar_next_scheduled_at, |effective_from| {
+                                effective_from.min(calendar_next_scheduled_at)
+                            });
+                        let next_version =
+                            load_applicable_plan_version!(conn, plan_id, next_scheduled_at);
+                        let _ = boundary_for_version(&next_version, next_scheduled_at)?;
 
                         let existing_cycle = diesel_async::RunQueryDsl::first::<
                             CreditReplenishmentCycleRowDb,
@@ -134,7 +149,17 @@ impl CreditReplenishmentRepository {
                         .await
                         .optional()
                         .map_err(|source| db_error("find replenishment cycle receipt", source))?;
-                        if existing_cycle.is_some() {
+                        if let Some(existing_cycle) = existing_cycle {
+                            let existing_cycle = existing_cycle.from_db();
+                            if existing_cycle.credit_account_id != account.id
+                                || existing_cycle.plan_version_id != version.id
+                                || existing_cycle.scheduled_at != scheduled_at
+                            {
+                                return Err(CreditReplenishmentRepositoryError::Integrity(
+                                    "existing replenishment cycle conflicts with its schedule"
+                                        .to_string(),
+                                ));
+                            }
                             diesel_async::RunQueryDsl::execute(
                                 diesel::update(
                                     credit_replenishment_plan::table
@@ -157,39 +182,17 @@ impl CreditReplenishmentRepository {
                             });
                         }
 
-                        let projection =
-                            diesel_async::RunQueryDsl::first::<CreditBalanceProjectionRowDb>(
-                                credit_balance_projection::table
-                                    .filter(
-                                        credit_balance_projection::dsl::credit_account_id
-                                            .eq(account.id),
-                                    )
-                                    .select(CreditBalanceProjectionRowDb::as_select()),
-                                &mut *conn,
-                            )
-                            .await
-                            .optional()
-                            .map_err(|source| {
-                                db_error("load CreditBalanceProjection for cycle", source)
-                            })?
-                            .map(|row| row.from_db())
-                            .ok_or_else(|| {
-                                CreditReplenishmentRepositoryError::Integrity(
-                                    "credit account has no balance projection".to_string(),
-                                )
-                            })?;
-                        let mut projection = decode_projection_for_cycle(projection)?;
                         let balance_before_picos = projection.available_amount_picos;
                         let (granted_amount_picos, balance_after_picos) =
                             terms_for_version(&version)?.apply_to_balance(balance_before_picos)?;
                         let cycle = CreditReplenishmentCycleRow {
                             id: id_generator.generate_id(),
+                            credit_account_id: account.id,
                             plan_id,
                             plan_version_id: version.id,
                             local_cycle_key: boundary.local_cycle_key.clone(),
                             scheduled_at,
                             balance_before_picos,
-                            balance_after_picos,
                             granted_amount_picos,
                             created_at: now_ms,
                         };
@@ -213,8 +216,7 @@ impl CreditReplenishmentRepository {
                                 credit_account_id: account.id,
                                 kind: CreditTransactionKind::PeriodicGrant,
                                 amount_picos: granted_amount_picos,
-                                operation_id: None,
-                                reason: None,
+                                manager_operation_id: None,
                                 request_record_id: None,
                                 replenishment_cycle_id: Some(cycle.id),
                                 created_at: now_ms,
@@ -234,7 +236,6 @@ impl CreditReplenishmentRepository {
                                 ),
                             )?;
                             projection.available_amount_picos = balance_after_picos;
-                            projection.last_transaction_id = Some(transaction.id);
                             projection.updated_at = now_ms.max(projection.updated_at);
                             let affected = diesel_async::RunQueryDsl::execute(
                                 diesel::update(
@@ -252,8 +253,6 @@ impl CreditReplenishmentRepository {
                                         .eq(projection.consumed_amount_picos),
                                     credit_balance_projection::dsl::unknown_exposure_count
                                         .eq(projection.unknown_exposure_count),
-                                    credit_balance_projection::dsl::last_transaction_id
-                                        .eq(projection.last_transaction_id),
                                     credit_balance_projection::dsl::updated_at
                                         .eq(projection.updated_at),
                                 )),
@@ -296,9 +295,10 @@ impl CreditReplenishmentRepository {
                         Ok(ExecuteCreditReplenishmentCycleOutcome::Applied {
                             cycle: CreditReplenishmentCycleSnapshot {
                                 id: cycle.id,
+                                credit_account_id: account.id,
                                 plan_id,
                                 plan_version_id: version.id,
-                                plan_version: version.version,
+                                plan_version_no: version.version_no,
                                 timezone: version.timezone,
                                 local_cycle_key: cycle.local_cycle_key,
                                 scheduled_at,

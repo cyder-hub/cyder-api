@@ -9,7 +9,6 @@ export type ProviderTransformDiagnosticsState =
   | "no_traffic"
   | "not_reached"
   | "healthy"
-  | "evidence_incomplete"
   | "attention";
 
 export interface ProviderTransformDiagnosticsView {
@@ -54,16 +53,12 @@ export function providerTransformDiagnosticsView(
   if (!signal.highest_attention_outcome) {
     throw new Error("Transform diagnostics attention signal is missing its outcome");
   }
-  const evidenceIncomplete =
-    signal.highest_attention_outcome === "EVIDENCE_INCOMPLETE";
   return {
-    state: evidenceIncomplete ? "evidence_incomplete" : "attention",
+    state: "attention",
     outcome: signal.highest_attention_outcome,
     requestCount: signal.highest_attention_request_count,
     canDrillDown: true,
-    badgeClass: evidenceIncomplete
-      ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-50"
-      : "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-50",
+    badgeClass: "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-50",
   };
 }
 

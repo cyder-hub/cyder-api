@@ -7,7 +7,7 @@ use crate::service::cache::types::CacheApiKey;
 use crate::service::request_evidence::{
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
 };
-use cyder_database::api_key_rollup::ApiKeyRollupRepository;
+use cyder_database::api_key_rollup::ApiKeyQuotaRollupRepository;
 use cyder_database::error::PersistenceError;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::api_key::{
@@ -89,83 +89,13 @@ impl ApiKeyGovernanceService {
         api_key_id: i64,
         timestamp_ms: i64,
     ) -> Result<ApiKeyRollupBaseline, AppStoreError> {
-        let day_bucket = day_bucket_start(timestamp_ms);
-        let month_bucket = month_bucket_start(timestamp_ms);
-        let daily_rows =
-            ApiKeyRollupRepository::list_daily_by_bucket(&self.database, api_key_id, day_bucket)
-                .await
-                .map_err(|err| {
-                    AppStoreError::DatabaseError(format!(
-                        "failed to load api key daily rollup baseline for {}: {:?}",
-                        api_key_id, err
-                    ))
-                })?;
-        let monthly_rows = ApiKeyRollupRepository::list_monthly_by_bucket(
-            &self.database,
-            api_key_id,
-            month_bucket,
-        )
-        .await
-        .map_err(|err| {
-            AppStoreError::DatabaseError(format!(
-                "failed to load api key monthly rollup baseline for {}: {:?}",
-                api_key_id, err
-            ))
-        })?;
-
-        let mut baseline = ApiKeyRollupBaseline {
-            day_bucket,
-            month_bucket,
-            ..ApiKeyRollupBaseline::default()
-        };
-
-        for row in daily_rows {
-            baseline.daily_request_count = baseline
-                .daily_request_count
-                .checked_add(row.request_count)
-                .ok_or_else(|| {
-                    AppStoreError::DatabaseError(format!(
-                        "api key {api_key_id} daily request rollup overflow"
-                    ))
-                })?;
-            baseline.daily_known_token_lower_bound = baseline
-                .daily_known_token_lower_bound
-                .checked_add(row.known_token_lower_bound)
-                .ok_or_else(|| {
-                    AppStoreError::DatabaseError(format!(
-                        "api key {api_key_id} daily known token rollup overflow"
-                    ))
-                })?;
-            baseline.daily_token_usage_gap_count = baseline
-                .daily_token_usage_gap_count
-                .checked_add(row.token_usage_gap_count)
-                .ok_or_else(|| {
-                    AppStoreError::DatabaseError(format!(
-                        "api key {api_key_id} daily token gap rollup overflow"
-                    ))
-                })?;
-        }
-
-        for row in monthly_rows {
-            baseline.monthly_known_token_lower_bound = baseline
-                .monthly_known_token_lower_bound
-                .checked_add(row.known_token_lower_bound)
-                .ok_or_else(|| {
-                    AppStoreError::DatabaseError(format!(
-                        "api key {api_key_id} monthly known token rollup overflow"
-                    ))
-                })?;
-            baseline.monthly_token_usage_gap_count = baseline
-                .monthly_token_usage_gap_count
-                .checked_add(row.token_usage_gap_count)
-                .ok_or_else(|| {
-                    AppStoreError::DatabaseError(format!(
-                        "api key {api_key_id} monthly token gap rollup overflow"
-                    ))
-                })?;
-        }
-
-        Ok(baseline)
+        ApiKeyQuotaRollupRepository::load_baseline(&self.database, api_key_id, timestamp_ms)
+            .await
+            .map_err(|error| {
+                AppStoreError::DatabaseError(format!(
+                    "failed to load API key {api_key_id} quota baseline: {error:?}"
+                ))
+            })
     }
 
     async fn rollup_baseline_for_store(
@@ -206,11 +136,13 @@ impl ApiKeyGovernanceService {
         match cyder_database::api_key::ApiKeyRepository::get_by_hash(&self.database, &secret_hash)
             .await
         {
-            Ok(api_key) => Ok(classify_api_key_authentication(
+            Ok(Some(api_key)) => Ok(classify_api_key_authentication(
                 &api_key,
                 self.clock.now_ms(),
             )),
-            Err(PersistenceError::NotFound(_)) => Ok(ApiKeyAuthenticationState::InvalidOrDeleted),
+            Ok(None) | Err(PersistenceError::NotFound(_)) => {
+                Ok(ApiKeyAuthenticationState::InvalidOrDeleted)
+            }
             Err(error) => Err(AppStoreError::DatabaseError(format!(
                 "failed to classify API key authentication state: {error:?}"
             ))),
@@ -279,49 +211,28 @@ impl ApiKeyGovernanceService {
 
     pub(crate) async fn reconcile_current_rollups(&self) -> Result<usize, AppStoreError> {
         let now_ms = self.clock.now_ms();
-        let day_bucket = day_bucket_start(now_ms);
-        let month_bucket = month_bucket_start(now_ms);
-        let daily_rows = ApiKeyRollupRepository::list_daily_for_day(&self.database, day_bucket)
+        let rows = ApiKeyQuotaRollupRepository::list_current_rows(&self.database, now_ms)
             .await
             .map_err(|error| {
                 AppStoreError::DatabaseError(format!(
-                    "failed to list current api key daily rollups: {error:?}"
+                    "failed to list current API key quota rollups: {error:?}"
                 ))
             })?;
-        let monthly_rows =
-            ApiKeyRollupRepository::list_monthly_for_month(&self.database, month_bucket)
-                .await
-                .map_err(|error| {
+        let mut rows_by_api_key = BTreeMap::new();
+        for row in rows {
+            rows_by_api_key
+                .entry(row.api_key_id)
+                .or_insert_with(Vec::new)
+                .push(row);
+        }
+        let reconciled = rows_by_api_key.len();
+        for (api_key_id, rows) in rows_by_api_key {
+            let baseline =
+                ApiKeyRollupBaseline::from_rollups(api_key_id, now_ms, &rows).map_err(|error| {
                     AppStoreError::DatabaseError(format!(
-                        "failed to list current api key monthly rollups: {error:?}"
+                        "invalid current API key {api_key_id} quota rollup: {error}"
                     ))
                 })?;
-        let mut baselines = BTreeMap::<i64, ApiKeyRollupBaseline>::new();
-        for row in daily_rows {
-            let baseline = baselines
-                .entry(row.api_key_id)
-                .or_insert(ApiKeyRollupBaseline {
-                    day_bucket,
-                    month_bucket,
-                    ..ApiKeyRollupBaseline::default()
-                });
-            baseline.daily_request_count = row.request_count;
-            baseline.daily_known_token_lower_bound = row.known_token_lower_bound;
-            baseline.daily_token_usage_gap_count = row.token_usage_gap_count;
-        }
-        for row in monthly_rows {
-            let baseline = baselines
-                .entry(row.api_key_id)
-                .or_insert(ApiKeyRollupBaseline {
-                    day_bucket,
-                    month_bucket,
-                    ..ApiKeyRollupBaseline::default()
-                });
-            baseline.monthly_known_token_lower_bound = row.known_token_lower_bound;
-            baseline.monthly_token_usage_gap_count = row.token_usage_gap_count;
-        }
-        let reconciled = baselines.len();
-        for (api_key_id, baseline) in baselines {
             self.store
                 .reconcile_rollup_baseline(api_key_id, &baseline)
                 .await?;
@@ -358,9 +269,9 @@ mod tests {
     use crate::service::cache::types::CacheApiKey;
     use cyder_database::TestDatabase;
     use cyder_database::api_key::CreateApiKeyPayload;
-    use cyder_database::api_key_rollup::{NewApiKeyRollupDaily, NewApiKeyRollupMonthly};
     use cyder_domain::api_key::{
-        ApiKeyGovernanceAdmissionError, day_bucket_start, month_bucket_start,
+        ApiKeyGovernanceAdmissionError, ApiKeyQuotaRollup, ApiKeyQuotaWindowKind, day_bucket_start,
+        month_bucket_start,
     };
     use cyder_domain::enums::Action;
     use std::{sync::Arc, time::Duration};
@@ -368,6 +279,9 @@ mod tests {
     fn cache_api_key(id: i64) -> CacheApiKey {
         CacheApiKey {
             id,
+            version_id: id * 10,
+            credential_id: id * 10 + 1,
+            revision: 0,
             api_key_hash: "hash".to_string(),
             key_prefix: "cyder-prefix".to_string(),
             key_last4: "1234".to_string(),
@@ -483,33 +397,31 @@ mod tests {
             let day_bucket = day_bucket_start(now_ms);
             let month_bucket = month_bucket_start(now_ms);
 
-            cyder_database::api_key_rollup::ApiKeyRollupRepository::upsert_daily(
+            cyder_database::api_key_rollup::ApiKeyQuotaRollupRepository::upsert_exact(
                 &test_db_context,
-                &NewApiKeyRollupDaily {
-                    api_key_id: api_key.id,
+                &ApiKeyQuotaRollup::try_new(
+                    api_key.id,
+                    ApiKeyQuotaWindowKind::Day,
                     day_bucket,
-                    request_count: 5,
-                    known_token_lower_bound: 50,
-                    token_usage_gap_count: 2,
-                    last_request_at: Some(now_ms),
-                    created_at: now_ms,
-                    updated_at: now_ms,
-                },
+                    5,
+                    50,
+                    2,
+                )
+                .expect("daily rollup fixture should be valid"),
             )
             .await
             .expect("daily rollup should insert");
-            cyder_database::api_key_rollup::ApiKeyRollupRepository::upsert_monthly(
+            cyder_database::api_key_rollup::ApiKeyQuotaRollupRepository::upsert_exact(
                 &test_db_context,
-                &NewApiKeyRollupMonthly {
-                    api_key_id: api_key.id,
+                &ApiKeyQuotaRollup::try_new(
+                    api_key.id,
+                    ApiKeyQuotaWindowKind::Month,
                     month_bucket,
-                    request_count: 5,
-                    known_token_lower_bound: 80,
-                    token_usage_gap_count: 3,
-                    last_request_at: Some(now_ms),
-                    created_at: now_ms,
-                    updated_at: now_ms,
-                },
+                    5,
+                    80,
+                    3,
+                )
+                .expect("monthly rollup fixture should be valid"),
             )
             .await
             .expect("monthly rollup should insert");
@@ -557,7 +469,7 @@ mod tests {
 
             test_db_context
                 .execute_sqlite_batch(
-                    "ALTER TABLE api_key_rollup_daily RENAME TO api_key_rollup_daily_unavailable",
+                    "ALTER TABLE api_key_quota_rollup RENAME TO api_key_quota_rollup_unavailable",
                 )
                 .await
                 .expect("daily rollup table should become unavailable");
@@ -575,7 +487,7 @@ mod tests {
 
             test_db_context
                 .execute_sqlite_batch(
-                    "ALTER TABLE api_key_rollup_daily_unavailable RENAME TO api_key_rollup_daily",
+                    "ALTER TABLE api_key_quota_rollup_unavailable RENAME TO api_key_quota_rollup",
                 )
                 .await
                 .expect("daily rollup table should recover");

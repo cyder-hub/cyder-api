@@ -155,15 +155,16 @@ impl StartupSecretStore<'_> {
         &mut self,
     ) -> Result<Vec<StoredDownstreamSecret>, PersistenceError> {
         startup_secret_execute!(self, connection, {
-            let rows = api_key::table
-                .filter(api_key::dsl::secret_ciphertext.is_not_null())
-                .order(api_key::dsl::id.asc())
+            let rows = api_key_credential::table
+                .filter(api_key_credential::dsl::revoked_at.is_null())
+                .filter(api_key_credential::dsl::secret_ciphertext.is_not_null())
+                .order(api_key_credential::dsl::api_key_id.asc())
                 .select((
-                    api_key::dsl::id,
-                    api_key::dsl::secret_ciphertext,
-                    api_key::dsl::secret_nonce,
-                    api_key::dsl::secret_format_version,
-                    api_key::dsl::secret_key_fingerprint,
+                    api_key_credential::dsl::api_key_id,
+                    api_key_credential::dsl::secret_ciphertext,
+                    api_key_credential::dsl::secret_nonce,
+                    api_key_credential::dsl::secret_format_version,
+                    api_key_credential::dsl::secret_key_fingerprint,
                 ))
                 .load::<RawDownstreamSecret>(&mut **connection)
                 .map_err(|error| {
@@ -202,20 +203,30 @@ impl StartupSecretStore<'_> {
         ) = rotation.replacement.into_parts();
         startup_secret_execute!(self, connection, {
             diesel::update(
-                api_key::table.filter(
-                    api_key::dsl::id
+                api_key_credential::table.filter(
+                    api_key_credential::dsl::api_key_id
                         .eq(rotation.id)
-                        .and(api_key::dsl::secret_ciphertext.eq(Some(expected_ciphertext)))
-                        .and(api_key::dsl::secret_nonce.eq(Some(expected_nonce)))
-                        .and(api_key::dsl::secret_format_version.eq(Some(expected_format_version)))
-                        .and(api_key::dsl::secret_key_fingerprint.eq(Some(expected_fingerprint))),
+                        .and(api_key_credential::dsl::revoked_at.is_null())
+                        .and(
+                            api_key_credential::dsl::secret_ciphertext
+                                .eq(Some(expected_ciphertext)),
+                        )
+                        .and(api_key_credential::dsl::secret_nonce.eq(Some(expected_nonce)))
+                        .and(
+                            api_key_credential::dsl::secret_format_version
+                                .eq(Some(expected_format_version)),
+                        )
+                        .and(
+                            api_key_credential::dsl::secret_key_fingerprint
+                                .eq(Some(expected_fingerprint)),
+                        ),
                 ),
             )
             .set((
-                api_key::dsl::secret_ciphertext.eq(Some(replacement_ciphertext)),
-                api_key::dsl::secret_nonce.eq(Some(replacement_nonce)),
-                api_key::dsl::secret_format_version.eq(Some(replacement_format_version)),
-                api_key::dsl::secret_key_fingerprint.eq(Some(replacement_fingerprint)),
+                api_key_credential::dsl::secret_ciphertext.eq(Some(replacement_ciphertext)),
+                api_key_credential::dsl::secret_nonce.eq(Some(replacement_nonce)),
+                api_key_credential::dsl::secret_format_version.eq(Some(replacement_format_version)),
+                api_key_credential::dsl::secret_key_fingerprint.eq(Some(replacement_fingerprint)),
             ))
             .execute(&mut **connection)
             .map_err(|error| {
@@ -232,7 +243,7 @@ impl StartupSecretStore<'_> {
     ) -> Result<Option<StoredManagerTotpSecret>, PersistenceError> {
         startup_secret_execute!(self, connection, {
             let row = manager_credential::table
-                .filter(manager_credential::dsl::manager_id.eq(0_i64))
+                .filter(manager_credential::dsl::singleton_id.eq(1_i16))
                 .select((
                     manager_credential::dsl::credential_epoch,
                     manager_credential::dsl::totp_secret_ciphertext,
@@ -290,8 +301,8 @@ impl StartupSecretStore<'_> {
         startup_secret_execute!(self, connection, {
             diesel::update(
                 manager_credential::table.filter(
-                    manager_credential::dsl::manager_id
-                        .eq(0_i64)
+                    manager_credential::dsl::singleton_id
+                        .eq(1_i16)
                         .and(manager_credential::dsl::credential_epoch.eq(rotation.expected_epoch))
                         .and(
                             manager_credential::dsl::totp_secret_ciphertext
@@ -335,17 +346,17 @@ impl StartupSecretStore<'_> {
 
     pub fn load_provider_secrets(&mut self) -> Result<Vec<StoredProviderSecret>, PersistenceError> {
         startup_secret_execute!(self, connection, {
-            let rows = provider_api_key::table
-                .filter(provider_api_key::dsl::deleted_at.is_null())
-                .order(provider_api_key::dsl::id.asc())
+            let rows = provider_credential::table
+                .filter(provider_credential::dsl::deleted_at.is_null())
+                .order(provider_credential::dsl::id.asc())
                 .select((
-                    provider_api_key::dsl::id,
-                    provider_api_key::dsl::provider_id,
-                    provider_api_key::dsl::secret_ciphertext,
-                    provider_api_key::dsl::secret_nonce,
-                    provider_api_key::dsl::secret_format_version,
-                    provider_api_key::dsl::secret_key_fingerprint,
-                    provider_api_key::dsl::secret_hmac,
+                    provider_credential::dsl::id,
+                    provider_credential::dsl::provider_id,
+                    provider_credential::dsl::secret_ciphertext,
+                    provider_credential::dsl::secret_nonce,
+                    provider_credential::dsl::secret_format_version,
+                    provider_credential::dsl::secret_key_fingerprint,
+                    provider_credential::dsl::secret_hmac,
                 ))
                 .load::<RawProviderSecret>(&mut **connection)
                 .map_err(|_| {
@@ -396,30 +407,34 @@ impl StartupSecretStore<'_> {
         ) = replacement_secret.into_parts();
         startup_secret_execute!(self, connection, {
             diesel::update(
-                provider_api_key::table.filter(
-                    provider_api_key::dsl::id
+                provider_credential::table.filter(
+                    provider_credential::dsl::id
                         .eq(rotation.id)
-                        .and(provider_api_key::dsl::provider_id.eq(rotation.provider_id))
-                        .and(provider_api_key::dsl::deleted_at.is_null())
-                        .and(provider_api_key::dsl::secret_ciphertext.eq(Some(expected_ciphertext)))
-                        .and(provider_api_key::dsl::secret_nonce.eq(Some(expected_nonce)))
+                        .and(provider_credential::dsl::provider_id.eq(rotation.provider_id))
+                        .and(provider_credential::dsl::deleted_at.is_null())
                         .and(
-                            provider_api_key::dsl::secret_format_version
+                            provider_credential::dsl::secret_ciphertext
+                                .eq(Some(expected_ciphertext)),
+                        )
+                        .and(provider_credential::dsl::secret_nonce.eq(Some(expected_nonce)))
+                        .and(
+                            provider_credential::dsl::secret_format_version
                                 .eq(Some(expected_format_version)),
                         )
                         .and(
-                            provider_api_key::dsl::secret_key_fingerprint
+                            provider_credential::dsl::secret_key_fingerprint
                                 .eq(Some(expected_fingerprint)),
                         )
-                        .and(provider_api_key::dsl::secret_hmac.eq(Some(expected_hmac))),
+                        .and(provider_credential::dsl::secret_hmac.eq(Some(expected_hmac))),
                 ),
             )
             .set((
-                provider_api_key::dsl::secret_ciphertext.eq(Some(replacement_ciphertext)),
-                provider_api_key::dsl::secret_nonce.eq(Some(replacement_nonce)),
-                provider_api_key::dsl::secret_format_version.eq(Some(replacement_format_version)),
-                provider_api_key::dsl::secret_key_fingerprint.eq(Some(replacement_fingerprint)),
-                provider_api_key::dsl::secret_hmac.eq(Some(replacement_hmac)),
+                provider_credential::dsl::secret_ciphertext.eq(Some(replacement_ciphertext)),
+                provider_credential::dsl::secret_nonce.eq(Some(replacement_nonce)),
+                provider_credential::dsl::secret_format_version
+                    .eq(Some(replacement_format_version)),
+                provider_credential::dsl::secret_key_fingerprint.eq(Some(replacement_fingerprint)),
+                provider_credential::dsl::secret_hmac.eq(Some(replacement_hmac)),
             ))
             .execute(&mut **connection)
             .map_err(|_| {

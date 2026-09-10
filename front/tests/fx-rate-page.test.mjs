@@ -99,7 +99,7 @@ test("FX route, operations navigation, services, stale guards, and Dashboard act
   for (const route of ["status", "facts", "manual", "automatic-source", "refresh"]) {
     assert.match(service, new RegExp(`fx-rates/${route}`));
   }
-  assert.match(service, /cursor_created_at/);
+  assert.match(service, /cursor_observed_at/);
   assert.match(service, /getFxRateFact\(id: number\)/);
   assert.match(service, /fx-rates\/facts\/\$\{id\}/);
   assert.match(service, /expected_revision/);
@@ -116,6 +116,26 @@ test("FX route, operations navigation, services, stale guards, and Dashboard act
   assert.match(dashboard, /getFxRateStatus\(\)/);
   assert.match(dashboard, /view\.attention/);
   assert.doesNotMatch(dashboard, /stale_age_ms\s*[><=]/);
+});
+
+test("FX source display follows the latest immutable observation after automatic enable", async () => {
+  const [types, service, banner, dashboard, facts] = await Promise.all([
+    readSource("src/services/types/fxRates.ts"),
+    readSource("src/services/fxRates.ts"),
+    readSource("src/pages/fx-rate/components/FxStatusBanner.vue"),
+    readSource("src/pages/dashboard/components/DashboardFxSignal.vue"),
+    readSource("src/pages/fx-rate/components/FxFactList.vue"),
+  ]);
+  assert.match(types, /latest_source:\s*"ecb" \| "manual" \| null/);
+  assert.doesNotMatch(types, /active_provider|pending_provider|manual_override/);
+  assert.match(types, /"DIRECT" \| "INVERSE" \| "CROSS"/);
+  assert.match(service, /expected_revision:[\s\S]*enabled/);
+  assert.doesNotMatch(service, /provider,\s*\n\s*\}/);
+  assert.match(banner, /status\.latest_source === "manual"/);
+  assert.match(banner, /status\.latest_source\?\.toUpperCase/);
+  assert.match(dashboard, /status\.latest_source\?\.toUpperCase/);
+  assert.match(facts, /fact\.observed_at/);
+  assert.doesNotMatch(facts, /fact\.created_at|fact\.fetched_at/);
 });
 
 test("FX facts and command surfaces remain read-only, responsive, and free of arbitrary integration inputs", async () => {

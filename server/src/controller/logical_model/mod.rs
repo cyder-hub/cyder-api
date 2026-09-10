@@ -119,7 +119,7 @@ async fn update_logical_model(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RenameLogicalModelApplyRequest {
-    name: String,
+    public_name: String,
     expected_revision: i64,
     contract_version: u16,
     state_fingerprint: String,
@@ -172,7 +172,7 @@ async fn apply_logical_model_rename(
             .apply_rename(
                 id,
                 RenameLogicalModelInput {
-                    name: payload.name,
+                    name: payload.public_name,
                     expected_revision: payload.expected_revision,
                 },
                 payload.contract_version,

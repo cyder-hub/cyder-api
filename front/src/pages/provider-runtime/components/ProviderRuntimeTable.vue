@@ -75,8 +75,8 @@ const transformLabel = (item: ProviderRuntimeItem) => {
               <p class="mt-1 text-xs text-gray-500">
                 {{ $t("providerRuntimePage.metrics.models") }}:
                 {{ item.enabled_model_count }}
-                · {{ $t("providerRuntimePage.metrics.keys") }}:
-                {{ item.enabled_provider_key_count }}
+                · {{ $t("providerRuntimePage.metrics.credentials") }}:
+                {{ item.enabled_provider_credential_count }}
               </p>
               <p
                 v-if="item.runtime_state_backend_degraded && item.runtime_state_backend_error"

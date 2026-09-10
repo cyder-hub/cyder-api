@@ -102,7 +102,7 @@ async fn create_test_api_key(database: &DatabaseRuntime, name: &str) -> i64 {
 
 async fn store_encrypted_secret(database: &DatabaseRuntime, id: i64, encrypted: &EncryptedSecret) {
     let issuance = ApiKeyIssuance::new(
-        id,
+        database.id_generator().generate_id(),
         &format!("cyder-startup-rotated-{id}"),
         Some(encrypted.to_stored_envelope()),
     );
@@ -614,6 +614,10 @@ async fn provider_failure_rolls_back_downstream_rotation_and_preserves_previous_
         "provider-value",
     )
     .await;
+    context
+        .execute_sqlite_batch("DROP TRIGGER trg_provider_credential_lifecycle;")
+        .await
+        .expect("corruption fixture should bypass the production lifecycle guard");
     ProviderApiKeyRepository::set_secret_hmac_for_test(
         &database,
         provider.id,
@@ -673,7 +677,9 @@ async fn assert_sqlite_provider_secret_failure(
     .await;
     if !mutation_sql.is_empty() {
         context
-            .execute_sqlite_batch(mutation_sql)
+            .execute_sqlite_batch(format!(
+                "DROP TRIGGER trg_provider_credential_lifecycle; {mutation_sql}"
+            ))
             .await
             .expect("provider corruption fixture should apply");
     }
@@ -697,7 +703,7 @@ async fn startup_preparation_rejects_provider_corruption_with_safe_reason_codes(
     assert_sqlite_provider_secret_failure(
         "provider-secret-corrupt-ciphertext.sqlite",
         KEY_A,
-        "UPDATE provider_api_key SET secret_ciphertext = X'00' WHERE id = 3101;",
+        "UPDATE provider_credential SET secret_ciphertext = X'00' WHERE id = 3101;",
         "reason=decrypt_failed",
     )
     .await;
@@ -705,7 +711,7 @@ async fn startup_preparation_rejects_provider_corruption_with_safe_reason_codes(
         "provider-secret-wrong-hmac.sqlite",
         KEY_A,
         &format!(
-            "UPDATE provider_api_key SET secret_hmac = '{}' WHERE id = 3101;",
+            "UPDATE provider_credential SET secret_hmac = '{}' WHERE id = 3101;",
             "f".repeat(64)
         ),
         "reason=hmac_mismatch",
@@ -715,7 +721,7 @@ async fn startup_preparation_rejects_provider_corruption_with_safe_reason_codes(
         "provider-secret-incomplete.sqlite",
         KEY_A,
         "PRAGMA ignore_check_constraints = ON;
-         UPDATE provider_api_key SET secret_nonce = NULL WHERE id = 3101;
+         UPDATE provider_credential SET secret_nonce = NULL WHERE id = 3101;
          PRAGMA ignore_check_constraints = OFF;",
         "reason=incomplete_fields",
     )
@@ -744,8 +750,8 @@ async fn startup_rotation_database_error_rolls_back_all_prior_updates() {
     context
         .execute_sqlite_batch(format!(
             "CREATE TRIGGER reject_second_secret_rotation
-                     BEFORE UPDATE OF secret_ciphertext ON api_key
-                     WHEN OLD.id = {second_id}
+                     BEFORE UPDATE OF secret_ciphertext ON api_key_credential
+                     WHEN OLD.api_key_id = {second_id}
                      BEGIN
                        SELECT RAISE(ABORT, 'forced rotation failure');
                      END;"

@@ -27,7 +27,7 @@ max_body_size: 104857600
 metrics:
   # Field: metrics.enabled — Enable persistent metrics processing
   enabled: true
-  # Field: metrics.rollup_bucket_seconds — Metrics rollup bucket width
+  # Field: metrics.rollup_bucket_seconds — Metrics rollup bucket width; fixed at 60 seconds
   rollup_bucket_seconds: 60
   # Field: metrics.ingest_batch_size — Metrics ingest batch size
   ingest_batch_size: 500

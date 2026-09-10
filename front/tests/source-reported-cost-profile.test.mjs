@@ -51,7 +51,7 @@ test("provider bootstrap uses the same explicit producer contract", () => {
   const form = {
     ...createProviderSourceDraft(),
     api_key: "secret",
-    model_name: "model",
+    public_name: "model",
     api_key_description: "",
     provider_name: "Relay",
     provider_key: "relay",

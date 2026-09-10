@@ -64,6 +64,7 @@ impl ArtifactStore for DefaultStreamArtifactStore {
 #[tokio::test]
 async fn streaming_facts_are_committed_before_the_worker_is_released() {
     let database = TestDatabase::new_sqlite_default("stream-response-commit-order.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let request_id = RequestId::new();
     let evidence = RequestEvidenceHandle::try_new(
@@ -73,7 +74,9 @@ async fn streaming_facts_are_committed_before_the_worker_is_released() {
             observation: crate::logging::RequestObservationContext::for_test(request_id.as_str()),
             client_request_id: None,
             api_key: ApiKeySnapshot {
-                id: 1,
+                id: 101,
+                version_id: 102,
+                credential_id: 103,
                 name: "test key".to_string(),
                 key_prefix: "cyde".to_string(),
                 key_last4: "last".to_string(),
@@ -175,6 +178,7 @@ async fn builder_and_atomic_commit_failures_abort_unregistered_stream_sessions()
 
     let database =
         TestDatabase::new_sqlite_default("stream-response-commit-reject-cleanup.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let evidence_writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let commit_failure_id = RequestId::new();
     let evidence = RequestEvidenceHandle::try_new(
@@ -186,7 +190,9 @@ async fn builder_and_atomic_commit_failures_abort_unregistered_stream_sessions()
             ),
             client_request_id: None,
             api_key: ApiKeySnapshot {
-                id: 1,
+                id: 101,
+                version_id: 102,
+                credential_id: 103,
                 name: "test key".to_string(),
                 key_prefix: "cyde".to_string(),
                 key_last4: "last".to_string(),

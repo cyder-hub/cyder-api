@@ -504,38 +504,51 @@ macro_rules! load_logical_public_name_snapshot_async {
             $crate::logical_public_name::ProviderProjectionRow,
             "load public-name Providers"
         );
-        let logical_models = $load_rows!(
-            logical_model::table
-                .order(logical_model::dsl::id.asc())
-                .select((
-                    logical_model::dsl::id,
-                    logical_model::dsl::name,
-                    logical_model::dsl::target_model_id,
-                    logical_model::dsl::revision,
-                    logical_model::dsl::deleted_at,
-                    logical_model::dsl::updated_at,
-                )),
-            $crate::logical_public_name::LogicalProjectionRow,
-            "load public-name Logical Models"
-        );
+        let logical_models =
+            $load_rows!(
+                logical_model::table
+                    .inner_join(logical_model_version::table.on(
+                        logical_model_version::dsl::id.eq(logical_model::dsl::current_version_id),
+                    ),)
+                    .order(logical_model::dsl::id.asc())
+                    .select((
+                        logical_model::dsl::id,
+                        logical_model::dsl::current_public_name,
+                        logical_model_version::dsl::target_model_id,
+                        logical_model::dsl::revision,
+                        logical_model::dsl::deleted_at,
+                        logical_model::dsl::updated_at,
+                    )),
+                $crate::logical_public_name::LogicalProjectionRow,
+                "load public-name Logical Models"
+            );
         let target_models = $load_rows!(
-            model::table.order(model::dsl::id.asc()).select((
-                model::dsl::id,
-                model::dsl::provider_id,
-                model::dsl::source_selection_mode,
-                model::dsl::deleted_at,
-                model::dsl::updated_at,
-            )),
+            model::table
+                .inner_join(
+                    model_version::table
+                        .on(model_version::dsl::id.eq(model::dsl::current_version_id)),
+                )
+                .order(model::dsl::id.asc())
+                .select((
+                    model::dsl::id,
+                    model::dsl::provider_id,
+                    model_version::dsl::source_selection_mode,
+                    model::dsl::deleted_at,
+                    model::dsl::updated_at,
+                )),
             $crate::logical_public_name::TargetProjectionRow,
             "load public-name target Models"
         );
         let sources = $load_rows!(
             upstream_source::table
+                .inner_join(upstream_source_version::table.on(
+                    upstream_source_version::dsl::id.eq(upstream_source::dsl::current_version_id),
+                ),)
                 .order(upstream_source::dsl::id.asc())
                 .select((
                     upstream_source::dsl::id,
                     upstream_source::dsl::provider_id,
-                    upstream_source::dsl::is_enabled,
+                    upstream_source_version::dsl::is_enabled,
                     upstream_source::dsl::deleted_at,
                     upstream_source::dsl::updated_at,
                 )),
@@ -543,29 +556,37 @@ macro_rules! load_logical_public_name_snapshot_async {
             "load public-name Sources"
         );
         let bindings = $load_rows!(
-            model_source_binding::table
+            model_version_source_binding::table
+                .inner_join(
+                    model::table.on(model::dsl::current_version_id
+                        .eq(model_version_source_binding::dsl::model_version_id),),
+                )
                 .order((
-                    model_source_binding::dsl::model_id.asc(),
-                    model_source_binding::dsl::source_id.asc(),
+                    model::dsl::id.asc(),
+                    model_version_source_binding::dsl::source_id.asc(),
                 ))
                 .select((
-                    model_source_binding::dsl::model_id,
-                    model_source_binding::dsl::source_id,
-                    model_source_binding::dsl::is_default,
-                    model_source_binding::dsl::updated_at,
+                    model::dsl::id,
+                    model_version_source_binding::dsl::source_id,
+                    model_version_source_binding::dsl::is_default,
+                    model::dsl::updated_at,
                 )),
             $crate::logical_public_name::BindingProjectionRow,
             "load public-name Model Source bindings"
         );
         let patch_variants = $load_rows!(
             request_patch_variant::table
+                .inner_join(
+                    request_patch_variant_version::table.on(request_patch_variant_version::dsl::id
+                        .eq(request_patch_variant::dsl::current_version_id),),
+                )
                 .order(request_patch_variant::dsl::id.asc())
                 .select((
                     request_patch_variant::dsl::id,
                     request_patch_variant::dsl::source_id,
                     request_patch_variant::dsl::model_id,
-                    request_patch_variant::dsl::suffix,
-                    request_patch_variant::dsl::enabled,
+                    request_patch_variant::dsl::current_suffix,
+                    request_patch_variant_version::dsl::is_enabled,
                     request_patch_variant::dsl::deleted_at,
                     request_patch_variant::dsl::updated_at,
                 )),

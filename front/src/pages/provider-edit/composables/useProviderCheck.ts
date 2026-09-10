@@ -57,10 +57,10 @@ export function useProviderCheck(
     const data = editingData.value;
     if (!data || !checkDialogKind.value) return "";
     if (checkDialogKind.value === "model" && targetModelIndex.value !== null) {
-      return data.models[targetModelIndex.value]?.model_name || $t("providerEditPage.placeholderModelId");
+      return data.models[targetModelIndex.value]?.public_name || $t("providerEditPage.placeholderModelId");
     }
     if (checkDialogKind.value === "apiKey" && targetApiKeyIndex.value !== null) {
-      const key = data.provider_keys[targetApiKeyIndex.value];
+      const key = data.provider_credentials[targetApiKeyIndex.value];
       return key?.description || $t("providerEditPage.alert.apiKeyNameFallback", {
         lastKeyChars: key?.key_last4 || "",
       });
@@ -82,13 +82,13 @@ export function useProviderCheck(
     const sourceId = selectedSourceForModel.value;
     return buildEnabledModelOptions(
       editingData.value?.models ?? [],
-      (model) => model.model_name || $t("providerEditPage.placeholderModelId"),
+      (model) => model.public_name || $t("providerEditPage.placeholderModelId"),
       sourceId,
     );
   });
   const checkDialogApiKeyOptions = computed<CheckOption[]>(() =>
     buildEnabledApiKeyOptions(
-      editingData.value?.provider_keys ?? [],
+      editingData.value?.provider_credentials ?? [],
       (key) =>
         key.description ||
         $t("providerEditPage.alert.apiKeyNameFallback", {
@@ -109,9 +109,9 @@ export function useProviderCheck(
       data.models[index].checkStatus = status;
       data.models[index].checkMessage = message;
     }
-    if (kind === "apiKey" && index !== null && data.provider_keys[index]) {
-      data.provider_keys[index].checkStatus = status;
-      data.provider_keys[index].checkMessage = message;
+    if (kind === "apiKey" && index !== null && data.provider_credentials[index]) {
+      data.provider_credentials[index].checkStatus = status;
+      data.provider_credentials[index].checkMessage = message;
     }
   };
 
@@ -151,7 +151,7 @@ export function useProviderCheck(
     }
 
     const model = data.models[modelIndex];
-    const key = data.provider_keys[apiKeyIndex];
+    const key = data.provider_credentials[apiKeyIndex];
     if (!model || !key) return;
     if (model.model_kind !== "CHAT") {
       failTarget(
@@ -170,10 +170,10 @@ export function useProviderCheck(
         : {
             draft_model: {
               model_kind: "CHAT" as const,
-              upstream_model_name: model.real_model_name || model.model_name,
+              upstream_model_name: model.upstream_model_name || model.public_name,
             },
           }),
-      provider_api_key_id: key.id,
+      provider_credential_id: key.id,
     };
 
     try {
@@ -228,7 +228,7 @@ export function useProviderCheck(
     if (kind === "apiKey") {
       const allModelOptions = buildEnabledModelOptions(
         data.models,
-        (model) => model.model_name || $t("providerEditPage.placeholderModelId"),
+        (model) => model.public_name || $t("providerEditPage.placeholderModelId"),
       );
       if (allModelOptions.length === 0) {
         failTarget(kind, indexOrId, $t("providerEditPage.alert.noModelForCheck"));
@@ -279,7 +279,7 @@ export function useProviderCheck(
     if (kind === "apiKey" && checkDialogSourceValue.value !== null) {
       const compatibleModels = buildEnabledModelOptions(
         data.models,
-        (model) => model.model_name || $t("providerEditPage.placeholderModelId"),
+        (model) => model.public_name || $t("providerEditPage.placeholderModelId"),
         Number(checkDialogSourceValue.value),
       );
       if (compatibleModels.length === 0) {

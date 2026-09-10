@@ -7,7 +7,7 @@ import type { UsageAggregate } from "./usage";
 export interface SystemOverviewStats {
   providers_count: number;
   models_count: number;
-  provider_keys_count: number;
+  provider_credentials_count: number;
   runtime_state_backend: RuntimeStateBackendStatus;
   task_supervision: TaskSupervision;
 }
@@ -81,8 +81,8 @@ export interface DashboardOverviewStats {
   enabled_provider_count: number;
   model_count: number;
   enabled_model_count: number;
-  provider_key_count: number;
-  enabled_provider_key_count: number;
+  provider_credential_count: number;
+  enabled_provider_credential_count: number;
   api_key_count: number;
   enabled_api_key_count: number;
 }
@@ -155,8 +155,8 @@ export interface DashboardTopModelItem {
   provider_id: number;
   provider_key: string;
   model_id: number;
-  model_name: string;
-  real_model_name: string | null;
+  public_name: string;
+  upstream_model_name: string | null;
   request_count: number;
   usage: UsageAggregate;
 }
@@ -198,8 +198,8 @@ export interface UsageStatItem {
   model_id: number | null;
   api_key_id: number | null;
   provider_key: string | null;
-  model_name: string | null;
-  real_model_name: string | null;
+  public_name: string | null;
+  upstream_model_name: string | null;
   api_key_name: string | null;
   group_key: string;
   group_label: string;

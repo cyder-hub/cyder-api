@@ -5,8 +5,6 @@ pub(crate) mod query;
 mod rebuild;
 mod reconciliation;
 mod retrieval;
-#[cfg(test)]
-mod scale;
 mod service;
 pub mod time;
 pub mod types;

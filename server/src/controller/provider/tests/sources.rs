@@ -15,7 +15,7 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                 json!({
                     "name": "Source HTTP Provider",
                     "key": "source-http-provider",
-                    "provider_api_key_mode": "QUEUE"
+                    "credential_selection_mode": "QUEUE"
                 }),
             ),
         )
@@ -36,13 +36,14 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                     "profile_type": "OPENAI",
                     "use_proxy": false,
                     "is_enabled": true,
-                    "is_default": true
+                    "is_default": false
                 }),
             ),
         )
         .await;
-        assert_eq!(source_response.status(), StatusCode::OK);
+        let source_status = source_response.status();
         let source_body = response_json(source_response).await;
+        assert_eq!(source_status, StatusCode::OK, "{source_body}");
         assert_eq!(source_body["data"]["profile_type"], "OPENAI");
         assert_eq!(source_body["data"]["reported_cost_profile"], "NONE");
         assert_eq!(source_body["data"]["base_url"], "https://api.openai.com/v1");
@@ -53,6 +54,20 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
         let source_id = source_body["data"]["id"]
             .as_i64()
             .expect("source id should be returned");
+        let set_default = send(
+            &app_state,
+            json_request(
+                Method::PUT,
+                &format!("/provider/{provider_id}"),
+                json!({
+                    "expected_revision": 0,
+                    "name": "Source HTTP Provider",
+                    "default_source_id": source_id
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(set_default.status(), StatusCode::OK);
 
         let invalid_reported_cost_profile = send(
             &app_state,
@@ -60,6 +75,7 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                 Method::PUT,
                 &format!("/provider/{provider_id}/sources/{source_id}"),
                 json!({
+                    "expected_revision": 0,
                     "reported_cost_profile": "OPENROUTER_USAGE_COST_USD"
                 }),
             ),
@@ -81,7 +97,7 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
             json_request(
                 Method::PUT,
                 &format!("/provider/{provider_id}/sources/{source_id}"),
-                json!({"profile_type": "OPENAI_COMPATIBLE"}),
+                json!({"expected_revision": 0, "profile_type": "OPENAI_COMPATIBLE"}),
             ),
         )
         .await;
@@ -99,10 +115,10 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                 Method::PUT,
                 &format!("/provider/{provider_id}/sources/{source_id}"),
                 json!({
+                    "expected_revision": 0,
                     "base_url": "https://api.example.com/v1",
                     "use_proxy": false,
-                    "is_enabled": true,
-                    "is_default": true
+                    "is_enabled": true
                 }),
             ),
         )
@@ -115,10 +131,10 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                 Method::PUT,
                 &format!("/provider/{provider_id}/sources/{source_id}"),
                 json!({
+                    "expected_revision": 1,
                     "base_url": "https://api.example.com/v1/updated",
                     "use_proxy": true,
-                    "is_enabled": true,
-                    "is_default": true
+                    "is_enabled": true
                 }),
             ),
         )
@@ -131,15 +147,30 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
         );
         assert_eq!(update_body["data"]["is_default"], true);
 
+        let clear_default = send(
+            &app_state,
+            json_request(
+                Method::PUT,
+                &format!("/provider/{provider_id}"),
+                json!({
+                    "expected_revision": 1,
+                    "name": "Source HTTP Provider",
+                    "default_source_id": null
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(clear_default.status(), StatusCode::OK);
+
         let disable_response = send(
             &app_state,
             json_request(
                 Method::PUT,
                 &format!("/provider/{provider_id}/sources/{source_id}"),
                 json!({
+                    "expected_revision": 2,
                     "use_proxy": true,
-                    "is_enabled": false,
-                    "is_default": false
+                    "is_enabled": false
                 }),
             ),
         )
@@ -152,9 +183,9 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                 Method::PUT,
                 &format!("/provider/{provider_id}/sources/{source_id}"),
                 json!({
+                    "expected_revision": 3,
                     "use_proxy": true,
-                    "is_enabled": true,
-                    "is_default": true
+                    "is_enabled": true
                 }),
             ),
         )
@@ -213,7 +244,7 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                     "rerank_enabled": true,
                     "rerank_path_override": "rerank/v2/",
                     "is_enabled": true,
-                    "is_default": true
+                    "is_default": false
                 }),
             ),
         )
@@ -240,7 +271,7 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
             json_request(
                 Method::PUT,
                 &format!("/provider/{second_provider_id}/sources/{compatible_source_id}"),
-                json!({"reported_cost_profile": "NONE"}),
+                json!({"expected_revision": 0, "reported_cost_profile": "NONE"}),
             ),
         )
         .await;
@@ -256,9 +287,9 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                 Method::PUT,
                 &format!("/provider/{second_provider_id}/sources/{compatible_source_id}"),
                 json!({
+                    "expected_revision": 1,
                     "reported_cost_profile": "OPENROUTER_USAGE_COST_USD",
-                    "is_enabled": false,
-                    "is_default": false
+                    "is_enabled": false
                 }),
             ),
         )
@@ -405,8 +436,8 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
                 Method::POST,
                 "/provider/bootstrap",
                 json!({
-                    "api_key": "bootstrap-secret",
-                    "model_name": "bootstrap-model"
+                    "credential_secret": "bootstrap-secret",
+                    "public_name": "bootstrap-model"
                 }),
             ),
         )

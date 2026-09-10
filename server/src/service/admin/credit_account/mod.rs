@@ -20,11 +20,12 @@ use {
             CreditReplenishmentPlanSnapshot, CreditReplenishmentRepository,
             CreditReplenishmentRepositoryError,
         },
+        error::PersistenceError,
         request_record::RequestRecordRepository,
     },
     cyder_domain::cost::{MoneyOutputError, picos_to_json_safe_micros},
     cyder_domain::credit::{
-        AccountCurrency, CreditAdjustmentOperation, CreditAmountError,
+        AccountCurrency, CreditAdjustmentOperation, CreditAmountError, CreditLedgerError,
         CreditReplenishmentPlanPayload, ManagerAmountMicros,
     },
     cyder_domain::enums::{
@@ -53,6 +54,8 @@ pub enum CreditAccountAdminError {
     CurrencyChangeInFlight(u32),
     #[error(transparent)]
     Runtime(#[from] CreditRuntimeStoreError),
+    #[error("request history lookup failed")]
+    RequestHistory(#[from] PersistenceError),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +72,7 @@ impl CreditAccountAdminError {
     pub(crate) fn failure(&self) -> CreditAccountAdminFailure {
         match self {
             Self::MutationTask | Self::Runtime(_) => CreditAccountAdminFailure::Unavailable,
+            Self::RequestHistory(_) => CreditAccountAdminFailure::Internal,
             Self::Money(_) => CreditAccountAdminFailure::Internal,
             Self::CurrencyChangeInFlight(_) => {
                 CreditAccountAdminFailure::Conflict(self.to_string())
@@ -89,11 +93,13 @@ impl CreditAccountAdminError {
                     | CreditAccountRepositoryError::AccountRevisionConflict { .. }
                     | CreditAccountRepositoryError::CurrencyChangeBlocked
                     | CreditAccountRepositoryError::AccountClosed(_)
-                    | CreditAccountRepositoryError::Amount(CreditAmountError::ArithmeticOverflow) => {
-                        CreditAccountAdminFailure::Conflict(error.to_string())
-                    }
+                    | CreditAccountRepositoryError::Amount(CreditAmountError::ArithmeticOverflow)
+                    | CreditAccountRepositoryError::Ledger(CreditLedgerError::Amount(
+                        CreditAmountError::ArithmeticOverflow,
+                    )) => CreditAccountAdminFailure::Conflict(error.to_string()),
                     CreditAccountRepositoryError::InvalidInput(_)
-                    | CreditAccountRepositoryError::Amount(_) => {
+                    | CreditAccountRepositoryError::Amount(_)
+                    | CreditAccountRepositoryError::Ledger(_) => {
                         CreditAccountAdminFailure::Validation(error.to_string())
                     }
                     CreditAccountRepositoryError::ApiKeyNotFound(_)
@@ -147,6 +153,9 @@ pub struct CreditReplenishmentPlanView {
     pub id: i64,
     pub revision: i64,
     pub enabled: bool,
+    pub version_id: i64,
+    pub version_no: i64,
+    pub schema_version: u16,
     pub mode: CreditReplenishmentMode,
     pub interval: CreditReplenishmentInterval,
     pub timezone: String,
@@ -190,7 +199,7 @@ pub struct CreditTransactionView {
     pub kind: CreditTransactionKind,
     pub amount_micros: i64,
     pub amount_sub_micro_nonzero: bool,
-    pub operation_id: Option<String>,
+    pub manager_operation_id: Option<String>,
     pub reason: Option<String>,
     pub request_record_id: Option<i64>,
     pub request_id: Option<String>,
@@ -205,6 +214,20 @@ pub struct CreditTransactionPageView {
     pub next_cursor_id: Option<i64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CreditAdjustmentReceiptView {
+    pub operation_id: String,
+    pub operation: CreditAdjustmentOperation,
+    pub requested_amount_micros: i64,
+    pub applied_delta_micros: i64,
+    pub applied_delta_sub_micro_nonzero: bool,
+    pub resulting_available_amount_micros: i64,
+    pub resulting_available_sub_micro_nonzero: bool,
+    pub balance_revision: i64,
+    pub reason: String,
+    pub created_at: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CreditTransactionPageCursor {
     pub(crate) created_at: i64,
@@ -214,7 +237,7 @@ pub(crate) struct CreditTransactionPageCursor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CreditAdjustmentResultView {
     pub created: bool,
-    pub operation_id: String,
+    pub receipt: CreditAdjustmentReceiptView,
     pub transaction: Option<CreditTransactionView>,
     pub account: ApiKeyCreditAccountSummary,
 }
@@ -287,8 +310,7 @@ impl CreditAccountAdminService {
             .filter_map(|transaction| transaction.request_record_id)
             .collect::<Vec<_>>();
         let request_ids =
-            RequestRecordRepository::load_request_ids_by_record_ids(&database, &request_record_ids)
-                .await?;
+            RequestRecordRepository::load_by_record_ids(&database, &request_record_ids).await?;
         Ok(CreditTransactionPageView {
             items: items
                 .iter()
@@ -297,7 +319,8 @@ impl CreditAccountAdminService {
                         transaction,
                         transaction
                             .request_record_id
-                            .and_then(|record_id| request_ids.get(&record_id).cloned()),
+                            .and_then(|record_id| request_ids.get(&record_id))
+                            .map(|record| record.request_id.clone()),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?,
@@ -352,7 +375,7 @@ impl CreditAccountAdminService {
         self.publish_runtime(&account).await;
         let view = CreditAdjustmentResultView {
             created: result.created,
-            operation_id: result.receipt.operation_id.clone(),
+            receipt: project_adjustment_receipt(&result.receipt)?,
             transaction: result
                 .transaction
                 .as_ref()
@@ -483,10 +506,10 @@ impl CreditAccountAdminService {
                     AdminMutationEventField::new("credit_account_id", account_id),
                     AdminMutationEventField::new("plan_id", plan.id),
                     AdminMutationEventField::new("revision", plan.revision),
-                    AdminMutationEventField::new("mode", plan_mode_name(plan.current_version.mode)),
+                    AdminMutationEventField::new("mode", plan_mode_name(plan.latest_version.mode)),
                     AdminMutationEventField::new(
                         "interval",
-                        plan_interval_name(plan.current_version.interval),
+                        plan_interval_name(plan.latest_version.interval),
                     ),
                 ],
             ),
@@ -572,6 +595,30 @@ impl CreditAccountAdminService {
     }
 }
 
+fn project_adjustment_receipt(
+    receipt: &cyder_database::credit_account::PersistedCreditAdjustmentReceipt,
+) -> Result<CreditAdjustmentReceiptView, CreditAccountAdminError> {
+    let requested_amount_micros =
+        picos_to_json_safe_micros(i128::from(receipt.requested_amount_picos))?;
+    let applied_delta_micros = picos_to_json_safe_micros(i128::from(receipt.applied_delta_picos))?;
+    let resulting_available_amount_micros =
+        picos_to_json_safe_micros(i128::from(receipt.resulting_available_amount_picos))?;
+    Ok(CreditAdjustmentReceiptView {
+        operation_id: receipt.operation_id.clone(),
+        operation: receipt.operation,
+        requested_amount_micros,
+        applied_delta_micros,
+        applied_delta_sub_micro_nonzero: receipt.applied_delta_picos != 0
+            && applied_delta_micros == 0,
+        resulting_available_amount_micros,
+        resulting_available_sub_micro_nonzero: receipt.resulting_available_amount_picos != 0
+            && resulting_available_amount_micros == 0,
+        balance_revision: receipt.balance_revision,
+        reason: receipt.reason.clone(),
+        created_at: receipt.created_at,
+    })
+}
+
 fn adjustment_name(operation: CreditAdjustmentOperation) -> &'static str {
     match operation {
         CreditAdjustmentOperation::Add => "ADD",
@@ -608,6 +655,7 @@ fn project_summary(
         currency_code: account.currency,
         status: account.status,
         revision: account.revision,
+        balance_revision: account.projection.revision,
         available_amount_micros,
         available_sub_micro_nonzero: account.projection.available_amount_picos != 0
             && available_amount_micros == 0,
@@ -654,14 +702,14 @@ fn project_detail(
 fn project_plan(
     plan: &CreditReplenishmentPlanSnapshot,
 ) -> Result<CreditReplenishmentPlanView, CreditAccountAdminError> {
-    let amount_micros = picos_to_json_safe_micros(i128::from(plan.current_version.amount_picos))?;
+    let amount_micros = picos_to_json_safe_micros(i128::from(plan.latest_version.amount_picos))?;
     let cap_micros = plan
-        .current_version
+        .latest_version
         .cap_amount_picos
         .map(|value| picos_to_json_safe_micros(i128::from(value)))
         .transpose()?;
     let (grant_amount_micros, cap_amount_micros, target_amount_micros) =
-        match plan.current_version.mode {
+        match plan.latest_version.mode {
             CreditReplenishmentMode::FixedGrant => (Some(amount_micros), cap_micros, None),
             CreditReplenishmentMode::TopUpTo => (None, None, Some(amount_micros)),
         };
@@ -669,19 +717,22 @@ fn project_plan(
         id: plan.id,
         revision: plan.revision,
         enabled: plan.enabled,
-        mode: plan.current_version.mode,
-        interval: plan.current_version.interval,
-        timezone: plan.current_version.timezone.clone(),
+        version_id: plan.latest_version.id,
+        version_no: plan.latest_version.version_no,
+        schema_version: plan.latest_version.schema_version,
+        mode: plan.latest_version.mode,
+        interval: plan.latest_version.interval,
+        timezone: plan.latest_version.timezone.clone(),
         grant_amount_micros,
         cap_amount_micros,
         target_amount_micros,
-        amount_sub_micro_nonzero: plan.current_version.amount_picos != 0 && amount_micros == 0,
+        amount_sub_micro_nonzero: plan.latest_version.amount_picos != 0 && amount_micros == 0,
         cap_sub_micro_nonzero: plan
-            .current_version
+            .latest_version
             .cap_amount_picos
             .zip(cap_micros)
             .is_some_and(|(picos, micros)| picos != 0 && micros == 0),
-        effective_from: plan.current_version.effective_from,
+        effective_from: plan.latest_version.effective_from,
         next_scheduled_at: plan.next_scheduled_at,
         created_at: plan.created_at,
         updated_at: plan.updated_at,
@@ -698,7 +749,7 @@ fn project_transaction(
         kind: transaction.kind,
         amount_micros,
         amount_sub_micro_nonzero: transaction.amount_picos != 0 && amount_micros == 0,
-        operation_id: transaction.operation_id.clone(),
+        manager_operation_id: transaction.manager_operation_id.clone(),
         reason: transaction.reason.clone(),
         request_record_id: transaction.request_record_id,
         request_id,

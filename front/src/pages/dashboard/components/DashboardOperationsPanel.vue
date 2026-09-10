@@ -343,10 +343,10 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <p class="truncate text-sm font-medium text-gray-900">
-                  {{ item.model_name || item.real_model_name || $t("common.notAvailable") }}
+                  {{ item.public_name || item.upstream_model_name || $t("common.notAvailable") }}
                 </p>
                 <p class="mt-1 font-mono text-xs text-gray-500">
-                  {{ item.provider_key }} / {{ item.real_model_name || item.model_name }}
+                  {{ item.provider_key }} / {{ item.upstream_model_name || item.public_name }}
                 </p>
                 <p class="mt-1 text-xs text-gray-500">
                   {{ $t("dashboard.metrics.requests") }}

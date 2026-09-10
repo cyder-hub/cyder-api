@@ -7,7 +7,10 @@ mod types;
 
 pub use crate::enums::{FxObservationKind, FxRateDerivation, FxRateProvider};
 pub use ratio::{FxRatio, FxRatioError, triangulate_common_base};
-pub use types::{FxCandidateError, FxFactCandidate, FxObservationCandidate, FxRatePair};
+pub use types::{
+    FxCandidateError, FxFactCandidate, FxObservationCandidate, FxRatePair,
+    MAX_FX_FACTS_PER_OBSERVATION, SUPPORTED_FX_CURRENCIES,
+};
 
 #[cfg(test)]
 mod tests {
@@ -31,6 +34,6 @@ mod tests {
 
         assert_registry!(FxObservationKind, ["AUTOMATIC", "MANUAL"]);
         assert_registry!(FxRateProvider, ["ECB"]);
-        assert_registry!(FxRateDerivation, ["DIRECT", "INVERSE", "TRIANGULATED"]);
+        assert_registry!(FxRateDerivation, ["DIRECT", "INVERSE", "CROSS"]);
     }
 }

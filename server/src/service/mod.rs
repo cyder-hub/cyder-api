@@ -28,3 +28,6 @@ pub mod source_selector;
 pub mod upstream_profile;
 pub(crate) mod upstream_response;
 pub mod vertex;
+
+#[cfg(test)]
+mod r99_capacity;

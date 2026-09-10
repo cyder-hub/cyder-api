@@ -4,31 +4,43 @@ use crate::enums::{Action, RuleScope};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApiKeyAclRule {
+    #[serde(skip_serializing, default)]
     pub id: i64,
+    #[serde(skip_serializing, default)]
     pub api_key_id: i64,
     pub effect: Action,
+    #[serde(rename = "target_kind")]
     pub scope: RuleScope,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
     pub logical_model_id: Option<i64>,
+    #[serde(rename = "rule_order")]
     pub priority: i32,
     pub is_enabled: bool,
+    #[serde(rename = "note")]
     pub description: Option<String>,
+    #[serde(skip_serializing, default)]
     pub created_at: i64,
+    #[serde(skip_serializing, default)]
     pub updated_at: i64,
+    #[serde(skip_serializing, default)]
     pub deleted_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeyAclRuleInput {
+    #[serde(default, skip_serializing)]
     pub id: Option<i64>,
     pub effect: Action,
+    #[serde(rename = "target_kind")]
     pub scope: RuleScope,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
     pub logical_model_id: Option<i64>,
+    #[serde(rename = "rule_order")]
     pub priority: i32,
     pub is_enabled: Option<bool>,
+    #[serde(rename = "note")]
     pub description: Option<String>,
 }
 

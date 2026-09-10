@@ -37,6 +37,7 @@ impl PortableConfigRuntimeState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn process_started_at(&self) -> i64 {
         self.process_started_at
     }

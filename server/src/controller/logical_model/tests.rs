@@ -27,11 +27,16 @@ use cyder_database::{
     TestDatabase,
     api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload},
     provider::{NewProvider, NewUpstreamSource},
+    request_patch::RequestPatchVariantRepository,
 };
 use cyder_domain::{
     api_key::ApiKeyAclRuleInput,
     credit::AccountCurrency,
-    enums::{Action, BillingMode, ModelKind, ProviderApiKeyMode, RuleScope, UpstreamProfileType},
+    enums::{
+        Action, BillingMode, ModelKind, ProviderApiKeyMode, RequestPatchOperation,
+        RequestPatchPlacement, RuleScope, UpstreamProfileType,
+    },
+    request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
 };
 
 async fn seed_target(database: &TestDatabase) -> i64 {
@@ -149,7 +154,7 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             Method::POST,
             "/logical_model",
             json!({
-                "name": "RejectedLogical",
+                "public_name": "RejectedLogical",
                 "description": null,
                 "target_model_id": target_model_id,
                 "is_enabled": true,
@@ -167,7 +172,7 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             Method::POST,
             "/logical_model",
             json!({
-                "name": "MissingTarget",
+                "public_name": "MissingTarget",
                 "description": null,
                 "target_model_id": 999999,
                 "is_enabled": true
@@ -184,7 +189,7 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             Method::POST,
             "/logical_model",
             json!({
-                "name": "ControllerLogical",
+                "public_name": "ControllerLogical",
                 "description": " operator alias ",
                 "target_model_id": target_model_id,
                 "is_enabled": true
@@ -210,7 +215,7 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             Method::POST,
             "/logical_model",
             json!({
-                "name": "ControllerLogical",
+                "public_name": "ControllerLogical",
                 "description": null,
                 "target_model_id": target_model_id,
                 "is_enabled": true
@@ -374,7 +379,7 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
         json_request(
             Method::POST,
             &format!("/logical_model/{id}/rename/preview"),
-            json!({"name": "ControllerRenamed", "expected_revision": 1}),
+            json!({"public_name": "ControllerRenamed", "expected_revision": 1}),
         ),
     )
     .await;
@@ -390,7 +395,7 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             Method::POST,
             &format!("/logical_model/{id}/rename/apply"),
             json!({
-                "name": "ControllerRenamed",
+                "public_name": "ControllerRenamed",
                 "expected_revision": 1,
                 "contract_version": rename_preview["data"]["impact"]["contract_version"],
                 "state_fingerprint": rename_preview["data"]["state_fingerprint"]
@@ -401,7 +406,7 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
     assert_eq!(renamed.status(), StatusCode::OK);
     let renamed = response_json(renamed).await;
     assert_eq!(
-        renamed["data"]["logical_model"]["name"],
+        renamed["data"]["logical_model"]["public_name"],
         "ControllerRenamed"
     );
     assert_eq!(renamed["data"]["logical_model"]["revision"], 2);
@@ -432,14 +437,25 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
 async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_overlay() {
     let database = TestDatabase::new_sqlite_default("r54-availability-controller.sqlite").await;
     let target_model_id = seed_target(&database).await;
-    database
-        .execute_unbounded_fixture_batch(
-            "INSERT INTO request_patch_variant (
-                id, source_id, model_id, suffix, enabled, expose_in_models,
-                deleted_at, created_at, updated_at
-             ) VALUES (87003, 87002, NULL, 'fast', TRUE, TRUE, NULL, 1, 1);",
-        )
-        .await;
+    RequestPatchVariantRepository::create(
+        &database,
+        &RequestPatchVariantInput {
+            source_id: 87_002,
+            model_id: None,
+            suffix: Some("fast".to_string()),
+            enabled: true,
+            expose_in_models: true,
+            rules: vec![RequestPatchRuleInput {
+                placement: RequestPatchPlacement::Body,
+                target: "/temperature".to_string(),
+                operation: RequestPatchOperation::Set,
+                value_json: Some(Some(json!(true))),
+                description: None,
+            }],
+        },
+    )
+    .await
+    .unwrap();
     let app_state = create_test_app_state(database.clone()).await;
     let created = send(
         &app_state,
@@ -447,7 +463,7 @@ async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_
             Method::POST,
             "/logical_model",
             json!({
-                "name": "AvailabilityChat",
+                "public_name": "AvailabilityChat",
                 "description": null,
                 "target_model_id": target_model_id,
                 "is_enabled": true
@@ -455,10 +471,10 @@ async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_
         ),
     )
     .await;
-    assert_eq!(created.status(), StatusCode::OK);
-    let logical_model_id = response_json(created).await["data"]["logical_model"]["id"]
-        .as_i64()
-        .unwrap();
+    let created_status = created.status();
+    let created = response_json(created).await;
+    assert_eq!(created_status, StatusCode::OK, "{created}");
+    let logical_model_id = created["data"]["logical_model"]["id"].as_i64().unwrap();
 
     let response = send(
         &app_state,
@@ -469,8 +485,9 @@ async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_
             .unwrap(),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let response_status = response.status();
     let no_key = response_json(response).await;
+    assert_eq!(response_status, StatusCode::OK, "{no_key}");
     assert_eq!(no_key["code"], 0);
     assert!(no_key["data"]["evaluated_at"].as_i64().unwrap() > 0);
     assert_eq!(no_key["data"]["logical_model"]["id"], logical_model_id);
@@ -609,12 +626,19 @@ async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_
         ))
         .await
         .unwrap();
-    database
-        .execute_unbounded_fixture_batch(format!(
-            "UPDATE api_key SET expires_at = created_at WHERE id = {};",
-            expired.detail.id
-        ))
-        .await;
+    app_state
+        .admin()
+        .api_key
+        .update_api_key(
+            expired.detail.id,
+            cyder_database::api_key::UpdateApiKeyMetadataPayload {
+                expected_revision: expired.detail.revision,
+                expires_at: Some(Some(expired.detail.created_at)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     app_state
         .admin()
         .logical_model
@@ -683,7 +707,9 @@ async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_
             .unwrap(),
     )
     .await;
-    assert_eq!(deleted.status(), StatusCode::NOT_FOUND);
+    let deleted_status = deleted.status();
+    let deleted = response_json(deleted).await;
+    assert_eq!(deleted_status, StatusCode::NOT_FOUND, "{deleted}");
 
     let missing = send(
         &app_state,
@@ -710,7 +736,7 @@ async fn r54_availability_fails_closed_for_catalog_states_and_logs_safe_invarian
             Method::POST,
             "/logical_model",
             json!({
-                "name": "AvailabilityTrust",
+                "public_name": "AvailabilityTrust",
                 "description": null,
                 "target_model_id": target_model_id,
                 "is_enabled": true
@@ -769,11 +795,24 @@ async fn r54_availability_fails_closed_for_catalog_states_and_logs_safe_invarian
     }
 
     catalog.reload().await;
-    database
-        .execute_unbounded_fixture_batch(
-            "UPDATE provider SET is_enabled = FALSE, updated_at = 2 WHERE id = 87001;",
+    let provider = cyder_database::provider::ProviderVersionedRepository::get(&database, 87_001)
+        .await
+        .unwrap();
+    app_state
+        .admin()
+        .provider
+        .update_provider(
+            87_001,
+            crate::service::admin::provider::ProviderUpdateInput {
+                expected_revision: provider.root.revision,
+                name: provider.current.name,
+                is_enabled: Some(false),
+                provider_api_key_mode: None,
+                default_source_id: None,
+            },
         )
-        .await;
+        .await
+        .unwrap();
     catalog.reload().await;
     let configured_blocker = send(
         &app_state,
@@ -860,7 +899,7 @@ async fn logical_manager_runtime_sync_503_reports_committed_resource_without_int
             Method::POST,
             "/logical_model",
             json!({
-                "name": "CommittedButClosed",
+                "public_name": "CommittedButClosed",
                 "description": null,
                 "target_model_id": target_model_id,
                 "is_enabled": true
@@ -923,10 +962,27 @@ fn r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and
     ))
     .expect("manager Logical Model OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.8"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.9"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
+    );
+    let dependent_kinds =
+        document["components"]["schemas"]["LifecycleDependentState"]["properties"]["kind"]["enum"]
+            .as_sequence()
+            .expect("lifecycle dependent kinds")
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>();
+    assert_eq!(
+        dependent_kinds,
+        vec![
+            "PROVIDER_SOURCE",
+            "PROVIDER_CREDENTIAL",
+            "REQUEST_PATCH_VARIANT",
+            "REQUEST_PATCH_RULE",
+            "MODEL_RATE_CARD_REFERENCE",
+        ]
     );
     for (path, method) in [
         ("/ai/manager/api/logical_model", "post"),

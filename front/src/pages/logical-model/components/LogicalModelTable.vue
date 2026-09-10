@@ -61,7 +61,7 @@ defineEmits<{
           <TableCell>
             <div class="min-w-0">
               <p class="font-mono text-sm font-medium text-gray-900">
-                {{ item.logical_model.name }}
+                {{ item.logical_model.public_name }}
               </p>
               <p class="mt-1 max-w-sm truncate text-xs text-gray-500">
                 {{ item.logical_model.description || $t("logicalModelPage.noDescription") }}
@@ -69,7 +69,7 @@ defineEmits<{
             </div>
           </TableCell>
           <TableCell>
-            <p class="font-mono text-sm text-gray-800">{{ item.target.model_name }}</p>
+            <p class="font-mono text-sm text-gray-800">{{ item.target.public_name }}</p>
             <p class="mt-1 text-xs text-gray-500">
               {{ item.target.provider.name }} · {{ item.target.provider.provider_key }} · #{{ item.target.id }}
             </p>

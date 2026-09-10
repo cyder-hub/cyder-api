@@ -376,7 +376,7 @@ const {
             <div v-else class="space-y-4">
               <div
                 v-for="(rule, index) in editingData.acl_rules"
-                :key="rule.id ?? `new-${index}`"
+                :key="rule.rule_order"
                 class="rounded-lg bg-gray-50/70 p-4"
               >
                 <div class="flex items-center justify-between gap-3">
@@ -428,7 +428,7 @@ const {
                       {{ t("apiKeyEditModal.labelRuleScope") }}
                     </Label>
                     <Select
-                      :model-value="rule.scope"
+                      :model-value="rule.target_kind"
                       @update:model-value="
                         (value) => updateRuleScope(index, String(value ?? 'PROVIDER'))
                       "
@@ -452,10 +452,10 @@ const {
                     <Label class="text-gray-700">
                       {{ t("apiKeyEditModal.labelRulePriority") }}
                     </Label>
-                    <Input v-model="rule.priority" type="number" />
+                    <Input v-model="rule.rule_order" type="number" disabled />
                   </div>
 
-                  <div v-if="rule.scope !== 'LOGICAL_MODEL'" class="space-y-1.5">
+                  <div v-if="rule.target_kind !== 'LOGICAL_MODEL'" class="space-y-1.5">
                     <Label class="text-gray-700">
                       {{ t("apiKeyEditModal.labelRuleProvider") }}
                     </Label>
@@ -485,7 +485,7 @@ const {
                     </Select>
                   </div>
 
-                  <div v-if="rule.scope === 'MODEL'" class="space-y-1.5 sm:col-span-2">
+                  <div v-if="rule.target_kind === 'MODEL'" class="space-y-1.5 sm:col-span-2">
                     <Label class="text-gray-700">
                       {{ t("apiKeyEditModal.labelRuleModel") }}
                     </Label>
@@ -514,7 +514,7 @@ const {
                   </div>
 
                   <div
-                    v-if="rule.scope === 'LOGICAL_MODEL'"
+                    v-if="rule.target_kind === 'LOGICAL_MODEL'"
                     class="space-y-1.5 sm:col-span-2"
                   >
                     <Label class="text-gray-700">
@@ -580,7 +580,7 @@ const {
                     <Label class="text-gray-700">
                       {{ t("apiKeyEditModal.labelRuleDescription") }}
                     </Label>
-                    <Input v-model="rule.description" />
+                    <Input v-model="rule.note" />
                   </div>
                 </div>
 

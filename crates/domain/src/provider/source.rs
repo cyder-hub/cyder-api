@@ -5,6 +5,7 @@ use crate::enums::{ReportedCostProfile, UpstreamProfileType};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpstreamSource {
     pub id: i64,
+    pub revision: i64,
     pub provider_id: i64,
     pub profile_type: UpstreamProfileType,
     pub reported_cost_profile: ReportedCostProfile,

@@ -1,5 +1,4 @@
 import type { BillingMode, ModelKind } from "./models";
-import type { PromotionSnapshot } from "./promotions";
 import type { ReportedCostProfile } from "./providers";
 import type { ChargeTrigger, UsageMeter } from "./rateCards";
 import type { UsageEvidenceSource } from "./usage";
@@ -43,30 +42,24 @@ export interface MoneyPicos {
   amount_picos: number;
 }
 
-export interface FrozenPriceItem {
-  meter: UsageMeter;
-  amount_picos: number;
-  pricing_quantity: number;
-  charge_trigger: ChargeTrigger | null;
+export interface SelectedCostBand {
+  profile: SelectedPriceProfile;
+  band_ordinal: number;
+  band: {
+    min_total_input_tokens: number;
+    items: Array<{
+      meter: UsageMeter;
+      amount_picos: number;
+      pricing_quantity: number;
+      charge_trigger: ChargeTrigger | null;
+    }>;
+  };
 }
 
-export interface FrozenPriceBand {
-  min_total_input_tokens: number;
-  items: FrozenPriceItem[];
-}
-
-export interface FrozenTouWindow {
-  weekday: number;
-  start_minute: number;
-  end_minute: number;
-  multiplier_ppm: number;
-}
-
-export interface FrozenRateCardConfig {
-  effective_from: number;
-  base: FrozenPriceBand;
-  tiers: FrozenPriceBand[];
-  tou_windows: FrozenTouWindow[];
+export interface CostAdjustmentMath {
+  factor_ppm: number;
+  unadjusted_subtotal_picos: number;
+  adjusted_subtotal_picos: number;
 }
 
 export interface RateCardBindingSnapshot {
@@ -79,11 +72,17 @@ export interface RateCardVersionSnapshot {
   rate_card_id: number;
   version_id: number;
   version_number: number;
-  revision: number;
   model_kind: ModelKind;
   currency: string;
   effective_from: number;
-  config: FrozenRateCardConfig;
+}
+
+export interface PricingAdjustmentSnapshot {
+  id: number;
+  model_id: number;
+  factor_ppm: number;
+  starts_at: number;
+  effective_end: number;
 }
 
 export interface RatingContextSnapshot {
@@ -93,26 +92,28 @@ export interface RatingContextSnapshot {
   upstream_source_id: number;
   binding: RateCardBindingSnapshot | null;
   version: RateCardVersionSnapshot | null;
-  promotion: PromotionSnapshot | null;
+  adjustment: PricingAdjustmentSnapshot | null;
+  selected_profile: SelectedPriceProfile | null;
   state: RatingContextState;
 }
+
+export type SelectedPriceProfile = "STANDARD" | "PERIODIC_ALTERNATE";
 
 export interface CostFactLine {
   ordinal: number;
   meter: UsageMeter;
   usage_quantity: number | null;
   usage_source: UsageEvidenceSource | null;
+  price_profile: SelectedPriceProfile;
+  band_ordinal: number;
   band_min_total_input_tokens: number;
-  band_is_tier: boolean;
+  price_item_ordinal: number;
   quoted_amount_picos: number;
   pricing_quantity: number;
   charge_trigger: ChargeTrigger | null;
   trigger_matched: boolean | null;
-  tou_weekday: number | null;
-  tou_start_minute: number | null;
-  tou_end_minute: number | null;
-  tou_multiplier_ppm: number;
-  promotion_multiplier_ppm: number;
+  adjustment_factor_ppm: number;
+  unadjusted_amount_picos: number;
   currency: string;
   amount_picos: number;
 }
@@ -121,19 +122,23 @@ export interface CostFactIssue {
   ordinal: number;
   code: CostFactIssueCode;
   meter: UsageMeter | null;
-  rule_id: number | null;
+  price_profile: SelectedPriceProfile | null;
+  band_ordinal: number | null;
+  price_item_ordinal: number | null;
   safe_message: string | null;
 }
 
 export interface CostFact {
   schema_version: 2;
-  engine_version: 1;
+  engine_version: 2;
   billing_mode: BillingMode;
   non_billable_reason: CostNonBillableReason | null;
   status: CostFactStatus;
   context: RatingContextSnapshot | null;
   calculated: MoneyPicos | null;
   known_subtotal: MoneyPicos | null;
+  selected_band: SelectedCostBand | null;
+  adjustment_math: CostAdjustmentMath | null;
   lines: CostFactLine[];
   issues: CostFactIssue[];
   input_fingerprint: string;
@@ -176,17 +181,14 @@ export type CreditSettlementStatus =
   | "UNSETTLED";
 
 export interface CreditSettlementView {
-  id: number;
+  request_record_id: number;
+  schema_version: number;
   api_key_id: number;
   credit_account_id: number;
   fx_rate_fact_id: number;
   status: CreditSettlementStatus;
-  source_currency: string | null;
-  source_amount_picos: number | null;
   account_currency: "CNY" | "USD";
   converted_amount_picos: number | null;
-  credit_transaction_id: number | null;
-  unknown_exposure_delta: number;
   failure_reason: string | null;
   created_at: number;
 }

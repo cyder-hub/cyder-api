@@ -5,6 +5,7 @@ import type {
   ApiKeyDetail,
   ApiKeyItem,
   ApiKeyReveal,
+  ApiKeyRevisionCommand,
   ApiKeyRuntimeSnapshot,
   ApiKeyUpdatePayload,
 } from "./types";
@@ -38,14 +39,20 @@ export function createApiKey(
   return request.post("/ai/manager/api/api_key", payload);
 }
 
-export function rotateApiKey(id: number): Promise<ApiKeyReveal> {
-  return request.post(`/ai/manager/api/api_key/${id}/rotate`);
+export function rotateApiKey(
+  id: number,
+  payload: ApiKeyRevisionCommand,
+): Promise<ApiKeyReveal> {
+  return request.post(`/ai/manager/api/api_key/${id}/rotate`, payload);
 }
 
 export function revealApiKey(id: number): Promise<ApiKeyReveal> {
   return request.post(`/ai/manager/api/api_key/${id}/reveal`);
 }
 
-export function deleteApiKey(id: number): Promise<void> {
-  return request.delete(`/ai/manager/api/api_key/${id}`);
+export function deleteApiKey(
+  id: number,
+  payload: ApiKeyRevisionCommand,
+): Promise<void> {
+  return request.delete(`/ai/manager/api/api_key/${id}`, { data: payload });
 }

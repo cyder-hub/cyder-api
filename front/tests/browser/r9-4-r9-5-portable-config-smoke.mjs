@@ -26,7 +26,7 @@ writeFileSync(packagePath, Buffer.from("CYDERPC1-test-package"));
 const packageBytes = Buffer.from("CYDERPC1-encrypted-test-package");
 const receipt = {
   container_version: 1,
-  resource_schema_version: 1,
+  resource_schema_version: 2,
   exported_at: 1_700_000_000_000,
   applied_at: 1_700_000_001_000,
   modules: {
@@ -34,7 +34,7 @@ const receipt = {
     sources: 1,
     provider_credentials: 1,
     physical_models: 1,
-    source_selections: 1,
+    source_bindings: 1,
     logical_models: 1,
     patch_variants: 1,
     patch_rules: 1,
@@ -43,8 +43,8 @@ const receipt = {
     price_bands: 1,
     price_items: 1,
     time_windows: 1,
-    model_bindings: 1,
-    promotions: 1,
+    model_rate_card_bindings: 1,
+    pricing_adjustments: 1,
     api_keys: 3,
   },
   inserted: {
@@ -52,7 +52,7 @@ const receipt = {
     sources: 1,
     provider_credentials: 1,
     physical_models: 1,
-    source_selections: 1,
+    source_bindings: 1,
     logical_models: 1,
     patch_variants: 1,
     patch_rules: 1,
@@ -61,8 +61,8 @@ const receipt = {
     price_bands: 1,
     price_items: 1,
     time_windows: 1,
-    model_bindings: 1,
-    promotions: 1,
+    model_rate_card_bindings: 1,
+    pricing_adjustments: 1,
     api_keys: 1,
     skipped_existing: 1,
     skipped_expired: 1,
@@ -83,7 +83,7 @@ function safeModules() {
     sources: 1,
     provider_credentials: 1,
     physical_models: 1,
-    source_selections: 1,
+    source_bindings: 1,
     logical_models: 1,
     patch_variants: 1,
     patch_rules: 1,
@@ -92,8 +92,8 @@ function safeModules() {
     price_bands: 1,
     price_items: 1,
     time_windows: 1,
-    model_bindings: 1,
-    promotions: 1,
+    model_rate_card_bindings: 1,
+    pricing_adjustments: 1,
     api_keys: 3,
   };
 }
@@ -101,7 +101,7 @@ function safeModules() {
 function inspectResponse() {
   return {
     structure: "UNTRUSTED_METADATA",
-    versions: { container: 1, resource_schema: 1 },
+    versions: { container: 1, resource_schema: 2 },
     exported_at: 1_700_000_000_000,
     modules: [
       {
@@ -115,7 +115,7 @@ function inspectResponse() {
         module: "PHYSICAL_MODEL",
         schema_version: 1,
         physical_models: 1,
-        source_selections: 1,
+        source_bindings: 1,
       },
       { module: "LOGICAL_MODEL", schema_version: 1, logical_models: 1 },
       {
@@ -132,8 +132,8 @@ function inspectResponse() {
         price_bands: 1,
         price_items: 1,
         time_windows: 1,
-        model_bindings: 1,
-        promotions: 1,
+        model_rate_card_bindings: 1,
+        pricing_adjustments: 1,
       },
       { module: "DOWNSTREAM_API_KEY", schema_version: 1, api_keys: 3 },
     ],
@@ -146,7 +146,7 @@ function inspectResponse() {
 
 function previewResponse() {
   return {
-    preview_contract_version: 1,
+    preview_contract_version: 2,
     state: "READY_TO_APPLY",
     manifest_id: "123e4567-e89b-42d3-a456-426614174000",
     package_digest: "a".repeat(64),
@@ -159,8 +159,8 @@ function previewResponse() {
       logical_models: [],
       patch_variants: [],
       rate_cards: [],
-      model_bindings: [],
-      promotions: [],
+      model_rate_card_bindings: [],
+      pricing_adjustments: [],
       downstream_api_keys: [],
     },
     key_plan: {

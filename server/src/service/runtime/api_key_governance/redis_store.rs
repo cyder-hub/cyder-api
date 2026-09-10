@@ -17,11 +17,11 @@ use cyder_domain::api_key::{
 
 use super::types::ApiKeyRuntimeStore;
 
-const API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v4";
-const RETIRED_API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v3";
-const V3_CUTOVER_COMPLETED_MARKER: &str = "api_key:v4:cutover:v3-completed";
+const API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v5";
+const RETIRED_API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v4";
+const V4_CUTOVER_COMPLETED_MARKER: &str = "api_key:v5:cutover:v4-completed";
 
-const V3_CUTOVER_SCRIPT: &str = r#"
+const V4_CUTOVER_SCRIPT: &str = r#"
 local old_state_key = KEYS[1]
 local old_leases_key = KEYS[2]
 redis.call('DEL', old_state_key, old_leases_key)
@@ -68,7 +68,8 @@ if redis.call('HGET', state_key, 'minute_bucket') ~= minute_bucket then
     redis.call('HSET', state_key, 'minute_bucket', minute_bucket, 'minute_request_count', 0)
 end
 
-if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
+local stored_day_bucket = tonumber(redis.call('HGET', state_key, 'day_bucket'))
+if not stored_day_bucket or stored_day_bucket < tonumber(day_bucket) then
     redis.call(
         'HSET',
         state_key,
@@ -81,9 +82,16 @@ if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
         'daily_token_usage_gap_count',
         baseline_daily_token_usage_gap_count
     )
+elseif stored_day_bucket == tonumber(day_bucket) then
+    redis.call('HSET', state_key,
+        'daily_request_count', math.max(hnum('daily_request_count'), baseline_daily_request_count),
+        'daily_known_token_lower_bound', math.max(hnum('daily_known_token_lower_bound'), baseline_daily_known_token_lower_bound),
+        'daily_token_usage_gap_count', math.max(hnum('daily_token_usage_gap_count'), baseline_daily_token_usage_gap_count)
+    )
 end
 
-if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
+local stored_month_bucket = tonumber(redis.call('HGET', state_key, 'month_bucket'))
+if not stored_month_bucket or stored_month_bucket < tonumber(month_bucket) then
     redis.call(
         'HSET',
         state_key,
@@ -93,6 +101,11 @@ if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
         baseline_monthly_known_token_lower_bound,
         'monthly_token_usage_gap_count',
         baseline_monthly_token_usage_gap_count
+    )
+elseif stored_month_bucket == tonumber(month_bucket) then
+    redis.call('HSET', state_key,
+        'monthly_known_token_lower_bound', math.max(hnum('monthly_known_token_lower_bound'), baseline_monthly_known_token_lower_bound),
+        'monthly_token_usage_gap_count', math.max(hnum('monthly_token_usage_gap_count'), baseline_monthly_token_usage_gap_count)
     )
 end
 
@@ -157,7 +170,8 @@ local function hnum(field)
     return tonumber(value) or 0
 end
 
-if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
+local stored_day_bucket = tonumber(redis.call('HGET', state_key, 'day_bucket'))
+if not stored_day_bucket or stored_day_bucket < tonumber(day_bucket) then
     redis.call(
         'HSET',
         state_key,
@@ -170,7 +184,7 @@ if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
         'daily_token_usage_gap_count',
         baseline_daily_token_usage_gap_count
     )
-else
+elseif stored_day_bucket == tonumber(day_bucket) then
     redis.call('HSET', state_key,
         'daily_request_count', math.max(hnum('daily_request_count'), baseline_daily_request_count),
         'daily_known_token_lower_bound', math.max(hnum('daily_known_token_lower_bound'), baseline_daily_known_token_lower_bound),
@@ -178,7 +192,8 @@ else
     )
 end
 
-if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
+local stored_month_bucket = tonumber(redis.call('HGET', state_key, 'month_bucket'))
+if not stored_month_bucket or stored_month_bucket < tonumber(month_bucket) then
     redis.call(
         'HSET',
         state_key,
@@ -189,7 +204,7 @@ if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
         'monthly_token_usage_gap_count',
         baseline_monthly_token_usage_gap_count
     )
-else
+elseif stored_month_bucket == tonumber(month_bucket) then
     redis.call('HSET', state_key,
         'monthly_known_token_lower_bound', math.max(hnum('monthly_known_token_lower_bound'), baseline_monthly_known_token_lower_bound),
         'monthly_token_usage_gap_count', math.max(hnum('monthly_token_usage_gap_count'), baseline_monthly_token_usage_gap_count)
@@ -250,7 +265,7 @@ impl RedisApiKeyRuntimeStore {
     }
 
     fn retired_cutover_completed_key(&self) -> String {
-        format!("{}{V3_CUTOVER_COMPLETED_MARKER}", self.key_prefix)
+        format!("{}{V4_CUTOVER_COMPLETED_MARKER}", self.key_prefix)
     }
 
     fn retired_state_key(&self, api_key_id: i64) -> String {
@@ -290,7 +305,7 @@ impl RedisApiKeyRuntimeStore {
         ApiKeyGovernanceAdmissionError::Internal(format!("{context}: {err}"))
     }
 
-    pub async fn cutover_retired_v3_namespace(&self) -> Result<(), AppStoreError> {
+    pub async fn cutover_retired_v4_namespace(&self) -> Result<(), AppStoreError> {
         let retired_prefix = self.retired_namespace_prefix();
         let retired_active_key = self.retired_active_key();
         let cutover_completed_key = self.retired_cutover_completed_key();
@@ -360,7 +375,7 @@ impl RedisApiKeyRuntimeStore {
 
         for api_key_id in api_key_ids {
             let _: i64 = cmd("EVAL")
-                .arg(V3_CUTOVER_SCRIPT)
+                .arg(V4_CUTOVER_SCRIPT)
                 .arg(2)
                 .arg(self.retired_state_key(api_key_id))
                 .arg(self.retired_leases_key(api_key_id))
@@ -736,9 +751,9 @@ mod tests {
     use cyder_domain::enums::Action;
 
     #[test]
-    fn redis_v4_runtime_contract_has_known_usage_gap_and_no_monetary_fields() {
-        assert_eq!(API_KEY_RUNTIME_NAMESPACE, "api_key:v4");
-        assert_eq!(RETIRED_API_KEY_RUNTIME_NAMESPACE, "api_key:v3");
+    fn redis_v5_runtime_contract_has_known_usage_gap_and_no_monetary_fields() {
+        assert_eq!(API_KEY_RUNTIME_NAMESPACE, "api_key:v5");
+        assert_eq!(RETIRED_API_KEY_RUNTIME_NAMESPACE, "api_key:v4");
         for script in [ADMISSION_SCRIPT, RECONCILE_ROLLUP_SCRIPT] {
             for retired_term in ["budget", "currency", "billed", "amount_nanos"] {
                 assert!(
@@ -816,6 +831,9 @@ mod tests {
     fn cache_api_key(id: i64) -> CacheApiKey {
         CacheApiKey {
             id,
+            version_id: id * 10,
+            credential_id: id * 10 + 1,
+            revision: 0,
             api_key_hash: format!("hash-{id}"),
             key_prefix: "cyder-prefix".to_string(),
             key_last4: "1234".to_string(),
@@ -859,7 +877,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redis_v4_cutover_discards_untrusted_v3_usage_and_preserves_provider_cursor() {
+    async fn redis_v5_cutover_discards_untrusted_v4_usage_and_preserves_provider_cursor() {
         let Some(pool) = redis_pool_or_skip().await else {
             return;
         };
@@ -875,9 +893,9 @@ mod tests {
         assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 1);
 
         let mut connection = pool.get().await.expect("Redis test connection");
-        let old_state_key = format!("{}api_key:v3:{}:state", prefix, api_key.id);
-        let old_leases_key = format!("{}api_key:v3:{}:leases", prefix, api_key.id);
-        let old_active_key = format!("{}api_key:v3:active", prefix);
+        let old_state_key = format!("{}api_key:v4:{}:state", prefix, api_key.id);
+        let old_leases_key = format!("{}api_key:v4:{}:leases", prefix, api_key.id);
+        let old_active_key = format!("{}api_key:v4:active", prefix);
         let _: i64 = cmd("HSET")
             .arg(&old_state_key)
             .arg("minute_bucket")
@@ -902,7 +920,7 @@ mod tests {
             .arg(999)
             .query_async(&mut *connection)
             .await
-            .expect("v3 API key namespace state should seed");
+            .expect("v4 API key namespace state should seed");
         let _: i64 = cmd("ZADD")
             .arg(&old_leases_key)
             .arg(now_ms.saturating_sub(1))
@@ -911,20 +929,20 @@ mod tests {
             .arg("active")
             .query_async(&mut *connection)
             .await
-            .expect("v3 request leases should seed");
+            .expect("v4 request leases should seed");
         let _: i64 = cmd("SADD")
             .arg(&old_active_key)
             .arg(api_key.id)
             .query_async(&mut *connection)
             .await
-            .expect("v3 API key namespace active set should seed");
+            .expect("v4 API key namespace active set should seed");
         drop(connection);
 
         let store = redis_store(pool.clone(), &prefix);
         store
-            .cutover_retired_v3_namespace()
+            .cutover_retired_v4_namespace()
             .await
-            .expect("v3 API key runtime state should be discarded");
+            .expect("v4 API key runtime state should be discarded");
         let snapshot = store
             .snapshot(api_key.id)
             .await
@@ -937,7 +955,7 @@ mod tests {
 
         let mut connection = pool.get().await.expect("Redis test connection");
         let old_keys: Vec<String> = cmd("KEYS")
-            .arg(format!("{}api_key:v3:*", prefix))
+            .arg(format!("{}api_key:v4:*", prefix))
             .query_async(&mut *connection)
             .await
             .expect("retired namespace should be queryable");
@@ -954,7 +972,7 @@ mod tests {
             .arg(store.retired_cutover_completed_key())
             .query_async(&mut *connection)
             .await
-            .expect("v3 cutover completion marker should be queryable");
+            .expect("v4 cutover completion marker should be queryable");
         assert!(cutover_completed);
         cmd("SET")
             .arg(&old_active_key)
@@ -965,9 +983,9 @@ mod tests {
         drop(connection);
 
         store
-            .cutover_retired_v3_namespace()
+            .cutover_retired_v4_namespace()
             .await
-            .expect("completed v3 cutover should not inspect the retired namespace again");
+            .expect("completed v4 cutover should not inspect the retired namespace again");
     }
 
     #[tokio::test]

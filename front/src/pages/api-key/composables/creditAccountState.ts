@@ -10,6 +10,8 @@ import type {
 } from "@/services/types";
 
 export const MAX_MANAGER_AMOUNT_MICROS = 9_223_372_036_854;
+const CANONICAL_OPERATION_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type CreditMoneyValidationCode =
   | "REQUIRED"
@@ -155,9 +157,12 @@ export function buildCreditAdjustmentPayload(input: {
   amount: string;
   reason: string;
 }): CreditAdjustmentPayload {
+  if (!CANONICAL_OPERATION_ID.test(input.operationId)) {
+    throw new Error("OPERATION_ID_INVALID");
+  }
   const reason = input.reason.trim();
   if (!reason) throw new Error("REASON_REQUIRED");
-  if (reason.length > 500) throw new Error("REASON_TOO_LONG");
+  if ([...reason].length > 500) throw new Error("REASON_TOO_LONG");
   return {
     operation_id: input.operationId,
     operation: input.operation,

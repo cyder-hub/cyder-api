@@ -88,7 +88,7 @@ impl CreditAccountRepository {
                             let account = CreditAccountRow {
                                 id: input.account_id,
                                 api_key_id: input.api_key_id,
-                                currency: input.currency,
+                                currency_code: input.currency,
                                 status: CreditAccountStatus::Open,
                                 revision: 0,
                                 created_at: input.created_at,
@@ -109,8 +109,7 @@ impl CreditAccountRepository {
                                     credit_account_id: input.account_id,
                                     kind: CreditTransactionKind::OpeningGrant,
                                     amount_picos: input.opening_amount_picos,
-                                    operation_id: None,
-                                    reason: None,
+                                    manager_operation_id: None,
                                     request_record_id: None,
                                     replenishment_cycle_id: None,
                                     created_at: input.created_at,
@@ -132,7 +131,6 @@ impl CreditAccountRepository {
                                 available_amount_picos: input.opening_amount_picos,
                                 consumed_amount_picos: 0,
                                 unknown_exposure_count: 0,
-                                last_transaction_id: opening_transaction_id,
                                 updated_at: input.created_at,
                             };
                             diesel_async::RunQueryDsl::execute(
@@ -317,7 +315,38 @@ impl CreditAccountRepository {
                                 advisory_key(ACCOUNT_LOCK_NAMESPACE, account_id)
                             );
                             let mut account = load_locked_account!(conn, backend, account_id);
-                            let projection = load_projection_row!(conn, account_id);
+                            let projection =
+                                load_locked_projection_row!(conn, backend, account_id);
+                            if backend == DatabaseBackendKind::Postgres {
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::sql_query(format!(
+                                        "SELECT id FROM credit_replenishment_plan WHERE credit_account_id = {} FOR UPDATE",
+                                        account_id
+                                    )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|source| {
+                                    db_error("lock CreditReplenishmentPlan for account close", source)
+                                })?;
+                            }
+                            let mut plan = diesel_async::RunQueryDsl::first::<
+                                CreditReplenishmentPlanRowDb,
+                            >(
+                                credit_replenishment_plan::table
+                                    .filter(
+                                        credit_replenishment_plan::dsl::credit_account_id
+                                            .eq(account_id),
+                                    )
+                                    .select(CreditReplenishmentPlanRowDb::as_select()),
+                                &mut *conn,
+                            )
+                            .await
+                            .optional()
+                            .map_err(|source| {
+                                db_error("load CreditReplenishmentPlan for account close", source)
+                            })?
+                            .map(|row| row.from_db());
                             if account.status == CreditAccountStatus::Open {
                                 if closed_at < account.created_at {
                                     return Err(CreditAccountRepositoryError::InvalidInput(
@@ -352,6 +381,46 @@ impl CreditAccountRepository {
                                 .map_err(|source| db_error("close CreditAccount", source))?;
                                 if affected != 1 {
                                     return Err(integrity("CreditAccount close affected no row"));
+                                }
+                            }
+                            if let Some(plan) = plan.as_mut()
+                                && plan.enabled
+                            {
+                                plan.revision = plan
+                                    .revision
+                                    .checked_add(1)
+                                    .ok_or(CreditAmountError::ArithmeticOverflow)?;
+                                plan.enabled = false;
+                                plan.next_scheduled_at = None;
+                                plan.updated_at = plan.updated_at.max(account.updated_at);
+                                let affected = diesel_async::RunQueryDsl::execute(
+                                    diesel::update(
+                                        credit_replenishment_plan::table
+                                            .filter(
+                                                credit_replenishment_plan::dsl::id.eq(plan.id),
+                                            )
+                                            .filter(
+                                                credit_replenishment_plan::dsl::enabled.eq(true),
+                                            ),
+                                    )
+                                    .set((
+                                        credit_replenishment_plan::dsl::revision.eq(plan.revision),
+                                        credit_replenishment_plan::dsl::enabled.eq(false),
+                                        credit_replenishment_plan::dsl::next_scheduled_at
+                                            .eq(None::<i64>),
+                                        credit_replenishment_plan::dsl::updated_at
+                                            .eq(plan.updated_at),
+                                    )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|source| {
+                                    db_error("stop CreditReplenishmentPlan on account close", source)
+                                })?;
+                                if affected != 1 {
+                                    return Err(integrity(
+                                        "CreditReplenishmentPlan close affected no row",
+                                    ));
                                 }
                             }
                             decode_account(account, projection)
@@ -426,7 +495,11 @@ impl CreditAccountRepository {
                             })?;
                             let cycle_count = diesel_async::RunQueryDsl::first::<i64>(
                                 credit_replenishment_cycle::table
-                                    .inner_join(credit_replenishment_plan::table)
+                                    .inner_join(
+                                        credit_replenishment_plan::table
+                                            .on(credit_replenishment_plan::dsl::id
+                                                .eq(credit_replenishment_cycle::dsl::plan_id)),
+                                    )
                                     .filter(
                                         credit_replenishment_plan::dsl::credit_account_id
                                             .eq(account_id),
@@ -460,16 +533,15 @@ impl CreditAccountRepository {
                                 || projection.available_amount_picos != 0
                                 || projection.consumed_amount_picos != 0
                                 || projection.unknown_exposure_count != 0
-                                || projection.last_transaction_id.is_some()
                             {
                                 return Err(CreditAccountRepositoryError::CurrencyChangeBlocked);
                             }
-                            if account.currency != currency {
+                            if account.currency_code != currency {
                                 account.revision = account
                                     .revision
                                     .checked_add(1)
                                     .ok_or(CreditAmountError::ArithmeticOverflow)?;
-                                account.currency = currency;
+                                account.currency_code = currency;
                                 account.updated_at = account.updated_at.max(changed_at);
                                 let affected = diesel_async::RunQueryDsl::execute(
                                     diesel::update(
@@ -480,8 +552,8 @@ impl CreditAccountRepository {
                                             ),
                                     )
                                     .set((
-                                        credit_account::dsl::currency
-                                            .eq(DbAccountCurrency::from(account.currency)),
+                                        credit_account::dsl::currency_code
+                                            .eq(DbAccountCurrency::from(account.currency_code)),
                                         credit_account::dsl::revision.eq(account.revision),
                                         credit_account::dsl::updated_at.eq(account.updated_at),
                                     )),
@@ -574,11 +646,50 @@ impl CreditAccountRepository {
                         .await
                         .map_err(|source| db_error("list CreditTransactions", source))?;
                         let has_more = rows.len() > limit;
-                        let mut items = rows
+                        let rows = rows
                             .into_iter()
                             .take(limit)
-                            .map(|row| decode_transaction(row.from_db()))
-                            .collect::<Result<Vec<_>, _>>()?;
+                            .map(|row| row.from_db())
+                            .collect::<Vec<_>>();
+                        let operation_ids = rows
+                            .iter()
+                            .filter_map(|row| row.manager_operation_id.clone())
+                            .collect::<Vec<_>>();
+                        let reasons = if operation_ids.is_empty() {
+                            std::collections::HashMap::new()
+                        } else {
+                            diesel_async::RunQueryDsl::load::<(String, String)>(
+                                credit_adjustment_receipt::table
+                                    .filter(
+                                        credit_adjustment_receipt::dsl::credit_account_id
+                                            .eq(account_id),
+                                    )
+                                    .filter(
+                                        credit_adjustment_receipt::dsl::operation_id
+                                            .eq_any(&operation_ids),
+                                    )
+                                    .select((
+                                        credit_adjustment_receipt::dsl::operation_id,
+                                        credit_adjustment_receipt::dsl::reason,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await
+                            .map_err(|source| {
+                                db_error("batch load CreditAdjustmentReceipt reasons", source)
+                            })?
+                            .into_iter()
+                            .collect::<std::collections::HashMap<_, _>>()
+                        };
+                        let mut items =
+                            rows.into_iter()
+                                .map(|row| {
+                                    let reason = row.manager_operation_id.as_ref().and_then(
+                                        |operation_id| reasons.get(operation_id).cloned(),
+                                    );
+                                    decode_transaction(row, reason)
+                                })
+                                .collect::<Result<Vec<_>, _>>()?;
                         let next_cursor = has_more.then(|| items.last()).flatten().map(|item| {
                             CreditTransactionCursor {
                                 created_at: item.created_at,

@@ -7,14 +7,11 @@ export type FxSourceHealth =
   | "MANUAL_OVERRIDE"
   | "DISABLED";
 export type FxObservationKind = "AUTOMATIC" | "MANUAL";
-export type FxRateDerivation = "DIRECT" | "INVERSE" | "TRIANGULATED";
+export type FxRateDerivation = "DIRECT" | "INVERSE" | "CROSS";
 export type FxRefreshOutcome = "DISABLED" | "SUCCEEDED" | "FAILED";
 
 export interface FxSourceState {
   automatic_enabled: boolean;
-  active_provider: FxRateProvider;
-  pending_provider: FxRateProvider | null;
-  manual_override: boolean;
   revision: number;
   last_attempt_at: number | null;
   last_success_at: number | null;
@@ -28,6 +25,7 @@ export interface FxRateStatus {
   stale_age_ms: number | null;
   latest_fact_id: number | null;
   latest_observation_id: number | null;
+  latest_source: "ecb" | "manual" | null;
   source_state: FxSourceState;
 }
 
@@ -42,17 +40,16 @@ export interface FxRateFact {
   rate_denominator: string;
   derivation: FxRateDerivation;
   parent_fact_ids: number[];
-  provider_date: string;
-  published_at: number;
-  fetched_at: number;
+  provider_date: string | null;
+  published_at: number | null;
+  observed_at: number;
   effective_at: number;
-  created_at: number;
   manual_reason: string | null;
 }
 
 export interface FxRateFactPage {
   items: FxRateFact[];
-  next_cursor_created_at: number | null;
+  next_cursor_observed_at: number | null;
   next_cursor_id: number | null;
 }
 

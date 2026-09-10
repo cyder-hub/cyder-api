@@ -529,7 +529,7 @@ fn registered_request_conflicts_are_rejected_before_credential_or_upstream_use()
 }
 
 #[test]
-fn acl_rejection_precedes_model_kind_and_invalid_provider_base_url_preflight() {
+fn acl_rejection_precedes_model_kind_and_source_selection() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -551,16 +551,6 @@ fn acl_rejection_precedes_model_kind_and_invalid_provider_base_url_preflight() {
             ModelKind::Embedding,
         )
         .await;
-        router
-            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
-                base_url: Some("http://user:secret@127.0.0.1:1/v1".to_string()),
-                use_proxy: None,
-                is_enabled: None,
-                is_default: None,
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
-            .await;
         router
             .app_state
             .secret_encryption()
@@ -587,9 +577,8 @@ fn acl_rejection_precedes_model_kind_and_invalid_provider_base_url_preflight() {
         assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.model_id, Some(router.model_id));
         assert_eq!(record.source_id, None);
-        assert!(record.source_base_url.is_none());
         assert!(record.provider_key_id.is_none());
-        assert!(record.upstream_request_url.is_none());
+        assert!(record.upstream_request_target.is_none());
         assert!(
             record
                 .error_summary
@@ -889,6 +878,13 @@ fn invalid_embeddings_requests_are_rejected_before_credentials_and_network() {
                     .replace_default_openai_profile_in_place(&upstream.base_url, profile_type)
                     .await;
             }
+            router
+                .update_source_operation(UpdateUpstreamSourceData {
+                    embeddings_enabled: Some(true),
+                    updated_at: chrono::Utc::now().timestamp_millis(),
+                    ..UpdateUpstreamSourceData::test_defaults()
+                })
+                .await;
             let mut invalid_request = invalid_request;
             invalid_request["model"] = json!(router.requested_model());
             router

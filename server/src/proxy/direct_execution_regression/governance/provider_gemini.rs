@@ -117,9 +117,9 @@ fn r3_19_gemini_post_patch_target_validation_precedes_credentials_and_network() 
                 .admin()
                 .request_patch
                 .create_source_variant(
-                    router.source_id,
+                    router.current_default_source_id().await,
                     RequestPatchVariantInput {
-                        source_id: router.source_id,
+                        source_id: router.current_default_source_id().await,
                         model_id: None,
                         suffix: None,
                         enabled: true,
@@ -235,7 +235,7 @@ fn r3_19_unrepresentable_gemini_request_controls_are_precredential_zero_call() {
 }
 
 #[test]
-fn r3_19_gemini_and_vertex_unsafe_collection_query_is_precredential_zero_call() {
+fn r3_19_gemini_and_vertex_unsafe_collection_query_is_rejected_by_terminal_catalog() {
     const SENTINEL: &str = "profile-query-private-marker";
     let (_, native_fixture) = gemini_target_fixtures()
         .into_iter()
@@ -300,10 +300,12 @@ fn r3_19_gemini_and_vertex_unsafe_collection_query_is_precredential_zero_call() 
                     || !vertex_token_is_cached_for_test(router.provider_key_id),
                 "{case_name}: zero Vertex OAuth"
             );
-            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            let log = router
+                .wait_for_record_without_source(RequestRecordStatus::Error)
+                .await;
             assert_eq!(
                 log.error_code.as_deref(),
-                Some("provider_configuration_error"),
+                Some("server_error"),
                 "{case_name}"
             );
             assert!(

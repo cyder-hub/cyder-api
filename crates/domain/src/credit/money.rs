@@ -29,6 +29,14 @@ impl ManagerAmountMicros {
             .and_then(|value| i64::try_from(value).ok())
             .ok_or(CreditAmountError::ArithmeticOverflow)
     }
+
+    pub fn try_from_picos(value: i64) -> Result<Self, CreditAmountError> {
+        let picos_per_micro = i64::try_from(PICOS_PER_MICRO).expect("picos-per-micro fits i64");
+        if value < 0 || value % picos_per_micro != 0 {
+            return Err(CreditAmountError::ManagerPicosNotExactMicros);
+        }
+        Self::try_new(value / picos_per_micro)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +153,8 @@ fn validate_transaction_delta(
 pub enum CreditAmountError {
     #[error("manager amount_micros is outside the supported non-negative i64-pico range")]
     ManagerMicrosOutOfRange,
+    #[error("manager requested amount_picos must be non-negative whole micros")]
+    ManagerPicosNotExactMicros,
     #[error("ADD and DEDUCT require a positive manager amount")]
     PositiveAmountRequired,
     #[error("credit arithmetic overflow")]
@@ -162,6 +172,16 @@ mod tests {
     #[test]
     fn manager_micros_round_trip_exactly_to_i64_picos_at_the_fixed_bound() {
         assert_eq!(ManagerAmountMicros::try_new(0).unwrap().to_picos(), Ok(0));
+        assert_eq!(
+            ManagerAmountMicros::try_from_picos(2_000_000)
+                .unwrap()
+                .get(),
+            2
+        );
+        assert_eq!(
+            ManagerAmountMicros::try_from_picos(1),
+            Err(CreditAmountError::ManagerPicosNotExactMicros)
+        );
         assert_eq!(
             ManagerAmountMicros::try_new(MAX_MANAGER_AMOUNT_MICROS)
                 .unwrap()

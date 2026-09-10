@@ -139,9 +139,9 @@ onBeforeUnmount(() => {
               <dt class="text-xs text-gray-500">{{ t("costPage.filter.model") }}</dt>
               <dd class="mt-1 text-gray-900">
                 <RouterLink v-if="request.model_exists && request.model_id" :to="{ name: 'ModelEdit', params: { id: request.model_id } }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">
-                  {{ display(request.model_name) }} · #{{ request.model_id }} <ExternalLink class="h-3 w-3" />
+                  {{ display(request.model_public_name) }} · #{{ request.model_id }} <ExternalLink class="h-3 w-3" />
                 </RouterLink>
-                <span v-else>{{ snapshotUnavailable(request.model_name) }}</span>
+                <span v-else>{{ snapshotUnavailable(request.model_public_name) }}</span>
               </dd>
             </div>
             <div>
@@ -172,7 +172,7 @@ onBeforeUnmount(() => {
             <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.requestedSuffix") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ display(requestedIdentity.suffix) }}</dd></div>
             <div v-if="requestedIdentity.logicalModel" class="sm:col-span-2">
               <dt class="text-xs text-gray-500">{{ t("costPage.detail.logicalSnapshot") }}</dt>
-              <dd class="mt-1 font-mono text-gray-900">{{ requestedIdentity.logicalModel.name_snapshot }} · #{{ requestedIdentity.logicalModel.id }} · v{{ requestedIdentity.logicalModel.revision }}</dd>
+              <dd class="mt-1 font-mono text-gray-900">{{ requestedIdentity.logicalModel.public_name }} · #{{ requestedIdentity.logicalModel.id }} · v{{ requestedIdentity.logicalModel.version_no }}</dd>
               <p class="mt-1 text-[11px]" :class="requestedIdentity.logicalModel.exists ? 'text-gray-500' : 'text-amber-700'">
                 {{ requestedIdentity.logicalModel.exists ? t("recordPage.identity.current") : t("recordPage.identity.deletedSnapshot") }}
               </p>
@@ -215,12 +215,12 @@ onBeforeUnmount(() => {
               <dt class="text-xs text-gray-500">{{ t("costPage.detail.rateCard") }}</dt>
               <dd class="mt-1 font-mono text-gray-900">
                 <RouterLink v-if="request.local_cost.rate_card_exists && request.local_cost.rate_card_id" :to="{ name: 'RateCardEdit', params: { id: request.local_cost.rate_card_id } }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">
-                  #{{ request.local_cost.rate_card_id }} / #{{ display(request.local_cost.rate_card_version_id) }} · v{{ display(request.local_cost.rate_card_version_number) }} <ExternalLink class="h-3 w-3" />
+                  #{{ request.local_cost.rate_card_id }} / #{{ display(request.local_cost.rate_card_version_id) }} · {{ display(request.local_cost.selected_price_profile) }} <ExternalLink class="h-3 w-3" />
                 </RouterLink>
                 <span v-else>{{ t("costPage.detail.contextUnavailable") }}</span>
               </dd>
             </div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.promotion") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ request.local_cost.promotion_id === null ? t("common.notAvailable") : `#${request.local_cost.promotion_id}` }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.pricingAdjustment") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ request.local_cost.pricing_adjustment_id === null ? t("common.notAvailable") : `#${request.local_cost.pricing_adjustment_id}` }}</dd></div>
           </dl>
         </section>
 
@@ -241,9 +241,7 @@ onBeforeUnmount(() => {
           </div>
           <p v-else-if="!settlement" class="mt-3 text-xs text-gray-500">{{ t("recordPage.cost.settlement.empty") }}</p>
           <dl v-else class="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-            <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.settlementSourceAmount") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(settlement.source_amount_picos, settlement.source_currency) ?? t("common.notAvailable") }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.settlementAccountAmount") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(settlement.converted_amount_picos, settlement.account_currency) ?? t("common.notAvailable") }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.unknownExposure") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatNumberValue(settlement.unknown_exposure_delta) }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.settledAt") }}</dt><dd class="mt-1 text-gray-900">{{ formatTimestamp(settlement.created_at, locale) }}</dd></div>
             <div>
               <dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.creditAccount") }}</dt>
@@ -290,6 +288,7 @@ onBeforeUnmount(() => {
           <div v-else class="mt-3 space-y-2">
             <div v-for="gap in request.gaps" :key="gap.ordinal" class="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900">
               <p class="font-medium">{{ costGapLabel(gap.code, t) }}<span v-if="gap.meter"> · {{ costUsageLabel(gap.meter, t) }}</span></p>
+              <p v-if="gap.pricing_rule_ref" class="mt-1 font-mono text-[11px]">{{ gap.pricing_rule_ref.profile }} · b{{ gap.pricing_rule_ref.band_ordinal }} / i{{ gap.pricing_rule_ref.item_ordinal }}</p>
               <p v-if="gap.safe_message" class="mt-1 break-words">{{ gap.safe_message }}</p>
             </div>
           </div>

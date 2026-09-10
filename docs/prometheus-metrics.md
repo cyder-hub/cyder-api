@@ -100,7 +100,7 @@ All names use the `cyder_api_` prefix. Counter names below include the final
 `models_list`, or the pre-routing value `unresolved`. `status` and `result` are
 `success`, `error`, or `cancelled`. Protocol, stage, and error values come from
 closed typed adapters; a missing error code is `unclassified`. HTTP status,
-stream mode, response visibility, API Key, Provider Key, Model, Logical Model,
+stream mode, response visibility, API Key, Provider Credential, Model, Logical Model,
 request identity, names, URLs, and arbitrary input are not labels.
 
 Recording-failure `component` is restricted to `prometheus`, `proxy`,
@@ -140,7 +140,7 @@ reconciliation do not record them again.
 | `cyder_api_usage_facts_total` | `billability,completeness,finality` | One sample update for each present UsageFact |
 | `cyder_api_usage_meter_observations_total` | `meter,billability,state` | Semantic observation state for each canonical meter |
 | `cyder_api_usage_quantity_total` | `meter,billability,source` | Known provider-reported or exact-derived quantities only; known zero is retained |
-| `cyder_api_cost_facts_total` | `billing_mode,rating_status` | One sample update for each present CostFact draft |
+| `cyder_api_cost_facts_total` | `billing_mode,rating_status` | One sample update for each present immutable CostFact |
 | `cyder_api_cost_amount_picos_total` | `currency,amount_kind` | Known `calculated` or `known_subtotal` picos only |
 | `cyder_api_governance_rejections_total` | `dimension` | Typed governance rejection facts |
 | `cyder_api_governance_failures_total` | `failure` | Typed governance observation failures |
@@ -261,7 +261,7 @@ families remain absent.
 
 ## Ownership exclusions and follow-up
 
-R8.2 does not expose API Key, Provider Key, Model, Logical Model, Request ID,
+R8.2 does not expose API Key, Provider Credential, Model, Logical Model, Request ID,
 names, URLs, request/response bodies, secret material, error bodies, replay,
 rollup buckets, or arbitrary diagnostic context as labels or values. It adds no
 Manager Metrics UI/API, alert rules, notification delivery, reset endpoint,

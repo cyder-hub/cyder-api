@@ -15,7 +15,8 @@ impl CatalogService {
                 )
                 .await
                 {
-                    Ok(db_key) => Ok(Some(self.load_cache_api_key(db_key).await?)),
+                    Ok(Some(db_key)) => Ok(Some(self.load_cache_api_key(db_key).await?)),
+                    Ok(None) => Ok(None),
                     Err(PersistenceError::NotFound(_)) => Ok(None),
                     Err(err) => Err(AppStoreError::DatabaseError(format!(
                         "failed to load api key by hash: {:?}",
@@ -53,7 +54,8 @@ impl CatalogService {
                 )
                 .await
                 {
-                    Ok(db_key) => Ok(Some(self.load_cache_api_key(db_key).await?)),
+                    Ok(Some(db_key)) => Ok(Some(self.load_cache_api_key(db_key).await?)),
+                    Ok(None) => Ok(None),
                     Err(PersistenceError::NotFound(_)) => Ok(None),
                     Err(err) => Err(AppStoreError::DatabaseError(format!(
                         "failed to load api key by hash: {:?}",
@@ -426,22 +428,19 @@ impl CatalogService {
     }
 
     pub(super) async fn load_models_catalog(&self) -> Result<CacheModelsCatalog, AppStoreError> {
-        let providers: Vec<CacheProvider> =
-            cyder_database::provider::ProviderRepository::list_all(&self.database)
-                .await
-                .map_err(|e| {
-                    AppStoreError::DatabaseError(format!("failed to list providers: {e:?}"))
-                })?
-                .into_iter()
-                .map(CacheProvider::from)
-                .collect();
-        let model_rows = cyder_database::model::ModelRepository::list_all(&self.database)
+        let providers: Vec<CacheProvider> = ProviderVersionedRepository::list(&self.database)
+            .await
+            .map_err(|e| AppStoreError::DatabaseError(format!("failed to list providers: {e:?}")))?
+            .iter()
+            .map(CacheProvider::from)
+            .collect();
+        let model_rows = ModelVersionedRepository::list(&self.database)
             .await
             .map_err(|e| AppStoreError::DatabaseError(format!("failed to list models: {e:?}")))?;
-        let mut models = Vec::with_capacity(model_rows.len());
-        for model in model_rows {
-            models.push(self.load_cache_model(model).await?);
-        }
+        let models = model_rows
+            .iter()
+            .map(CacheModel::from_versioned)
+            .collect::<Vec<_>>();
         let source_ids = providers
             .iter()
             .flat_map(|provider| provider.upstream_sources.iter().map(|source| source.id))
@@ -468,17 +467,33 @@ impl CatalogService {
             .chain(model_variants)
             .map(crate::service::cache::types::catalog_request_patch_variant)
             .collect();
-        let logical_models =
-            LogicalModelRepository::list(&self.database, LogicalModelListFilter::default())
-                .await
-                .map_err(|error| {
+        let logical_models = LogicalModelVersionedRepository::list(&self.database)
+            .await
+            .map_err(|error| {
+                AppStoreError::DatabaseError(format!(
+                    "failed to load Logical Model catalog: {error}"
+                ))
+            })?
+            .iter()
+            .map(CacheLogicalModel::from)
+            .collect::<Vec<_>>();
+        for logical_model in &logical_models {
+            let target = models
+                .iter()
+                .find(|model| model.id == logical_model.target_model_id)
+                .ok_or_else(|| {
                     AppStoreError::DatabaseError(format!(
-                        "failed to load Logical Model catalog: {error}"
+                        "Logical Model {} references missing target Model {}",
+                        logical_model.id, logical_model.target_model_id
                     ))
-                })?
-                .into_iter()
-                .map(CacheLogicalModel::from)
-                .collect();
+                })?;
+            if logical_model.model_kind != target.model_kind {
+                return Err(AppStoreError::DatabaseError(format!(
+                    "Logical Model {} kind {:?} does not match target Model {} kind {:?}",
+                    logical_model.id, logical_model.model_kind, target.id, target.model_kind
+                )));
+            }
+        }
         let logical_public_names = self.load_trusted_logical_public_names().await?;
 
         Ok(CacheModelsCatalog {

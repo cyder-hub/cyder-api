@@ -2,11 +2,20 @@
 
 mod credential;
 mod password;
+mod persistence;
 mod session;
 mod totp;
 
 pub use credential::{ExpectedManagerTotpState, MANAGER_ID, MANAGER_SUBJECT};
 pub use password::{PasswordPolicyError, normalize_password};
+pub use persistence::{
+    MANAGER_CREDENTIAL_SINGLETON_ID, MANAGER_PASSWORD_VERIFIER_MAX_BYTES,
+    MANAGER_RECOVERY_CODE_ID_CHARS, MANAGER_SECRET_FINGERPRINT_HEX_CHARS,
+    MANAGER_TOTP_CIPHERTEXT_MAX_BYTES, MANAGER_TOTP_NONCE_BYTES,
+    MANAGER_TOTP_SECRET_FORMAT_VERSION, ManagerAuthPersistenceError,
+    validate_manager_credential_epoch, validate_manager_credential_fields,
+    validate_manager_recovery_code_record, validate_manager_totp_envelope,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use session::SECRET_GOVERNANCE_REAUTH_TTL_SEC;
 pub use session::{

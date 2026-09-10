@@ -29,7 +29,7 @@ pub enum EvidenceGapReason {
     RetryExhausted,
     PermanentPersistenceError,
     ConflictingTerminal,
-    RecordWithoutReceipt,
+    RecordWithoutDetail,
     WorkerPanicked,
     AdmissionTaskUnavailable,
 }
@@ -46,7 +46,7 @@ impl EvidenceGapReason {
         Self::RetryExhausted,
         Self::PermanentPersistenceError,
         Self::ConflictingTerminal,
-        Self::RecordWithoutReceipt,
+        Self::RecordWithoutDetail,
         Self::WorkerPanicked,
         Self::AdmissionTaskUnavailable,
     ];
@@ -63,7 +63,7 @@ impl EvidenceGapReason {
             Self::RetryExhausted => "retry_exhausted",
             Self::PermanentPersistenceError => "permanent_persistence_error",
             Self::ConflictingTerminal => "conflicting_terminal",
-            Self::RecordWithoutReceipt => "record_without_receipt",
+            Self::RecordWithoutDetail => "record_without_detail",
             Self::WorkerPanicked => "worker_panicked",
             Self::AdmissionTaskUnavailable => "admission_task_unavailable",
         }
@@ -87,7 +87,7 @@ impl EvidenceGapReason {
             Self::RetryExhausted
                 | Self::PermanentPersistenceError
                 | Self::ConflictingTerminal
-                | Self::RecordWithoutReceipt
+                | Self::RecordWithoutDetail
         )
     }
 }

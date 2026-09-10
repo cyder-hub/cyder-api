@@ -28,7 +28,6 @@ function summary(overrides = {}) {
     binding_count: 2,
     current_version: null,
     next_future_version: null,
-    draft: null,
     warnings: [],
     ...overrides,
   };
@@ -80,7 +79,7 @@ test("Rate Card list query round-trips every filter and repeated version feature
   );
 });
 
-test("Rate Card status tokens keep archived, current, future, Draft, and warnings explicit", () => {
+test("Rate Card status tokens keep archived, current, future, and warnings explicit", () => {
   const version = {
     id: 10,
     version_number: 1,
@@ -94,8 +93,7 @@ test("Rate Card status tokens keep archived, current, future, Draft, and warning
       state: "ARCHIVED",
       current_version: version,
       next_future_version: { ...version, id: 11, phase: "FUTURE" },
-      draft: { ...version, id: 12, state: "DRAFT", phase: "DRAFT" },
-      warnings: ["ARCHIVED", "FUTURE_ONLY", "DRAFT_PRESENT"],
+      warnings: ["ARCHIVED", "FUTURE_ONLY"],
     }),
   );
   assert.deepEqual(
@@ -104,10 +102,8 @@ test("Rate Card status tokens keep archived, current, future, Draft, and warning
       "archived",
       "current",
       "future",
-      "draft",
       "warning.ARCHIVED",
       "warning.FUTURE_ONLY",
-      "warning.DRAFT_PRESENT",
     ],
   );
   assert.equal(tokens.find((token) => token.key === "archived")?.tone, "danger");

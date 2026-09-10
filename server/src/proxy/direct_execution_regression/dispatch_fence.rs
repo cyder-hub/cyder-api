@@ -22,7 +22,7 @@ fn shutdown_first_dispatch_barrier_makes_zero_upstream_calls_for_four_protocols(
             let hook = DispatchPermissionTestHook::default();
             let cancellation =
                 ProxyCancellationContext::new().with_dispatch_permission_test_hook(hook.clone());
-            let task = tokio::spawn({
+            let mut task = tokio::spawn({
                 let router = Arc::clone(&router);
                 let fixture = fixture.clone();
                 async move {
@@ -37,11 +37,32 @@ fn shutdown_first_dispatch_barrier_makes_zero_upstream_calls_for_four_protocols(
                 }
             });
 
-            hook.wait_until_reached().await;
+            tokio::select! {
+                _ = hook.wait_until_reached() => {}
+                result = &mut task => {
+                    let response = result.expect("shutdown-first request should join");
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                        .await
+                        .expect("early response body should be readable");
+                    panic!(
+                        "{case_name}: request completed before reaching dispatch barrier: \
+                         status={status}, body={}",
+                        String::from_utf8_lossy(&body),
+                    );
+                }
+                _ = tokio::time::sleep(WAIT_TIMEOUT) => {
+                    task.abort();
+                    panic!("{case_name}: request did not reach dispatch barrier before deadline");
+                }
+            }
             lifecycle.begin_shutdown(ShutdownCause::ExternalSignal);
             hook.release();
 
-            let response = task.await.expect("shutdown-first request should join");
+            let response = tokio::time::timeout(WAIT_TIMEOUT, &mut task)
+                .await
+                .expect("shutdown-first request should finish before deadline")
+                .expect("shutdown-first request should join");
             assert_eq!(
                 response.status(),
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -166,7 +187,7 @@ fn permission_first_dispatch_barrier_makes_one_call_for_four_protocols() {
             let router = Arc::new(RouterFixture::new(context, &fixture, &upstream.base_url).await);
             let credit_before = configure_metered_ready_router(&router).await;
             let lifecycle = router.app_state.proxy_lifecycle();
-            let task = tokio::spawn({
+            let mut task = tokio::spawn({
                 let router = Arc::clone(&router);
                 let fixture = fixture.clone();
                 async move {
@@ -182,7 +203,10 @@ fn permission_first_dispatch_barrier_makes_one_call_for_four_protocols() {
                 category: TaskFailureCategory::Panic,
             }));
 
-            let response = task.await.expect("permission-first request should join");
+            let response = tokio::time::timeout(WAIT_TIMEOUT, &mut task)
+                .await
+                .expect("permission-first request should finish before deadline")
+                .expect("permission-first request should join");
             assert_eq!(
                 response.status(),
                 StatusCode::SERVICE_UNAVAILABLE,

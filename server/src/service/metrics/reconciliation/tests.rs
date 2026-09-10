@@ -40,8 +40,10 @@ fn request_record(
         request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
         client_request_id: None,
         api_key: ApiKeySnapshot {
-            id: 1,
-            name: "metrics key".to_string(),
+            id: 101,
+            version_id: 102,
+            credential_id: 103,
+            name: "deleted-later-api-key".to_string(),
             key_prefix: "cyde".to_string(),
             key_last4: "last".to_string(),
         },
@@ -57,23 +59,26 @@ fn request_record(
         logical_model: None,
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
-                id: 2,
-                provider_key: "provider".to_string(),
-                name: "Provider".to_string(),
+                id: 201,
+                version_id: 202,
+                provider_key: "provider-key".to_string(),
+                name: "deleted-later-provider".to_string(),
             },
             model: ModelSnapshot {
-                id: 3,
-                name: "test-model".to_string(),
+                id: 301,
+                version_id: 302,
+                name: "gateway-model".to_string(),
                 real_model_name: "upstream-model".to_string(),
                 model_kind: ModelKind::Chat,
             },
             source: Some(SourceSnapshot {
-                id: 4,
+                id: 401,
+                version_id: 402,
                 profile_type: UpstreamProfileType::Openai,
                 base_url: normalize_url("https://example.com/v1"),
                 upstream_protocol: UpstreamProtocol::Openai,
                 selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_key: None,
+                provider_credential: None,
             }),
         }),
         upstream: Some(UpstreamSnapshot {
@@ -104,6 +109,7 @@ fn request_record(
         timing: RequestTiming::try_new(RequestTimingInput {
             received_at,
             total_duration_ms: 100,
+            upstream_request_sent_at: Some(received_at + 10),
             upstream_request_sent_after_ms: Some(10),
             upstream_response_headers_after_ms: Some(20),
             upstream_first_body_chunk_after_ms: Some(30),
@@ -121,8 +127,10 @@ fn models_list_record(request_id: &str, received_at: i64) -> RequestRecord {
         request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
         client_request_id: None,
         api_key: ApiKeySnapshot {
-            id: 1,
-            name: "metrics key".to_string(),
+            id: 101,
+            version_id: 102,
+            credential_id: 103,
+            name: "deleted-later-api-key".to_string(),
             key_prefix: "cyde".to_string(),
             key_last4: "last".to_string(),
         },
@@ -145,6 +153,7 @@ fn models_list_record(request_id: &str, received_at: i64) -> RequestRecord {
         timing: RequestTiming::try_new(RequestTimingInput {
             received_at,
             total_duration_ms: 25,
+            upstream_request_sent_at: None,
             upstream_request_sent_after_ms: None,
             upstream_response_headers_after_ms: None,
             upstream_first_body_chunk_after_ms: None,
@@ -162,8 +171,10 @@ fn pre_send_error_record(request_id: &str, received_at: i64) -> RequestRecord {
         request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
         client_request_id: None,
         api_key: ApiKeySnapshot {
-            id: 1,
-            name: "metrics key".to_string(),
+            id: 101,
+            version_id: 102,
+            credential_id: 103,
+            name: "deleted-later-api-key".to_string(),
             key_prefix: "cyde".to_string(),
             key_last4: "last".to_string(),
         },
@@ -179,23 +190,26 @@ fn pre_send_error_record(request_id: &str, received_at: i64) -> RequestRecord {
         logical_model: None,
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
-                id: 2,
-                provider_key: "provider".to_string(),
-                name: "Provider".to_string(),
+                id: 201,
+                version_id: 202,
+                provider_key: "provider-key".to_string(),
+                name: "deleted-later-provider".to_string(),
             },
             model: ModelSnapshot {
-                id: 3,
-                name: "test-model".to_string(),
+                id: 301,
+                version_id: 302,
+                name: "gateway-model".to_string(),
                 real_model_name: "upstream-model".to_string(),
                 model_kind: ModelKind::Chat,
             },
             source: Some(SourceSnapshot {
-                id: 4,
+                id: 401,
+                version_id: 402,
                 profile_type: UpstreamProfileType::Openai,
                 base_url: normalize_url("https://example.com/v1"),
                 upstream_protocol: UpstreamProtocol::Openai,
                 selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_key: None,
+                provider_credential: None,
             }),
         }),
         upstream: None,
@@ -218,6 +232,7 @@ fn pre_send_error_record(request_id: &str, received_at: i64) -> RequestRecord {
         timing: RequestTiming::try_new(RequestTimingInput {
             received_at,
             total_duration_ms: 40,
+            upstream_request_sent_at: None,
             upstream_request_sent_after_ms: None,
             upstream_response_headers_after_ms: None,
             upstream_first_body_chunk_after_ms: None,
@@ -233,6 +248,7 @@ fn pre_send_error_record(request_id: &str, received_at: i64) -> RequestRecord {
 #[tokio::test]
 async fn reconciliation_rejects_missing_or_unbounded_range_shape() {
     let context = TestDatabase::new_sqlite_default("metrics-reconciliation-range.sqlite").await;
+    context.seed_terminal_evidence_identity_fixture().await;
     let service = MetricsService::new(context.runtime(), MetricsConfig::default());
     let err = service
         .reconcile_request_records(MetricsReconciliationParams {
@@ -255,6 +271,7 @@ async fn reconciliation_rejects_missing_or_unbounded_range_shape() {
 #[tokio::test]
 async fn reconciliation_enforces_configured_batch_limit() {
     let context = TestDatabase::new_sqlite_default("metrics-reconciliation-limit.sqlite").await;
+    context.seed_terminal_evidence_identity_fixture().await;
     let service = MetricsService::new(
         context.runtime(),
         MetricsConfig {
@@ -283,6 +300,7 @@ async fn reconciliation_enforces_configured_batch_limit() {
 #[tokio::test]
 async fn async_ingestion_is_idempotent_and_reconciliation_closes_pending_gap() {
     let context = TestDatabase::new_sqlite_default("metrics-reconciliation-runtime.sqlite").await;
+    context.seed_terminal_evidence_identity_fixture().await;
     let database = context.runtime();
     let service = MetricsService::new(database.clone(), MetricsConfig::default());
     let first = request_record(
@@ -356,20 +374,20 @@ async fn async_ingestion_is_idempotent_and_reconciliation_closes_pending_gap() {
     );
 
     let global = service
-        .query_request_window_metrics(0, 120_000, Some("global"), Some("global"))
+        .query_request_window_metrics(0, 120_000, Some("GLOBAL"), Some("global"))
         .await
         .expect("global request metrics should load");
     assert_eq!(global.len(), 1);
     assert_eq!(global[0].request_count, 2);
     assert_eq!(global[0].success_count, 1);
     assert_eq!(global[0].error_count, 1);
-    assert_eq!(global[0].usage_fact_count, 2);
-    assert_eq!(global[0].token_usage_gap_count, 2);
+    assert_eq!(global[0].usage.usage_fact_count, 2);
+    assert_eq!(global[0].usage.token_usage_gap_count, 2);
     assert_eq!(global[0].total_latency_sum_ms, 200);
     assert_eq!(global[0].total_latency_count, 2);
 
     let source = service
-        .query_request_window_metrics(0, 120_000, Some("source"), Some("4"))
+        .query_request_window_metrics(0, 120_000, Some("SOURCE"), Some("401"))
         .await
         .expect("source execution metrics should load");
     assert_eq!(source.len(), 1);
@@ -382,7 +400,7 @@ async fn async_ingestion_is_idempotent_and_reconciliation_closes_pending_gap() {
     assert_eq!(source[0].ttft_count, 2);
 
     let source_statuses = service
-        .query_http_status_breakdown(0, 120_000, "source", "4")
+        .query_http_status_breakdown(0, 120_000, "SOURCE", "401")
         .await
         .expect("source upstream HTTP statuses should load");
     assert_eq!(
@@ -393,7 +411,7 @@ async fn async_ingestion_is_idempotent_and_reconciliation_closes_pending_gap() {
         std::collections::BTreeMap::from([(201, 1), (500, 1)])
     );
     let gateway_statuses = service
-        .query_http_status_breakdown(0, 120_000, "global", "global")
+        .query_http_status_breakdown(0, 120_000, "GLOBAL", "global")
         .await
         .expect("gateway HTTP statuses should load");
     assert_eq!(
@@ -408,6 +426,7 @@ async fn async_ingestion_is_idempotent_and_reconciliation_closes_pending_gap() {
 #[tokio::test]
 async fn models_list_and_pre_send_failures_only_contribute_gateway_scopes() {
     let context = TestDatabase::new_sqlite_default("metrics-gateway-scope-boundary.sqlite").await;
+    context.seed_terminal_evidence_identity_fixture().await;
     let database = context.runtime();
     let service = MetricsService::new(database.clone(), MetricsConfig::default());
     for record in [
@@ -424,7 +443,7 @@ async fn models_list_and_pre_send_failures_only_contribute_gateway_scopes() {
     }
 
     let global = service
-        .query_request_window_metrics(0, 120_000, Some("global"), Some("global"))
+        .query_request_window_metrics(0, 120_000, Some("GLOBAL"), Some("global"))
         .await
         .expect("global metrics should load");
     assert_eq!(global.len(), 1);
@@ -435,17 +454,17 @@ async fn models_list_and_pre_send_failures_only_contribute_gateway_scopes() {
     assert_eq!(global[0].total_latency_count, 2);
 
     let api_key = service
-        .query_request_window_metrics(0, 120_000, Some("api_key"), Some("1"))
+        .query_request_window_metrics(0, 120_000, Some("API_KEY"), Some("101"))
         .await
         .expect("API key metrics should load");
     assert_eq!(api_key.len(), 1);
     assert_eq!(api_key[0].request_count, 2);
     for execution_scope in [
-        "provider",
-        "source",
-        "model",
-        "provider_api_key",
-        "provider_model",
+        "PROVIDER",
+        "SOURCE",
+        "MODEL",
+        "PROVIDER_CREDENTIAL",
+        "PROVIDER_MODEL",
     ] {
         assert!(
             service
@@ -458,7 +477,7 @@ async fn models_list_and_pre_send_failures_only_contribute_gateway_scopes() {
     }
 
     let statuses = service
-        .query_http_status_breakdown(0, 120_000, "global", "global")
+        .query_http_status_breakdown(0, 120_000, "GLOBAL", "global")
         .await
         .expect("gateway HTTP statuses should load");
     assert_eq!(

@@ -132,8 +132,8 @@ export function variantEditorStateFromAggregate(
     variant: {
       source_id: number;
       model_id: number | null;
-      suffix: string | null;
-      enabled: boolean;
+      current_suffix: string | null;
+      is_enabled: boolean;
       expose_in_models: boolean;
     };
     rules: RequestPatchRule[];
@@ -142,8 +142,8 @@ export function variantEditorStateFromAggregate(
   return {
     source_id: aggregate.variant.source_id,
     model_id: aggregate.variant.model_id,
-    suffix: aggregate.variant.suffix,
-    enabled: aggregate.variant.enabled,
+    suffix: aggregate.variant.current_suffix,
+    enabled: aggregate.variant.is_enabled,
     expose_in_models: aggregate.variant.expose_in_models,
     rules: aggregate.rules.map(requestPatchRuleToEditorState),
   };

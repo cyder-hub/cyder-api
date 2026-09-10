@@ -37,7 +37,7 @@ impl fmt::Display for ProviderCredentialError {
             Self::RuntimeStateUnavailable => "provider credential runtime state is unavailable",
             Self::NoEnabledCredential => "provider has no enabled credential",
             Self::CredentialUnavailable => {
-                "provider credential is unavailable; replace the credential"
+                "provider credential is unavailable; create a new credential"
             }
             Self::VertexTokenUnavailable => "Vertex OAuth token is unavailable",
             Self::ProxyRequiredButNotConfigured => {
@@ -349,12 +349,14 @@ mod tests {
     fn provider(profile_type: UpstreamProfileType) -> CacheProvider {
         CacheProvider {
             id: 1,
+            version_id: 10,
             provider_key: "provider".to_string(),
             name: "Provider".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
             is_enabled: true,
             upstream_sources: vec![CacheUpstreamSource {
                 id: 2,
+                version_id: 20,
                 profile_type,
                 reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://example.com".to_string(),

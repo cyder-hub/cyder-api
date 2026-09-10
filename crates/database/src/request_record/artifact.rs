@@ -24,12 +24,13 @@ impl RequestRecordRepository {
                         models(artifact_postgres_model, artifact_sqlite_model),
                         {
                             let record_query = request_record::table
+                                .inner_join(request_record_detail::table)
                                 .filter(request_record::dsl::request_id.eq(&request_id))
                                 .select((
                                     request_record::dsl::record_id,
                                     request_record::dsl::operation,
-                                    request_record::dsl::actual_response_mode,
-                                    request_record::dsl::downstream_http_status,
+                                    request_record_detail::dsl::actual_response_mode,
+                                    request_record_detail::dsl::downstream_http_status,
                                 ));
                             let (
                                 request_record_id,
@@ -213,6 +214,10 @@ impl RequestRecordRepository {
                                     .filter(
                                         request_artifact::dsl::object_state
                                             .eq(expected_state.as_str()),
+                                    )
+                                    .filter(
+                                        request_artifact::dsl::object_state_updated_at
+                                            .le(updated_at),
                                     ),
                             )
                             .set((
@@ -365,32 +370,57 @@ impl RequestRecordRepository {
                                 PersistenceError::DatabaseFatal(Some(format!(
                                     "Failed to list request Artifact lifecycle rows: {error}"
                                 )))
-                            })?;
-                            let mut result = Vec::with_capacity(rows.len());
-                            for row in rows {
-                                let row = row.from_db();
-                                let request_id = diesel_async::RunQueryDsl::first::<String>(
-                                    request_record::table
-                                        .find(row.request_record_id)
-                                        .select(request_record::dsl::request_id),
-                                    &mut **conn,
-                                )
+                            })?
+                            .into_iter()
+                            .map(RequestArtifactRowDb::from_db)
+                            .collect::<Vec<_>>();
+                            if rows.is_empty() {
+                                return Ok(Vec::new());
+                            }
+                            let record_ids = rows
+                                .iter()
+                                .map(|row| row.request_record_id)
+                                .collect::<BTreeSet<_>>();
+                            let request_ids = diesel_async::RunQueryDsl::load::<(i64, String)>(
+                                request_record::table
+                                    .filter(request_record::dsl::record_id.eq_any(record_ids))
+                                    .select((
+                                        request_record::dsl::record_id,
+                                        request_record::dsl::request_id,
+                                    )),
+                                &mut **conn,
+                            )
                                 .await
                                 .map_err(|error| {
                                     PersistenceError::DatabaseFatal(Some(format!(
-                                        "Failed to resolve request Artifact lifecycle identity: {error}"
+                                        "Failed to batch-resolve request Artifact lifecycle identities: {error}"
                                     )))
-                                })?;
-                                let request_id = RequestRecordId::parse(request_id).map_err(|_| {
-                                    PersistenceError::DatabaseFatal(Some(
-                                        "Request Artifact lifecycle identity is invalid".to_string(),
-                                    ))
-                                })?;
+                                })?
+                                .into_iter()
+                                .collect::<BTreeMap<_, _>>();
+                            let mut result = Vec::with_capacity(rows.len());
+                            for row in rows {
+                                let request_id = request_ids
+                                    .get(&row.request_record_id)
+                                    .cloned()
+                                    .ok_or_else(|| {
+                                        PersistenceError::DatabaseFatal(Some(
+                                            "Request Artifact lifecycle owner is missing".to_string(),
+                                        ))
+                                    })?;
+                                let request_id =
+                                    RequestRecordId::parse(request_id).map_err(|_| {
+                                        PersistenceError::DatabaseFatal(Some(
+                                            "Request Artifact lifecycle identity is invalid"
+                                                .to_string(),
+                                        ))
+                                    })?;
                                 let artifact = row
                                     .try_into_persisted(request_id.as_str().to_string())
                                     .map_err(|_| {
                                         PersistenceError::DatabaseFatal(Some(
-                                            "Request Artifact lifecycle metadata is invalid".to_string(),
+                                            "Request Artifact lifecycle metadata is invalid"
+                                                .to_string(),
                                         ))
                                     })?;
                                 result.push(ArtifactLifecycleRecord {

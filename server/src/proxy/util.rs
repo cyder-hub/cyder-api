@@ -39,12 +39,14 @@ mod tests {
     fn determine_upstream_protocol_maps_gemini_openai_to_openai_wire_protocol() {
         let provider = CacheProvider {
             id: 1,
+            version_id: 10,
             provider_key: "provider".to_string(),
             name: "provider".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
             is_enabled: true,
             upstream_sources: vec![CacheUpstreamSource {
                 id: 2,
+                version_id: 20,
                 profile_type: UpstreamProfileType::GeminiOpenai,
                 reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://example.com".to_string(),

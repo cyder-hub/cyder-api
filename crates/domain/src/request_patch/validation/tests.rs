@@ -303,3 +303,177 @@ fn variant_shape_requires_rules_for_base_and_source_suffix() {
     };
     assert!(validate_variant_shape(&tombstone, &tombstone.suffix, &[]).is_ok());
 }
+
+fn nested_array(depth: usize) -> Value {
+    (0..depth).fold(json!(true), |value, _| Value::Array(vec![value]))
+}
+
+#[test]
+fn rule_count_target_and_description_limits_are_exact() {
+    let rules = (0..MAX_REQUEST_PATCH_RULES)
+        .map(|index| {
+            rule(
+                RequestPatchPlacement::Body,
+                &format!("/metadata/field-{index}"),
+                RequestPatchOperation::Set,
+                Some(json!(true)),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        normalize_rules(&rules).unwrap().len(),
+        MAX_REQUEST_PATCH_RULES
+    );
+
+    let mut too_many = rules;
+    too_many.push(rule(
+        RequestPatchPlacement::Body,
+        "/metadata/overflow",
+        RequestPatchOperation::Set,
+        Some(json!(true)),
+    ));
+    assert!(normalize_rules(&too_many).is_err());
+
+    let exact_target = format!("/{}", "x".repeat(MAX_REQUEST_PATCH_TARGET_BYTES - 1));
+    assert_eq!(
+        normalize_target(RequestPatchPlacement::Body, &exact_target)
+            .unwrap()
+            .len(),
+        MAX_REQUEST_PATCH_TARGET_BYTES
+    );
+    assert!(
+        normalize_target(
+            RequestPatchPlacement::Body,
+            &format!("/{}", "x".repeat(MAX_REQUEST_PATCH_TARGET_BYTES)),
+        )
+        .is_err()
+    );
+
+    let mut exact_description = rule(
+        RequestPatchPlacement::Body,
+        "/metadata/description",
+        RequestPatchOperation::Set,
+        Some(json!(true)),
+    );
+    exact_description.description = Some("界".repeat(MAX_REQUEST_PATCH_DESCRIPTION_CHARS));
+    assert!(normalize_rules(&[exact_description.clone()]).is_ok());
+    exact_description.description = Some("界".repeat(MAX_REQUEST_PATCH_DESCRIPTION_CHARS + 1));
+    assert!(normalize_rules(&[exact_description]).is_err());
+}
+
+#[test]
+fn set_value_byte_depth_and_integer_limits_are_exact() {
+    let below = "x".repeat(MAX_REQUEST_PATCH_VALUE_BYTES - 3);
+    let exact = "x".repeat(MAX_REQUEST_PATCH_VALUE_BYTES - 2);
+    let above = "x".repeat(MAX_REQUEST_PATCH_VALUE_BYTES - 1);
+    for value in [below, exact.clone()] {
+        assert!(
+            normalize_rules(&[rule(
+                RequestPatchPlacement::Body,
+                "/metadata/value",
+                RequestPatchOperation::Set,
+                Some(Value::String(value)),
+            )])
+            .is_ok()
+        );
+    }
+    assert_eq!(
+        normalize_rules(&[rule(
+            RequestPatchPlacement::Body,
+            "/metadata/value",
+            RequestPatchOperation::Set,
+            Some(Value::String(exact)),
+        )])
+        .unwrap()[0]
+            .value_json
+            .as_ref()
+            .unwrap()
+            .len(),
+        MAX_REQUEST_PATCH_VALUE_BYTES
+    );
+    assert!(
+        normalize_rules(&[rule(
+            RequestPatchPlacement::Body,
+            "/metadata/value",
+            RequestPatchOperation::Set,
+            Some(Value::String(above)),
+        )])
+        .is_err()
+    );
+
+    assert!(
+        normalize_rules(&[rule(
+            RequestPatchPlacement::Body,
+            "/metadata/depth",
+            RequestPatchOperation::Set,
+            Some(nested_array(MAX_REQUEST_PATCH_JSON_DEPTH)),
+        )])
+        .is_ok()
+    );
+    assert!(
+        normalize_rules(&[rule(
+            RequestPatchPlacement::Body,
+            "/metadata/depth",
+            RequestPatchOperation::Set,
+            Some(nested_array(MAX_REQUEST_PATCH_JSON_DEPTH + 1)),
+        )])
+        .is_err()
+    );
+
+    let normalized = normalize_rules(&[
+        rule(
+            RequestPatchPlacement::Body,
+            "/metadata/i64",
+            RequestPatchOperation::Set,
+            Some(json!(i64::MIN)),
+        ),
+        rule(
+            RequestPatchPlacement::Body,
+            "/metadata/u64",
+            RequestPatchOperation::Set,
+            Some(json!(u64::MAX)),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        normalized[0].value_json.as_deref(),
+        Some("-9223372036854775808")
+    );
+    assert_eq!(
+        normalized[1].value_json.as_deref(),
+        Some("18446744073709551615")
+    );
+
+    let lossy_integer = serde_json::Number::from_f64(9_007_199_254_740_992.0).unwrap();
+    assert!(
+        normalize_rules(&[rule(
+            RequestPatchPlacement::Body,
+            "/metadata/lossy",
+            RequestPatchOperation::Set,
+            Some(Value::Number(lossy_integer)),
+        )])
+        .is_err()
+    );
+}
+
+#[test]
+fn set_value_byte_limit_counts_utf8_and_json_escaping() {
+    let content_bytes = MAX_REQUEST_PATCH_VALUE_BYTES - 2;
+    let mut utf8 = "界".repeat(content_bytes / 3);
+    utf8.push_str(&"x".repeat(content_bytes % 3));
+    let escaped = "\n".repeat(content_bytes / 2);
+
+    for value in [utf8, escaped] {
+        let normalized = normalize_rules(&[rule(
+            RequestPatchPlacement::Body,
+            "/metadata/encoded",
+            RequestPatchOperation::Set,
+            Some(Value::String(value)),
+        )])
+        .unwrap();
+        assert_eq!(
+            normalized[0].value_json.as_ref().unwrap().len(),
+            MAX_REQUEST_PATCH_VALUE_BYTES
+        );
+    }
+}

@@ -31,27 +31,45 @@ async fn fixture(name: &str) -> (TestDatabase, Arc<AppState>) {
     let database = TestDatabase::new_sqlite_default(name).await;
     database
         .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
+            "BEGIN;
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
              ) VALUES
-                (10, 'lifecycle-http', 'Lifecycle HTTP', 'QUEUE', TRUE, NULL, 1, 1),
-                (30, 'model-delete-http', 'Model Delete HTTP', 'QUEUE', TRUE, NULL, 1, 1),
-                (50, 'provider-delete-http', 'Provider Delete HTTP', 'QUEUE', TRUE, NULL, 1, 1);
+                (10, 10010, 'lifecycle-http', 'Lifecycle HTTP', 0, NULL, 1, 1),
+                (30, 10030, 'model-delete-http', 'Model Delete HTTP', 0, NULL, 1, 1),
+                (50, 10050, 'provider-delete-http', 'Provider Delete HTTP', 0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES
+                (10010, 10, 1, 'Lifecycle HTTP', TRUE, 'QUEUE', NULL, 1),
+                (10030, 30, 1, 'Model Delete HTTP', TRUE, 'QUEUE', NULL, 1),
+                (10050, 50, 1, 'Provider Delete HTTP', TRUE, 'QUEUE', NULL, 1);
              INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled,
-                is_direct_access_enabled, deleted_at, created_at, updated_at
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
              ) VALUES
-                (20, 10, 'physical-a', NULL, 'CHAT', 'INHERIT_ALL', 'FREE', TRUE, TRUE, NULL, 1, 1),
-                (21, 10, 'physical-b', NULL, 'CHAT', 'INHERIT_ALL', 'FREE', TRUE, TRUE, NULL, 1, 1),
-                (31, 30, 'delete-model', NULL, 'CHAT', 'INHERIT_ALL', 'FREE', TRUE, TRUE, NULL, 1, 1),
-                (51, 50, 'delete-provider-model', NULL, 'CHAT', 'INHERIT_ALL', 'FREE', TRUE, TRUE, NULL, 1, 1);
+                (20, 10, 10020, 'physical-a', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1),
+                (21, 10, 10021, 'physical-b', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1),
+                (31, 30, 10031, 'delete-model', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1),
+                (51, 50, 10051, 'delete-provider-model', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES
+                (10020, 20, 10, 1, 'physical-a', 'physical-a', 'INHERIT_ALL', TRUE, TRUE, 1),
+                (10021, 21, 10, 1, 'physical-b', 'physical-b', 'INHERIT_ALL', TRUE, TRUE, 1),
+                (10031, 31, 30, 1, 'delete-model', 'delete-model', 'INHERIT_ALL', TRUE, TRUE, 1),
+                (10051, 51, 50, 1, 'delete-provider-model', 'delete-provider-model', 'INHERIT_ALL', TRUE, TRUE, 1);
              INSERT INTO logical_model (
-                id, name, description, model_kind, target_model_id,
-                is_enabled, revision, deleted_at, created_at, updated_at
-             ) VALUES
-                (40, 'PublicChat', NULL, 'CHAT', 20, TRUE, 0, NULL, 1, 1);",
+                id, current_version_id, current_public_name, model_kind, description,
+                revision, deleted_at, created_at, updated_at
+             ) VALUES (40, 10040, 'PublicChat', 'CHAT', NULL, 0, NULL, 1, 1);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id, is_enabled, created_at
+             ) VALUES (10040, 40, 1, 'PublicChat', 20, TRUE, 1);
+             COMMIT;",
         )
         .await;
     let app_state = create_test_app_state(database.clone()).await;

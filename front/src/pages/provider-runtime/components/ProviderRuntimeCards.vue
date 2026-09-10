@@ -79,8 +79,8 @@ const transformLabel = (item: ProviderRuntimeItem) => {
               {{ $t("providerRuntimePage.metrics.models") }}: {{ item.enabled_model_count }}
             </Badge>
             <Badge variant="outline" class="bg-gray-50 text-[11px] text-gray-500">
-              {{ $t("providerRuntimePage.metrics.keys") }}:
-              {{ item.enabled_provider_key_count }}
+              {{ $t("providerRuntimePage.metrics.credentials") }}:
+              {{ item.enabled_provider_credential_count }}
             </Badge>
             <Badge variant="outline" class="bg-gray-50 text-[11px] text-gray-500">
               {{ $t("providerRuntimePage.metrics.proxy") }}:

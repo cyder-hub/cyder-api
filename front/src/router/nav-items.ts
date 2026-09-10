@@ -104,9 +104,9 @@ export const navItems: NavItem[] = [
     section: "governance",
   },
   {
-    path: "/promotion",
-    navKey: "promotion",
-    i18nKey: "sidebar.promotion",
+    path: "/pricing-adjustment",
+    navKey: "pricingAdjustment",
+    i18nKey: "sidebar.pricingAdjustment",
     icon: BadgePercent,
     section: "governance",
   },

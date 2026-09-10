@@ -14,8 +14,9 @@ use crate::service::lifecycle::{TaskReporter, TaskTickOutcome};
 use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
 use cyder_database::{
     credit_replenishment::{
-        CreditReplenishmentRepository, CreditReplenishmentRepositoryError,
-        ExecuteCreditReplenishmentCycleOutcome, VersionServerTimezoneOutcome,
+        CreditReplenishmentDueCursor, CreditReplenishmentRepository,
+        CreditReplenishmentRepositoryError, ExecuteCreditReplenishmentCycleOutcome,
+        VersionServerTimezoneOutcome,
     },
     runtime::DatabaseRuntime,
 };
@@ -62,7 +63,7 @@ pub enum CreditReplenishmentServiceError {
 pub struct CreditReplenishmentService {
     database: Arc<DatabaseRuntime>,
     server_timezone: Tz,
-    due_cursor: Mutex<Option<i64>>,
+    due_cursor: Mutex<Option<CreditReplenishmentDueCursor>>,
     timezone_cursor: Mutex<Option<i64>>,
     health: Mutex<CreditReplenishmentWorkerHealth>,
     credit_runtime: Arc<CreditRuntimeService>,
@@ -178,7 +179,10 @@ impl CreditReplenishmentService {
             .due_cursor
             .lock()
             .expect("credit replenishment due cursor mutex should not be poisoned") =
-            plans.last().map(|plan| plan.id);
+            plans.last().map(|plan| CreditReplenishmentDueCursor {
+                next_scheduled_at: plan.next_scheduled_at,
+                id: plan.id,
+            });
         Ok(plans)
     }
 

@@ -76,7 +76,7 @@
                     <p v-if="isDisabledTombstone(item)" class="mt-1 text-xs text-gray-500">{{ t("requestPatchVariant.states.tombstone") }}</p>
                     <p v-else-if="isMetadataOnly(item)" class="mt-1 text-xs text-gray-500">{{ t("requestPatchVariant.states.metadataOverride") }}</p>
                   </TableCell>
-                  <TableCell><Badge :variant="item.variant.enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ item.variant.enabled ? t("requestPatchVariant.states.enabled") : t("requestPatchVariant.states.disabled") }}</Badge></TableCell>
+                  <TableCell><Badge :variant="item.variant.is_enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ item.variant.is_enabled ? t("requestPatchVariant.states.enabled") : t("requestPatchVariant.states.disabled") }}</Badge></TableCell>
                   <TableCell class="font-mono text-xs text-gray-700">{{ item.rules.length }}</TableCell>
                   <TableCell><Badge variant="outline" class="font-mono text-[10px]">{{ item.variant.expose_in_models ? t("common.yes") : t("common.no") }}</Badge></TableCell>
                   <TableCell class="text-right">
@@ -94,7 +94,7 @@
           <div class="space-y-3 md:hidden">
             <MobileCrudCard v-for="item in variants" :key="item.variant.id" :title="variantLabel(item)" :description="`#${item.variant.id}`">
               <div class="flex flex-wrap gap-1.5">
-                <Badge :variant="item.variant.enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ item.variant.enabled ? t("requestPatchVariant.states.enabled") : t("requestPatchVariant.states.disabled") }}</Badge>
+                <Badge :variant="item.variant.is_enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ item.variant.is_enabled ? t("requestPatchVariant.states.enabled") : t("requestPatchVariant.states.disabled") }}</Badge>
                 <Badge variant="outline" class="font-mono text-[10px]">{{ t("requestPatchVariant.manager.ruleCount", { count: item.rules.length }) }}</Badge>
               </div>
               <p v-if="isDisabledTombstone(item)" class="mt-2 text-xs leading-5 text-gray-500">{{ t("requestPatchVariant.states.tombstoneDescription") }}</p>
@@ -185,7 +185,7 @@ const isEditorOpen = ref(false);
 const editingVariant = ref<RequestPatchVariantAggregate | null>(null);
 const busyIds = ref(new Set<number>());
 
-const suffixVariants = computed(() => variants.value.filter((item) => item.variant.suffix !== null));
+const suffixVariants = computed(() => variants.value.filter((item) => item.variant.current_suffix !== null));
 const ruleCount = computed(() => variants.value.reduce((total, item) => total + item.rules.length, 0));
 
 function isBusy(id: number) {
@@ -193,15 +193,15 @@ function isBusy(id: number) {
 }
 
 function isDisabledTombstone(item: RequestPatchVariantAggregate) {
-  return !item.variant.enabled && item.rules.length === 0;
+  return !item.variant.is_enabled && item.rules.length === 0;
 }
 
 function isMetadataOnly(item: RequestPatchVariantAggregate) {
-  return item.variant.enabled && item.rules.length === 0;
+  return item.variant.is_enabled && item.rules.length === 0;
 }
 
 function variantLabel(item: RequestPatchVariantAggregate) {
-  return item.variant.suffix ?? t("requestPatchVariant.states.base");
+  return item.variant.current_suffix ?? t("requestPatchVariant.states.base");
 }
 
 async function refresh() {
@@ -244,6 +244,7 @@ function mutationIntent(
     ? {
         operation: "REPLACE",
         variant_id: editingVariant.value.variant.id,
+        expected_revision: editingVariant.value.variant.revision,
         input: payload,
       }
     : { operation: "CREATE", input: payload };
@@ -342,6 +343,7 @@ async function askDelete(item: RequestPatchVariantAggregate) {
   const intent: RequestPatchMutationPreviewPayload = {
     operation: "DELETE",
     variant_id: item.variant.id,
+    expected_revision: item.variant.revision,
   };
   await showMutationImpact(
     intent,

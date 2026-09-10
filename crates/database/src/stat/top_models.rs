@@ -24,23 +24,24 @@ async fn load_dashboard_top_models_runtime(
                         let base_query = sql_query(format!(
                             "SELECT
                                 rr.provider_id AS provider_id,
-                                COALESCE(p.provider_key, rr.provider_key) AS provider_key,
+                                p.provider_key AS provider_key,
                                 rr.model_id AS model_id,
-                                COALESCE(m.model_name, rr.model_name) AS model_name,
-                                COALESCE(m.real_model_name, rr.real_model_name) AS real_model_name,
+                                m.current_public_name AS model_name,
+                                mv.upstream_model_name AS real_model_name,
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
                                 {usage_select}
                              FROM request_record rr
                              LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
                              LEFT JOIN provider p ON p.id = rr.provider_id
                              LEFT JOIN model m ON m.id = rr.model_id
+                             LEFT JOIN model_version mv ON mv.id = m.current_version_id
                              WHERE rr.received_at >= $1
                                AND rr.upstream_request_sent_after_ms IS NOT NULL
                                AND rr.provider_id IS NOT NULL
                                AND rr.model_id IS NOT NULL
-                             GROUP BY rr.provider_id, p.provider_key, rr.provider_key,
-                                      rr.model_id, m.model_name, rr.model_name,
-                                      m.real_model_name, rr.real_model_name
+                             GROUP BY rr.provider_id, p.provider_key,
+                                      rr.model_id, m.current_public_name,
+                                      mv.upstream_model_name
                              ORDER BY request_count DESC, rr.provider_id ASC, rr.model_id ASC"
                         ))
                         .bind::<BigInt, _>(start_of_today);
@@ -60,23 +61,24 @@ async fn load_dashboard_top_models_runtime(
                         let base_query = sql_query(format!(
                             "SELECT
                                 rr.provider_id AS provider_id,
-                                COALESCE(p.provider_key, rr.provider_key) AS provider_key,
+                                p.provider_key AS provider_key,
                                 rr.model_id AS model_id,
-                                COALESCE(m.model_name, rr.model_name) AS model_name,
-                                COALESCE(m.real_model_name, rr.real_model_name) AS real_model_name,
+                                m.current_public_name AS model_name,
+                                mv.upstream_model_name AS real_model_name,
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
                                 {usage_select}
                              FROM request_record rr
                              LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
                              LEFT JOIN provider p ON p.id = rr.provider_id
                              LEFT JOIN model m ON m.id = rr.model_id
+                             LEFT JOIN model_version mv ON mv.id = m.current_version_id
                              WHERE rr.received_at >= ?
                                AND rr.upstream_request_sent_after_ms IS NOT NULL
                                AND rr.provider_id IS NOT NULL
                                AND rr.model_id IS NOT NULL
-                             GROUP BY rr.provider_id, p.provider_key, rr.provider_key,
-                                      rr.model_id, m.model_name, rr.model_name,
-                                      m.real_model_name, rr.real_model_name
+                             GROUP BY rr.provider_id, p.provider_key,
+                                      rr.model_id, m.current_public_name,
+                                      mv.upstream_model_name
                              ORDER BY request_count DESC, rr.provider_id ASC, rr.model_id ASC"
                         ))
                         .bind::<BigInt, _>(start_of_today);
@@ -120,8 +122,8 @@ fn aggregate_dashboard_top_model_rows(
                     provider_id: row.provider_id,
                     provider_key: row.provider_key.unwrap_or_default(),
                     model_id: row.model_id,
-                    model_name: row.model_name.unwrap_or_default(),
-                    real_model_name: row.real_model_name,
+                    public_name: row.model_name.unwrap_or_default(),
+                    upstream_model_name: row.real_model_name,
                     request_count: row.request_count,
                     usage: row.usage.try_into_domain()?,
                 });
@@ -135,11 +137,11 @@ fn aggregate_dashboard_top_model_rows(
                 if aggregate.provider_key.is_empty() {
                     aggregate.provider_key = row.provider_key.unwrap_or_default();
                 }
-                if aggregate.model_name.is_empty() {
-                    aggregate.model_name = row.model_name.unwrap_or_default();
+                if aggregate.public_name.is_empty() {
+                    aggregate.public_name = row.model_name.unwrap_or_default();
                 }
-                if aggregate.real_model_name.is_none() {
-                    aggregate.real_model_name = row.real_model_name;
+                if aggregate.upstream_model_name.is_none() {
+                    aggregate.upstream_model_name = row.real_model_name;
                 }
             }
         }

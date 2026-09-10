@@ -13,7 +13,6 @@ export const useRateCardStore = defineStore("rate-card", () => {
     {
       list: rateCardService.getRateCardList,
       detail: rateCardService.getRateCard,
-      replaceDraft: rateCardService.replaceRateCardDraft,
       preview: rateCardService.previewRateCard,
     },
     state,
@@ -23,8 +22,7 @@ export const useRateCardStore = defineStore("rate-card", () => {
     ...toRefs(state),
     loadList: controller.loadList,
     loadDetail: controller.loadDetail,
-    markDraftDirty: controller.markDraftDirty,
-    saveDraft: controller.saveDraft,
+    markUnsavedChanges: controller.markUnsavedChanges,
     runDetailMutation: controller.runDetailMutation,
     runPreview: controller.runPreview,
     cancelPreview: controller.cancelPreview,

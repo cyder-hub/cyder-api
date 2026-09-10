@@ -362,6 +362,9 @@ mod tests {
     fn allow_all_api_key() -> CacheApiKey {
         CacheApiKey {
             id: 10,
+            version_id: 100,
+            credential_id: 101,
+            revision: 0,
             api_key_hash: "hash".to_string(),
             key_prefix: "prefix".to_string(),
             key_last4: "last4".to_string(),
@@ -382,14 +385,16 @@ mod tests {
     fn catalog(source_enabled: bool, with_suffix: bool) -> CacheModelsCatalog {
         let variants = with_suffix.then(|| CatalogRequestPatchVariant {
             id: 4,
+            version_id: 40,
             source_id: 2,
             model_id: None,
             suffix: Some("fast".to_string()),
             enabled: true,
             expose_in_models: true,
             rules: vec![CatalogRequestPatchRule {
-                id: 5,
                 variant_id: 4,
+                version_id: 40,
+                ordinal: 1,
                 placement: RequestPatchPlacement::Body,
                 target: "/temperature".to_string(),
                 operation: RequestPatchOperation::Set,
@@ -402,12 +407,14 @@ mod tests {
         CacheModelsCatalog {
             providers: vec![CacheProvider {
                 id: 1,
+                version_id: 10,
                 provider_key: "openai".to_string(),
                 name: "OpenAI".to_string(),
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
                 is_enabled: true,
                 upstream_sources: vec![CacheUpstreamSource {
                     id: 2,
+                    version_id: 20,
                     profile_type: UpstreamProfileType::Openai,
                     reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                     base_url: "https://example.test".to_string(),
@@ -424,6 +431,7 @@ mod tests {
             }],
             models: vec![CacheModel {
                 id: 3,
+                version_id: 30,
                 provider_id: 1,
                 model_name: "gpt-4o".to_string(),
                 real_model_name: None,
@@ -450,6 +458,7 @@ mod tests {
     ) -> CacheLogicalModel {
         CacheLogicalModel {
             id,
+            version_id: id * 10,
             name: name.to_string(),
             model_kind,
             target_model_id,
@@ -595,6 +604,7 @@ mod tests {
             .request_patch_variants
             .push(CatalogRequestPatchVariant {
                 id: 6,
+                version_id: 60,
                 source_id: 2,
                 model_id: Some(3),
                 suffix: Some("fast".to_string()),
@@ -631,6 +641,7 @@ mod tests {
         let mut catalog = catalog(true, true);
         catalog.models.push(CacheModel {
             id: 4,
+            version_id: 40,
             provider_id: 1,
             model_name: "embed-small".to_string(),
             real_model_name: None,
@@ -644,6 +655,7 @@ mod tests {
         });
         catalog.models.push(CacheModel {
             id: 5,
+            version_id: 50,
             provider_id: 1,
             model_name: "rerank-small".to_string(),
             real_model_name: None,
@@ -705,14 +717,16 @@ mod tests {
             .request_patch_variants
             .push(CatalogRequestPatchVariant {
                 id: 7,
+                version_id: 70,
                 source_id: 2,
                 model_id: Some(3),
                 suffix: Some("fast".to_string()),
                 enabled: true,
                 expose_in_models: false,
                 rules: vec![CatalogRequestPatchRule {
-                    id: 8,
                     variant_id: 7,
+                    version_id: 70,
+                    ordinal: 1,
                     placement: RequestPatchPlacement::Query,
                     target: "mode".to_string(),
                     operation: RequestPatchOperation::Set,
@@ -735,6 +749,7 @@ mod tests {
             .upstream_sources
             .push(CacheUpstreamSource {
                 id: 3,
+                version_id: 31,
                 profile_type: UpstreamProfileType::Gemini,
                 reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://gemini.example".to_string(),
@@ -752,14 +767,16 @@ mod tests {
             .request_patch_variants
             .push(CatalogRequestPatchVariant {
                 id: 9,
+                version_id: 90,
                 source_id: 3,
                 model_id: None,
                 suffix: Some("fast".to_string()),
                 enabled: true,
                 expose_in_models: true,
                 rules: vec![CatalogRequestPatchRule {
-                    id: 10,
                     variant_id: 9,
+                    version_id: 90,
+                    ordinal: 1,
                     placement: RequestPatchPlacement::Body,
                     target: "/generationConfig/temperature".to_string(),
                     operation: RequestPatchOperation::Set,
@@ -972,6 +989,7 @@ mod tests {
         let mut catalog = catalog(true, true);
         catalog.models.push(CacheModel {
             id: 4,
+            version_id: 40,
             provider_id: 1,
             model_name: "embed-small".to_string(),
             real_model_name: None,
@@ -1057,6 +1075,7 @@ mod tests {
             .upstream_sources
             .push(CacheUpstreamSource {
                 id: 20,
+                version_id: 200,
                 profile_type: UpstreamProfileType::Gemini,
                 reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://gemini.example".to_string(),
@@ -1105,14 +1124,16 @@ mod tests {
             .request_patch_variants
             .push(CatalogRequestPatchVariant {
                 id: 21,
+                version_id: 210,
                 source_id: 20,
                 model_id: None,
                 suffix: Some("fast".to_string()),
                 enabled: true,
                 expose_in_models: true,
                 rules: vec![CatalogRequestPatchRule {
-                    id: 22,
                     variant_id: 21,
+                    version_id: 210,
+                    ordinal: 1,
                     placement: RequestPatchPlacement::Body,
                     target: "/generationConfig/temperature".to_string(),
                     operation: RequestPatchOperation::Set,
@@ -1150,6 +1171,7 @@ mod tests {
             .request_patch_variants
             .push(CatalogRequestPatchVariant {
                 id: 23,
+                version_id: 230,
                 source_id: 20,
                 model_id: Some(3),
                 suffix: Some("fast".to_string()),

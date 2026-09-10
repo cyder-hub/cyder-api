@@ -12,15 +12,15 @@ struct DraftCheckModel {
 pub(super) struct CheckProviderPayload {
     model_id: Option<i64>,
     draft_model: Option<DraftCheckModel>,
-    provider_api_key_id: Option<i64>,
-    provider_api_key: Option<String>,
+    provider_credential_id: Option<i64>,
+    provider_credential: Option<String>,
 }
 
 #[derive(Serialize)]
 pub(super) struct SourceEvidence {
     source_id: i64,
     profile_type: UpstreamProfileType,
-    provider_api_key_id: Option<i64>,
+    provider_credential_id: Option<i64>,
 }
 
 pub(super) struct ProviderCheckRequest {
@@ -57,7 +57,17 @@ async fn resolve_provider_check_request_patches(
     cache_model: Option<&CacheModel>,
     source: &crate::service::cache::types::CacheUpstreamSource,
 ) -> Result<Vec<RuntimeResolvedRequestPatch>, ManagerApiError> {
-    let cache_provider = CacheProvider::from(provider.clone());
+    let cache_provider = app_state
+        .catalog()
+        .get_provider_by_id(provider.id)
+        .await
+        .map_err(|error| ManagerApiError::InternalServerError(Some(error.to_string())))?
+        .ok_or_else(|| {
+            ManagerApiError::InternalServerError(Some(format!(
+                "Provider {} is missing from the trusted catalog",
+                provider.id
+            )))
+        })?;
     let variants = app_state
         .catalog()
         .get_request_patch_variants()
@@ -94,6 +104,7 @@ async fn build_provider_check_request_pre_auth(
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     let cache_source = crate::service::cache::types::CacheUpstreamSource {
         id: source.id,
+        version_id: 0,
         profile_type: source.profile_type,
         reported_cost_profile: source.reported_cost_profile,
         base_url: source.base_url.clone(),
@@ -246,6 +257,30 @@ async fn build_provider_check_request_pre_auth(
     Ok(request)
 }
 
+/// Provider Check does not create gateway request evidence, so its transient
+/// Source projection deliberately uses Version identity zero. Persisted proxy
+/// execution always receives the real Version from the trusted catalog.
+fn cache_source_from_check_projection(
+    source: &UpstreamSource,
+) -> crate::service::cache::types::CacheUpstreamSource {
+    crate::service::cache::types::CacheUpstreamSource {
+        id: source.id,
+        version_id: 0,
+        profile_type: source.profile_type,
+        reported_cost_profile: source.reported_cost_profile,
+        base_url: source.base_url.clone(),
+        use_proxy: source.use_proxy,
+        chat_completions_enabled: source.chat_completions_enabled,
+        chat_completions_path_override: source.chat_completions_path_override.clone(),
+        embeddings_enabled: source.embeddings_enabled,
+        embeddings_path_override: source.embeddings_path_override.clone(),
+        rerank_enabled: source.rerank_enabled,
+        rerank_path_override: source.rerank_path_override.clone(),
+        is_enabled: source.is_enabled,
+        is_default: source.is_default,
+    }
+}
+
 #[cfg(test)]
 pub(super) async fn build_provider_check_request(
     _provider: &ProviderAggregate,
@@ -256,7 +291,7 @@ pub(super) async fn build_provider_check_request(
 ) -> Result<ProviderCheckRequest, ManagerApiError> {
     let mut request =
         build_provider_check_request_pre_auth(source, model_name, request_patches).await?;
-    let cache_source = crate::service::cache::types::CacheUpstreamSource::from(source.clone());
+    let cache_source = cache_source_from_check_projection(&source);
     apply_provider_request_auth_header(
         &mut request.headers,
         &cache_source,
@@ -382,7 +417,7 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         }
         ManagerApiError::ApiKeySecretUnavailable => "api key secret is unavailable".to_string(),
         ManagerApiError::ProviderApiKeySecretUnavailable => {
-            "provider API key secret is unavailable; replace the credential".to_string()
+            "provider Credential Secret is unavailable; create a new credential".to_string()
         }
         ManagerApiError::ProviderRuntimeRefreshFailed => {
             "provider configuration was committed, but runtime refresh failed".to_string()
@@ -451,7 +486,7 @@ async fn send_provider_check_request(
     proxy_timeouts: &ProxyTimeoutConfig,
     response_limits: &NonStreamResponseConfig,
 ) -> Result<(), ManagerApiError> {
-    let cache_source = crate::service::cache::types::CacheUpstreamSource::from(source.clone());
+    let cache_source = cache_source_from_check_projection(&source);
     let upstream_protocol = upstream_protocol_for_profile(&source.profile_type);
     apply_provider_request_auth_header(
         &mut check_request.headers,
@@ -556,7 +591,7 @@ pub(super) fn build_bootstrap_response(
 ) -> BootstrapProviderResponse {
     BootstrapProviderResponse {
         provider: created.provider.into(),
-        created_key: created.created_key,
+        created_credential: created.created_key,
         created_model: created.created_model,
         provider_name,
         provider_key,
@@ -581,14 +616,14 @@ pub(super) async fn check_provider(
                     model_kind: draft.model_kind,
                     upstream_model_name: draft.upstream_model_name,
                 }),
-                provider_api_key_id: payload.provider_api_key_id,
-                provider_api_key: payload.provider_api_key,
+                provider_api_key_id: payload.provider_credential_id,
+                provider_api_key: payload.provider_credential,
             },
         )
         .await?;
     let provider = context.provider;
     let source = normalize_source_for_outbound(context.source)?;
-    let cache_source = crate::service::cache::types::CacheUpstreamSource::from(source.clone());
+    let cache_source = cache_source_from_check_projection(&source);
     validate_source_for_chat_check(&cache_source)?;
     let request_patches = resolve_provider_check_request_patches(
         &app_state,
@@ -621,7 +656,8 @@ pub(super) async fn check_provider(
         .map_err(provider_credential_error)?,
         (None, None) => {
             return Err(ManagerApiError::ParamInvalid(Some(
-                "Either provider_api_key_id or provider_api_key must be provided.".to_string(),
+                "Either provider_credential_id or provider_credential must be provided."
+                    .to_string(),
             )));
         }
     };
@@ -647,12 +683,12 @@ pub(super) async fn check_provider(
         provider_id = provider.id,
         upstream_source_id = source.id,
         source_profile_type = provider_check_profile_type_name(source.profile_type),
-        provider_api_key_id = provider_api_key_id,
+        provider_credential_id = provider_api_key_id,
     );
     Ok(HttpResult::new(SourceEvidence {
         source_id: source.id,
         profile_type: source.profile_type,
-        provider_api_key_id,
+        provider_credential_id: provider_api_key_id,
     }))
 }
 
@@ -682,10 +718,10 @@ pub(super) async fn bootstrap_provider(
         name: provider_name.clone(),
         source: initial_source,
         provider_api_key_mode: ProviderApiKeyMode::Queue,
-        api_key: payload.api_key.clone(),
-        api_key_description: normalize_optional_text(payload.api_key_description.clone()),
-        model_name: payload.model_name.clone(),
-        real_model_name: normalize_optional_text(payload.real_model_name.clone()),
+        api_key: payload.credential_secret.clone(),
+        api_key_description: normalize_optional_text(payload.credential_description.clone()),
+        model_name: payload.public_name.clone(),
+        real_model_name: normalize_optional_text(payload.upstream_model_name.clone()),
         model_kind: payload.model_kind,
         billing_mode: payload.billing_mode,
     };
@@ -709,7 +745,7 @@ pub(super) async fn bootstrap_provider(
             .ok_or_else(|| {
                 ManagerApiError::DatabaseFatal(Some("bootstrap source missing".to_string()))
             })?;
-        let cache_source = crate::service::cache::types::CacheUpstreamSource::from(source.clone());
+        let cache_source = cache_source_from_check_projection(&source);
         let client = app_state.infra().provider_client(source.use_proxy).await;
         let chat_operation = validate_source_for_chat_check(&cache_source);
         let model_name_to_check = created
@@ -754,7 +790,7 @@ pub(super) async fn bootstrap_provider(
                 &created.provider,
                 &cache_source,
                 created.created_key.id,
-                SensitiveSecret::new(payload.api_key),
+                SensitiveSecret::new(payload.credential_secret),
                 &app_state,
             )
             .await

@@ -183,21 +183,21 @@ const allConflictCount = computed(() =>
 );
 
 function findVariant(variants: RequestPatchVariantAggregate[], suffix: string | null) {
-  return variants.find((item) => item.variant.suffix === suffix) ?? null;
+  return variants.find((item) => item.variant.current_suffix === suffix) ?? null;
 }
 
 function suffixesFor(state: ModelRequestPatchSourceState) {
   const suffixes = new Set<string>();
   for (const item of [...state.sourceVariants, ...state.modelVariants]) {
-    if (item.variant.suffix !== null) suffixes.add(item.variant.suffix);
+    if (item.variant.current_suffix !== null) suffixes.add(item.variant.current_suffix);
   }
   return [...suffixes].sort();
 }
 
 function variantCount(state: ModelRequestPatchSourceState) {
   return new Set([
-    ...state.sourceVariants.map((item) => item.variant.suffix ?? ""),
-    ...state.modelVariants.map((item) => item.variant.suffix ?? ""),
+    ...state.sourceVariants.map((item) => item.variant.current_suffix ?? ""),
+    ...state.modelVariants.map((item) => item.variant.current_suffix ?? ""),
   ]).size;
 }
 
@@ -244,7 +244,12 @@ async function restoreVariant(sourceId: number, variant: RequestPatchVariantAggr
 
 function editIntent(payload: RequestPatchVariantInput): RequestPatchMutationPreviewPayload {
   return editingVariant.value
-    ? { operation: "REPLACE", variant_id: editingVariant.value.variant.id, input: payload }
+    ? {
+        operation: "REPLACE",
+        variant_id: editingVariant.value.variant.id,
+        expected_revision: editingVariant.value.variant.revision,
+        input: payload,
+      }
     : { operation: "CREATE", input: payload };
 }
 
@@ -283,7 +288,11 @@ async function showGovernedMutation(
 async function requestDelete(sourceId: number, variant: RequestPatchVariantAggregate) {
   await showGovernedMutation(
     sourceId,
-    { operation: "DELETE", variant_id: variant.variant.id },
+    {
+      operation: "DELETE",
+      variant_id: variant.variant.id,
+      expected_revision: variant.variant.revision,
+    },
     "requestPatchVariant.alert.deleted",
   );
 }

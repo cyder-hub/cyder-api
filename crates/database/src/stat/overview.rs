@@ -22,18 +22,18 @@ pub async fn get_system_overview_stats(
                         let models_count =
                             diesel_async::RunQueryDsl::first::<i64>(models_query, &mut **conn)
                                 .await?;
-                        let provider_keys_query = provider_api_key::table
-                            .filter(provider_api_key::dsl::deleted_at.is_null())
+                        let provider_credentials_query = provider_credential::table
+                            .filter(provider_credential::dsl::deleted_at.is_null())
                             .select(count_star());
-                        let provider_keys_count = diesel_async::RunQueryDsl::first::<i64>(
-                            provider_keys_query,
+                        let provider_credentials_count = diesel_async::RunQueryDsl::first::<i64>(
+                            provider_credentials_query,
                             &mut **conn,
                         )
                         .await?;
                         Ok(SystemOverviewStats {
                             providers_count,
                             models_count,
-                            provider_keys_count,
+                            provider_credentials_count,
                         })
                     }
                     RuntimeConnection::Sqlite(conn) => {
@@ -50,18 +50,18 @@ pub async fn get_system_overview_stats(
                         let models_count =
                             diesel_async::RunQueryDsl::first::<i64>(models_query, &mut **conn)
                                 .await?;
-                        let provider_keys_query = provider_api_key::table
-                            .filter(provider_api_key::dsl::deleted_at.is_null())
+                        let provider_credentials_query = provider_credential::table
+                            .filter(provider_credential::dsl::deleted_at.is_null())
                             .select(count_star());
-                        let provider_keys_count = diesel_async::RunQueryDsl::first::<i64>(
-                            provider_keys_query,
+                        let provider_credentials_count = diesel_async::RunQueryDsl::first::<i64>(
+                            provider_credentials_query,
                             &mut **conn,
                         )
                         .await?;
                         Ok(SystemOverviewStats {
                             providers_count,
                             models_count,
-                            provider_keys_count,
+                            provider_credentials_count,
                         })
                     }
                 }
@@ -87,10 +87,13 @@ pub async fn get_dashboard_overview_stats(
                         .await?;
                         let enabled_provider_count = diesel_async::RunQueryDsl::first::<i64>(
                             provider::table
+                                .inner_join(provider_version::table.on(
+                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
+                                ))
                                 .filter(
                                     provider::dsl::deleted_at
                                         .is_null()
-                                        .and(provider::dsl::is_enabled.eq(true)),
+                                        .and(provider_version::dsl::is_enabled.eq(true)),
                                 )
                                 .select(count_star()),
                             &mut *$conn,
@@ -103,35 +106,40 @@ pub async fn get_dashboard_overview_stats(
                             &mut *$conn,
                         )
                         .await?;
-                        let enabled_model_count = diesel_async::RunQueryDsl::first::<i64>(
-                            model::table
-                                .filter(
-                                    model::dsl::deleted_at
-                                        .is_null()
-                                        .and(model::dsl::is_enabled.eq(true)),
-                                )
+                        let enabled_model_count =
+                            diesel_async::RunQueryDsl::first::<i64>(
+                                model::table
+                                    .inner_join(model_version::table.on(
+                                        model_version::dsl::id.eq(model::dsl::current_version_id),
+                                    ))
+                                    .filter(
+                                        model::dsl::deleted_at
+                                            .is_null()
+                                            .and(model_version::dsl::is_enabled.eq(true)),
+                                    )
+                                    .select(count_star()),
+                                &mut *$conn,
+                            )
+                            .await?;
+                        let provider_credential_count = diesel_async::RunQueryDsl::first::<i64>(
+                            provider_credential::table
+                                .filter(provider_credential::dsl::deleted_at.is_null())
                                 .select(count_star()),
                             &mut *$conn,
                         )
                         .await?;
-                        let provider_key_count = diesel_async::RunQueryDsl::first::<i64>(
-                            provider_api_key::table
-                                .filter(provider_api_key::dsl::deleted_at.is_null())
-                                .select(count_star()),
-                            &mut *$conn,
-                        )
-                        .await?;
-                        let enabled_provider_key_count = diesel_async::RunQueryDsl::first::<i64>(
-                            provider_api_key::table
-                                .filter(
-                                    provider_api_key::dsl::deleted_at
-                                        .is_null()
-                                        .and(provider_api_key::dsl::is_enabled.eq(true)),
-                                )
-                                .select(count_star()),
-                            &mut *$conn,
-                        )
-                        .await?;
+                        let enabled_provider_credential_count =
+                            diesel_async::RunQueryDsl::first::<i64>(
+                                provider_credential::table
+                                    .filter(
+                                        provider_credential::dsl::deleted_at
+                                            .is_null()
+                                            .and(provider_credential::dsl::is_enabled.eq(true)),
+                                    )
+                                    .select(count_star()),
+                                &mut *$conn,
+                            )
+                            .await?;
                         let api_key_count = diesel_async::RunQueryDsl::first::<i64>(
                             api_key::table
                                 .filter(api_key::dsl::deleted_at.is_null())
@@ -141,10 +149,13 @@ pub async fn get_dashboard_overview_stats(
                         .await?;
                         let enabled_api_key_count = diesel_async::RunQueryDsl::first::<i64>(
                             api_key::table
+                                .inner_join(api_key_version::table.on(
+                                    api_key_version::dsl::id.eq(api_key::dsl::current_version_id),
+                                ))
                                 .filter(
                                     api_key::dsl::deleted_at
                                         .is_null()
-                                        .and(api_key::dsl::is_enabled.eq(true)),
+                                        .and(api_key_version::dsl::is_enabled.eq(true)),
                                 )
                                 .select(count_star()),
                             &mut *$conn,
@@ -155,8 +166,8 @@ pub async fn get_dashboard_overview_stats(
                             enabled_provider_count,
                             model_count,
                             enabled_model_count,
-                            provider_key_count,
-                            enabled_provider_key_count,
+                            provider_credential_count,
+                            enabled_provider_credential_count,
                             api_key_count,
                             enabled_api_key_count,
                         })

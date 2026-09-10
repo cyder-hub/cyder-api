@@ -249,7 +249,7 @@ function availabilityValueClass(value: boolean | null): string {
               <h3 class="text-sm font-semibold text-gray-900">{{ t("logicalModelPage.availability.targetTitle") }}</h3>
               <dl class="mt-3 space-y-2 text-xs">
                 <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.provider") }}</dt><dd class="text-right text-gray-800">{{ data.target.provider ? `${data.target.provider.name} · #${data.target.provider.id}` : t("common.notAvailable") }}</dd></div>
-                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.model") }}</dt><dd class="text-right text-gray-800">{{ data.target.model ? `${data.target.model.name} · #${data.target.model.id}` : t("common.notAvailable") }}</dd></div>
+                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.model") }}</dt><dd class="text-right text-gray-800">{{ data.target.model ? `${data.target.model.public_name} · #${data.target.model.id}` : t("common.notAvailable") }}</dd></div>
                 <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.targetState") }}</dt><dd class="text-right text-gray-800">{{ data.target.provider?.is_enabled && data.target.model?.is_enabled ? t("common.enabled") : t("common.disabled") }}</dd></div>
                 <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.directAccess") }}</dt><dd class="text-right text-gray-800">{{ data.target.model?.direct_access_enabled ? t("common.enabled") : t("common.disabled") }}</dd></div>
               </dl>

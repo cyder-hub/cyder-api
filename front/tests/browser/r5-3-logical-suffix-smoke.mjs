@@ -93,8 +93,8 @@ function modelSummary() {
     provider_id: 7,
     provider_key: "openai-main",
     provider_name: "OpenAI Main",
-    model_name: "gpt-4o",
-    real_model_name: "gpt-4o-2024-11-20",
+    public_name: "gpt-4o",
+    upstream_model_name: "gpt-4o-2024-11-20",
     model_kind: "CHAT",
     billing_mode: "FREE",
     billing_readiness: "FREE",
@@ -112,8 +112,8 @@ function modelDetail() {
     model: {
       id: summary.id,
       provider_id: summary.provider_id,
-      model_name: summary.model_name,
-      real_model_name: summary.real_model_name,
+      public_name: summary.public_name,
+      upstream_model_name: summary.upstream_model_name,
       model_kind: summary.model_kind,
       billing_mode: summary.billing_mode,
       source_selection_mode: summary.source_selection_mode,
@@ -154,11 +154,11 @@ function providerDetail() {
       deleted_at: null,
       created_at: now,
       updated_at: now,
-      provider_api_key_mode: "ROUND_ROBIN",
+      credential_selection_mode: "RANDOM",
       upstream_sources: state.sources,
     },
     models: [modelDetail()],
-    provider_keys: [],
+    provider_credentials: [],
     request_patch_variants: [],
   };
 }
@@ -180,8 +180,8 @@ function logicalDetail() {
     target: {
       id: 11,
       provider_id: 7,
-      model_name: "gpt-4o",
-      real_model_name: "gpt-4o-2024-11-20",
+      public_name: "gpt-4o",
+      upstream_model_name: "gpt-4o-2024-11-20",
       model_kind: "CHAT",
       is_enabled: true,
       provider: {

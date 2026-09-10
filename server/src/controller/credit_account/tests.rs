@@ -129,6 +129,12 @@ async fn credit_controller_adjustment_plan_currency_cursor_and_errors_work() {
     .await;
     assert_eq!(status, StatusCode::OK, "{adjusted}");
     assert_eq!(adjusted["data"]["created"], true);
+    assert_eq!(adjusted["data"]["receipt"]["operation_id"], operation_id);
+    assert_eq!(adjusted["data"]["receipt"]["applied_delta_micros"], -7);
+    assert_eq!(
+        adjusted["data"]["receipt"]["resulting_available_amount_micros"],
+        -7
+    );
     assert_eq!(adjusted["data"]["account"]["available_amount_micros"], -7);
     let (status, replay) = send_direct(
         &app_state,
@@ -150,6 +156,14 @@ async fn credit_controller_adjustment_plan_currency_cursor_and_errors_work() {
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["data"]["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["data"]["items"][0]["amount_micros"], -7);
+    assert_eq!(
+        page["data"]["items"][0]["manager_operation_id"],
+        operation_id
+    );
+    assert_eq!(
+        page["data"]["items"][0]["reason"],
+        "controlled negative balance"
+    );
     assert!(page["data"]["items"][0]["request_id"].is_null());
 
     let (status, invalid) = send_direct(
@@ -184,6 +198,9 @@ async fn credit_controller_adjustment_plan_currency_cursor_and_errors_work() {
     .await;
     assert_eq!(status, StatusCode::OK, "{plan}");
     assert_eq!(plan["data"]["replenishment_plan"]["revision"], 1);
+    assert!(plan["data"]["replenishment_plan"]["version_id"].is_i64());
+    assert_eq!(plan["data"]["replenishment_plan"]["version_no"], 1);
+    assert_eq!(plan["data"]["replenishment_plan"]["schema_version"], 1);
 
     let (status, conflict) = send_direct(
         &app_state,
@@ -273,6 +290,11 @@ fn credit_account_openapi_matches_routes_strict_dtos_errors_and_no_store() {
         transaction_required
             .iter()
             .any(|field| { field.as_str() == Some("request_id") })
+    );
+    assert!(
+        transaction_required
+            .iter()
+            .any(|field| { field.as_str() == Some("manager_operation_id") })
     );
     let codes = document["components"]["schemas"]["ManagerError"]["properties"]["code"]["enum"]
         .as_sequence()

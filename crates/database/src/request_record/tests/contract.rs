@@ -91,41 +91,14 @@ fn persistence_classifier_is_narrow_and_never_exposes_database_text() {
 }
 
 #[test]
-fn receipt_v11_identity_includes_fact_diagnostic_and_artifact_counts() {
-    let receipt = RequestEvidenceEnvelopeReceiptRow {
-        request_id: "001cc9e5-12f7-45eb-a020-71a0b742fef0".to_string(),
-        request_record_id: 7,
-        schema_version: 9,
-        content_sha256: "digest".to_string(),
-        diagnostic_event_count: 128,
-        artifact_count: 4,
-        usage_fact_present: false,
-        cost_fact_present: true,
-        credit_settlement_present: false,
-        credit_transaction_count: 0,
-        persisted_at: 1,
-    };
-    assert!(receipt.cost_fact_present);
-    assert!(!receipt.credit_settlement_present);
-    assert_eq!(receipt.credit_transaction_count, 0);
+fn unsupported_detail_schema_is_a_permanent_encoding_error() {
     assert_eq!(
-        outcome_for_receipt(&receipt, 9, "digest", 128, 4, false, true, false, 0),
-        PersistOutcome::AlreadyPersisted {
-            request_record_id: 7,
-        }
-    );
-    assert_eq!(
-        outcome_for_receipt(&receipt, 9, "digest", 128, 3, false, true, false, 0),
-        PersistOutcome::Conflict {
-            existing_request_record_id: 7,
-            conflict_kind: EvidenceConflictKind::ConflictingTerminal,
-        }
-    );
-    assert_eq!(
-        outcome_for_receipt(&receipt, 9, "digest", 128, 4, true, true, false, 0),
-        PersistOutcome::Conflict {
-            existing_request_record_id: 7,
-            conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+        classify_transaction_error(
+            EvidenceTransactionError::UnsupportedSchemaVersion,
+            DatabaseBackendKind::Sqlite,
+        ),
+        EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::Encoding,
         }
     );
 }

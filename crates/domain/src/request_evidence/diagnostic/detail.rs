@@ -18,7 +18,7 @@ use super::contract::{
     MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V3, invalid,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SourceSelectionModeV1 {
     InheritAll,
@@ -34,7 +34,7 @@ impl SourceSelectionModeV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SourceSelectionReasonV1 {
     ProtocolMatch,
@@ -52,7 +52,7 @@ impl SourceSelectionReasonV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SourceSelectionFailureV1 {
     InvalidModeBindingState,
@@ -88,7 +88,7 @@ impl SourceSelectionFailureV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSelectedDetailV1 {
     pub mode: SourceSelectionModeV1,
     pub downstream_protocol: DownstreamProtocol,
@@ -99,7 +99,7 @@ pub struct SourceSelectedDetailV1 {
     pub protocol_match_count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSelectionFailedDetailV1 {
     pub mode: SourceSelectionModeV1,
     pub downstream_protocol: DownstreamProtocol,
@@ -109,7 +109,7 @@ pub struct SourceSelectionFailedDetailV1 {
     pub protocol_match_count: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AclDecisionOriginV1 {
     Rule,
@@ -125,7 +125,7 @@ impl AclDecisionOriginV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AclEffectV1 {
     Allow,
@@ -141,7 +141,7 @@ impl AclEffectV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AclRuleScopeV1 {
     Provider,
@@ -157,7 +157,7 @@ impl AclRuleScopeV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AclDecisionDetailV1 {
     pub origin: AclDecisionOriginV1,
     pub effect: AclEffectV1,
@@ -185,7 +185,7 @@ impl AclDecisionDetailV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum GovernanceDimensionV1 {
     Rpm,
@@ -207,7 +207,7 @@ impl GovernanceDimensionV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum GovernanceFailureKindV1 {
     RuntimeStateUnavailable,
@@ -221,7 +221,7 @@ impl GovernanceFailureKindV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernanceRejectedDetailV1 {
     pub dimension: GovernanceDimensionV1,
     pub limit: i64,
@@ -229,12 +229,12 @@ pub struct GovernanceRejectedDetailV1 {
     pub retry_after_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernanceFailedDetailV1 {
     pub failure: GovernanceFailureKindV1,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ProviderKeySelectionStrategyV1 {
     Queue,
@@ -250,7 +250,7 @@ impl ProviderKeySelectionStrategyV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ProviderKeySelectionFailureV1 {
     NoEnabledKey,
@@ -266,21 +266,21 @@ impl ProviderKeySelectionFailureV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderKeySelectedDetailV1 {
     pub strategy: ProviderKeySelectionStrategyV1,
     pub eligible_count: u32,
     pub provider_key_id: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderKeySelectionFailedDetailV1 {
     pub strategy: ProviderKeySelectionStrategyV1,
     pub eligible_count: u32,
     pub failure: ProviderKeySelectionFailureV1,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PatchVariantOriginV1 {
     SourceBase,
@@ -300,7 +300,7 @@ impl PatchVariantOriginV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PatchEvaluationFailureKindV1 {
     Conflict,
@@ -316,7 +316,7 @@ impl PatchEvaluationFailureKindV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PatchLayerStatusV1 {
     Effective,
@@ -338,7 +338,7 @@ impl PatchLayerStatusV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PatchTargetRelationV1 {
     Equal,
@@ -356,7 +356,7 @@ impl PatchTargetRelationV1 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchEvaluatedDetailV1 {
     pub source_id: i64,
     pub model_id: Option<i64>,
@@ -369,9 +369,10 @@ pub struct PatchEvaluatedDetailV1 {
     pub failure: Option<PatchEvaluationFailureKindV1>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchLayerDetailV1 {
     pub variant_id: i64,
+    pub version_id: i64,
     pub origin: PatchVariantOriginV1,
     pub status: PatchLayerStatusV1,
     pub rule_count: u32,
@@ -379,10 +380,11 @@ pub struct PatchLayerDetailV1 {
     pub tombstone: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchRuleAppliedDetailV1 {
     pub variant_id: i64,
-    pub rule_id: i64,
+    pub version_id: i64,
+    pub rule_ordinal: u16,
     pub origin: PatchVariantOriginV1,
     pub placement: RequestPatchPlacement,
     pub target: DiagnosticTextV1,
@@ -390,24 +392,29 @@ pub struct PatchRuleAppliedDetailV1 {
     pub application_order: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchRuleOverriddenDetailV1 {
     pub variant_id: i64,
-    pub rule_id: i64,
+    pub version_id: i64,
+    pub rule_ordinal: u16,
     pub origin: PatchVariantOriginV1,
     pub placement: RequestPatchPlacement,
     pub target: DiagnosticTextV1,
     pub action: RequestPatchOperation,
-    pub effective_rule_id: i64,
+    pub effective_variant_id: i64,
+    pub effective_version_id: i64,
+    pub effective_rule_ordinal: u16,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchConflictDetailV1 {
     pub lower_variant_id: i64,
-    pub lower_rule_id: i64,
+    pub lower_version_id: i64,
+    pub lower_rule_ordinal: u16,
     pub lower_origin: PatchVariantOriginV1,
     pub higher_variant_id: i64,
-    pub higher_rule_id: i64,
+    pub higher_version_id: i64,
+    pub higher_rule_ordinal: u16,
     pub higher_origin: PatchVariantOriginV1,
     pub placement: RequestPatchPlacement,
     pub lower_target: DiagnosticTextV1,
@@ -415,7 +422,7 @@ pub struct PatchConflictDetailV1 {
     pub target_relation: PatchTargetRelationV1,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectionTruncatedDetailV1 {
     pub limit: u32,
     pub observed: u64,
@@ -453,7 +460,7 @@ impl TransformSegmentV3 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransformSegmentSummaryDetailV3 {
     pub segment: TransformSegmentV3,
     pub total_fact_count: u64,
@@ -545,7 +552,7 @@ impl TransformSegmentSummaryDetailV3 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransformIssueDetailV3 {
     pub segment: TransformSegmentV3,
     pub phase: TransformPhase,
@@ -631,13 +638,13 @@ impl TransformIssueDetailV3 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageObservationDegradedDetailV1 {
     pub reason: UsageIssueReason,
     pub affected_fields: UsageFieldSet,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BillingDiagnosticReasonV1 {
     ModelFree,
@@ -674,12 +681,12 @@ impl BillingDiagnosticReasonV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BillingDecisionDetailV1 {
     pub reason: BillingDiagnosticReasonV1,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "detail_kind",
     content = "detail",
@@ -820,7 +827,10 @@ impl DiagnosticDetailV3 {
             Self::PatchLayer(detail) => validate_patch_layer(detail),
             Self::PatchRuleApplied(detail) => {
                 positive_id("patch.variant_id", detail.variant_id)?;
-                positive_id("patch.rule_id", detail.rule_id)?;
+                positive_id("patch.version_id", detail.version_id)?;
+                if detail.rule_ordinal == 0 {
+                    return Err(invalid("patch.rule_ordinal", "must start at one"));
+                }
                 if detail.application_order == 0 {
                     return Err(invalid("patch.application_order", "must start at one"));
                 }
@@ -828,14 +838,22 @@ impl DiagnosticDetailV3 {
             }
             Self::PatchRuleOverridden(detail) => {
                 positive_id("patch.variant_id", detail.variant_id)?;
-                positive_id("patch.rule_id", detail.rule_id)?;
-                positive_id("patch.effective_rule_id", detail.effective_rule_id)
+                positive_id("patch.version_id", detail.version_id)?;
+                positive_id("patch.effective_variant_id", detail.effective_variant_id)?;
+                positive_id("patch.effective_version_id", detail.effective_version_id)?;
+                if detail.rule_ordinal == 0 || detail.effective_rule_ordinal == 0 {
+                    return Err(invalid("patch.rule_ordinal", "must start at one"));
+                }
+                Ok(())
             }
             Self::PatchConflict(detail) => {
                 positive_id("patch.lower_variant_id", detail.lower_variant_id)?;
-                positive_id("patch.lower_rule_id", detail.lower_rule_id)?;
+                positive_id("patch.lower_version_id", detail.lower_version_id)?;
                 positive_id("patch.higher_variant_id", detail.higher_variant_id)?;
-                positive_id("patch.higher_rule_id", detail.higher_rule_id)?;
+                positive_id("patch.higher_version_id", detail.higher_version_id)?;
+                if detail.lower_rule_ordinal == 0 || detail.higher_rule_ordinal == 0 {
+                    return Err(invalid("patch.rule_ordinal", "must start at one"));
+                }
                 if detail.placement != RequestPatchPlacement::Body {
                     return Err(invalid(
                         "patch.placement",
@@ -914,26 +932,34 @@ impl DiagnosticDetailV3 {
                 detail.executable,
             ),
             Self::PatchLayer(detail) => format!(
-                "Request Patch Variant {} from {} is {} with {} rules.",
+                "Request Patch Variant {} Version {} from {} is {} with {} rules.",
                 detail.variant_id,
+                detail.version_id,
                 detail.origin.as_str(),
                 detail.status.as_str(),
                 detail.rule_count,
             ),
             Self::PatchRuleApplied(detail) => format!(
-                "Applied Request Patch rule {} from Variant {} at order {}.",
-                detail.rule_id, detail.variant_id, detail.application_order,
+                "Applied Request Patch rule {} from Variant {} Version {} at order {}.",
+                detail.rule_ordinal, detail.variant_id, detail.version_id, detail.application_order,
             ),
             Self::PatchRuleOverridden(detail) => format!(
-                "Request Patch rule {} from Variant {} was overridden by rule {}.",
-                detail.rule_id, detail.variant_id, detail.effective_rule_id,
+                "Request Patch rule {} from Variant {} Version {} was overridden by rule {} from Variant {} Version {}.",
+                detail.rule_ordinal,
+                detail.variant_id,
+                detail.version_id,
+                detail.effective_rule_ordinal,
+                detail.effective_variant_id,
+                detail.effective_version_id,
             ),
             Self::PatchConflict(detail) => format!(
-                "Request Patch rule {} from Variant {} conflicts with rule {} from Variant {} ({}).",
-                detail.lower_rule_id,
+                "Request Patch rule {} from Variant {} Version {} conflicts with rule {} from Variant {} Version {} ({}).",
+                detail.lower_rule_ordinal,
                 detail.lower_variant_id,
-                detail.higher_rule_id,
+                detail.lower_version_id,
+                detail.higher_rule_ordinal,
                 detail.higher_variant_id,
+                detail.higher_version_id,
                 detail.target_relation.as_str(),
             ),
             Self::TransformSegmentSummarized(detail) => format!(
@@ -1055,6 +1081,7 @@ fn validate_patch_evaluation(
 
 fn validate_patch_layer(detail: &PatchLayerDetailV1) -> Result<(), DiagnosticValidationError> {
     positive_id("patch.variant_id", detail.variant_id)?;
+    positive_id("patch.version_id", detail.version_id)?;
     if detail.tombstone {
         if detail.enabled || detail.origin != PatchVariantOriginV1::ModelSuffix {
             return Err(invalid(

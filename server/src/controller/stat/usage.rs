@@ -27,7 +27,7 @@ pub(super) struct UsageStatsParams {
     provider_id: Option<i64>,
     model_id: Option<i64>,
     api_key_id: Option<i64>,
-    provider_api_key_id: Option<i64>,
+    provider_credential_id: Option<i64>,
     #[serde(default = "default_group_by")]
     group_by: UsageStatsGroupBy,
     #[serde(default = "default_metric")]
@@ -79,7 +79,7 @@ pub(super) async fn system_usage_stats(
             provider_id: params.provider_id,
             model_id: params.model_id,
             api_key_id: params.api_key_id,
-            provider_api_key_id: params.provider_api_key_id,
+            provider_credential_id: params.provider_credential_id,
             group_by: params.group_by,
             metric: params.metric,
             top_n: params.top_n,

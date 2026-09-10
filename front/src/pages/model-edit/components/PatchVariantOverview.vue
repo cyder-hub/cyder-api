@@ -4,11 +4,11 @@
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline" class="font-mono text-[10px]">{{ suffix ?? t("requestPatchVariant.states.base") }}</Badge>
-          <Badge v-if="sourceVariant" :variant="sourceVariant.variant.enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">
-            {{ sourceVariant.variant.enabled ? t("requestPatchVariant.states.sourceVariant") : t("requestPatchVariant.states.disabled") }}
+          <Badge v-if="sourceVariant" :variant="sourceVariant.variant.is_enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">
+            {{ sourceVariant.variant.is_enabled ? t("requestPatchVariant.states.sourceVariant") : t("requestPatchVariant.states.disabled") }}
           </Badge>
-          <Badge v-if="modelVariant" :variant="modelVariant.variant.enabled ? 'default' : 'outline'" class="font-mono text-[10px]">
-            {{ modelVariant.variant.enabled ? t("requestPatchVariant.states.modelOverride") : t("requestPatchVariant.states.disabled") }}
+          <Badge v-if="modelVariant" :variant="modelVariant.variant.is_enabled ? 'default' : 'outline'" class="font-mono text-[10px]">
+            {{ modelVariant.variant.is_enabled ? t("requestPatchVariant.states.modelOverride") : t("requestPatchVariant.states.disabled") }}
           </Badge>
           <Badge v-if="!sourceBound" variant="outline" class="font-mono text-[10px]">{{ t("requestPatchVariant.states.unboundDormant") }}</Badge>
         </div>
@@ -75,7 +75,7 @@
           </PopoverTrigger>
           <PopoverContent class="w-80 border-gray-200 bg-white p-3">
             <div class="space-y-3">
-              <div v-for="rule in sourceRules" :key="rule.id" class="border-b border-gray-100 pb-2 last:border-0 last:pb-0">
+              <div v-for="rule in sourceRules" :key="`${rule.version_id}-${rule.ordinal}`" class="border-b border-gray-100 pb-2 last:border-0 last:pb-0">
                 <p class="font-mono text-xs text-gray-900">{{ rule.placement }} · {{ rule.target }}</p>
                 <p class="mt-1 break-all font-mono text-xs text-gray-500">{{ formatRequestPatchValueForDisplay(rule.value_json) }}</p>
               </div>
@@ -86,8 +86,8 @@
     </div>
 
     <div v-if="evaluation.explain.length > 0" class="mt-4 flex flex-wrap gap-1.5">
-      <Badge v-for="entry in evaluation.explain" :key="entry.rule.id" :variant="statusVariant(entry.status)" class="font-mono text-[10px]" :title="entry.message ?? undefined">
-        {{ originLabel(entry.origin) }} #{{ entry.rule.id }} · {{ statusLabel(entry.status) }}
+      <Badge v-for="entry in evaluation.explain" :key="`${entry.rule.version_id}-${entry.rule.ordinal}`" :variant="statusVariant(entry.status)" class="font-mono text-[10px]" :title="entry.message ?? undefined">
+        {{ originLabel(entry.origin) }} v{{ entry.rule.version_id }}:{{ entry.rule.ordinal }} · {{ statusLabel(entry.status) }}
       </Badge>
     </div>
   </div>
@@ -124,8 +124,8 @@ const props = defineProps<{
 
 const { t } = useI18n();
 const sourceRules = computed(() => props.sourceVariant?.rules ?? []);
-const disabledTombstone = computed(() => !!props.modelVariant && !props.modelVariant.variant.enabled && props.modelVariant.rules.length === 0);
-const metadataOnly = computed(() => !!props.modelVariant && props.modelVariant.variant.enabled && props.modelVariant.rules.length === 0);
+const disabledTombstone = computed(() => !!props.modelVariant && !props.modelVariant.variant.is_enabled && props.modelVariant.rules.length === 0);
+const metadataOnly = computed(() => !!props.modelVariant && props.modelVariant.variant.is_enabled && props.modelVariant.rules.length === 0);
 
 const originLabel = (origin: RequestPatchVariantOrigin) => t(`requestPatchVariant.origins.${origin}`);
 const statusLabel = (status: RequestPatchExplainStatus) => t(`requestPatchVariant.status.${status}`);

@@ -48,7 +48,7 @@ pub struct SafeModuleSummary {
     pub sources: u64,
     pub provider_credentials: u64,
     pub physical_models: u64,
-    pub source_selections: u64,
+    pub source_bindings: u64,
     pub logical_models: u64,
     pub patch_variants: u64,
     pub patch_rules: u64,
@@ -57,8 +57,8 @@ pub struct SafeModuleSummary {
     pub price_bands: u64,
     pub price_items: u64,
     pub time_windows: u64,
-    pub model_bindings: u64,
-    pub promotions: u64,
+    pub model_rate_card_bindings: u64,
+    pub pricing_adjustments: u64,
     pub api_keys: u64,
 }
 
@@ -75,8 +75,8 @@ pub struct SafePreviewDetails {
     pub logical_models: Vec<SafeLogicalModelPreview>,
     pub patch_variants: Vec<SafePatchVariantPreview>,
     pub rate_cards: Vec<SafeRateCardPreview>,
-    pub model_bindings: Vec<SafeModelRateCardBindingPreview>,
-    pub promotions: Vec<SafePromotionPreview>,
+    pub model_rate_card_bindings: Vec<SafeModelRateCardBindingPreview>,
+    pub pricing_adjustments: Vec<SafePricingAdjustmentPreview>,
     pub downstream_api_keys: Vec<SafeDownstreamApiKeyPreview>,
 }
 
@@ -86,7 +86,7 @@ pub struct SafeProviderPreview {
     pub provider_key: String,
     pub name: String,
     pub is_enabled: bool,
-    pub provider_api_key_mode: String,
+    pub credential_selection_mode: String,
     pub sources: Vec<SafeSourcePreview>,
     pub credentials: Vec<SafeProviderCredentialPreview>,
 }
@@ -103,7 +103,6 @@ pub struct SafeSourcePreview {
     pub rerank_enabled: Option<bool>,
     pub physical_model_dependencies: u64,
     pub patch_variant_dependencies: u64,
-    pub credential_binding: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,25 +117,25 @@ pub struct SafeProviderCredentialPreview {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafePhysicalModelPreview {
-    pub model_name: String,
-    pub real_model_name: Option<String>,
+    pub public_name: String,
+    pub upstream_model_name: String,
     pub provider_key: String,
     pub model_kind: String,
     pub source_selection_mode: String,
     pub billing_mode: String,
     pub is_enabled: bool,
-    pub is_direct_access_enabled: bool,
-    pub source_selection_count: u64,
-    pub default_source_selection_count: u64,
+    pub direct_access_enabled: bool,
+    pub source_binding_count: u64,
+    pub default_source_binding_count: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafeLogicalModelPreview {
-    pub name: String,
+    pub public_name: String,
     pub description: Option<String>,
     pub model_kind: String,
-    pub target_model_name: String,
+    pub target_model_public_name: String,
     pub is_enabled: bool,
 }
 
@@ -144,7 +143,7 @@ pub struct SafeLogicalModelPreview {
 #[serde(deny_unknown_fields)]
 pub struct SafePatchVariantPreview {
     pub source_profile_type: String,
-    pub model_name: Option<String>,
+    pub model_public_name: Option<String>,
     pub suffix: Option<String>,
     pub is_enabled: bool,
     pub expose_in_models: bool,
@@ -159,16 +158,15 @@ pub struct SafeRateCardPreview {
     pub description: Option<String>,
     pub model_kind: String,
     pub currency_code: String,
-    pub state: String,
+    pub archived: bool,
     pub versions: Vec<SafeRateVersionPreview>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafeRateVersionPreview {
-    pub version_number: i64,
-    pub state: String,
-    pub effective_from: Option<i64>,
+    pub version_no: i64,
+    pub effective_from: i64,
     pub price_band_count: u64,
     pub price_item_count: u64,
     pub time_window_count: u64,
@@ -177,19 +175,19 @@ pub struct SafeRateVersionPreview {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafeModelRateCardBindingPreview {
-    pub model_name: String,
+    pub model_public_name: String,
     pub rate_card_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SafePromotionPreview {
+pub struct SafePricingAdjustmentPreview {
     pub name: String,
-    pub scope: String,
     pub status: String,
     pub target: String,
     pub starts_at: i64,
-    pub ends_at: Option<i64>,
+    pub ends_at: i64,
+    pub factor_ppm: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,7 +244,7 @@ pub struct SafeInsertSummary {
     pub sources: u64,
     pub provider_credentials: u64,
     pub physical_models: u64,
-    pub source_selections: u64,
+    pub source_bindings: u64,
     pub logical_models: u64,
     pub patch_variants: u64,
     pub patch_rules: u64,
@@ -255,8 +253,8 @@ pub struct SafeInsertSummary {
     pub price_bands: u64,
     pub price_items: u64,
     pub time_windows: u64,
-    pub model_bindings: u64,
-    pub promotions: u64,
+    pub model_rate_card_bindings: u64,
+    pub pricing_adjustments: u64,
     pub api_keys: u64,
     pub skipped_existing: u64,
     pub skipped_expired: u64,
@@ -269,7 +267,7 @@ impl SafeModuleSummary {
             sources: 0,
             provider_credentials: 0,
             physical_models: 0,
-            source_selections: 0,
+            source_bindings: 0,
             logical_models: 0,
             patch_variants: 0,
             patch_rules: 0,
@@ -278,8 +276,8 @@ impl SafeModuleSummary {
             price_bands: 0,
             price_items: 0,
             time_windows: 0,
-            model_bindings: 0,
-            promotions: 0,
+            model_rate_card_bindings: 0,
+            pricing_adjustments: 0,
             api_keys: 0,
         }
     }

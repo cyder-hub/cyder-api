@@ -14,7 +14,7 @@ export * from "./providerRuntime";
 export * from "./requestPatch";
 export * from "./records";
 export * from "./rateCards";
-export * from "./promotions";
+export * from "./pricingAdjustments";
 export * from "./costFacts";
 export * from "./costAnalysis";
 export * from "./portableConfig";

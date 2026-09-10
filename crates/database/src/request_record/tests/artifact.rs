@@ -157,6 +157,7 @@ async fn assert_artifact_lifecycle_repository_contract(
 #[tokio::test]
 async fn sqlite_artifact_lifecycle_repository_is_typed_monotonic_and_cursor_bounded() {
     let database = TestDatabase::new_sqlite_default("artifact-lifecycle-repository.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     assert_artifact_lifecycle_repository_contract(
         &database,
         "0f1cc9e5-12f7-45eb-a020-71a0b742fef0",
@@ -167,6 +168,7 @@ async fn sqlite_artifact_lifecycle_repository_is_typed_monotonic_and_cursor_boun
 #[tokio::test]
 async fn sqlite_artifact_backend_guard_rejects_only_a_different_selected_backend() {
     let database = TestDatabase::new_sqlite_default("artifact-backend-guard.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let runtime = database.runtime();
     let envelope = full_diagnostic_envelope(models_list_record_fixture(
         "1f1cc9e5-12f7-45eb-a020-71a0b742fef1",
@@ -204,6 +206,7 @@ async fn postgres_artifact_lifecycle_repository_matches_sqlite_contract() {
     });
     TestDatabase::reset_dedicated_postgres17_schema(&database_url, DATABASE_NAME, "postgres");
     let database = TestDatabase::new_postgres(&database_url).await;
+    database.seed_terminal_evidence_identity_fixture().await;
     assert_artifact_lifecycle_repository_contract(
         &database,
         "0f1cc9e5-12f7-45eb-a020-71a0b742fef0",

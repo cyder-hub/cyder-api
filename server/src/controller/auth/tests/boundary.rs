@@ -737,10 +737,10 @@ async fn manager_router_access_guard_reports_unavailable_corrupt_credential() {
         TestDatabase::new_sqlite_default("manager-access-guard-corrupt.sqlite").await;
 
     (async {
-        ManagerCredential::insert_once(
+        ManagerCredential::insert_unchecked_for_test(
             &test_db_context,
             NewManagerCredential {
-                password_verifier: "not-a-phc".to_string(),
+                password_verifier: "not-a-phc-but-long-enough".to_string(),
                 credential_epoch: uuid::Uuid::new_v4().to_string(),
                 now: 1,
             },

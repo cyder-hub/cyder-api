@@ -36,9 +36,9 @@ test("all six Transform controls are advanced filters with independent ALL defau
   }
 
   const parsed = parseRecordRouteState({
-    transform_outcome: "EVIDENCE_INCOMPLETE",
+    transform_outcome: "LOSSY",
     transform_segment: "NON_STREAM_RESPONSE",
-    transform_issue_outcome: "OBSERVATION_DEGRADED",
+    transform_issue_outcome: "FAILED",
     transform_action: "PASS_THROUGH",
     transform_reason_code: "OBSERVATION_PARSE_FAILED",
     transform_failure_origin: "UPSTREAM_PAYLOAD",
@@ -56,7 +56,7 @@ test("filter application and chip removal reset paging without disturbing the dr
     limit: "100",
     request_id: "open-drawer",
     record_tab: "transform",
-    transform_outcome: "FATAL_ERROR",
+    transform_outcome: "FAILED",
     transform_reason_code: "SOURCE_DECODE_FAILED",
   };
   const parsed = parseRecordRouteState(current);
@@ -67,7 +67,7 @@ test("filter application and chip removal reset paging without disturbing the dr
   const query = mergeRecordFiltersIntoQuery(current, removed);
   assert.equal(query.cursor, undefined);
   assert.equal(query.limit, undefined);
-  assert.equal(query.transform_outcome, "FATAL_ERROR");
+  assert.equal(query.transform_outcome, "FAILED");
   assert.equal(query.transform_reason_code, undefined);
   assert.equal(query.request_id, "open-drawer");
   assert.equal(query.record_tab, "transform");

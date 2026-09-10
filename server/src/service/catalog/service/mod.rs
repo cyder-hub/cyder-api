@@ -16,24 +16,22 @@ use crate::service::cache::redis::RedisCacheBackend;
 use crate::service::cache::repository::{CacheRepository, DynCacheRepo};
 use crate::service::cache::types::{
     CacheApiKey, CacheEntry, CacheLogicalModel, CacheModel, CacheModelsCatalog,
-    CachePromotionTimeline, CachePromotionTimelineEntry, CacheProvider, CacheProviderKey,
+    CachePricingAdjustmentEntry, CachePricingAdjustmentTimeline, CacheProvider, CacheProviderKey,
     CachePublishedVersionRef, CachePublishedVersionSnapshot, CacheRateCardTimeline,
 };
 use crate::service::redis::{self, RedisPool};
 use cyder_database::error::PersistenceError;
-use cyder_database::logical_model::{LogicalModelListFilter, LogicalModelRepository};
+use cyder_database::logical_model::LogicalModelVersionedRepository;
 use cyder_database::logical_public_name::LogicalPublicNameRepository;
-use cyder_database::model_source_binding::ModelSourceBindingRepository;
-use cyder_database::promotion::PromotionRepository;
-use cyder_database::provider::ProviderApiKeyRepository;
-use cyder_database::rate_card::RateCardRepository;
+use cyder_database::model::ModelVersionedRepository;
+use cyder_database::provider::{ProviderApiKeyRepository, ProviderVersionedRepository};
+use cyder_database::rate_card::RateCardV1Repository;
 use cyder_database::request_patch::RequestPatchVariantRepository;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::api_key::ApiKey;
 use cyder_domain::logical_model::{
     LogicalPublicNameDiagnostic, LogicalPublicNameEntry, LogicalPublicNameRegistry,
 };
-use cyder_domain::model::Model;
 use cyder_domain::request_patch::CatalogRequestPatchVariant;
 
 use super::keys::CacheKey;
@@ -47,7 +45,7 @@ mod timeline;
 mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r53:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r99:";
 const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] = &["r52:", "r51:", "r315:"];
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
@@ -60,7 +58,7 @@ struct CatalogMemoryCaches {
     models_catalog: MemoryCacheBackend<CacheModelsCatalog>,
     provider: MemoryCacheBackend<CacheProvider>,
     model: MemoryCacheBackend<CacheModel>,
-    promotion_timeline: MemoryCacheBackend<CachePromotionTimeline>,
+    pricing_adjustment_timeline: MemoryCacheBackend<CachePricingAdjustmentTimeline>,
     rate_card_timeline: MemoryCacheBackend<CacheRateCardTimeline>,
     published_rate_card_version: MemoryCacheBackend<CachePublishedVersionSnapshot>,
     provider_api_keys: MemoryCacheBackend<Vec<CacheProviderKey>>,
@@ -73,7 +71,7 @@ impl CatalogMemoryCaches {
             self.models_catalog.cleanup_expired(),
             self.provider.cleanup_expired(),
             self.model.cleanup_expired(),
-            self.promotion_timeline.cleanup_expired(),
+            self.pricing_adjustment_timeline.cleanup_expired(),
             self.rate_card_timeline.cleanup_expired(),
             self.published_rate_card_version.cleanup_expired(),
             self.provider_api_keys.cleanup_expired(),
@@ -88,7 +86,7 @@ struct CatalogCacheRepositories {
     models_catalog: CacheRepo<CacheModelsCatalog>,
     provider: CacheRepo<CacheProvider>,
     model: CacheRepo<CacheModel>,
-    promotion_timeline: CacheRepo<CachePromotionTimeline>,
+    pricing_adjustment_timeline: CacheRepo<CachePricingAdjustmentTimeline>,
     rate_card_timeline: CacheRepo<CacheRateCardTimeline>,
     published_rate_card_version: CacheRepo<CachePublishedVersionSnapshot>,
     provider_api_keys: CacheRepo<Vec<CacheProviderKey>>,
@@ -232,19 +230,9 @@ pub enum CatalogRateCardResolutionError {
     SnapshotMissing { version_id: i64 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum CatalogPromotionWinnerScope {
-    Provider,
-    Model,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CatalogPromotionResolution {
-    pub provider_candidate: Option<cyder_domain::cost::promotion::PromotionSnapshot>,
-    pub model_candidate: Option<cyder_domain::cost::promotion::PromotionSnapshot>,
-    pub winner_scope: Option<CatalogPromotionWinnerScope>,
-    pub winner: Option<cyder_domain::cost::promotion::PromotionSnapshot>,
+pub struct CatalogPricingAdjustmentResolution {
+    pub winner: Option<cyder_domain::cost::rating::PricingAdjustmentSnapshot>,
     pub next_change_at: Option<i64>,
 }
 
@@ -254,7 +242,7 @@ pub struct CatalogService {
     models_catalog_cache: CacheRepo<CacheModelsCatalog>,
     provider_cache: CacheRepo<CacheProvider>,
     model_cache: CacheRepo<CacheModel>,
-    promotion_timeline_cache: CacheRepo<CachePromotionTimeline>,
+    pricing_adjustment_timeline_cache: CacheRepo<CachePricingAdjustmentTimeline>,
     rate_card_timeline_cache: CacheRepo<CacheRateCardTimeline>,
     published_rate_card_version_cache: CacheRepo<CachePublishedVersionSnapshot>,
     provider_api_keys_cache: CacheRepo<Vec<CacheProviderKey>>,
@@ -328,7 +316,7 @@ impl CatalogService {
                 models_catalog: Self::create_redis_repo(ttl, pool),
                 provider: Self::create_redis_repo(ttl, pool),
                 model: Self::create_redis_repo(ttl, pool),
-                promotion_timeline: Self::create_redis_repo(ttl, pool),
+                pricing_adjustment_timeline: Self::create_redis_repo(ttl, pool),
                 rate_card_timeline: Self::create_redis_repo(ttl, pool),
                 published_rate_card_version: Self::create_redis_repo(ttl, pool),
                 provider_api_keys: Self::create_redis_repo(ttl, pool),
@@ -339,7 +327,8 @@ impl CatalogService {
                 let (models_catalog, models_catalog_memory) = Self::create_memory_repo(ttl);
                 let (provider, provider_memory) = Self::create_memory_repo(ttl);
                 let (model, model_memory) = Self::create_memory_repo(ttl);
-                let (promotion_timeline, promotion_timeline_memory) = Self::create_memory_repo(ttl);
+                let (pricing_adjustment_timeline, pricing_adjustment_timeline_memory) =
+                    Self::create_memory_repo(ttl);
                 let (rate_card_timeline, rate_card_timeline_memory) = Self::create_memory_repo(ttl);
                 let (published_rate_card_version, published_rate_card_version_memory) =
                     Self::create_memory_repo(ttl);
@@ -349,7 +338,7 @@ impl CatalogService {
                     models_catalog,
                     provider,
                     model,
-                    promotion_timeline,
+                    pricing_adjustment_timeline,
                     rate_card_timeline,
                     published_rate_card_version,
                     provider_api_keys,
@@ -358,7 +347,7 @@ impl CatalogService {
                         models_catalog: models_catalog_memory,
                         provider: provider_memory,
                         model: model_memory,
-                        promotion_timeline: promotion_timeline_memory,
+                        pricing_adjustment_timeline: pricing_adjustment_timeline_memory,
                         rate_card_timeline: rate_card_timeline_memory,
                         published_rate_card_version: published_rate_card_version_memory,
                         provider_api_keys: provider_api_keys_memory,
@@ -373,7 +362,7 @@ impl CatalogService {
             models_catalog_cache: repositories.models_catalog,
             provider_cache: repositories.provider,
             model_cache: repositories.model,
-            promotion_timeline_cache: repositories.promotion_timeline,
+            pricing_adjustment_timeline_cache: repositories.pricing_adjustment_timeline,
             rate_card_timeline_cache: repositories.rate_card_timeline,
             published_rate_card_version_cache: repositories.published_rate_card_version,
             provider_api_keys_cache: repositories.provider_api_keys,
@@ -421,19 +410,11 @@ impl CatalogService {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_rate_card_timeline_cache_for_test(
+    pub(crate) fn set_pricing_adjustment_timeline_cache_for_test(
         &mut self,
-        cache: Arc<dyn DynCacheRepo<CacheRateCardTimeline>>,
+        cache: Arc<dyn DynCacheRepo<CachePricingAdjustmentTimeline>>,
     ) {
-        self.rate_card_timeline_cache = cache;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_promotion_timeline_cache_for_test(
-        &mut self,
-        cache: Arc<dyn DynCacheRepo<CachePromotionTimeline>>,
-    ) {
-        self.promotion_timeline_cache = cache;
+        self.pricing_adjustment_timeline_cache = cache;
     }
 
     #[cfg(test)]
@@ -546,32 +527,7 @@ impl CatalogService {
                     ))
                 })?;
 
-        Ok(CacheApiKey::from_db(row, acl_rules))
-    }
-
-    async fn load_cache_model(&self, row: Model) -> Result<CacheModel, AppStoreError> {
-        let source_bindings =
-            ModelSourceBindingRepository::list_visible_by_model_id(&self.database, row.id)
-                .await
-                .map_err(|error| {
-                    AppStoreError::DatabaseError(format!(
-                        "failed to load model source bindings: {error:?}"
-                    ))
-                })?;
-        let rate_card_binding =
-            RateCardRepository::load_bindings_for_models(&self.database, &[row.id])
-                .await
-                .map_err(|error| {
-                    AppStoreError::DatabaseError(format!(
-                        "failed to load model Rate Card binding: {error:?}"
-                    ))
-                })?
-                .remove(&row.id);
-        Ok(CacheModel::from_db_with_bindings_and_rate_card(
-            row,
-            source_bindings,
-            rate_card_binding,
-        ))
+        Ok(CacheApiKey::from_current_projection(row, acl_rules))
     }
 }
 

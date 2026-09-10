@@ -81,8 +81,10 @@ export interface ModelSourceExplain {
 
 export interface ModelItem {
   id: number;
-  model_name: string;
-  real_model_name: string | null;
+  revision: number;
+  current_version_id: number;
+  public_name: string;
+  upstream_model_name: string;
   model_kind: ModelKind;
   billing_mode: BillingMode;
   billing_readiness: ModelBillingReadiness;
@@ -90,7 +92,7 @@ export interface ModelItem {
   source_config: ModelSourceConfigSummary;
   rate_card: ModelRateCardSummary | null;
   is_enabled: boolean;
-  is_direct_access_enabled: boolean;
+  direct_access_enabled: boolean;
 }
 
 export interface ModelDetail {
@@ -106,8 +108,10 @@ export interface ModelSummaryItem {
   provider_id: number;
   provider_key: string;
   provider_name: string;
-  model_name: string;
-  real_model_name: string | null;
+  revision: number;
+  current_version_id: number;
+  public_name: string;
+  upstream_model_name: string;
   model_kind: ModelKind;
   billing_mode: BillingMode;
   billing_readiness: ModelBillingReadiness;
@@ -115,20 +119,22 @@ export interface ModelSummaryItem {
   source_config: ModelSourceConfigSummary;
   rate_card: ModelRateCardSummary | null;
   is_enabled: boolean;
-  is_direct_access_enabled: boolean;
+  direct_access_enabled: boolean;
 }
 
 export interface ModelDetailModel {
   id: number;
   provider_id: number;
-  model_name: string;
-  real_model_name: string | null;
+  revision: number;
+  current_version_id: number;
+  public_name: string;
+  upstream_model_name: string;
   model_kind: ModelKind;
   billing_mode: BillingMode;
   source_selection_mode: ModelSourceSelectionMode | string;
   deleted_at: number | null;
   is_enabled: boolean;
-  is_direct_access_enabled: boolean;
+  direct_access_enabled: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -144,8 +150,8 @@ export interface ModelDetailResponse {
 // ========== Model CRUD Payloads ==========
 export interface CreateModelPayload {
   provider_id: number;
-  model_name: string;
-  real_model_name?: string | null;
+  public_name: string;
+  upstream_model_name?: string | null;
   model_kind: ModelKind;
   billing_mode: BillingMode;
   is_enabled: boolean;
@@ -153,9 +159,10 @@ export interface CreateModelPayload {
 }
 
 export interface UpdateModelPayload {
-  model_name: string;
-  real_model_name: string | null;
+  expected_revision: number;
+  public_name: string;
+  upstream_model_name: string;
   billing_mode: BillingMode;
   is_enabled: boolean;
-  is_direct_access_enabled: boolean;
+  direct_access_enabled: boolean;
 }

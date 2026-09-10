@@ -35,8 +35,6 @@ db_object_no_default! {
         pub(crate) token_cache_read_source: Option<i16>,
         pub(crate) token_output_quantity: Option<i64>,
         pub(crate) token_output_source: Option<i16>,
-        pub(crate) request_count_quantity: i64,
-        pub(crate) request_count_source: i16,
         pub(crate) image_input_count_quantity: Option<i64>,
         pub(crate) image_input_count_source: Option<i16>,
         pub(crate) image_output_count_quantity: Option<i64>,
@@ -47,6 +45,7 @@ db_object_no_default! {
         pub(crate) image_input_tokens_source: Option<i16>,
         pub(crate) image_output_tokens_quantity: Option<i64>,
         pub(crate) image_output_tokens_source: Option<i16>,
+        pub(crate) known_token_lower_bound: i64,
     }
 }
 
@@ -170,8 +169,7 @@ pub(crate) fn encode_row(request_record_id: i64, fact: &UsageFact) -> DbResult<U
         pair(fact.meters().get(UsageMeter::TokenCacheRead));
     let (token_output_quantity, token_output_source) =
         pair(fact.meters().get(UsageMeter::TokenOutput));
-    let (request_count_quantity, request_count_source) =
-        required_pair(fact.meters().get(UsageMeter::RequestCount))?;
+    required_request_count(fact.meters().get(UsageMeter::RequestCount))?;
     let (image_input_count_quantity, image_input_count_source) =
         pair(fact.meters().get(UsageMeter::ImageInputCount));
     let (image_output_count_quantity, image_output_count_source) =
@@ -182,6 +180,14 @@ pub(crate) fn encode_row(request_record_id: i64, fact: &UsageFact) -> DbResult<U
         pair(fact.details().get(UsageDetail::ImageInputTokens));
     let (image_output_tokens_quantity, image_output_tokens_source) =
         pair(fact.details().get(UsageDetail::ImageOutputTokens));
+    let known_token_lower_bound = fact
+        .derived_totals()
+        .map_err(|error| {
+            PersistenceError::InternalServerError(Some(format!(
+                "UsageFact totals cannot be derived: {error}"
+            )))
+        })?
+        .known_token_lower_bound;
 
     Ok(UsageFactRow {
         request_record_id,
@@ -210,8 +216,6 @@ pub(crate) fn encode_row(request_record_id: i64, fact: &UsageFact) -> DbResult<U
         token_cache_read_source,
         token_output_quantity,
         token_output_source,
-        request_count_quantity,
-        request_count_source,
         image_input_count_quantity,
         image_input_count_source,
         image_output_count_quantity,
@@ -222,6 +226,7 @@ pub(crate) fn encode_row(request_record_id: i64, fact: &UsageFact) -> DbResult<U
         image_input_tokens_source,
         image_output_tokens_quantity,
         image_output_tokens_source,
+        known_token_lower_bound,
     })
 }
 
@@ -262,12 +267,7 @@ pub(crate) fn decode_fact(
         UsageFinality::Final,
         "finality",
     )?;
-    let request_count = decode_value(
-        Some(row.request_count_quantity),
-        Some(row.request_count_source),
-    )?;
-
-    UsageFact::restore(
+    let fact = UsageFact::restore(
         schema_version,
         profile,
         billability,
@@ -293,7 +293,11 @@ pub(crate) fn decode_fact(
                 UsageMeter::TokenOutput,
                 decode_value(row.token_output_quantity, row.token_output_source)?,
             ),
-            (UsageMeter::RequestCount, request_count),
+            (
+                UsageMeter::RequestCount,
+                UsageValue::known(1, UsageEvidenceSource::DerivedExact)
+                    .expect("one request is a valid exact Usage value"),
+            ),
             (
                 UsageMeter::ImageInputCount,
                 decode_value(row.image_input_count_quantity, row.image_input_count_source)?,
@@ -335,7 +339,18 @@ pub(crate) fn decode_fact(
             "UsageFact {} failed validation: {error}",
             row.request_record_id
         )
-    })
+    })?;
+    let derived_lower_bound = fact
+        .derived_totals()
+        .map_err(|error| format!("UsageFact {} totals: {error}", row.request_record_id))?
+        .known_token_lower_bound;
+    if row.known_token_lower_bound != derived_lower_bound {
+        return Err(format!(
+            "UsageFact {} known token lower bound mismatch",
+            row.request_record_id
+        ));
+    }
+    Ok(fact)
 }
 
 fn encode_value(value: UsageValue) -> (Option<i64>, Option<i16>) {
@@ -353,12 +368,14 @@ fn encode_value(value: UsageValue) -> (Option<i64>, Option<i16>) {
     }
 }
 
-fn required_pair(value: UsageValue) -> DbResult<(i64, i16)> {
-    let (quantity, source) = encode_value(value);
-    match (quantity, source) {
-        (Some(quantity), Some(source)) => Ok((quantity, source)),
+fn required_request_count(value: UsageValue) -> DbResult<()> {
+    match value {
+        UsageValue::Known {
+            quantity,
+            source: UsageEvidenceSource::DerivedExact,
+        } if quantity.get() == 1 => Ok(()),
         _ => Err(PersistenceError::InternalServerError(Some(
-            "request.count must be a known UsageFact value".into(),
+            "request.count must be derived as exactly one and is not stored".into(),
         ))),
     }
 }
@@ -397,30 +414,25 @@ mod tests {
         database
             .execute_sqlite_batch(format!(
                 "INSERT INTO request_record (
-                    record_id, request_id,
-                    api_key_id, api_key_name, api_key_prefix, api_key_last4,
-                    operation, downstream_protocol, stream_mode, downstream_method,
-                    provider_id, provider_key, provider_name,
-                    model_id, model_name, real_model_name, model_kind,
-                    source_id, source_profile_type, upstream_protocol,
-                    source_selection_reason, upstream_method, upstream_http_status,
-                    upstream_outcome, actual_response_mode, downstream_http_status,
-                    status, terminal_stage, visibility,
-                    received_at, completed_at, total_duration_ms,
-                    upstream_request_sent_after_ms,
-                    upstream_response_headers_after_ms, first_response_body_after_ms
+                    record_id, request_id, client_request_id,
+                    api_key_id, api_key_version_id, api_key_credential_id,
+                    logical_model_id, logical_model_version_id,
+                    provider_id, provider_version_id, model_id, model_version_id,
+                    source_id, source_version_id, provider_credential_id,
+                    operation, downstream_protocol, upstream_protocol, stream_mode,
+                    requested_model_name, requested_model_namespace,
+                    requested_model_variant, status, terminal_stage, visibility,
+                    error_code, received_at, persisted_at, total_duration_ms,
+                    upstream_request_sent_after_ms, first_response_body_after_ms,
+                    first_token_after_ms
                 ) VALUES (
-                    {record_id}, '{request_id}',
-                    1, 'usage key', 'cyde', 'last',
-                    'GENERATION', 'OPENAI', 'NON_STREAMING', 'POST',
-                    1, 'provider', 'Provider',
-                    1, 'model', 'real-model', 'CHAT',
-                    1, 'OPENAI', 'OPENAI',
-                    'protocol_match', 'POST', 200,
-                    'SUCCEEDED', 'NON_STREAMING', 200,
-                    'SUCCESS', 'downstream_send', 'headers_committed',
-                    1000, 1001, 1,
-                    0, 0, 1
+                    {record_id}, '{request_id}', NULL,
+                    101, 102, 103, NULL, NULL,
+                    201, 202, 301, 302, 401, 402, 501,
+                    'GENERATION', 'OPENAI', 'OPENAI', 'NON_STREAMING',
+                    'gateway-model', 'PHYSICAL', 'BASE', 'SUCCESS',
+                    'downstream_send', 'headers_committed', NULL,
+                    1000, 1001, 1, 0, 1, NULL
                 );"
             ))
             .await
@@ -470,9 +482,36 @@ mod tests {
             .fact
     }
 
+    #[test]
+    fn terminal_row_omits_request_count_and_verifies_the_lower_bound() {
+        let fact = complete_openai_fact();
+        let row = encode_row(41, &fact).unwrap();
+        assert_eq!(row.known_token_lower_bound, 15);
+        assert_eq!(
+            decode_fact(
+                row.clone(),
+                RequestOperation::Generation,
+                Some(UpstreamProtocol::Openai),
+            )
+            .unwrap(),
+            fact
+        );
+        let mut inconsistent = row;
+        inconsistent.known_token_lower_bound = 14;
+        assert!(
+            decode_fact(
+                inconsistent,
+                RequestOperation::Generation,
+                Some(UpstreamProtocol::Openai),
+            )
+            .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn repository_round_trips_and_eager_loads_without_synthetic_identity() {
         let context = TestDatabase::new_sqlite_default("usage-fact-repository.sqlite").await;
+        context.seed_terminal_evidence_identity_fixture().await;
         let runtime = context.runtime();
         insert_parent(&context, 41, "00000000-0000-4000-8000-000000000041").await;
         insert_parent(&context, 42, "00000000-0000-4000-8000-000000000042").await;
@@ -512,6 +551,7 @@ mod tests {
     #[tokio::test]
     async fn database_rejects_duplicate_shared_primary_key() {
         let context = TestDatabase::new_sqlite_default("usage-fact-duplicate.sqlite").await;
+        context.seed_terminal_evidence_identity_fixture().await;
         let runtime = context.runtime();
         insert_parent(&context, 51, "00000000-0000-4000-8000-000000000051").await;
         let fact = complete_openai_fact();
@@ -528,6 +568,7 @@ mod tests {
     #[tokio::test]
     async fn known_token_lower_bound_expression_index_is_used_by_the_filter_plan() {
         let context = TestDatabase::new_sqlite_default("usage-fact-filter-plan.sqlite").await;
+        context.seed_terminal_evidence_identity_fixture().await;
         insert_parent(&context, 61, "00000000-0000-4000-8000-000000000061").await;
         UsageFactRepository::insert(&context.runtime(), 61, &complete_openai_fact())
             .await
@@ -535,10 +576,7 @@ mod tests {
 
         let plan = context.sqlite_query_plan(
             "SELECT request_record_id FROM usage_fact
-             WHERE COALESCE(token_uncached_input_quantity, 0)
-                 + COALESCE(token_cache_write_quantity, 0)
-                 + COALESCE(token_cache_read_quantity, 0)
-                 + COALESCE(token_output_quantity, 0) >= 10",
+             WHERE known_token_lower_bound >= 10",
         );
         assert!(
             plan.iter()

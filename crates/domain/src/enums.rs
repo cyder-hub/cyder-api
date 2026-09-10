@@ -450,7 +450,7 @@ pub enum ProviderApiKeyMode {
     Random,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, Encode, Decode)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Action {
     #[default]
@@ -458,7 +458,9 @@ pub enum Action {
     Allow,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, Encode, Decode)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, Encode, Decode,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RuleScope {
     #[default]
@@ -550,7 +552,7 @@ closed_business_enum!(CreditReplenishmentMode, [FixedGrant, TopUpTo]);
 closed_business_enum!(CreditReplenishmentInterval, [Daily, Weekly, Monthly]);
 closed_business_enum!(FxObservationKind, [Automatic, Manual]);
 closed_business_enum!(FxRateProvider, [Ecb]);
-closed_business_enum!(FxRateDerivation, [Direct, Inverse, Triangulated]);
+closed_business_enum!(FxRateDerivation, [Direct, Inverse, Cross]);
 
 #[cfg(test)]
 mod tests {

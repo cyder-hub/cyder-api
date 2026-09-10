@@ -194,14 +194,32 @@ fn four_public_downstream_metered_stream_and_nonstream_settle_before_lease_relea
                 .await
                 .expect("direct CreditSettlement should load")
                 .expect("dispatched METERED terminal should create one CreditSettlement");
+                let cost = CostFactRepository::load(
+                    &router.app_state.database(),
+                    record.internal_record_id(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let (source_amount, expected_settlement_status) = match cost.fact.status() {
+                    RatingStatus::Rated => (
+                        cost.fact.calculated(),
+                        cyder_domain::enums::CreditSettlementStatus::Settled,
+                    ),
+                    RatingStatus::PartiallyRated => (
+                        cost.fact.known_subtotal(),
+                        cyder_domain::enums::CreditSettlementStatus::PartiallySettled,
+                    ),
+                    status => panic!("{case_name}: unexpected terminal rating {status:?}"),
+                };
+                let source_amount = source_amount.expect("known direct metered source amount");
                 assert_eq!(settlement.credit_account_id, before.id, "{case_name}");
-                assert_eq!(settlement.source_currency.as_deref(), Some("USD"));
                 assert_eq!(settlement.account_currency.as_str(), "CNY");
                 let converted = settlement
                     .converted_amount_picos
                     .expect("known metered subtotal should convert");
                 assert!(converted > 0, "{case_name}");
-                assert!(settlement.credit_transaction_id.is_some(), "{case_name}");
+                assert_eq!(settlement.status, expected_settlement_status, "{case_name}");
                 let after = CreditAccountRepository::load(&router.app_state.database(), before.id)
                     .await
                     .unwrap()
@@ -219,7 +237,11 @@ fn four_public_downstream_metered_stream_and_nonstream_settle_before_lease_relea
                 );
                 assert_eq!(
                     after.projection.unknown_exposure_count,
-                    before.projection.unknown_exposure_count + settlement.unknown_exposure_delta,
+                    before.projection.unknown_exposure_count
+                        + u64::from(
+                            expected_settlement_status
+                                != cyder_domain::enums::CreditSettlementStatus::Settled,
+                        ),
                     "{case_name}",
                 );
                 let transactions = CreditAccountRepository::list_transactions(
@@ -242,23 +264,6 @@ fn four_public_downstream_metered_stream_and_nonstream_settle_before_lease_relea
                     1,
                     "{case_name}",
                 );
-                let cost = CostFactRepository::load(
-                    &router.app_state.database(),
-                    record.internal_record_id(),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-                let source_amount = match cost.fact.status() {
-                    RatingStatus::Rated => cost.fact.calculated(),
-                    RatingStatus::PartiallyRated => cost.fact.known_subtotal(),
-                    status => panic!("{case_name}: unexpected terminal rating {status:?}"),
-                }
-                .expect("known direct metered source amount");
-                assert_eq!(
-                    source_amount.amount_picos,
-                    settlement.source_amount_picos.unwrap()
-                );
                 let analysis = CostAnalysisRepository::load_projection(
                     &router.app_state.database(),
                     record.internal_record_id(),
@@ -269,9 +274,9 @@ fn four_public_downstream_metered_stream_and_nonstream_settle_before_lease_relea
                 .expect("Cost Analysis projection should exist");
                 assert_eq!(
                     analysis
-                        .parent
+                        .measure
                         .calculated_amount_picos
-                        .or(analysis.parent.known_subtotal_amount_picos),
+                        .or(analysis.measure.known_subtotal_amount_picos),
                     Some(source_amount.amount_picos),
                     "{case_name}: Cost Analysis local source amount must match settlement",
                 );

@@ -6,7 +6,8 @@ import type {
 
 export interface LogicalModelResource {
   id: number;
-  name: string;
+  current_version_id: number;
+  public_name: string;
   description: string | null;
   model_kind: ModelKind;
   target_model_id: number;
@@ -27,8 +28,8 @@ export interface LogicalTargetProvider {
 export interface LogicalTargetModel {
   id: number;
   provider_id: number;
-  model_name: string;
-  real_model_name: string | null;
+  public_name: string;
+  upstream_model_name: string;
   model_kind: ModelKind;
   is_enabled: boolean;
   provider: LogicalTargetProvider;
@@ -47,7 +48,7 @@ export interface LogicalModelListQuery {
 }
 
 export interface CreateLogicalModelPayload {
-  name: string;
+  public_name: string;
   description: string | null;
   target_model_id: number;
   is_enabled: boolean;
@@ -60,7 +61,7 @@ export interface UpdateLogicalModelPayload {
 }
 
 export interface RenameLogicalModelPreviewPayload {
-  name: string;
+  public_name: string;
   expected_revision: number;
 }
 
@@ -200,8 +201,8 @@ export interface AvailabilityTargetProvider {
 export interface AvailabilityTargetModel {
   id: number;
   provider_id: number;
-  name: string;
-  real_model_name: string | null;
+  public_name: string;
+  upstream_model_name: string | null;
   model_kind: ModelKind;
   is_enabled: boolean;
   direct_access_enabled: boolean;

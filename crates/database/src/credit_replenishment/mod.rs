@@ -16,7 +16,8 @@ use super::{
 };
 use {
     cyder_domain::credit::{
-        CreditAmountError, CreditReplenishmentPlanPayload, CreditReplenishmentPlanValidationError,
+        CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION, CreditAmountError,
+        CreditReplenishmentPlanPayload, CreditReplenishmentPlanValidationError,
         CreditReplenishmentTerms, CreditScheduleError, cycle_containing, next_cycle,
     },
     cyder_domain::enums::{
@@ -27,11 +28,14 @@ use {
 
 /// A due-plan keyset page is loaded with one bounded statement.
 pub const CREDIT_REPLENISHMENT_DUE_SCAN_QUERY_COUNT: usize = 1;
+/// Enabled-plan maintenance loads its bounded headers and latest versions in two statements.
+pub const CREDIT_REPLENISHMENT_ENABLED_SCAN_QUERY_COUNT: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CreditReplenishmentPlanVersionSnapshot {
     pub id: i64,
-    pub version: i64,
+    pub version_no: i64,
+    pub schema_version: u16,
     pub mode: CreditReplenishmentMode,
     pub amount_picos: i64,
     pub cap_amount_picos: Option<i64>,
@@ -50,7 +54,7 @@ pub struct CreditReplenishmentPlanSnapshot {
     pub next_scheduled_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
-    pub current_version: CreditReplenishmentPlanVersionSnapshot,
+    pub latest_version: CreditReplenishmentPlanVersionSnapshot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,12 +64,19 @@ pub struct DueCreditReplenishmentPlan {
     pub next_scheduled_at: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreditReplenishmentDueCursor {
+    pub next_scheduled_at: i64,
+    pub id: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CreditReplenishmentCycleSnapshot {
     pub id: i64,
+    pub credit_account_id: i64,
     pub plan_id: i64,
     pub plan_version_id: i64,
-    pub plan_version: i64,
+    pub plan_version_no: i64,
     pub timezone: String,
     pub local_cycle_key: String,
     pub scheduled_at: i64,
@@ -249,7 +260,7 @@ macro_rules! load_plan_rows {
                 diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanVersionRowDb>(
                     credit_replenishment_plan_version::table
                         .filter(credit_replenishment_plan_version::dsl::plan_id.eq(plan.id))
-                        .order(credit_replenishment_plan_version::dsl::version.desc())
+                        .order(credit_replenishment_plan_version::dsl::version_no.desc())
                         .select(CreditReplenishmentPlanVersionRowDb::as_select()),
                     &mut *$conn,
                 )
@@ -285,30 +296,51 @@ enum CreditReplenishmentFailpoint {
     AfterCycleInsert,
 }
 
-macro_rules! load_plan_versions {
-    ($conn:ident, $plan_id:expr) => {{
-        let rows = diesel_async::RunQueryDsl::load::<CreditReplenishmentPlanVersionRowDb>(
+macro_rules! load_applicable_plan_version {
+    ($conn:ident, $plan_id:expr, $scheduled_at:expr) => {{
+        diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanVersionRowDb>(
             credit_replenishment_plan_version::table
                 .filter(credit_replenishment_plan_version::dsl::plan_id.eq($plan_id))
+                .filter(credit_replenishment_plan_version::dsl::effective_from.le($scheduled_at))
                 .order((
-                    credit_replenishment_plan_version::dsl::effective_from.asc(),
-                    credit_replenishment_plan_version::dsl::version.asc(),
+                    credit_replenishment_plan_version::dsl::effective_from.desc(),
+                    credit_replenishment_plan_version::dsl::version_no.desc(),
                 ))
                 .select(CreditReplenishmentPlanVersionRowDb::as_select()),
             &mut *$conn,
         )
         .await
-        .map_err(|source| db_error("load replenishment plan versions", source))?;
-        let versions = rows
-            .into_iter()
-            .map(|row| decode_version(row.from_db()))
-            .collect::<Result<Vec<_>, _>>()?;
-        if versions.is_empty() {
-            return Err(CreditReplenishmentRepositoryError::Integrity(
-                "replenishment plan has no versions".to_string(),
-            ));
-        }
-        versions
+        .optional()
+        .map_err(|source| db_error("load applicable replenishment plan version", source))?
+        .map(|row| decode_version(row.from_db()))
+        .transpose()?
+        .ok_or_else(|| {
+            CreditReplenishmentRepositoryError::Integrity(
+                "no replenishment plan version applies to the scheduled cycle".to_string(),
+            )
+        })?
+    }};
+}
+
+macro_rules! load_latest_plan_version {
+    ($conn:ident, $plan_id:expr) => {{
+        diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanVersionRowDb>(
+            credit_replenishment_plan_version::table
+                .filter(credit_replenishment_plan_version::dsl::plan_id.eq($plan_id))
+                .order(credit_replenishment_plan_version::dsl::version_no.desc())
+                .select(CreditReplenishmentPlanVersionRowDb::as_select()),
+            &mut *$conn,
+        )
+        .await
+        .optional()
+        .map_err(|source| db_error("load latest replenishment plan version", source))?
+        .map(|row| decode_version(row.from_db()))
+        .transpose()?
+        .ok_or_else(|| {
+            CreditReplenishmentRepositoryError::Integrity(
+                "replenishment plan has no latest version".to_string(),
+            )
+        })?
     }};
 }
 
@@ -354,6 +386,83 @@ macro_rules! lock_account_row_for_cycle {
         .ok_or(CreditReplenishmentRepositoryError::AccountNotFound(
             $account_id,
         ))?
+    }};
+}
+
+macro_rules! acquire_sqlite_account_writer_for_plan {
+    ($conn:ident, $backend:expr, $plan_id:expr) => {{
+        if $backend == DatabaseBackendKind::Sqlite {
+            let affected = diesel_async::RunQueryDsl::execute(
+                diesel::sql_query(format!(
+                    "UPDATE credit_account SET updated_at = updated_at \
+                     WHERE id = (SELECT credit_account_id FROM credit_replenishment_plan WHERE id = {})",
+                    $plan_id
+                )),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|source| db_error("lock SQLite CreditAccount for plan worker", source))?;
+            if affected != 1 {
+                return Err(CreditReplenishmentRepositoryError::PlanIdNotFound($plan_id));
+            }
+        }
+    }};
+}
+
+macro_rules! lock_balance_row_for_cycle {
+    ($conn:ident, $backend:expr, $account_id:expr) => {{
+        if $backend == DatabaseBackendKind::Postgres {
+            let locked = diesel_async::RunQueryDsl::get_result::<IdLockRow>(
+                diesel::sql_query(format!(
+                    "SELECT credit_account_id AS id FROM credit_balance_projection WHERE credit_account_id = {} FOR UPDATE",
+                    $account_id
+                )),
+                &mut *$conn,
+            )
+            .await
+            .optional()
+            .map_err(|source| db_error("lock CreditBalanceProjection for cycle", source))?;
+            if locked.as_ref().map(|row| row.id) != Some($account_id) {
+                return Err(CreditReplenishmentRepositoryError::Integrity(
+                    "credit account has no balance projection".to_string(),
+                ));
+            }
+        } else {
+            let affected = diesel_async::RunQueryDsl::execute(
+                diesel::update(
+                    credit_balance_projection::table.filter(
+                        credit_balance_projection::dsl::credit_account_id.eq($account_id),
+                    ),
+                )
+                .set(
+                    credit_balance_projection::dsl::updated_at
+                        .eq(credit_balance_projection::dsl::updated_at),
+                ),
+                &mut *$conn,
+            )
+            .await
+            .map_err(|source| db_error("lock CreditBalanceProjection for cycle", source))?;
+            if affected != 1 {
+                return Err(CreditReplenishmentRepositoryError::Integrity(
+                    "credit account has no balance projection".to_string(),
+                ));
+            }
+        }
+        diesel_async::RunQueryDsl::first::<CreditBalanceProjectionRowDb>(
+            credit_balance_projection::table
+                .filter(credit_balance_projection::dsl::credit_account_id.eq($account_id))
+                .select(CreditBalanceProjectionRowDb::as_select()),
+            &mut *$conn,
+        )
+        .await
+        .optional()
+        .map_err(|source| db_error("load CreditBalanceProjection for cycle", source))?
+        .map(|row| row.from_db())
+        .ok_or_else(|| {
+            CreditReplenishmentRepositoryError::Integrity(
+                "credit account has no balance projection".to_string(),
+            )
+        })?
     }};
 }
 

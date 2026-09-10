@@ -4,8 +4,8 @@ use chrono::Utc;
 
 use cyder_database::{
     cost_analysis::{
-        CostAnalysisProjectionStateRow, CostAnalysisRebuildValidation, CostAnalysisRepository,
-        ProjectionWriteOutcome,
+        CostAnalysisProjectionStateRow, CostAnalysisRebuildOwner, CostAnalysisRebuildValidation,
+        CostAnalysisRepository, ProjectionWriteOutcome,
     },
     runtime::{DatabaseBackendKind, DatabaseWorkload},
 };
@@ -61,13 +61,20 @@ impl CostAnalysisService {
             }
         };
         let projection_epoch = rebuilding_state.active_epoch;
+        let owner = match rebuild_owner(&rebuilding_state) {
+            Ok(owner) => owner,
+            Err(error) => {
+                self.rebuild_active.store(false, Ordering::Release);
+                return Err(error);
+            }
+        };
         let mut rebuild_tasks = self
             .rebuild_tasks
             .lock()
             .expect("cost analysis rebuild task mutex should not be poisoned");
         if !self.rebuild_accepting.load(Ordering::Acquire) {
             drop(rebuild_tasks);
-            self.fail_rebuild(&rebuilding_state, "REBUILD_SHUTDOWN")
+            self.fail_rebuild(owner, &rebuilding_state, "REBUILD_SHUTDOWN")
                 .await;
             self.rebuild_active.store(false, Ordering::Release);
             return Err(CostAnalysisError::Storage);
@@ -75,11 +82,11 @@ impl CostAnalysisService {
         let service = Arc::clone(self);
         let handle = tokio::spawn(async move {
             let guard = RebuildActiveGuard(Arc::clone(&service));
-            let result = service.execute_rebuild(rebuilding_state.clone()).await;
+            let result = service.execute_rebuild(owner).await;
             match result {
                 Ok(validation) => {
                     if service
-                        .complete_rebuild(&rebuilding_state, &validation)
+                        .complete_rebuild(owner, &rebuilding_state, &validation)
                         .await
                         .is_ok()
                     {
@@ -90,7 +97,7 @@ impl CostAnalysisService {
                         );
                     } else {
                         service
-                            .fail_rebuild(&rebuilding_state, "REBUILD_FINALIZE_FAILED")
+                            .fail_rebuild(owner, &rebuilding_state, "REBUILD_FINALIZE_FAILED")
                             .await;
                         crate::warn_event!(
                             "cost_analysis.rebuild_failed",
@@ -101,7 +108,7 @@ impl CostAnalysisService {
                 }
                 Err(error) => {
                     service
-                        .fail_rebuild(&rebuilding_state, error.safe_code())
+                        .fail_rebuild(owner, &rebuilding_state, error.safe_code())
                         .await;
                     crate::warn_event!(
                         "cost_analysis.rebuild_failed",
@@ -119,6 +126,7 @@ impl CostAnalysisService {
         })
     }
 
+    #[cfg(test)]
     pub(crate) async fn cancel_rebuild_tasks(&self) -> CostAnalysisDrainReport {
         self.cancel_rebuild_tasks_until(
             tokio::time::Instant::now() + self.database.operation_deadline(),
@@ -204,7 +212,7 @@ impl CostAnalysisService {
             let mut replacement = current.clone();
             replacement.active_epoch = active_epoch;
             replacement.mode = "REBUILDING".into();
-            replacement.health = "HEALTHY".into();
+            replacement.health = "DEGRADED".into();
             replacement.rolling_audit_cursor_request_record_id = None;
             replacement.source_watermark_at = None;
             replacement.projected_watermark_at = None;
@@ -234,27 +242,23 @@ impl CostAnalysisService {
 
     async fn execute_rebuild(
         &self,
-        rebuilding_state: CostAnalysisProjectionStateRow,
+        owner: CostAnalysisRebuildOwner,
     ) -> Result<CostAnalysisRebuildValidation, RebuildExecutionError> {
-        self.rebuild_sweep(rebuilding_state.active_epoch, true)
-            .await?;
+        self.rebuild_sweep(owner, true).await?;
         let mut stable_passes = 0;
         for _ in 0..REBUILD_MAX_VALIDATION_PASSES {
-            let repaired = self
-                .rebuild_sweep(rebuilding_state.active_epoch, false)
-                .await?;
+            let repaired = self.rebuild_sweep(owner, false).await?;
             let validation = CostAnalysisRepository::validate_rebuild(
                 self.database.as_ref(),
-                rebuilding_state.active_epoch,
+                owner.active_epoch,
                 DatabaseWorkload::Background,
             )
             .await
             .map_err(|_| RebuildExecutionError::Storage)?;
             let consistent = validation.source_count == validation.projection_count
-                && validation.source_count == validation.usage_projection_count
+                && validation.source_count == validation.measure_projection_count
                 && validation.inconsistent_count == 0
-                && validation.orphan_usage_count == 0
-                && validation.orphan_gap_count == 0
+                && validation.orphan_measure_count == 0
                 && repaired == 0;
             if consistent {
                 stable_passes += 1;
@@ -271,7 +275,7 @@ impl CostAnalysisService {
 
     async fn rebuild_sweep(
         &self,
-        projection_epoch: i64,
+        owner: CostAnalysisRebuildOwner,
         apply_test_failpoint: bool,
     ) -> Result<u64, RebuildExecutionError> {
         let mut cursor = 0;
@@ -310,10 +314,10 @@ impl CostAnalysisService {
                 if let Some(candidate) = classify_projection(
                     snapshot,
                     stored.get(&request_record_id),
-                    projection_epoch,
+                    owner.active_epoch,
                     projected_at,
                 ) {
-                    self.repair_rebuild_candidate(candidate).await?;
+                    self.repair_rebuild_candidate(owner, candidate).await?;
                     repaired = repaired.saturating_add(1);
                     if self.database.backend() == DatabaseBackendKind::Sqlite && repaired % 32 == 1
                     {
@@ -335,23 +339,17 @@ impl CostAnalysisService {
 
     async fn repair_rebuild_candidate(
         &self,
+        owner: CostAnalysisRebuildOwner,
         candidate: ClassifiedProjection,
     ) -> Result<(), RebuildExecutionError> {
         use super::ReconciliationClassification::{
             CorruptChild, FingerprintConflict, InvalidReference, MissingProjection,
         };
         let result = match (candidate.classification, candidate.expected.as_ref()) {
-            (MissingProjection, Some(expected)) => {
-                CostAnalysisRepository::write_projection(
+            (MissingProjection | CorruptChild | FingerprintConflict, Some(expected)) => {
+                CostAnalysisRepository::write_rebuild_projection(
                     self.database.as_ref(),
-                    expected,
-                    DatabaseWorkload::Background,
-                )
-                .await
-            }
-            (CorruptChild, Some(expected)) => {
-                CostAnalysisRepository::repair_projection_content(
-                    self.database.as_ref(),
+                    owner,
                     expected,
                     DatabaseWorkload::Background,
                 )
@@ -375,6 +373,7 @@ impl CostAnalysisService {
 
     async fn complete_rebuild(
         &self,
+        owner: CostAnalysisRebuildOwner,
         rebuilding_state: &CostAnalysisProjectionStateRow,
         validation: &CostAnalysisRebuildValidation,
     ) -> Result<(), CostAnalysisError> {
@@ -395,11 +394,9 @@ impl CostAnalysisService {
         ready.consecutive_failures = 0;
         ready.last_safe_error_code = None;
         ready.updated_at = now;
-        let updated = CostAnalysisRepository::compare_and_set_state(
+        let updated = CostAnalysisRepository::finish_rebuild(
             self.database.as_ref(),
-            rebuilding_state.active_epoch,
-            &rebuilding_state.mode,
-            rebuilding_state.updated_at,
+            owner,
             &ready,
             DatabaseWorkload::Background,
         )
@@ -412,7 +409,12 @@ impl CostAnalysisService {
         }
     }
 
-    async fn fail_rebuild(&self, rebuilding_state: &CostAnalysisProjectionStateRow, code: &str) {
+    async fn fail_rebuild(
+        &self,
+        owner: CostAnalysisRebuildOwner,
+        rebuilding_state: &CostAnalysisProjectionStateRow,
+        code: &str,
+    ) {
         let now = Utc::now()
             .timestamp_millis()
             .max(rebuilding_state.updated_at.saturating_add(1));
@@ -423,11 +425,9 @@ impl CostAnalysisService {
         failed.consecutive_failures = 1;
         failed.last_safe_error_code = Some(code.into());
         failed.updated_at = now;
-        let _ = CostAnalysisRepository::compare_and_set_state(
+        let _ = CostAnalysisRepository::finish_rebuild(
             self.database.as_ref(),
-            rebuilding_state.active_epoch,
-            &rebuilding_state.mode,
-            rebuilding_state.updated_at,
+            owner,
             &failed,
             DatabaseWorkload::Background,
         )
@@ -441,11 +441,12 @@ impl CostAnalysisService {
         self.acquire_rebuild()?;
         let guard = RebuildActiveGuard(Arc::clone(self));
         let state = self.begin_rebuild_epoch().await?;
-        let result = self.execute_rebuild(state.clone()).await;
+        let owner = rebuild_owner(&state)?;
+        let result = self.execute_rebuild(owner).await;
         match result {
-            Ok(validation) => self.complete_rebuild(&state, &validation).await?,
+            Ok(validation) => self.complete_rebuild(owner, &state, &validation).await?,
             Err(error) => {
-                self.fail_rebuild(&state, error.safe_code()).await;
+                self.fail_rebuild(owner, &state, error.safe_code()).await;
                 drop(guard);
                 return Err(CostAnalysisError::Storage);
             }
@@ -460,6 +461,17 @@ impl CostAnalysisService {
         self.rebuild_fail_after_batches
             .store(batches, Ordering::Release);
     }
+}
+
+fn rebuild_owner(
+    state: &CostAnalysisProjectionStateRow,
+) -> Result<CostAnalysisRebuildOwner, CostAnalysisError> {
+    Ok(CostAnalysisRebuildOwner {
+        active_epoch: state.active_epoch,
+        started_at: state
+            .last_rebuild_started_at
+            .ok_or(CostAnalysisError::ProjectionIntegrity)?,
+    })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -489,6 +501,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn rebuild_expired_deadline_aborts_retains_and_closes_admission() {
         let database = TestDatabase::new_sqlite_default("cost-analysis-expired-drain.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
         let service = Arc::new(CostAnalysisService::new(
             database.runtime(),
             CostAnalysisConfig::default(),
@@ -605,10 +618,9 @@ mod tests {
                 .unwrap();
         assert_eq!(validation.source_count, 21);
         assert_eq!(validation.projection_count, 21);
-        assert_eq!(validation.usage_projection_count, 21);
+        assert_eq!(validation.measure_projection_count, 21);
         assert_eq!(validation.inconsistent_count, 0);
-        assert_eq!(validation.orphan_usage_count, 0);
-        assert_eq!(validation.orphan_gap_count, 0);
+        assert_eq!(validation.orphan_measure_count, 0);
         let projections = CostAnalysisRepository::load_projection_batch(
             database,
             &ids,
@@ -627,6 +639,7 @@ mod tests {
     #[tokio::test]
     async fn sqlite_rebuild_handles_empty_concurrency_double_submit_failure_and_restart() {
         let database = TestDatabase::new_sqlite_default("r75-rebuild.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
         let empty = Arc::new(CostAnalysisService::new(
             database.runtime(),
             CostAnalysisConfig::default(),
@@ -683,10 +696,16 @@ mod tests {
 
         let second_database =
             TestDatabase::new_sqlite_default("r75-rebuild-concurrency.sqlite").await;
+        second_database
+            .seed_terminal_evidence_identity_fixture()
+            .await;
         rebuild_contract(&second_database).await;
 
         let cancelled_database =
             TestDatabase::new_sqlite_default("r75-rebuild-cancel.sqlite").await;
+        cancelled_database
+            .seed_terminal_evidence_identity_fixture()
+            .await;
         for suffix in 201..=220 {
             insert_request(&cancelled_database, suffix, now - 2_000).await;
         }
@@ -729,6 +748,7 @@ mod tests {
             "postgres",
         );
         let database = TestDatabase::new_postgres(&database_url).await;
+        database.seed_terminal_evidence_identity_fixture().await;
         rebuild_contract(&database).await;
     }
 }

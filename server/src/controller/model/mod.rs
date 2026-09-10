@@ -9,24 +9,17 @@ use {
     crate::controller::ManagerApiError,
     crate::service::{
         admin::model::{
-            CreateModelInput, ModelBillingReadiness, ModelDetail, ModelRateCardBindingSummary,
-            ModelRateCardMutationResult, ModelRateCardSummary, ModelRateCardWarning,
-            ModelSourceConfigSummary, ModelSourceExplain, ModelSourceSnapshotOwner,
-            PublishRateCardDraftAndBindCommand, QuickCreateRateCardAndBindCommand,
-            SetModelRateCardCommand, UnbindModelRateCardCommand, UpdateModelInput,
-            project_model_billing_readiness,
+            CreateModelInput, ModelBillingReadiness, ModelDetail, ModelRateCardMutationResult,
+            ModelRateCardSummary, ModelSourceConfigSummary, ModelSourceExplain,
+            ModelSourceSnapshotOwner, UpdateModelInput, project_model_billing_readiness,
         },
-        admin::rate_card::RateCardSummary,
         app_state::{AppState, StateRouter, create_state_router},
     },
     crate::utils::HttpResult, // Import HttpResult
-    cyder_domain::cost::rate_card::BindingExpectation,
     cyder_domain::enums::{BillingMode, ModelKind},
     cyder_domain::logical_model::LogicalPublicNameImpactFingerprint,
     cyder_domain::model::{Model, ModelSourceConfig, ModelSummaryItem},
 }; // Added Arc
-
-use super::rate_card::{RateCardHttpError, json_payload, parse_positive_i64};
 
 fn default_true() -> bool {
     true
@@ -36,8 +29,8 @@ fn default_true() -> bool {
 #[serde(deny_unknown_fields)]
 pub(super) struct InsertModelRequest {
     pub provider_id: i64,
-    pub model_name: String,
-    pub real_model_name: Option<String>,
+    pub public_name: String,
+    pub upstream_model_name: Option<String>,
     pub model_kind: ModelKind,
     pub billing_mode: BillingMode,
     #[serde(default = "default_true")]
@@ -96,8 +89,8 @@ async fn insert_model(
         .create_model_with_source_config(
             CreateModelInput {
                 provider_id: request.provider_id,
-                model_name: request.model_name,
-                real_model_name: request.real_model_name,
+                public_name: request.public_name,
+                upstream_model_name: request.upstream_model_name,
                 model_kind: request.model_kind,
                 billing_mode: request.billing_mode,
                 is_enabled: request.is_enabled,
@@ -126,12 +119,12 @@ async fn insert_model(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UpdateModelRequest {
-    // pub provider_id: Option<i64>, // Removed: Provider ID is not updatable this way
-    pub model_name: String,
-    pub real_model_name: Option<String>,
+    pub expected_revision: i64,
+    pub public_name: String,
+    pub upstream_model_name: String,
     pub billing_mode: BillingMode,
     pub is_enabled: bool,
-    pub is_direct_access_enabled: bool,
+    pub direct_access_enabled: bool,
 }
 
 async fn update_model(
@@ -151,11 +144,12 @@ async fn update_model(
         .update_model(
             id,
             UpdateModelInput {
-                model_name: request.model_name,
-                real_model_name: request.real_model_name,
+                expected_revision: request.expected_revision,
+                public_name: request.public_name,
+                upstream_model_name: request.upstream_model_name,
                 billing_mode: request.billing_mode,
                 is_enabled: request.is_enabled,
-                is_direct_access_enabled: request.is_direct_access_enabled,
+                direct_access_enabled: request.direct_access_enabled,
             },
         )
         .await?;
@@ -417,157 +411,34 @@ async fn explain_model_source_config(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SetModelRateCardRequest {
-    rate_card_id: i64,
-    expected_binding: BindingExpectation,
-    #[serde(default)]
-    allow_no_effective_version: bool,
+struct UpdateModelRateCardRequest {
+    expected_revision: i64,
+    billing_mode: BillingMode,
+    current_rate_card_id: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UnbindModelRateCardRequest {
-    expected_binding: BindingExpectation,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct QuickCreateModelRateCardRequest {
-    expected_binding: BindingExpectation,
-    name: String,
-    description: Option<String>,
-    currency_code: String,
-    uncached_input_amount_picos: i64,
-    output_amount_picos: i64,
-    cache_write_amount_picos: Option<i64>,
-    cache_read_amount_picos: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PublishModelRateCardRequest {
-    rate_card_id: i64,
-    expected_card_revision: i64,
-    expected_draft_revision: i64,
-    expected_binding: BindingExpectation,
-}
-
-#[derive(Debug, serde::Serialize)]
-struct ModelRateCardMutationResponse {
-    model_id: i64,
-    previous_rate_card_id: Option<i64>,
-    binding: Option<ModelRateCardBindingSummary>,
-    binding_changed: bool,
-    warnings: Vec<ModelRateCardWarning>,
-    rate_card: Option<RateCardSummary>,
-}
-
-impl From<ModelRateCardMutationResult> for ModelRateCardMutationResponse {
-    fn from(value: ModelRateCardMutationResult) -> Self {
-        Self {
-            model_id: value.model_id,
-            previous_rate_card_id: value.previous_rate_card_id,
-            binding: value.binding,
-            binding_changed: value.binding_changed,
-            warnings: value.warnings,
-            rate_card: value.rate_card.map(|detail| detail.summary),
-        }
-    }
-}
-
-async fn set_model_rate_card_binding(
+async fn update_model_rate_card(
     State(app_state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    payload: Result<Json<SetModelRateCardRequest>, JsonRejection>,
-) -> Result<HttpResult<ModelRateCardMutationResponse>, RateCardHttpError> {
-    let id = parse_positive_i64(&id, "model_id")?;
-    let request = json_payload(payload)?;
+    Path(id): Path<i64>,
+    payload: Result<Json<UpdateModelRateCardRequest>, JsonRejection>,
+) -> Result<HttpResult<ModelRateCardMutationResult>, ManagerApiError> {
+    let Json(request) = payload.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!(
+            "invalid Model Rate Card payload: {}",
+            error.body_text()
+        )))
+    })?;
     Ok(HttpResult::new(
         app_state
             .admin()
             .model
-            .set_rate_card_binding(SetModelRateCardCommand {
-                model_id: id,
-                rate_card_id: request.rate_card_id,
-                expected_binding: request.expected_binding,
-                allow_no_effective_version: request.allow_no_effective_version,
-            })
-            .await
-            .map_err(RateCardHttpError::from)?
-            .into(),
-    ))
-}
-
-async fn unbind_model_rate_card(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    payload: Result<Json<UnbindModelRateCardRequest>, JsonRejection>,
-) -> Result<HttpResult<ModelRateCardMutationResponse>, RateCardHttpError> {
-    let id = parse_positive_i64(&id, "model_id")?;
-    let request = json_payload(payload)?;
-    Ok(HttpResult::new(
-        app_state
-            .admin()
-            .model
-            .unbind_rate_card(UnbindModelRateCardCommand {
-                model_id: id,
-                expected_binding: request.expected_binding,
-            })
-            .await
-            .map_err(RateCardHttpError::from)?
-            .into(),
-    ))
-}
-
-async fn quick_create_model_rate_card(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    payload: Result<Json<QuickCreateModelRateCardRequest>, JsonRejection>,
-) -> Result<HttpResult<ModelRateCardMutationResponse>, RateCardHttpError> {
-    let id = parse_positive_i64(&id, "model_id")?;
-    let request = json_payload(payload)?;
-    Ok(HttpResult::new(
-        app_state
-            .admin()
-            .model
-            .quick_create_rate_card_and_bind(QuickCreateRateCardAndBindCommand {
-                model_id: id,
-                expected_binding: request.expected_binding,
-                name: request.name,
-                description: request.description,
-                currency_code: request.currency_code,
-                uncached_input_amount_picos: request.uncached_input_amount_picos,
-                output_amount_picos: request.output_amount_picos,
-                cache_write_amount_picos: request.cache_write_amount_picos,
-                cache_read_amount_picos: request.cache_read_amount_picos,
-            })
-            .await
-            .map_err(RateCardHttpError::from)?
-            .into(),
-    ))
-}
-
-async fn publish_model_rate_card_and_bind(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    payload: Result<Json<PublishModelRateCardRequest>, JsonRejection>,
-) -> Result<HttpResult<ModelRateCardMutationResponse>, RateCardHttpError> {
-    let id = parse_positive_i64(&id, "model_id")?;
-    let request = json_payload(payload)?;
-    Ok(HttpResult::new(
-        app_state
-            .admin()
-            .model
-            .publish_rate_card_draft_and_bind(PublishRateCardDraftAndBindCommand {
-                model_id: id,
-                rate_card_id: request.rate_card_id,
-                expected_card_revision: request.expected_card_revision,
-                expected_draft_revision: request.expected_draft_revision,
-                expected_binding: request.expected_binding,
-            })
-            .await
-            .map_err(RateCardHttpError::from)?
-            .into(),
+            .update_rate_card_governance(
+                id,
+                request.expected_revision,
+                request.billing_mode,
+                request.current_rate_card_id,
+            )
+            .await?,
     ))
 }
 
@@ -591,18 +462,7 @@ pub(super) fn create_model_controller_router() -> StateRouter {
                 "/{id}/source-config/explain",
                 get(explain_model_source_config),
             )
-            .route(
-                "/{id}/rate-card-binding",
-                put(set_model_rate_card_binding).delete(unbind_model_rate_card),
-            )
-            .route(
-                "/{id}/rate-card/quick-create",
-                post(quick_create_model_rate_card),
-            )
-            .route(
-                "/{id}/rate-card/publish-and-bind",
-                post(publish_model_rate_card_and_bind),
-            )
+            .route("/{id}/rate-card", put(update_model_rate_card))
             .route("/{id}", put(update_model))
             .route("/{id}/detail", get(get_model_detail))
             .route(

@@ -28,11 +28,11 @@ use cyder_transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
     ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV3,
-    DiagnosticDetailV3, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV12,
+    DiagnosticDetailV3, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV13,
     EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason,
     EvidenceWriter, FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot,
     PatchConflictDetailV1, PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
-    PatchRuleOverriddenDetailV1, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
+    PatchRuleOverriddenDetailV1, ProviderCredentialSnapshot, ProviderSnapshot, RequestRecord,
     RequestRecordId, RequestRecordInput, RequestRecordValidationError, RequestTiming,
     RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
     UpstreamSnapshot, UrlSnapshot, envelope_failure, project_transform_segment,
@@ -57,6 +57,7 @@ pub(crate) struct RequestEvidenceStart {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RequestEvidenceTimingFacts {
+    pub(crate) upstream_request_sent_at: Option<i64>,
     pub(crate) upstream_request_sent_after_ms: Option<i64>,
     pub(crate) upstream_response_headers_after_ms: Option<i64>,
     pub(crate) upstream_first_body_chunk_after_ms: Option<i64>,
@@ -493,7 +494,10 @@ impl RequestEvidenceHandle {
         })
     }
 
-    pub(crate) fn record_provider_key(&self, provider_key: ProviderKeySnapshot) -> bool {
+    pub(crate) fn record_provider_credential(
+        &self,
+        provider_credential: ProviderCredentialSnapshot,
+    ) -> bool {
         self.mutate(|draft| {
             let Some(source) = draft
                 .target
@@ -502,10 +506,10 @@ impl RequestEvidenceHandle {
             else {
                 return false;
             };
-            if source.provider_key.is_some() {
+            if source.provider_credential.is_some() {
                 return false;
             }
-            source.provider_key = Some(provider_key);
+            source.provider_credential = Some(provider_credential);
             true
         })
     }
@@ -1103,6 +1107,7 @@ impl RequestEvidenceHandle {
         let timing = match RequestTiming::try_new(RequestTimingInput {
             received_at: draft.received_at,
             total_duration_ms,
+            upstream_request_sent_at: draft.timing.upstream_request_sent_at,
             upstream_request_sent_after_ms: draft.timing.upstream_request_sent_after_ms,
             upstream_response_headers_after_ms: draft.timing.upstream_response_headers_after_ms,
             upstream_first_body_chunk_after_ms: draft.timing.upstream_first_body_chunk_after_ms,
@@ -1184,7 +1189,10 @@ impl RequestEvidenceHandle {
         };
         let reported_cost_evidence =
             match (draft.reported_cost_profile, draft.reported_cost_observation) {
-                (_, Some(evidence)) => Some(evidence),
+                (_, Some(evidence)) if evidence.profile() != ReportedCostProfile::None => {
+                    Some(evidence)
+                }
+                (_, Some(_)) | (Some(ReportedCostProfile::None), None) | (None, None) => None,
                 (Some(profile), None) => {
                     let path = (profile == ReportedCostProfile::OpenrouterUsageCostUsd)
                         .then(|| OPENROUTER_REPORTED_COST_JSON_PATH.to_string());
@@ -1202,7 +1210,6 @@ impl RequestEvidenceHandle {
                         .map_err(|error| self.invalid_reported_cost(&request_id, error))?,
                     )
                 }
-                (None, None) => None,
             };
         let initial_cost_fact = build_initial_cost_fact(
             &record,
@@ -1231,7 +1238,7 @@ impl RequestEvidenceHandle {
                 .map_err(|error| self.invalid_diagnostic(&request_id, error))?;
         }
         let diagnostic_events = diagnostics.into_events();
-        EvidenceEnvelopeV12::validate_request_parts(
+        EvidenceEnvelopeV13::validate_request_parts(
             &request_id,
             &record,
             usage_fact.as_ref(),

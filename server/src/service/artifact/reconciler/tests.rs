@@ -76,6 +76,7 @@ fn config() -> RequestArtifactConfig {
 
 async fn fixture(name: &str) -> ReconcilerFixture {
     let database = TestDatabase::new_sqlite_default(name).await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let temp = tempfile::tempdir().unwrap();
     let root_path = temp.path().join("artifacts");
     let root = test_object_store(&temp, root_path.clone());
@@ -240,6 +241,7 @@ async fn reconciler_panic_during_stop_remains_degraded() {
 async fn reconciler_owner_reports_stopped_only_after_join_and_preserves_deadline_path() {
     let database =
         TestDatabase::new_sqlite_default("artifact-reconcile-supervised-stop.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let temp = tempfile::tempdir().unwrap();
     let root = test_object_store(&temp, temp.path().join("artifacts"));
     let backend = Arc::new(ArtifactObjectBackend::local(root, 0));
@@ -280,6 +282,7 @@ async fn reconciler_owner_reports_stopped_only_after_join_and_preserves_deadline
 async fn reconciler_aborted_join_is_terminal_degraded_without_restart() {
     let database =
         TestDatabase::new_sqlite_default("artifact-reconcile-supervised-join.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let temp = tempfile::tempdir().unwrap();
     let root = test_object_store(&temp, temp.path().join("artifacts"));
     let backend = Arc::new(ArtifactObjectBackend::local(root, 0));
@@ -590,6 +593,7 @@ async fn supervisor_runs_on_startup_and_each_five_minute_boundary() {
 #[tokio::test]
 async fn s3_generic_scan_reconciles_probe_multipart_final_orphan_and_preserves_db_reference() {
     let database = TestDatabase::new_sqlite_default("artifact-reconcile-s3-generic.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let memory = Arc::new(InMemoryObjectStore::default());
     memory
         .startup(&super::super::artifact_namespace_marker().unwrap())

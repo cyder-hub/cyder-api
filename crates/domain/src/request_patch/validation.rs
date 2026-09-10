@@ -2,7 +2,17 @@ use http::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
+use crate::{
+    canonical::BoundedJsonValue,
+    enums::{RequestPatchOperation, RequestPatchPlacement},
+    payload::{BoundedPayload, PayloadKind},
+};
+
+pub use crate::payload::{
+    MAX_REQUEST_PATCH_DESCRIPTION_CHARS, MAX_REQUEST_PATCH_JSON_DEPTH,
+    MAX_REQUEST_PATCH_PAYLOAD_BYTES, MAX_REQUEST_PATCH_RULES, MAX_REQUEST_PATCH_TARGET_BYTES,
+    MAX_REQUEST_PATCH_VALUE_BYTES,
+};
 
 pub const MAX_REQUEST_PATCH_SUFFIX_BYTES: usize = 64;
 
@@ -209,6 +219,11 @@ pub fn normalize_target(
     placement: RequestPatchPlacement,
     target: &str,
 ) -> RequestPatchValidationResult<String> {
+    if target.len() > MAX_REQUEST_PATCH_TARGET_BYTES {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+            "request patch target exceeds {MAX_REQUEST_PATCH_TARGET_BYTES} bytes"
+        ))));
+    }
     match placement {
         RequestPatchPlacement::Header => normalize_header_target(target),
         RequestPatchPlacement::Query => normalize_query_target(target),
@@ -287,11 +302,20 @@ fn validate_value_for_placement(
                 }
                 RequestPatchPlacement::Body => {}
             }
-            serde_json::to_string(value).map(Some).map_err(|error| {
+            let bounded = BoundedJsonValue::try_from_value(
+                value.clone(),
+                MAX_REQUEST_PATCH_VALUE_BYTES,
+                MAX_REQUEST_PATCH_JSON_DEPTH,
+            )
+            .map_err(|error| {
                 RequestPatchValidationError::ParamInvalid(Some(format!(
-                    "failed to serialize value_json: {error}"
+                    "invalid bounded value_json: {error}"
                 )))
-            })
+            })?;
+            Ok(Some(
+                String::from_utf8(bounded.canonical_bytes().to_vec())
+                    .expect("canonical JSON is UTF-8"),
+            ))
         }
     }
 }
@@ -359,10 +383,24 @@ pub fn validate_reserved_target(
 pub fn normalize_rules(
     inputs: &[RequestPatchRuleInput],
 ) -> RequestPatchValidationResult<Vec<NormalizedRequestPatchRule>> {
+    if inputs.len() > MAX_REQUEST_PATCH_RULES {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+            "request patch Variant exceeds {MAX_REQUEST_PATCH_RULES} rules"
+        ))));
+    }
     let mut identities: Vec<(RequestPatchPlacement, String)> = Vec::new();
     let mut normalized = Vec::with_capacity(inputs.len());
 
     for input in inputs {
+        if input
+            .description
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > MAX_REQUEST_PATCH_DESCRIPTION_CHARS)
+        {
+            return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+                "request patch rule description exceeds {MAX_REQUEST_PATCH_DESCRIPTION_CHARS} characters"
+            ))));
+        }
         let target = normalize_target(input.placement, &input.target)?;
         if identities.contains(&(input.placement, target.clone())) {
             return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
@@ -452,6 +490,11 @@ fn normalize_variant_input_inner(
     input: &RequestPatchVariantInput,
     allow_empty_base: bool,
 ) -> RequestPatchValidationResult<(Option<String>, Vec<NormalizedRequestPatchRule>)> {
+    BoundedPayload::try_encode(PayloadKind::RequestPatch, input).map_err(|error| {
+        RequestPatchValidationError::ParamInvalid(Some(format!(
+            "request patch Variant exceeds its canonical payload contract: {error}"
+        )))
+    })?;
     if input.source_id <= 0 {
         return Err(RequestPatchValidationError::ParamInvalid(Some(
             "request patch source_id must be positive".to_string(),

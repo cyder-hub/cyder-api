@@ -1,5 +1,5 @@
 import type {
-  RequestLogicalModelSnapshot,
+  HistoricalLogicalModel,
   RequestedModelIdentity,
 } from "@/services/types";
 
@@ -16,12 +16,12 @@ export interface RequestIdentityPresentation {
   baseName: string | null;
   suffix: string | null;
   variant: RequestedModelIdentity["variant"];
-  logicalModel: RequestLogicalModelSnapshot | null;
+  logicalModel: HistoricalLogicalModel | null;
 }
 
 export function presentRequestIdentity(
   requestedModel: RequestedModelIdentity,
-  logicalModel: RequestLogicalModelSnapshot | null,
+  logicalModel: HistoricalLogicalModel | null,
 ): RequestIdentityPresentation {
   let state: RequestIdentityState;
   if (requestedModel.namespace === "LOGICAL") {

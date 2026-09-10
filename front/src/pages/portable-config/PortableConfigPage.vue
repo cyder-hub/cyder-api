@@ -143,8 +143,8 @@ const previewCountDefinitions: Array<{
     label: "portableConfigPage.counts.physical_models",
   },
   {
-    key: "source_selections",
-    label: "portableConfigPage.counts.source_selections",
+    key: "source_bindings",
+    label: "portableConfigPage.counts.source_bindings",
   },
   { key: "logical_models", label: "portableConfigPage.counts.logical_models" },
   { key: "patch_variants", label: "portableConfigPage.counts.patch_variants" },
@@ -154,8 +154,14 @@ const previewCountDefinitions: Array<{
   { key: "price_bands", label: "portableConfigPage.counts.price_bands" },
   { key: "price_items", label: "portableConfigPage.counts.price_items" },
   { key: "time_windows", label: "portableConfigPage.counts.time_windows" },
-  { key: "model_bindings", label: "portableConfigPage.counts.model_bindings" },
-  { key: "promotions", label: "portableConfigPage.counts.promotions" },
+  {
+    key: "model_rate_card_bindings",
+    label: "portableConfigPage.counts.model_rate_card_bindings",
+  },
+  {
+    key: "pricing_adjustments",
+    label: "portableConfigPage.counts.pricing_adjustments",
+  },
   { key: "api_keys", label: "portableConfigPage.counts.api_keys" },
 ];
 
@@ -353,8 +359,8 @@ function inspectCountEntries(module: PortableConfigInspectModule) {
           value: module.physical_models,
         },
         {
-          label: translateKey("portableConfigPage.counts.source_selections"),
-          value: module.source_selections,
+          label: translateKey("portableConfigPage.counts.source_bindings"),
+          value: module.source_bindings ?? module.source_selections,
         },
       ];
     case "LOGICAL_MODEL":
@@ -398,12 +404,12 @@ function inspectCountEntries(module: PortableConfigInspectModule) {
           value: module.time_windows,
         },
         {
-          label: translateKey("portableConfigPage.counts.model_bindings"),
-          value: module.model_bindings,
+          label: translateKey("portableConfigPage.counts.model_rate_card_bindings"),
+          value: module.model_rate_card_bindings ?? module.model_bindings,
         },
         {
-          label: translateKey("portableConfigPage.counts.promotions"),
-          value: module.promotions,
+          label: translateKey("portableConfigPage.counts.pricing_adjustments"),
+          value: module.pricing_adjustments ?? module.promotions,
         },
       ];
     case "DOWNSTREAM_API_KEY":
@@ -1048,7 +1054,7 @@ onBeforeUnmount(() => {
                       <Badge variant="outline" class="border-gray-200 bg-gray-50 text-gray-700">
                         {{ provider.is_enabled ? t("portableConfigPage.preview.enabled") : t("portableConfigPage.preview.disabled") }}
                       </Badge>
-                      <span class="text-xs text-gray-500">{{ provider.provider_api_key_mode }}</span>
+                      <span class="text-xs text-gray-500">{{ provider.credential_selection_mode }}</span>
                     </div>
                     <div class="mt-3 grid gap-3 lg:grid-cols-2">
                       <div>
@@ -1089,9 +1095,9 @@ onBeforeUnmount(() => {
               <div v-if="store.preview.details.physical_models.length">
                 <h3 class="text-sm font-semibold text-gray-900">{{ t("portableConfigPage.preview.modelsTitle") }}</h3>
                 <div class="mt-3 grid gap-2 sm:grid-cols-2">
-                  <div v-for="model in store.preview.details.physical_models" :key="model.model_name" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
+                  <div v-for="model in store.preview.details.physical_models" :key="model.public_name" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-medium text-gray-900">{{ model.model_name }}</span>
+                      <span class="font-medium text-gray-900">{{ model.public_name }}</span>
                       <Badge variant="outline" class="border-gray-200 bg-white text-gray-700">{{ model.is_enabled ? t("portableConfigPage.preview.enabled") : t("portableConfigPage.preview.disabled") }}</Badge>
                     </div>
                     <p class="mt-1 text-xs text-gray-500">
@@ -1099,8 +1105,8 @@ onBeforeUnmount(() => {
                     </p>
                     <p class="mt-1 text-xs text-gray-500">
                       {{ t("portableConfigPage.preview.modelDependencies", {
-                        selections: formatCount(model.source_selection_count),
-                        defaults: formatCount(model.default_source_selection_count),
+                        selections: formatCount(model.source_binding_count),
+                        defaults: formatCount(model.default_source_binding_count),
                       }) }}
                     </p>
                   </div>
@@ -1110,12 +1116,12 @@ onBeforeUnmount(() => {
               <div v-if="store.preview.details.logical_models.length">
                 <h3 class="text-sm font-semibold text-gray-900">{{ t("portableConfigPage.preview.logicalModelsTitle") }}</h3>
                 <div class="mt-3 grid gap-2 sm:grid-cols-2">
-                  <div v-for="model in store.preview.details.logical_models" :key="model.name" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
+                  <div v-for="model in store.preview.details.logical_models" :key="model.public_name" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-medium text-gray-900">{{ model.name }}</span>
+                      <span class="font-medium text-gray-900">{{ model.public_name }}</span>
                       <Badge variant="outline" class="border-gray-200 bg-white text-gray-700">{{ model.is_enabled ? t("portableConfigPage.preview.enabled") : t("portableConfigPage.preview.disabled") }}</Badge>
                     </div>
-                    <p class="mt-1 text-xs text-gray-500">{{ t("portableConfigPage.preview.targetModel", { target: model.target_model_name }) }}</p>
+                    <p class="mt-1 text-xs text-gray-500">{{ t("portableConfigPage.preview.targetModel", { target: model.target_model_public_name }) }}</p>
                   </div>
                 </div>
               </div>
@@ -1129,26 +1135,26 @@ onBeforeUnmount(() => {
                       <Badge variant="outline" class="border-gray-200 bg-white text-gray-700">{{ variant.is_enabled ? t("portableConfigPage.preview.enabled") : t("portableConfigPage.preview.disabled") }}</Badge>
                     </div>
                     <p class="mt-1 text-xs text-gray-500">
-                      {{ variant.source_profile_type }} · {{ variant.model_name || t("common.notAvailable") }} · {{ t("portableConfigPage.preview.ruleCount", { count: formatCount(variant.rule_count) }) }}
+                      {{ variant.source_profile_type }} · {{ variant.model_public_name || t("common.notAvailable") }} · {{ t("portableConfigPage.preview.ruleCount", { count: formatCount(variant.rule_count) }) }}
                     </p>
                   </div>
                 </div>
               </div>
 
-              <div v-if="store.preview.details.rate_cards.length || store.preview.details.model_bindings.length">
+              <div v-if="store.preview.details.rate_cards.length || store.preview.details.model_rate_card_bindings.length">
                 <h3 class="text-sm font-semibold text-gray-900">{{ t("portableConfigPage.preview.costTitle") }}</h3>
                 <div class="mt-3 grid gap-2 lg:grid-cols-2">
                   <div v-for="card in store.preview.details.rate_cards" :key="card.name_key" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
                     <div class="flex flex-wrap items-center gap-2">
                       <span class="font-medium text-gray-900">{{ card.name }}</span>
-                      <Badge variant="outline" class="border-gray-200 bg-white text-gray-700">{{ card.state }}</Badge>
+                      <Badge variant="outline" class="border-gray-200 bg-white text-gray-700">{{ card.archived ? "ARCHIVED" : "ACTIVE" }}</Badge>
                       <span class="text-xs text-gray-500">{{ card.currency_code }}</span>
                     </div>
                     <p class="mt-1 text-xs text-gray-500">
                       {{ t("portableConfigPage.preview.versionCount", { count: formatCount(card.versions.length) }) }}
                     </p>
-                    <div v-for="version in card.versions" :key="version.version_number" class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-500">
-                      <span>v{{ version.version_number }} · {{ version.state }}</span>
+                    <div v-for="version in card.versions" :key="version.version_no" class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-500">
+                      <span>v{{ version.version_no }} · {{ formatDate(version.effective_from) }}</span>
                       <span>{{ t("portableConfigPage.preview.rateParts", {
                         bands: formatCount(version.price_band_count),
                         items: formatCount(version.price_item_count),
@@ -1156,26 +1162,26 @@ onBeforeUnmount(() => {
                       }) }}</span>
                     </div>
                   </div>
-                  <div v-if="store.preview.details.model_bindings.length" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
+                  <div v-if="store.preview.details.model_rate_card_bindings.length" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
                     <p class="text-xs font-medium uppercase tracking-wide text-gray-500">{{ t("portableConfigPage.preview.bindingsTitle") }}</p>
                     <div class="mt-2 space-y-1 text-xs text-gray-600">
-                      <p v-for="binding in store.preview.details.model_bindings" :key="binding.model_name + binding.rate_card_name">
-                        {{ binding.model_name }} → {{ binding.rate_card_name }}
+                      <p v-for="binding in store.preview.details.model_rate_card_bindings" :key="binding.model_public_name + binding.rate_card_name">
+                        {{ binding.model_public_name }} → {{ binding.rate_card_name }}
                       </p>
                     </div>
                   </div>
                 </div>
               </div>
 
-              <div v-if="store.preview.details.promotions.length">
-                <h3 class="text-sm font-semibold text-gray-900">{{ t("portableConfigPage.preview.promotionsTitle") }}</h3>
+              <div v-if="store.preview.details.pricing_adjustments.length">
+                <h3 class="text-sm font-semibold text-gray-900">{{ t("portableConfigPage.preview.pricingAdjustmentsTitle") }}</h3>
                 <div class="mt-3 grid gap-2 sm:grid-cols-2">
-                  <div v-for="promotion in store.preview.details.promotions" :key="promotion.name + promotion.target" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
+                  <div v-for="adjustment in store.preview.details.pricing_adjustments" :key="adjustment.name + adjustment.target" class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-medium text-gray-900">{{ promotion.name }}</span>
-                      <Badge variant="outline" class="border-gray-200 bg-white text-gray-700">{{ promotion.status }}</Badge>
+                      <span class="font-medium text-gray-900">{{ adjustment.name }}</span>
+                      <Badge variant="outline" class="border-gray-200 bg-white text-gray-700">{{ adjustment.status }}</Badge>
                     </div>
-                    <p class="mt-1 text-xs text-gray-500">{{ promotion.scope }} · {{ promotion.target }}</p>
+                    <p class="mt-1 text-xs text-gray-500">{{ adjustment.target }} · {{ adjustment.factor_ppm }} ppm</p>
                   </div>
                 </div>
               </div>

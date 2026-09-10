@@ -3,7 +3,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceConflictKind {
     ConflictingTerminal,
-    RecordWithoutReceipt,
+    RecordWithoutDetail,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,42 +96,12 @@ impl From<PersistenceError> for EvidencePersistenceError {
 pub(super) enum EvidenceTransactionError {
     Diesel(diesel::result::Error),
     Injected,
+    UnsupportedSchemaVersion,
 }
 
 impl From<diesel::result::Error> for EvidenceTransactionError {
     fn from(error: diesel::result::Error) -> Self {
         Self::Diesel(error)
-    }
-}
-
-pub(super) fn outcome_for_receipt(
-    receipt: &RequestEvidenceEnvelopeReceiptRow,
-    expected_schema_version: i32,
-    expected_content_sha256: &str,
-    expected_diagnostic_event_count: i32,
-    expected_artifact_count: i32,
-    expected_usage_fact_present: bool,
-    expected_cost_fact_present: bool,
-    expected_credit_settlement_present: bool,
-    expected_credit_transaction_count: i32,
-) -> PersistOutcome {
-    if receipt.schema_version == expected_schema_version
-        && receipt.content_sha256 == expected_content_sha256
-        && receipt.diagnostic_event_count == expected_diagnostic_event_count
-        && receipt.artifact_count == expected_artifact_count
-        && receipt.usage_fact_present == expected_usage_fact_present
-        && receipt.cost_fact_present == expected_cost_fact_present
-        && receipt.credit_settlement_present == expected_credit_settlement_present
-        && receipt.credit_transaction_count == expected_credit_transaction_count
-    {
-        PersistOutcome::AlreadyPersisted {
-            request_record_id: receipt.request_record_id,
-        }
-    } else {
-        PersistOutcome::Conflict {
-            existing_request_record_id: receipt.request_record_id,
-            conflict_kind: EvidenceConflictKind::ConflictingTerminal,
-        }
     }
 }
 
@@ -153,6 +123,9 @@ pub(super) fn classify_transaction_error(
         EvidenceTransactionError::Diesel(error) => classify_diesel_error(error, backend),
         EvidenceTransactionError::Injected => EvidencePersistenceError::Permanent {
             category: EvidenceErrorCategory::Invariant,
+        },
+        EvidenceTransactionError::UnsupportedSchemaVersion => EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::Encoding,
         },
     }
 }

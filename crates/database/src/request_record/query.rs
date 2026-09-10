@@ -1,5 +1,9 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::error::map_insert_error;
+use super::read::{
+    _postgres_model as read_postgres_model, _sqlite_model as read_sqlite_model,
+    RequestRecordHistory, RequestRecordListHttpFacts, RequestRecordListProjectionRow,
+};
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,9 +35,73 @@ pub(super) enum CursorCodecError {
     FilterMismatch,
 }
 
+#[derive(Debug, Clone)]
+struct HistoryReference {
+    record_id: i64,
+    api_key_id: i64,
+    api_key_version_id: i64,
+    api_key_credential_id: i64,
+    logical_model: Option<(i64, i64)>,
+    provider: Option<(i64, i64)>,
+    model: Option<(i64, i64)>,
+    source: Option<(i64, i64)>,
+    provider_credential_id: Option<i64>,
+}
+
+impl HistoryReference {
+    fn from_list(row: &RequestRecordListProjectionRow) -> Self {
+        Self {
+            record_id: row.record_id,
+            api_key_id: row.api_key_id,
+            api_key_version_id: row.api_key_version_id,
+            api_key_credential_id: row.api_key_credential_id,
+            logical_model: row.logical_model_id.zip(row.logical_model_version_id),
+            provider: row.provider_id.zip(row.provider_version_id),
+            model: row.model_id.zip(row.model_version_id),
+            source: row.source_id.zip(row.source_version_id),
+            provider_credential_id: None,
+        }
+    }
+
+    fn from_terminal(row: &TerminalRequestRecordRow) -> Self {
+        Self {
+            record_id: row.record_id,
+            api_key_id: row.api_key_id,
+            api_key_version_id: row.api_key_version_id,
+            api_key_credential_id: row.api_key_credential_id,
+            logical_model: row.logical_model_id.zip(row.logical_model_version_id),
+            provider: row.provider_id.zip(row.provider_version_id),
+            model: row.model_id.zip(row.model_version_id),
+            source: row.source_id.zip(row.source_version_id),
+            provider_credential_id: row.provider_credential_id,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct HistoryRows {
+    api_key_versions: Vec<(i64, i64, i64, String)>,
+    api_key_credentials: Vec<(i64, i64, String, String)>,
+    logical_roots: Vec<(i64, Option<i64>)>,
+    logical_versions: Vec<(i64, i64, i64, String)>,
+    provider_roots: Vec<(i64, String)>,
+    provider_versions: Vec<(i64, i64, i64, String)>,
+    model_roots: Vec<(i64, i64, DbModelKind)>,
+    model_versions: Vec<(i64, i64, i64, i64, String, String)>,
+    source_roots: Vec<(i64, i64, DbUpstreamProfileType, DbUpstreamProtocol)>,
+    source_versions: Vec<(i64, i64, i64)>,
+    provider_credentials: Vec<(i64, i64, String, String)>,
+}
+
+fn inconsistent_history(message: &'static str) -> PersistenceError {
+    PersistenceError::DatabaseFatal(Some(format!(
+        "RequestRecord historical identity is inconsistent: {message}"
+    )))
+}
+
 impl RequestRecordRepository {
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn receipt_schema_version_for_test(
+    pub async fn evidence_schema_version_for_test(
         database: &DatabaseRuntime,
         request_id: &str,
     ) -> DbResult<i32> {
@@ -43,18 +111,16 @@ impl RequestRecordRepository {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         diesel_async::RunQueryDsl::first::<i32>(
-                            request_evidence_envelope_receipt::table
-                                .filter(
-                                    request_evidence_envelope_receipt::dsl::request_id
-                                        .eq(&request_id),
-                                )
-                                .select(request_evidence_envelope_receipt::dsl::schema_version),
+                            request_record_detail::table
+                                .inner_join(request_record::table)
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .select(request_record_detail::dsl::evidence_schema_version),
                             &mut **conn,
                         )
                         .await
                         .map_err(|error| {
                             PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to read evidence receipt schema version: {error}"
+                                "Failed to read Evidence schema version: {error}"
                             )))
                         })
                     })
@@ -93,536 +159,131 @@ impl RequestRecordRepository {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn insert_record_without_receipt_for_test(
+    pub async fn insert_record_without_detail_for_test(
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
-    ) -> DbResult<RequestRecordRow> {
-        let new_record = NewRequestRecordAggregate::try_from(record)?;
+    ) -> DbResult<TerminalRequestRecordRow> {
+        let request_id = record.request_id.as_str().to_string();
+        let envelope = cyder_domain::request_evidence::EvidenceEnvelopeV13::try_new(
+            record.request_id.clone(),
+            record.clone(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
+        let record_id = database.id_generator().generate_id();
+        let persisted_at = chrono::Utc::now()
+            .timestamp_millis()
+            .max(record.timing.received_at);
+        let new_record = NewTerminalRequestRecordAggregate::try_from_envelope(
+            record_id,
+            persisted_at,
+            &envelope,
+        )?;
         database
             .run_db(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
-                            let query = diesel::insert_into(request_record::table)
-                                .values(NewRequestRecordRowDb::to_db(&new_record.parent))
-                                .returning(RequestRecordParentRowDb::as_returning());
-                            let inserted = diesel_async::RunQueryDsl::get_result::<
-                                RequestRecordParentRowDb,
-                            >(query, &mut *conn)
+                    async_db_execute!(
+                        connection as conn,
+                        models(terminal_postgres_model, terminal_sqlite_model),
+                        {
+                            use diesel_async::AsyncConnection;
+                            conn.transaction(async move |conn| {
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::insert_into(request_record::table).values(
+                                        NewTerminalRequestRecordRowDb::to_db(&new_record.parent),
+                                    ),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(map_insert_error)?;
+                                Ok::<_, PersistenceError>(())
+                            })
                             .await
-                            .map_err(map_insert_error)?
-                            .from_db();
-                            let urls = new_record.url_row(inserted.record_id);
+                        }
+                    )
+                })
+            })
+            .await?;
+        Self::get_terminal_parent_by_request_id(database, &request_id).await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn insert_record_without_child_facts_for_test(
+        database: &DatabaseRuntime,
+        record: &DomainRequestRecord,
+    ) -> DbResult<TerminalRequestRecordRow> {
+        let row = Self::insert_record_without_detail_for_test(database, record).await?;
+        let envelope = cyder_domain::request_evidence::EvidenceEnvelopeV13::try_new(
+            record.request_id.clone(),
+            record.clone(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
+        let new_record = NewTerminalRequestRecordAggregate::try_from_envelope(
+            row.record_id,
+            row.persisted_at,
+            &envelope,
+        )?;
+        database
+            .run_db(DatabaseWorkload::Background, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(terminal_postgres_model, terminal_sqlite_model),
+                        {
                             diesel_async::RunQueryDsl::execute(
-                                diesel::insert_into(request_record_url_snapshot::table)
-                                    .values(NewRequestRecordUrlSnapshotRowDb::to_db(&urls)),
-                                &mut *conn,
+                                diesel::insert_into(request_record_detail::table).values(
+                                    NewTerminalRequestRecordDetailRowDb::to_db(&new_record.detail),
+                                ),
+                                &mut **conn,
                             )
                             .await
                             .map_err(map_insert_error)?;
-
-                            Ok(RequestRecordRow::try_from_parts(
-                                inserted,
-                                RequestRecordUrlSnapshotRow {
-                                    request_record_id: urls.request_record_id,
-                                    downstream_request_url: urls.downstream_request_url,
-                                    downstream_request_url_truncated: urls
-                                        .downstream_request_url_truncated,
-                                    downstream_request_url_original_bytes: urls
-                                        .downstream_request_url_original_bytes,
-                                    source_base_url: urls.source_base_url,
-                                    source_base_url_truncated: urls.source_base_url_truncated,
-                                    source_base_url_original_bytes: urls
-                                        .source_base_url_original_bytes,
-                                    upstream_request_url: urls.upstream_request_url,
-                                    upstream_request_url_truncated: urls
-                                        .upstream_request_url_truncated,
-                                    upstream_request_url_original_bytes: urls
-                                        .upstream_request_url_original_bytes,
-                                },
-                            )?)
-                        })
-                        .await
-                    })
+                            Ok::<_, PersistenceError>(())
+                        }
+                    )
                 })
             })
-            .await
+            .await?;
+        Ok(row)
     }
 
-    pub async fn get_by_request_id(
+    #[cfg(any(test, feature = "test-support"))]
+    async fn get_terminal_parent_by_request_id(
         database: &DatabaseRuntime,
         request_id: &str,
-    ) -> DbResult<RequestRecordRow> {
+    ) -> DbResult<TerminalRequestRecordRow> {
         let request_id = request_id.to_string();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let parent_query = request_record::table
-                            .filter(request_record::dsl::request_id.eq(&request_id))
-                            .select(RequestRecordParentRowDb::as_select());
-                        let parent = diesel_async::RunQueryDsl::first::<RequestRecordParentRowDb>(
-                            parent_query,
-                            &mut **conn,
-                        )
-                        .await
-                        .map(|row| row.from_db())
-                        .map_err(|error| match error {
-                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                format!("RequestRecord {request_id} was not found"),
-                            )),
-                            other => PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to read request record {request_id}: {other}"
-                            ))),
-                        })?;
-                        let urls =
-                            diesel_async::RunQueryDsl::first::<RequestRecordUrlSnapshotRowDb>(
-                                request_record_url_snapshot::table
-                                    .find(parent.record_id)
-                                    .select(RequestRecordUrlSnapshotRowDb::as_select()),
+                    async_db_execute!(
+                        connection as conn,
+                        models(terminal_postgres_model, terminal_sqlite_model),
+                        {
+                            diesel_async::RunQueryDsl::first::<TerminalRequestRecordRowDb>(
+                                request_record::table
+                                    .filter(request_record::dsl::request_id.eq(&request_id))
+                                    .select(TerminalRequestRecordRowDb::as_select()),
                                 &mut **conn,
                             )
                             .await
-                            .map(|row| row.from_db())
-                            .map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "RequestRecord {} URL snapshot integrity failure: {error}",
-                                    parent.record_id
-                                )))
-                            })?;
-                        RequestRecordRow::try_from_parts(parent, urls)
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn load_request_ids_by_record_ids(
-        database: &DatabaseRuntime,
-        record_ids: &[i64],
-    ) -> Result<BTreeMap<i64, String>, CreditAccountRepositoryError> {
-        if record_ids.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-
-        let record_ids = record_ids.to_vec();
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = request_record::table
-                            .filter(request_record::dsl::record_id.eq_any(record_ids))
-                            .select((
-                                request_record::dsl::record_id,
-                                request_record::dsl::request_id,
-                            ));
-                        diesel_async::RunQueryDsl::load::<(i64, String)>(query, &mut **conn)
-                            .await
-                            .map(|rows| rows.into_iter().collect())
-                            .map_err(|source| CreditAccountRepositoryError::Database {
-                                operation: "load request IDs for credit transactions",
-                                source,
+                            .map(TerminalRequestRecordRowDb::from_db)
+                            .map_err(|error| match error {
+                                diesel::result::Error::NotFound => {
+                                    PersistenceError::NotFound(Some(request_id))
+                                }
+                                error => PersistenceError::DatabaseFatal(Some(format!(
+                                    "Failed to read RequestRecord hot row: {error}"
+                                ))),
                             })
-                    })
+                        }
+                    )
                 })
             })
             .await
-    }
-
-    pub async fn load_existing_logical_model_ids(
-        database: &DatabaseRuntime,
-        logical_model_ids: &[i64],
-    ) -> DbResult<BTreeSet<i64>> {
-        if logical_model_ids.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-
-        let logical_model_ids = logical_model_ids.to_vec();
-        database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        diesel_async::RunQueryDsl::load::<i64>(
-                            logical_model::table
-                                .filter(logical_model::dsl::id.eq_any(logical_model_ids))
-                                .filter(logical_model::dsl::deleted_at.is_null())
-                                .select(logical_model::dsl::id),
-                            &mut **conn,
-                        )
-                        .await
-                        .map(|ids| ids.into_iter().collect())
-                        .map_err(|error| {
-                            PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to batch-project live Logical Model IDs: {error}"
-                            )))
-                        })
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn get_with_usage_fact_by_request_id(
-        database: &DatabaseRuntime,
-        request_id: &str,
-    ) -> DbResult<(RequestRecordRow, Option<UsageFact>)> {
-        let row = Self::get_by_request_id(database, request_id).await?;
-        let usage_fact =
-            UsageFactRepository::load_for_request_record(database, row.record_id).await?;
-        Ok((row, usage_fact))
-    }
-
-    pub async fn get_by_record_id_for_metrics(
-        database: &DatabaseRuntime,
-        record_id: i64,
-    ) -> DbResult<RequestRecordParentRow> {
-        database
-            .run_db(DatabaseWorkload::Background, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let query = request_record::table
-                            .find(record_id)
-                            .select(RequestRecordParentRowDb::as_select());
-                        diesel_async::RunQueryDsl::first::<RequestRecordParentRowDb>(
-                            query,
-                            &mut **conn,
-                        )
-                        .await
-                        .map(|row| row.from_db())
-                        .map_err(|error| match error {
-                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
-                                format!("RequestRecord {record_id} was not found"),
-                            )),
-                            other => PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to read RequestRecord {record_id}: {other}"
-                            ))),
-                        })
-                    })
-                })
-            })
-            .await
-    }
-
-    pub async fn list(
-        database: &DatabaseRuntime,
-        request: RequestRecordListQuery,
-    ) -> DbResult<RequestRecordListPage> {
-        validate_filters(&request.filters)?;
-        let limit = request.limit.unwrap_or(DEFAULT_LIST_LIMIT);
-        if !(1..=MAX_LIST_LIMIT).contains(&limit) {
-            return Err(PersistenceError::ParamInvalid(Some(format!(
-                "limit must be between 1 and {MAX_LIST_LIMIT}"
-            ))));
-        }
-        let fingerprint = filters_fingerprint(&request.filters)?;
-        let cursor = request
-            .cursor
-            .as_deref()
-            .map(|value| decode_cursor(value, &fingerprint))
-            .transpose()
-            .map_err(cursor_error)?;
-        let filters = request.filters;
-
-        let mut page = database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let mut query = request_record::table
-                            .left_join(usage_fact::table)
-                            .into_boxed();
-
-                        if let Some(value) = filters.request_id.as_ref() {
-                            query = query.filter(request_record::dsl::request_id.eq(value));
-                        }
-                        if let Some(value) = filters.client_request_id.as_ref() {
-                            query = query
-                                .filter(request_record::dsl::client_request_id.eq(Some(value)));
-                        }
-                        if let Some(value) = filters.api_key_id {
-                            query = query.filter(request_record::dsl::api_key_id.eq(value));
-                        }
-                        if let Some(value) = filters.provider_id {
-                            query = query.filter(request_record::dsl::provider_id.eq(Some(value)));
-                        }
-                        if let Some(value) = filters.model_id {
-                            query = query.filter(request_record::dsl::model_id.eq(Some(value)));
-                        }
-                        if let Some(value) = filters.source_id {
-                            query = query.filter(request_record::dsl::source_id.eq(Some(value)));
-                        }
-                        if let Some(value) = filters.provider_key_id {
-                            query =
-                                query.filter(request_record::dsl::provider_key_id.eq(Some(value)));
-                        }
-                        if let Some(value) = filters.logical_model_id {
-                            query =
-                                query.filter(request_record::dsl::logical_model_id.eq(Some(value)));
-                        }
-                        if let Some(value) = filters.requested_model_namespace {
-                            query = match value {
-                                RequestedModelNamespace::Direct => query.filter(
-                                    request_record::dsl::requested_model_name
-                                        .is_not_null()
-                                        .and(request_record::dsl::requested_model_name.ne(""))
-                                        .and(request_record::dsl::requested_model_name.like("%/%")),
-                                ),
-                                RequestedModelNamespace::Logical => query.filter(
-                                    request_record::dsl::requested_model_name
-                                        .is_not_null()
-                                        .and(request_record::dsl::requested_model_name.ne(""))
-                                        .and(
-                                            request_record::dsl::requested_model_name
-                                                .not_like("%/%"),
-                                        ),
-                                ),
-                                RequestedModelNamespace::Unknown => query.filter(
-                                    request_record::dsl::requested_model_name
-                                        .is_null()
-                                        .or(request_record::dsl::requested_model_name.eq("")),
-                                ),
-                            };
-                        }
-                        if let Some(value) = filters.requested_model_variant {
-                            query = match value {
-                                RequestedModelVariant::Base => query.filter(
-                                    request_record::dsl::requested_model_name
-                                        .is_not_null()
-                                        .and(request_record::dsl::requested_model_name.ne(""))
-                                        .and(
-                                            request_record::dsl::resolved_patch_suffix.is_null(),
-                                        ),
-                                ),
-                                RequestedModelVariant::Suffix => query.filter(
-                                    request_record::dsl::requested_model_name
-                                        .is_not_null()
-                                        .and(request_record::dsl::requested_model_name.ne(""))
-                                        .and(
-                                            request_record::dsl::resolved_patch_suffix
-                                                .is_not_null(),
-                                        )
-                                        .and(request_record::dsl::resolved_patch_suffix.ne(""))
-                                        .and(
-                                            request_record::dsl::base_requested_model_name
-                                                .is_not_null(),
-                                        )
-                                        .and(
-                                            request_record::dsl::base_requested_model_name.ne(""),
-                                        ),
-                                ),
-                                RequestedModelVariant::Unknown => query.filter(
-                                    request_record::dsl::requested_model_name
-                                        .is_null()
-                                        .or(request_record::dsl::requested_model_name.eq(""))
-                                        .or(request_record::dsl::resolved_patch_suffix.eq(""))
-                                        .or(
-                                            request_record::dsl::resolved_patch_suffix
-                                                .is_not_null()
-                                                .and(
-                                                    request_record::dsl::resolved_patch_suffix
-                                                        .ne(""),
-                                                )
-                                                .and(
-                                                    request_record::dsl::base_requested_model_name
-                                                        .is_null()
-                                                        .or(
-                                                            request_record::dsl::base_requested_model_name
-                                                                .eq(""),
-                                                        ),
-                                                ),
-                                        ),
-                                ),
-                            };
-                        }
-                        if let Some(value) = filters.operation {
-                            query = query.filter(
-                                request_record::dsl::operation.eq(DbRequestOperation::from(value)),
-                            );
-                        }
-                        if let Some(value) = filters.status {
-                            query = query.filter(
-                                request_record::dsl::status.eq(DbRequestRecordStatus::from(value)),
-                            );
-                        }
-                        if let Some(value) = filters.stream_mode {
-                            query = query.filter(
-                                request_record::dsl::stream_mode
-                                    .eq(DbRequestStreamMode::from(value)),
-                            );
-                        }
-                        if let Some(value) = filters.downstream_protocol {
-                            query = query.filter(
-                                request_record::dsl::downstream_protocol
-                                    .eq(DbDownstreamProtocol::from(value)),
-                            );
-                        }
-                        if let Some(value) = filters.upstream_protocol {
-                            query = query.filter(
-                                request_record::dsl::upstream_protocol
-                                    .eq(DbUpstreamProtocol::from(value)),
-                            );
-                        }
-                        if let Some(is_null) = filters.upstream_protocol_is_null {
-                            query = if is_null {
-                                query.filter(request_record::dsl::upstream_protocol.is_null())
-                            } else {
-                                query.filter(request_record::dsl::upstream_protocol.is_not_null())
-                            };
-                        }
-                        if let Some(value) = filters.terminal_stage {
-                            query = query.filter(
-                                request_record::dsl::terminal_stage
-                                    .eq(DbExecutionStage::from(value)),
-                            );
-                        }
-                        if let Some(value) = filters.visibility {
-                            query = query.filter(
-                                request_record::dsl::visibility
-                                    .eq(DbResponseVisibility::from(value)),
-                            );
-                        }
-                        if let Some(value) = filters.error_code {
-                            query = query
-                                .filter(request_record::dsl::error_code.eq(Some(value.as_str())));
-                        }
-                        if let Some(value) = filters.received_at_from {
-                            query = query.filter(request_record::dsl::received_at.ge(value));
-                        }
-                        if let Some(value) = filters.received_at_to {
-                            query = query.filter(request_record::dsl::received_at.lt(value));
-                        }
-                        if let Some(value) = filters.total_duration_ms_min {
-                            query = query.filter(request_record::dsl::total_duration_ms.ge(value));
-                        }
-                        if let Some(value) = filters.total_duration_ms_max {
-                            query = query.filter(request_record::dsl::total_duration_ms.le(value));
-                        }
-                        if filters.known_token_lower_bound_min.is_some()
-                            || filters.known_token_lower_bound_max.is_some()
-                        {
-                            query = query.filter(usage_fact::dsl::request_record_id.is_not_null());
-                            let known_token_lower_bound =
-                                diesel::dsl::sql::<diesel::sql_types::BigInt>(
-                                    "COALESCE(usage_fact.token_uncached_input_quantity, 0) + \
-                                 COALESCE(usage_fact.token_cache_write_quantity, 0) + \
-                                 COALESCE(usage_fact.token_cache_read_quantity, 0) + \
-                                 COALESCE(usage_fact.token_output_quantity, 0)",
-                                );
-                            if let Some(value) = filters.known_token_lower_bound_min {
-                                query = query.filter(known_token_lower_bound.ge(value));
-                            }
-                            if let Some(value) = filters.known_token_lower_bound_max {
-                                let known_token_lower_bound =
-                                    diesel::dsl::sql::<diesel::sql_types::BigInt>(
-                                        "COALESCE(usage_fact.token_uncached_input_quantity, 0) + \
-                                     COALESCE(usage_fact.token_cache_write_quantity, 0) + \
-                                     COALESCE(usage_fact.token_cache_read_quantity, 0) + \
-                                     COALESCE(usage_fact.token_output_quantity, 0)",
-                                    );
-                                query = query.filter(known_token_lower_bound.le(value));
-                            }
-                        }
-                        let transform_filters =
-                            crate::transform_diagnostics::TransformDiagnosticFilters {
-                                outcome: filters.transform_outcome,
-                                segment: filters.transform_segment,
-                                issue_outcome: filters.transform_issue_outcome,
-                                action: filters.transform_action,
-                                reason_code: filters.transform_reason_code,
-                                failure_origin: filters.transform_failure_origin,
-                                failure_origin_is_null: filters
-                                    .transform_failure_origin_is_null,
-                            };
-                        if let Some(predicate) =
-                            crate::transform_diagnostics::request_record_filter_predicate(
-                                "request_record",
-                                transform_filters,
-                            )
-                        {
-                            query = query.filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-                                &predicate,
-                            ));
-                        }
-                        if let Some(cursor) = cursor {
-                            query = query.filter(
-                                request_record::dsl::received_at.lt(cursor.received_at).or(
-                                    request_record::dsl::received_at
-                                        .eq(cursor.received_at)
-                                        .and(request_record::dsl::record_id.lt(cursor.record_id)),
-                                ),
-                            );
-                        }
-
-                        let query = query
-                            .order((
-                                request_record::dsl::received_at.desc(),
-                                request_record::dsl::record_id.desc(),
-                            ))
-                            .limit(limit + 1)
-                            .select(RequestRecordListRowDb::as_select());
-                        let mut items = diesel_async::RunQueryDsl::load::<RequestRecordListRowDb>(
-                            query,
-                            &mut **conn,
-                        )
-                        .await
-                        .map(|rows| {
-                            rows.into_iter()
-                                .map(|row| row.from_db())
-                                .collect::<Vec<_>>()
-                        })
-                        .map_err(|error| {
-                            PersistenceError::DatabaseFatal(Some(format!(
-                                "Failed to list request records: {error}"
-                            )))
-                        })?;
-
-                        let has_more = items.len() > limit as usize;
-                        if has_more {
-                            items.pop();
-                        }
-                        let next_cursor = if has_more {
-                            items.last().map(|item| {
-                                encode_cursor(
-                                    KeysetCursor {
-                                        received_at: item.received_at,
-                                        record_id: item.record_id,
-                                    },
-                                    &fingerprint,
-                                )
-                            })
-                        } else {
-                            None
-                        }
-                        .transpose()
-                        .map_err(|error| {
-                            PersistenceError::InternalServerError(Some(error.to_string()))
-                        })?;
-
-                        Ok(RequestRecordListPage {
-                            items,
-                            usage_facts: BTreeMap::new(),
-                            existing_logical_model_ids: BTreeSet::new(),
-                            next_cursor,
-                        })
-                    })
-                })
-            })
-            .await?;
-        let record_ids = page
-            .items
-            .iter()
-            .map(RequestRecordListRow::record_id)
-            .collect::<Vec<_>>();
-        page.usage_facts =
-            UsageFactRepository::load_for_request_records(database, &record_ids).await?;
-        let logical_model_ids = page
-            .items
-            .iter()
-            .filter_map(RequestRecordListRow::logical_model_id)
-            .collect::<Vec<_>>();
-        page.existing_logical_model_ids =
-            Self::load_existing_logical_model_ids(database, &logical_model_ids).await?;
-        Ok(page)
     }
 }
 
@@ -639,10 +300,19 @@ fn validate_filters(filters: &RequestRecordListFilters) -> DbResult<()> {
             "transform_failure_origin conflicts with transform_failure_origin_is_null".to_string(),
         )));
     }
-    if filters.logical_model_id.is_some_and(|value| value <= 0) {
-        return Err(PersistenceError::ParamInvalid(Some(
-            "logical_model_id must be a positive integer".to_string(),
-        )));
+    for (value, name) in [
+        (filters.api_key_id, "api_key_id"),
+        (filters.provider_id, "provider_id"),
+        (filters.model_id, "model_id"),
+        (filters.source_id, "source_id"),
+        (filters.provider_credential_id, "provider_credential_id"),
+        (filters.logical_model_id, "logical_model_id"),
+    ] {
+        if value.is_some_and(|value| value <= 0) {
+            return Err(PersistenceError::ParamInvalid(Some(format!(
+                "{name} must be a positive integer"
+            ))));
+        }
     }
     if filters.logical_model_id.is_some() {
         if let Some(
@@ -669,7 +339,6 @@ fn validate_filters(filters: &RequestRecordListFilters) -> DbResult<()> {
             variant.as_str()
         ))));
     }
-
     for (minimum, maximum, name) in [
         (
             filters.received_at_from,
@@ -712,14 +381,13 @@ pub(super) fn filters_fingerprint(filters: &RequestRecordListFilters) -> DbResul
                     $name,
                     serde_json::to_value(value).map_err(|error| {
                         PersistenceError::InternalServerError(Some(format!(
-                            "Failed to canonicalize request record filters: {error}"
+                            "Failed to canonicalize RequestRecord filters: {error}"
                         )))
                     })?,
                 );
             }
         };
     }
-
     include_filter!("api_key_id", filters.api_key_id);
     include_filter!("client_request_id", filters.client_request_id.as_ref());
     include_filter!("downstream_protocol", filters.downstream_protocol);
@@ -728,7 +396,7 @@ pub(super) fn filters_fingerprint(filters: &RequestRecordListFilters) -> DbResul
     include_filter!("logical_model_id", filters.logical_model_id);
     include_filter!("operation", filters.operation);
     include_filter!("provider_id", filters.provider_id);
-    include_filter!("provider_key_id", filters.provider_key_id);
+    include_filter!("provider_credential_id", filters.provider_credential_id);
     include_filter!(
         "requested_model_namespace",
         filters.requested_model_namespace
@@ -770,46 +438,45 @@ pub(super) fn filters_fingerprint(filters: &RequestRecordListFilters) -> DbResul
 
     let bytes = serde_json::to_vec(&canonical).map_err(|error| {
         PersistenceError::InternalServerError(Some(format!(
-            "Failed to encode canonical request record filters: {error}"
+            "Failed to encode RequestRecord filters: {error}"
         )))
     })?;
-    Ok(Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 pub(super) fn encode_cursor(
     cursor: KeysetCursor,
-    fingerprint: &str,
+    filters_fingerprint: &str,
 ) -> Result<String, CursorCodecError> {
+    if cursor.received_at < 0 || cursor.record_id <= 0 {
+        return Err(CursorCodecError::OutOfRange);
+    }
     let payload = CursorPayload {
         version: CURSOR_VERSION,
         received_at: cursor.received_at,
         record_id: cursor.record_id,
-        filters_fingerprint: fingerprint.to_string(),
+        filters_fingerprint: filters_fingerprint.to_string(),
     };
-    serde_json::to_vec(&payload)
-        .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
-        .map_err(|_| CursorCodecError::InvalidPayload)
+    let bytes = serde_json::to_vec(&payload).map_err(|_| CursorCodecError::InvalidPayload)?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 pub(super) fn decode_cursor(
     value: &str,
-    fingerprint: &str,
+    expected_filters_fingerprint: &str,
 ) -> Result<KeysetCursor, CursorCodecError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(value)
         .map_err(|_| CursorCodecError::InvalidEncoding)?;
-    let payload = serde_json::from_slice::<CursorPayload>(&bytes)
-        .map_err(|_| CursorCodecError::InvalidPayload)?;
+    let payload: CursorPayload =
+        serde_json::from_slice(&bytes).map_err(|_| CursorCodecError::InvalidPayload)?;
     if payload.version != CURSOR_VERSION {
         return Err(CursorCodecError::UnsupportedVersion);
     }
     if payload.received_at < 0 || payload.record_id <= 0 {
         return Err(CursorCodecError::OutOfRange);
     }
-    if payload.filters_fingerprint != fingerprint {
+    if payload.filters_fingerprint != expected_filters_fingerprint {
         return Err(CursorCodecError::FilterMismatch);
     }
     Ok(KeysetCursor {
@@ -818,6 +485,1072 @@ pub(super) fn decode_cursor(
     })
 }
 
-fn cursor_error(error: CursorCodecError) -> PersistenceError {
-    PersistenceError::ParamInvalid(Some(error.to_string()))
+fn assemble_histories(
+    references: Vec<HistoryReference>,
+    rows: HistoryRows,
+) -> DbResult<BTreeMap<i64, RequestRecordHistory>> {
+    let api_key_versions = rows
+        .api_key_versions
+        .into_iter()
+        .map(|(id, root_id, version_no, name)| (id, (root_id, version_no, name)))
+        .collect::<BTreeMap<_, _>>();
+    let api_key_credentials = rows
+        .api_key_credentials
+        .into_iter()
+        .map(|(id, root_id, prefix, last4)| (id, (root_id, prefix, last4)))
+        .collect::<BTreeMap<_, _>>();
+    let logical_roots = rows.logical_roots.into_iter().collect::<BTreeMap<_, _>>();
+    let logical_versions = rows
+        .logical_versions
+        .into_iter()
+        .map(|(id, root_id, version_no, name)| (id, (root_id, version_no, name)))
+        .collect::<BTreeMap<_, _>>();
+    let provider_roots = rows.provider_roots.into_iter().collect::<BTreeMap<_, _>>();
+    let provider_versions = rows
+        .provider_versions
+        .into_iter()
+        .map(|(id, root_id, version_no, name)| (id, (root_id, version_no, name)))
+        .collect::<BTreeMap<_, _>>();
+    let model_roots = rows
+        .model_roots
+        .into_iter()
+        .map(|(id, provider_id, model_kind)| (id, (provider_id, model_kind.into())))
+        .collect::<BTreeMap<i64, (i64, ModelKind)>>();
+    let model_versions = rows
+        .model_versions
+        .into_iter()
+        .map(
+            |(id, root_id, provider_id, version_no, name, upstream_name)| {
+                (id, (root_id, provider_id, version_no, name, upstream_name))
+            },
+        )
+        .collect::<BTreeMap<_, _>>();
+    let source_roots = rows
+        .source_roots
+        .into_iter()
+        .map(|(id, provider_id, profile, protocol)| {
+            (id, (provider_id, profile.into(), protocol.into()))
+        })
+        .collect::<BTreeMap<i64, (i64, UpstreamProfileType, UpstreamProtocol)>>();
+    let source_versions = rows
+        .source_versions
+        .into_iter()
+        .map(|(id, root_id, version_no)| (id, (root_id, version_no)))
+        .collect::<BTreeMap<_, _>>();
+    let provider_credentials = rows
+        .provider_credentials
+        .into_iter()
+        .map(|(id, provider_id, prefix, last4)| (id, (provider_id, prefix, last4)))
+        .collect::<BTreeMap<_, _>>();
+
+    references
+        .into_iter()
+        .map(|reference| {
+            let (api_key_owner, api_key_version_no, api_key_name) = api_key_versions
+                .get(&reference.api_key_version_id)
+                .ok_or_else(|| inconsistent_history("missing API Key Version"))?;
+            let (credential_owner, key_prefix, key_last4) = api_key_credentials
+                .get(&reference.api_key_credential_id)
+                .ok_or_else(|| inconsistent_history("missing API Key Credential"))?;
+            if *api_key_owner != reference.api_key_id || *credential_owner != reference.api_key_id {
+                return Err(inconsistent_history("API Key ownership mismatch"));
+            }
+            let api_key = RequestApiKeyHistory {
+                id: reference.api_key_id,
+                version_id: reference.api_key_version_id,
+                version_no: *api_key_version_no,
+                name: api_key_name.clone(),
+                credential_id: reference.api_key_credential_id,
+                key_prefix: key_prefix.clone(),
+                key_last4: key_last4.clone(),
+            };
+
+            let logical_model = match reference.logical_model {
+                None => None,
+                Some((root_id, version_id)) => {
+                    let deleted_at = logical_roots
+                        .get(&root_id)
+                        .ok_or_else(|| inconsistent_history("missing Logical Model Root"))?;
+                    let (version_owner, version_no, public_name) = logical_versions
+                        .get(&version_id)
+                        .ok_or_else(|| inconsistent_history("missing Logical Model Version"))?;
+                    if *version_owner != root_id {
+                        return Err(inconsistent_history("Logical Model ownership mismatch"));
+                    }
+                    Some(RequestLogicalModelHistory {
+                        id: root_id,
+                        version_id,
+                        version_no: *version_no,
+                        public_name: public_name.clone(),
+                        exists: deleted_at.is_none(),
+                    })
+                }
+            };
+
+            let target = match (reference.provider, reference.model) {
+                (None, None) if reference.source.is_none() => None,
+                (Some((provider_id, provider_version_id)), Some((model_id, model_version_id))) => {
+                    let provider_key = provider_roots
+                        .get(&provider_id)
+                        .ok_or_else(|| inconsistent_history("missing Provider Root"))?;
+                    let (provider_owner, provider_version_no, provider_name) = provider_versions
+                        .get(&provider_version_id)
+                        .ok_or_else(|| inconsistent_history("missing Provider Version"))?;
+                    let (model_provider_id, model_kind) = model_roots
+                        .get(&model_id)
+                        .ok_or_else(|| inconsistent_history("missing Model Root"))?;
+                    let (
+                        model_owner,
+                        model_version_provider_id,
+                        model_version_no,
+                        model_name,
+                        upstream_model_name,
+                    ) = model_versions
+                        .get(&model_version_id)
+                        .ok_or_else(|| inconsistent_history("missing Model Version"))?;
+                    if *provider_owner != provider_id
+                        || *model_provider_id != provider_id
+                        || *model_owner != model_id
+                        || *model_version_provider_id != provider_id
+                    {
+                        return Err(inconsistent_history("target ownership mismatch"));
+                    }
+
+                    let provider = RequestProviderHistory {
+                        id: provider_id,
+                        version_id: provider_version_id,
+                        version_no: *provider_version_no,
+                        provider_key: provider_key.clone(),
+                        name: provider_name.clone(),
+                    };
+                    let model = RequestModelHistory {
+                        id: model_id,
+                        version_id: model_version_id,
+                        version_no: *model_version_no,
+                        public_name: model_name.clone(),
+                        upstream_model_name: upstream_model_name.clone(),
+                        model_kind: *model_kind,
+                    };
+                    let source = match reference.source {
+                        None if reference.provider_credential_id.is_none() => None,
+                        Some((source_id, source_version_id)) => {
+                            let (source_provider_id, profile_type, upstream_protocol) =
+                                source_roots
+                                    .get(&source_id)
+                                    .ok_or_else(|| inconsistent_history("missing Source Root"))?;
+                            let (source_owner, source_version_no) = source_versions
+                                .get(&source_version_id)
+                                .ok_or_else(|| inconsistent_history("missing Source Version"))?;
+                            if *source_provider_id != provider_id || *source_owner != source_id {
+                                return Err(inconsistent_history("Source ownership mismatch"));
+                            }
+                            let provider_credential = reference
+                                .provider_credential_id
+                                .map(|credential_id| {
+                                    let (owner, prefix, last4) =
+                                        provider_credentials.get(&credential_id).ok_or_else(
+                                            || inconsistent_history("missing Provider Credential"),
+                                        )?;
+                                    if *owner != provider_id {
+                                        return Err(inconsistent_history(
+                                            "Provider Credential ownership mismatch",
+                                        ));
+                                    }
+                                    Ok(RequestProviderCredentialHistory {
+                                        id: credential_id,
+                                        key_prefix: prefix.clone(),
+                                        key_last4: last4.clone(),
+                                    })
+                                })
+                                .transpose()?;
+                            Some(RequestSourceHistory {
+                                id: source_id,
+                                version_id: source_version_id,
+                                version_no: *source_version_no,
+                                profile_type: *profile_type,
+                                upstream_protocol: *upstream_protocol,
+                                provider_credential,
+                            })
+                        }
+                        None => return Err(inconsistent_history("Credential without Source")),
+                    };
+                    Some(RequestTargetHistory {
+                        provider,
+                        model,
+                        source,
+                    })
+                }
+                _ => return Err(inconsistent_history("incomplete target identity")),
+            };
+
+            Ok((
+                reference.record_id,
+                RequestRecordHistory {
+                    api_key,
+                    logical_model,
+                    target,
+                },
+            ))
+        })
+        .collect()
+}
+
+impl RequestRecordRepository {
+    pub async fn list(
+        database: &DatabaseRuntime,
+        input: RequestRecordListQuery,
+    ) -> DbResult<RequestRecordListPage> {
+        validate_filters(&input.filters)?;
+        let limit = input.limit.unwrap_or(DEFAULT_LIST_LIMIT);
+        if !(1..=MAX_LIST_LIMIT).contains(&limit) {
+            return Err(PersistenceError::ParamInvalid(Some(format!(
+                "limit must be between 1 and {MAX_LIST_LIMIT}"
+            ))));
+        }
+        let fingerprint = filters_fingerprint(&input.filters)?;
+        let cursor = input
+            .cursor
+            .as_deref()
+            .map(|value| decode_cursor(value, &fingerprint))
+            .transpose()
+            .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
+        let filters = input.filters;
+        let query_fingerprint = fingerprint.clone();
+        let (projections, next_cursor) = database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(read_postgres_model, read_sqlite_model),
+                        {
+                            let mut query = request_record::table.into_boxed();
+                            if let Some(value) = filters.request_id.as_deref() {
+                                query = query.filter(request_record::dsl::request_id.eq(value));
+                            }
+                            if let Some(value) = filters.client_request_id.as_deref() {
+                                query =
+                                    query.filter(request_record::dsl::client_request_id.eq(value));
+                            }
+                            if let Some(value) = filters.api_key_id {
+                                query = query.filter(request_record::dsl::api_key_id.eq(value));
+                            }
+                            if let Some(value) = filters.provider_id {
+                                query = query.filter(request_record::dsl::provider_id.eq(value));
+                            }
+                            if let Some(value) = filters.model_id {
+                                query = query.filter(request_record::dsl::model_id.eq(value));
+                            }
+                            if let Some(value) = filters.source_id {
+                                query = query.filter(request_record::dsl::source_id.eq(value));
+                            }
+                            if let Some(value) = filters.provider_credential_id {
+                                query = query
+                                    .filter(request_record::dsl::provider_credential_id.eq(value));
+                            }
+                            if let Some(value) = filters.logical_model_id {
+                                query =
+                                    query.filter(request_record::dsl::logical_model_id.eq(value));
+                            }
+                            if let Some(value) = filters.requested_model_namespace {
+                                query = match value {
+                                    RequestedModelNamespace::Direct => query.filter(
+                                        request_record::dsl::requested_model_namespace
+                                            .eq("PHYSICAL"),
+                                    ),
+                                    RequestedModelNamespace::Logical => query.filter(
+                                        request_record::dsl::requested_model_namespace
+                                            .eq("LOGICAL"),
+                                    ),
+                                    RequestedModelNamespace::Unknown => query.filter(
+                                        request_record::dsl::requested_model_namespace
+                                            .eq("__UNKNOWN__"),
+                                    ),
+                                };
+                            }
+                            if let Some(value) = filters.requested_model_variant {
+                                query = match value {
+                                    RequestedModelVariant::Base => query.filter(
+                                        request_record::dsl::requested_model_variant.eq("BASE"),
+                                    ),
+                                    RequestedModelVariant::Suffix => query.filter(
+                                        request_record::dsl::requested_model_variant.eq("SUFFIX"),
+                                    ),
+                                    RequestedModelVariant::Unknown => query.filter(
+                                        request_record::dsl::requested_model_variant
+                                            .eq("__UNKNOWN__"),
+                                    ),
+                                };
+                            }
+                            if let Some(value) = filters.operation {
+                                query = query.filter(
+                                    request_record::dsl::operation
+                                        .eq(DbRequestOperation::from(value)),
+                                );
+                            }
+                            if let Some(value) = filters.status {
+                                query = query.filter(
+                                    request_record::dsl::status
+                                        .eq(DbRequestRecordStatus::from(value)),
+                                );
+                            }
+                            if let Some(value) = filters.stream_mode {
+                                query = query.filter(
+                                    request_record::dsl::stream_mode
+                                        .eq(DbRequestStreamMode::from(value)),
+                                );
+                            }
+                            if let Some(value) = filters.downstream_protocol {
+                                query = query.filter(
+                                    request_record::dsl::downstream_protocol
+                                        .eq(DbDownstreamProtocol::from(value)),
+                                );
+                            }
+                            if let Some(value) = filters.upstream_protocol {
+                                query = query.filter(
+                                    request_record::dsl::upstream_protocol
+                                        .eq(DbUpstreamProtocol::from(value)),
+                                );
+                            }
+                            if let Some(is_null) = filters.upstream_protocol_is_null {
+                                query = if is_null {
+                                    query.filter(request_record::dsl::upstream_protocol.is_null())
+                                } else {
+                                    query.filter(
+                                        request_record::dsl::upstream_protocol.is_not_null(),
+                                    )
+                                };
+                            }
+                            if let Some(value) = filters.terminal_stage {
+                                query = query.filter(
+                                    request_record::dsl::terminal_stage
+                                        .eq(DbExecutionStage::from(value)),
+                                );
+                            }
+                            if let Some(value) = filters.visibility {
+                                query = query.filter(
+                                    request_record::dsl::visibility
+                                        .eq(DbResponseVisibility::from(value)),
+                                );
+                            }
+                            if let Some(value) = filters.error_code {
+                                query = query.filter(
+                                    request_record::dsl::error_code.eq(Some(value.as_str())),
+                                );
+                            }
+                            if let Some(value) = filters.received_at_from {
+                                query = query.filter(request_record::dsl::received_at.ge(value));
+                            }
+                            if let Some(value) = filters.received_at_to {
+                                query = query.filter(request_record::dsl::received_at.lt(value));
+                            }
+                            if let Some(value) = filters.total_duration_ms_min {
+                                query =
+                                    query.filter(request_record::dsl::total_duration_ms.ge(value));
+                            }
+                            if let Some(value) = filters.total_duration_ms_max {
+                                query =
+                                    query.filter(request_record::dsl::total_duration_ms.le(value));
+                            }
+                            if filters.known_token_lower_bound_min.is_some()
+                                || filters.known_token_lower_bound_max.is_some()
+                            {
+                                let mut usage_ids = usage_fact::table
+                                    .select(usage_fact::dsl::request_record_id)
+                                    .into_boxed();
+                                if let Some(value) = filters.known_token_lower_bound_min {
+                                    usage_ids = usage_ids
+                                        .filter(usage_fact::dsl::known_token_lower_bound.ge(value));
+                                }
+                                if let Some(value) = filters.known_token_lower_bound_max {
+                                    usage_ids = usage_ids
+                                        .filter(usage_fact::dsl::known_token_lower_bound.le(value));
+                                }
+                                query =
+                                    query.filter(request_record::dsl::record_id.eq_any(usage_ids));
+                            }
+                            let transform_filters =
+                                crate::transform_diagnostics::TransformDiagnosticFilters {
+                                    outcome: filters.transform_outcome,
+                                    segment: filters.transform_segment,
+                                    issue_outcome: filters.transform_issue_outcome,
+                                    action: filters.transform_action,
+                                    reason_code: filters.transform_reason_code,
+                                    failure_origin: filters.transform_failure_origin,
+                                    failure_origin_is_null: filters
+                                        .transform_failure_origin_is_null,
+                                };
+                            if let Some(predicate) =
+                                crate::transform_diagnostics::request_record_filter_predicate(
+                                    "request_record",
+                                    transform_filters,
+                                )
+                            {
+                                query = query.filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
+                                    &predicate,
+                                ));
+                            }
+                            if let Some(cursor) = cursor {
+                                query = query.filter(
+                                    request_record::dsl::received_at.lt(cursor.received_at).or(
+                                        request_record::dsl::received_at
+                                            .eq(cursor.received_at)
+                                            .and(
+                                                request_record::dsl::record_id.lt(cursor.record_id),
+                                            ),
+                                    ),
+                                );
+                            }
+
+                            let mut rows = diesel_async::RunQueryDsl::load::<
+                                RequestRecordListProjectionRowDb,
+                            >(
+                                query
+                                    .order((
+                                        request_record::dsl::received_at.desc(),
+                                        request_record::dsl::record_id.desc(),
+                                    ))
+                                    .limit(limit + 1)
+                                    .select(RequestRecordListProjectionRowDb::as_select()),
+                                &mut **conn,
+                            )
+                            .await
+                            .map(|rows| {
+                                rows.into_iter()
+                                    .map(RequestRecordListProjectionRowDb::from_db)
+                                    .collect::<Vec<_>>()
+                            })
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "Failed to list RequestRecord hot projections: {error}"
+                                )))
+                            })?;
+                            let has_more = rows.len() > limit as usize;
+                            if has_more {
+                                rows.pop();
+                            }
+                            let next_cursor = if has_more {
+                                rows.last()
+                                    .map(|row| {
+                                        encode_cursor(
+                                            KeysetCursor {
+                                                received_at: row.received_at,
+                                                record_id: row.record_id,
+                                            },
+                                            &query_fingerprint,
+                                        )
+                                    })
+                                    .transpose()
+                                    .map_err(|error| {
+                                        PersistenceError::InternalServerError(Some(
+                                            error.to_string(),
+                                        ))
+                                    })?
+                            } else {
+                                None
+                            };
+                            Ok((rows, next_cursor))
+                        }
+                    )
+                })
+            })
+            .await?;
+
+        let record_ids = projections
+            .iter()
+            .map(|row| row.record_id)
+            .collect::<Vec<_>>();
+        let references = projections
+            .iter()
+            .map(HistoryReference::from_list)
+            .collect::<Vec<_>>();
+        let mut http = Self::load_list_http_facts(database, &record_ids).await?;
+        let mut histories = Self::load_histories(database, references).await?;
+        let usage_facts =
+            UsageFactRepository::load_for_request_records(database, &record_ids).await?;
+        let items = projections
+            .into_iter()
+            .map(|row| {
+                let http = http
+                    .remove(&row.record_id)
+                    .ok_or_else(|| inconsistent_history("missing list Detail facts"))?;
+                let history = histories
+                    .remove(&row.record_id)
+                    .ok_or_else(|| inconsistent_history("missing list historical labels"))?;
+                Ok(RequestRecordListRow::from_parts(row, http, history))
+            })
+            .collect::<DbResult<Vec<_>>>()?;
+        Ok(RequestRecordListPage {
+            items,
+            usage_facts,
+            next_cursor,
+        })
+    }
+}
+
+impl RequestRecordRepository {
+    pub async fn get_by_request_id(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<RequestRecordRow> {
+        let request_id = request_id.to_string();
+        let (parent, detail) = database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(terminal_postgres_model, terminal_sqlite_model),
+                        {
+                            let parent =
+                                diesel_async::RunQueryDsl::first::<TerminalRequestRecordRowDb>(
+                                    request_record::table
+                                        .filter(request_record::dsl::request_id.eq(&request_id))
+                                        .select(TerminalRequestRecordRowDb::as_select()),
+                                    &mut **conn,
+                                )
+                                .await
+                                .map(TerminalRequestRecordRowDb::from_db)
+                                .map_err(|error| match error {
+                                    diesel::result::Error::NotFound => {
+                                        PersistenceError::NotFound(Some(request_id.clone()))
+                                    }
+                                    error => PersistenceError::DatabaseFatal(Some(format!(
+                                        "Failed to read RequestRecord hot row: {error}"
+                                    ))),
+                                })?;
+                            let detail = diesel_async::RunQueryDsl::first::<
+                                TerminalRequestRecordDetailRowDb,
+                            >(
+                                request_record_detail::table
+                                    .filter(
+                                        request_record_detail::dsl::request_record_id
+                                            .eq(parent.record_id),
+                                    )
+                                    .select(TerminalRequestRecordDetailRowDb::as_select()),
+                                &mut **conn,
+                            )
+                            .await
+                            .map(TerminalRequestRecordDetailRowDb::from_db)
+                            .map_err(|error| match error {
+                                diesel::result::Error::NotFound => {
+                                    PersistenceError::DatabaseFatal(Some(
+                                        "RequestRecord is missing its required Detail".to_string(),
+                                    ))
+                                }
+                                error => PersistenceError::DatabaseFatal(Some(format!(
+                                    "Failed to read RequestRecord Detail: {error}"
+                                ))),
+                            })?;
+                            Ok((parent, detail))
+                        }
+                    )
+                })
+            })
+            .await?;
+        validate_detail(&parent, &detail)?;
+        let mut histories =
+            Self::load_histories(database, vec![HistoryReference::from_terminal(&parent)]).await?;
+        let history = histories
+            .remove(&parent.record_id)
+            .ok_or_else(|| inconsistent_history("missing assembled history"))?;
+        Ok(RequestRecordRow::from_parts(parent, detail, history))
+    }
+
+    pub async fn get_with_usage_fact_by_request_id(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<(RequestRecordRow, Option<UsageFact>)> {
+        let row = Self::get_by_request_id(database, request_id).await?;
+        let mut facts =
+            UsageFactRepository::load_for_request_records(database, &[row.record_id()]).await?;
+        let fact = facts.remove(&row.record_id());
+        Ok((row, fact))
+    }
+
+    pub async fn get_by_record_id_for_metrics(
+        database: &DatabaseRuntime,
+        record_id: i64,
+    ) -> DbResult<RequestRecordRow> {
+        let mut rows = Self::load_by_record_ids(database, &[record_id]).await?;
+        rows.remove(&record_id).ok_or_else(|| {
+            PersistenceError::NotFound(Some(format!("RequestRecord id={record_id}")))
+        })
+    }
+
+    pub async fn load_existing_logical_model_ids(
+        database: &DatabaseRuntime,
+        logical_model_ids: &[i64],
+    ) -> DbResult<BTreeSet<i64>> {
+        if logical_model_ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let logical_model_ids = logical_model_ids.to_vec();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::load::<i64>(
+                            logical_model::table
+                                .filter(logical_model::dsl::id.eq_any(logical_model_ids))
+                                .filter(logical_model::dsl::deleted_at.is_null())
+                                .select(logical_model::dsl::id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|ids| ids.into_iter().collect())
+                        .map_err(|error| {
+                            PersistenceError::DatabaseFatal(Some(format!(
+                                "Failed to load live Logical Model identities: {error}"
+                            )))
+                        })
+                    })
+                })
+            })
+            .await
+    }
+
+    async fn load_list_http_facts(
+        database: &DatabaseRuntime,
+        record_ids: &[i64],
+    ) -> DbResult<BTreeMap<i64, RequestRecordListHttpFacts>> {
+        if record_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let record_ids = record_ids.to_vec();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::load::<(
+                            i64,
+                            Option<String>,
+                            Option<String>,
+                            DbUpstreamOutcome,
+                            DbActualResponseMode,
+                            Option<i32>,
+                            Option<i32>,
+                            Option<i32>,
+                        )>(
+                            request_record_detail::table
+                                .filter(
+                                    request_record_detail::dsl::request_record_id
+                                        .eq_any(record_ids),
+                                )
+                                .select((
+                                    request_record_detail::dsl::request_record_id,
+                                    request_record_detail::dsl::base_requested_model_name,
+                                    request_record_detail::dsl::resolved_patch_suffix,
+                                    request_record_detail::dsl::upstream_outcome,
+                                    request_record_detail::dsl::actual_response_mode,
+                                    request_record_detail::dsl::upstream_http_status,
+                                    request_record_detail::dsl::downstream_http_status,
+                                    request_record_detail::dsl::error_http_status,
+                                )),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|rows| {
+                            rows.into_iter()
+                                .map(
+                                    |(
+                                        record_id,
+                                        base_requested_model_name,
+                                        resolved_patch_suffix,
+                                        upstream_outcome,
+                                        actual_response_mode,
+                                        upstream_http_status,
+                                        downstream_http_status,
+                                        error_http_status,
+                                    )| {
+                                        (
+                                            record_id,
+                                            RequestRecordListHttpFacts {
+                                                base_requested_model_name,
+                                                resolved_patch_suffix,
+                                                upstream_outcome: upstream_outcome.into(),
+                                                actual_response_mode: actual_response_mode.into(),
+                                                upstream_http_status,
+                                                downstream_http_status,
+                                                error_http_status,
+                                            },
+                                        )
+                                    },
+                                )
+                                .collect()
+                        })
+                        .map_err(|error| {
+                            PersistenceError::DatabaseFatal(Some(format!(
+                                "Failed to load RequestRecord list HTTP facts: {error}"
+                            )))
+                        })
+                    })
+                })
+            })
+            .await
+    }
+}
+
+fn validate_detail(
+    parent: &TerminalRequestRecordRow,
+    detail: &TerminalRequestRecordDetailRow,
+) -> DbResult<()> {
+    if parent.record_id != detail.request_record_id {
+        return Err(inconsistent_history("Detail owner mismatch"));
+    }
+    if !super::persist::is_supported_evidence_schema(detail.evidence_schema_version) {
+        return Err(PersistenceError::DatabaseFatal(Some(
+            "RequestRecord Detail uses an unsupported Evidence schema".to_string(),
+        )));
+    }
+    if detail.evidence_content_sha256.len() != 32 {
+        return Err(PersistenceError::DatabaseFatal(Some(
+            "RequestRecord Detail has an invalid Evidence digest".to_string(),
+        )));
+    }
+    if let Some(target) = detail.upstream_request_target.as_deref()
+        && (!target.starts_with('/')
+            || detail
+                .upstream_request_target_original_bytes
+                .is_none_or(|bytes| bytes < target.len() as i64))
+    {
+        return Err(PersistenceError::DatabaseFatal(Some(
+            "RequestRecord Detail has an invalid redacted upstream request-target".to_string(),
+        )));
+    }
+    Ok(())
+}
+
+impl RequestRecordRepository {
+    pub async fn load_by_record_ids(
+        database: &DatabaseRuntime,
+        record_ids: &[i64],
+    ) -> DbResult<BTreeMap<i64, RequestRecordRow>> {
+        const MAX_BATCH: usize = 5_000;
+        if record_ids.len() > MAX_BATCH || record_ids.iter().any(|id| *id <= 0) {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "RequestRecord history batch must contain at most 5,000 positive ids".into(),
+            )));
+        }
+        let record_ids = record_ids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        if record_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows = database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(terminal_postgres_model, terminal_sqlite_model),
+                        {
+                            diesel_async::RunQueryDsl::load::<(
+                                TerminalRequestRecordRowDb,
+                                TerminalRequestRecordDetailRowDb,
+                            )>(
+                                request_record::table
+                                    .inner_join(request_record_detail::table)
+                                    .filter(request_record::dsl::record_id.eq_any(&record_ids))
+                                    .order(request_record::dsl::record_id.asc())
+                                    .select((
+                                        TerminalRequestRecordRowDb::as_select(),
+                                        TerminalRequestRecordDetailRowDb::as_select(),
+                                    )),
+                                &mut **conn,
+                            )
+                            .await
+                            .map(|rows| {
+                                rows.into_iter()
+                                    .map(|(parent, detail)| {
+                                        (
+                                            TerminalRequestRecordRowDb::from_db(parent),
+                                            TerminalRequestRecordDetailRowDb::from_db(detail),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "Failed to load Cost Analysis RequestRecord batch: {error}"
+                                )))
+                            })
+                        }
+                    )
+                })
+            })
+            .await?;
+        for (parent, detail) in &rows {
+            validate_detail(parent, detail)?;
+        }
+        let references = rows
+            .iter()
+            .map(|(parent, _)| HistoryReference::from_terminal(parent))
+            .collect();
+        let mut histories = Self::load_histories(database, references).await?;
+        rows.into_iter()
+            .map(|(parent, detail)| {
+                let record_id = parent.record_id;
+                let history = histories
+                    .remove(&record_id)
+                    .ok_or_else(|| inconsistent_history("missing Cost Analysis history"))?;
+                Ok((
+                    record_id,
+                    RequestRecordRow::from_parts(parent, detail, history),
+                ))
+            })
+            .collect()
+    }
+
+    async fn load_histories(
+        database: &DatabaseRuntime,
+        references: Vec<HistoryReference>,
+    ) -> DbResult<BTreeMap<i64, RequestRecordHistory>> {
+        if references.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let api_key_version_ids = references
+            .iter()
+            .map(|reference| reference.api_key_version_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let api_key_credential_ids = references
+            .iter()
+            .map(|reference| reference.api_key_credential_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let logical_root_ids = references
+            .iter()
+            .filter_map(|reference| reference.logical_model.map(|value| value.0))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let logical_version_ids = references
+            .iter()
+            .filter_map(|reference| reference.logical_model.map(|value| value.1))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let provider_root_ids = references
+            .iter()
+            .filter_map(|reference| reference.provider.map(|value| value.0))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let provider_version_ids = references
+            .iter()
+            .filter_map(|reference| reference.provider.map(|value| value.1))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let model_root_ids = references
+            .iter()
+            .filter_map(|reference| reference.model.map(|value| value.0))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let model_version_ids = references
+            .iter()
+            .filter_map(|reference| reference.model.map(|value| value.1))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let source_root_ids = references
+            .iter()
+            .filter_map(|reference| reference.source.map(|value| value.0))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let source_version_ids = references
+            .iter()
+            .filter_map(|reference| reference.source.map(|value| value.1))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let provider_credential_ids = references
+            .iter()
+            .filter_map(|reference| reference.provider_credential_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+
+        let rows = database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let api_key_versions =
+                            diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
+                                api_key_version::table
+                                    .filter(api_key_version::dsl::id.eq_any(api_key_version_ids))
+                                    .select((
+                                        api_key_version::dsl::id,
+                                        api_key_version::dsl::api_key_id,
+                                        api_key_version::dsl::version_no,
+                                        api_key_version::dsl::name,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await?;
+                        let api_key_credentials =
+                            diesel_async::RunQueryDsl::load::<(i64, i64, String, String)>(
+                                api_key_credential::table
+                                    .filter(
+                                        api_key_credential::dsl::id.eq_any(api_key_credential_ids),
+                                    )
+                                    .select((
+                                        api_key_credential::dsl::id,
+                                        api_key_credential::dsl::api_key_id,
+                                        api_key_credential::dsl::key_prefix,
+                                        api_key_credential::dsl::key_last4,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await?;
+                        let logical_roots = diesel_async::RunQueryDsl::load::<(i64, Option<i64>)>(
+                            logical_model::table
+                                .filter(logical_model::dsl::id.eq_any(logical_root_ids))
+                                .select((logical_model::dsl::id, logical_model::dsl::deleted_at)),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let logical_versions =
+                            diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
+                                logical_model_version::table
+                                    .filter(
+                                        logical_model_version::dsl::id.eq_any(logical_version_ids),
+                                    )
+                                    .select((
+                                        logical_model_version::dsl::id,
+                                        logical_model_version::dsl::logical_model_id,
+                                        logical_model_version::dsl::version_no,
+                                        logical_model_version::dsl::public_name,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await?;
+                        let provider_roots = diesel_async::RunQueryDsl::load::<(i64, String)>(
+                            provider::table
+                                .filter(provider::dsl::id.eq_any(provider_root_ids))
+                                .select((provider::dsl::id, provider::dsl::provider_key)),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let provider_versions =
+                            diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
+                                provider_version::table
+                                    .filter(provider_version::dsl::id.eq_any(provider_version_ids))
+                                    .select((
+                                        provider_version::dsl::id,
+                                        provider_version::dsl::provider_id,
+                                        provider_version::dsl::version_no,
+                                        provider_version::dsl::name,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await?;
+                        let model_roots =
+                            diesel_async::RunQueryDsl::load::<(i64, i64, DbModelKind)>(
+                                model::table
+                                    .filter(model::dsl::id.eq_any(model_root_ids))
+                                    .select((
+                                        model::dsl::id,
+                                        model::dsl::provider_id,
+                                        model::dsl::model_kind,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await?;
+                        let model_versions = diesel_async::RunQueryDsl::load::<(
+                            i64,
+                            i64,
+                            i64,
+                            i64,
+                            String,
+                            String,
+                        )>(
+                            model_version::table
+                                .filter(model_version::dsl::id.eq_any(model_version_ids))
+                                .select((
+                                    model_version::dsl::id,
+                                    model_version::dsl::model_id,
+                                    model_version::dsl::provider_id,
+                                    model_version::dsl::version_no,
+                                    model_version::dsl::public_name,
+                                    model_version::dsl::upstream_model_name,
+                                )),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let source_roots = diesel_async::RunQueryDsl::load::<(
+                            i64,
+                            i64,
+                            DbUpstreamProfileType,
+                            DbUpstreamProtocol,
+                        )>(
+                            upstream_source::table
+                                .filter(upstream_source::dsl::id.eq_any(source_root_ids))
+                                .select((
+                                    upstream_source::dsl::id,
+                                    upstream_source::dsl::provider_id,
+                                    upstream_source::dsl::profile_type,
+                                    upstream_source::dsl::wire_family,
+                                )),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let source_versions = diesel_async::RunQueryDsl::load::<(i64, i64, i64)>(
+                            upstream_source_version::table
+                                .filter(upstream_source_version::dsl::id.eq_any(source_version_ids))
+                                .select((
+                                    upstream_source_version::dsl::id,
+                                    upstream_source_version::dsl::source_id,
+                                    upstream_source_version::dsl::version_no,
+                                )),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let provider_credentials =
+                            diesel_async::RunQueryDsl::load::<(i64, i64, String, String)>(
+                                provider_credential::table
+                                    .filter(
+                                        provider_credential::dsl::id
+                                            .eq_any(provider_credential_ids),
+                                    )
+                                    .select((
+                                        provider_credential::dsl::id,
+                                        provider_credential::dsl::provider_id,
+                                        provider_credential::dsl::key_prefix,
+                                        provider_credential::dsl::key_last4,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await?;
+                        Ok(HistoryRows {
+                            api_key_versions,
+                            api_key_credentials,
+                            logical_roots,
+                            logical_versions,
+                            provider_roots,
+                            provider_versions,
+                            model_roots,
+                            model_versions,
+                            source_roots,
+                            source_versions,
+                            provider_credentials,
+                        })
+                    })
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PersistenceError::DatabaseFatal(_) => error,
+                error => PersistenceError::DatabaseFatal(Some(format!(
+                    "Failed to batch RequestRecord historical labels: {error}"
+                ))),
+            })?;
+        assemble_histories(references, rows)
+    }
 }

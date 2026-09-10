@@ -31,7 +31,6 @@ use cyder_database::{
     metrics::MetricUsageAggregate,
     stat::{DashboardOverviewStats as DbDashboardOverviewStats, DashboardTopModelItem},
 };
-use cyder_domain::enums::FxRateProvider;
 
 use super::{
     configured_timezone, reject_query,
@@ -44,8 +43,8 @@ pub(super) struct DashboardOverviewStats {
     enabled_provider_count: i64,
     model_count: i64,
     enabled_model_count: i64,
-    provider_key_count: i64,
-    enabled_provider_key_count: i64,
+    provider_credential_count: i64,
+    enabled_provider_credential_count: i64,
     api_key_count: i64,
     enabled_api_key_count: i64,
 }
@@ -57,8 +56,8 @@ impl From<DbDashboardOverviewStats> for DashboardOverviewStats {
             enabled_provider_count: value.enabled_provider_count,
             model_count: value.model_count,
             enabled_model_count: value.enabled_model_count,
-            provider_key_count: value.provider_key_count,
-            enabled_provider_key_count: value.enabled_provider_key_count,
+            provider_credential_count: value.provider_credential_count,
+            enabled_provider_credential_count: value.enabled_provider_credential_count,
             api_key_count: value.api_key_count,
             enabled_api_key_count: value.enabled_api_key_count,
         }
@@ -126,8 +125,7 @@ pub(super) struct DashboardFxRateSignal {
     health: FxSourceHealth,
     pub(super) attention_required: bool,
     automatic_enabled: bool,
-    manual_override: bool,
-    active_provider: FxRateProvider,
+    latest_source: Option<String>,
     last_success_at: Option<i64>,
     stale_age_ms: Option<i64>,
     latest_fact_id: Option<i64>,
@@ -147,8 +145,7 @@ impl From<FxRateStatus> for DashboardFxRateSignal {
                     | FxSourceHealth::ManualOverride
             ),
             automatic_enabled: status.source_state.automatic_enabled,
-            manual_override: status.source_state.manual_override,
-            active_provider: status.source_state.active_provider,
+            latest_source: status.latest_source,
             last_success_at: status.source_state.last_success_at,
             stale_age_ms: status.stale_age_ms,
             latest_fact_id: status.latest_fact_id,

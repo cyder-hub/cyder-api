@@ -10,6 +10,7 @@ use tempfile::{NamedTempFile, TempPath};
 use {
     cyder_database::{
         cost_analysis::{CostAnalysisRepository, CostAnalysisRepositoryError},
+        request_record::RequestRecordRepository,
         runtime::DatabaseWorkload,
     },
     cyder_domain::logical_model::RequestedModelNamespace,
@@ -25,7 +26,7 @@ use super::{
 
 pub(crate) const COST_ANALYSIS_EXPORT_FINGERPRINT_BINDING: &str = "cost_analysis_export_v2";
 
-pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 71] = [
+pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 72] = [
     "request_id",
     "cost_event_at_ms",
     "cost_event_at_utc",
@@ -42,7 +43,7 @@ pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 71] = [
     "source_id",
     "source_name",
     "model_id",
-    "model_name",
+    "model_public_name",
     "requested_model_namespace",
     "requested_model_variant",
     "requested_model_full_name",
@@ -50,8 +51,9 @@ pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 71] = [
     "requested_model_suffix",
     "logical_model_bucket_kind",
     "logical_model_id",
-    "logical_model_name_snapshot",
-    "logical_model_revision",
+    "logical_model_public_name",
+    "logical_model_version_id",
+    "logical_model_version_no",
     "logical_model_exists",
     "downstream_protocol",
     "upstream_protocol",
@@ -84,8 +86,8 @@ pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 71] = [
     "context_state",
     "rate_card_id",
     "rate_card_version_id",
-    "rate_card_version_number",
-    "promotion_id",
+    "selected_price_profile",
+    "pricing_adjustment_id",
     "local_currency_code",
     "calculated_amount_picos",
     "known_subtotal_amount_picos",
@@ -168,6 +170,19 @@ impl CostAnalysisService {
         )
         .await
         .map_err(map_export_repository_error)?;
+        super::reconciliation::status_from_state(
+            &snapshot.state,
+            chrono::Utc::now().timestamp_millis().max(0),
+        )?;
+        let record_ids = snapshot
+            .rows
+            .iter()
+            .map(|row| row.parent.request_record_id)
+            .collect::<Vec<_>>();
+        let records =
+            RequestRecordRepository::load_by_record_ids(self.database.as_ref(), &record_ids)
+                .await
+                .map_err(|_| CostAnalysisError::Storage)?;
         let live_entities = CostAnalysisRepository::load_live_entities(
             self.database.as_ref(),
             &snapshot.rows,
@@ -178,7 +193,12 @@ impl CostAnalysisService {
         let details = snapshot
             .rows
             .iter()
-            .map(|row| decode_request_detail(row, Some(&live_entities)))
+            .map(|row| {
+                let record = records
+                    .get(&row.parent.request_record_id)
+                    .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+                decode_request_detail(row, record, Some(&live_entities))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let generated_at = Utc::now();
         tokio::task::spawn_blocking(move || write_export_file(details, generated_at))
@@ -267,7 +287,7 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
     record.push(optional_number(detail.source_id));
     record.push(optional_text(detail.source_name.as_deref()));
     record.push(optional_number(detail.model_id));
-    record.push(optional_text(detail.model_name.as_deref()));
+    record.push(optional_text(detail.model_public_name.as_deref()));
     record.push(wire(&detail.requested_model.namespace)?);
     record.push(wire(&detail.requested_model.variant)?);
     record.push(optional_text(detail.requested_model.full_name.as_deref()));
@@ -281,10 +301,13 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
         detail
             .logical_model
             .as_ref()
-            .map(|value| value.name_snapshot.as_str()),
+            .map(|value| value.public_name.as_str()),
     ));
     record.push(optional_number(
-        detail.logical_model.as_ref().map(|value| value.revision),
+        detail.logical_model.as_ref().map(|value| value.version_id),
+    ));
+    record.push(optional_number(
+        detail.logical_model.as_ref().map(|value| value.version_no),
     ));
     record.push(
         detail
@@ -334,8 +357,10 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
     record.push(optional_wire(detail.local_cost.context_state.as_ref())?);
     record.push(optional_number(detail.local_cost.rate_card_id));
     record.push(optional_number(detail.local_cost.rate_card_version_id));
-    record.push(optional_number(detail.local_cost.rate_card_version_number));
-    record.push(optional_number(detail.local_cost.promotion_id));
+    record.push(optional_wire(
+        detail.local_cost.selected_price_profile.as_ref(),
+    )?);
+    record.push(optional_number(detail.local_cost.pricing_adjustment_id));
     record.push(
         detail
             .local_cost
@@ -453,15 +478,16 @@ mod tests {
             },
             "logical_model": {
                 "id": 17,
-                "name_snapshot": "historical-logical",
-                "revision": 4,
+                "public_name": "historical-logical",
+                "version_id": 18,
+                "version_no": 4,
                 "exists": false
             },
             "provider_id": 12,
             "provider_name": "供应商, \"quoted\"\nnext",
             "provider_exists": true,
             "model_id": 13,
-            "model_name": "模型",
+            "model_public_name": "模型",
             "model_exists": true,
             "source_id": 14,
             "source_name": "source",
@@ -484,8 +510,8 @@ mod tests {
                 "rate_card_id": 15,
                 "rate_card_exists": true,
                 "rate_card_version_id": 16,
-                "rate_card_version_number": 3,
-                "promotion_id": null
+                "selected_price_profile": "STANDARD",
+                "pricing_adjustment_id": null
             },
             "reported_cost": {
                 "profile": "OPENROUTER_USAGE_COST_USD",
@@ -559,7 +585,7 @@ mod tests {
         );
         assert_eq!(record.get(column("logical_model_id")), Some("17"));
         assert_eq!(
-            record.get(column("logical_model_name_snapshot")),
+            record.get(column("logical_model_public_name")),
             Some("historical-logical")
         );
         assert_eq!(record.get(column("logical_model_exists")), Some("false"));
@@ -599,7 +625,11 @@ mod tests {
             .position(|header| *header == "logical_model_bucket_kind")
             .unwrap();
         assert_eq!(record[column], "UNRESOLVED_LOGICAL");
-        for header in ["logical_model_id", "logical_model_revision"] {
+        for header in [
+            "logical_model_id",
+            "logical_model_version_id",
+            "logical_model_version_no",
+        ] {
             let column = COST_ANALYSIS_CSV_HEADERS
                 .iter()
                 .position(|candidate| *candidate == header)

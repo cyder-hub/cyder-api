@@ -55,144 +55,86 @@ pub struct UpdateApiKeyData {
     pub quota_monthly_tokens: Option<Option<i64>>,
 }
 
-macro_rules! api_key_rows {
-    ($module:ident, $schema:ident) => {
-        pub(crate) mod $module {
-            use super::*;
-            use crate::$schema::api_key;
-
-            #[derive(Queryable, Selectable, Identifiable)]
-            #[diesel(table_name = api_key)]
-            pub(crate) struct ApiKeyDb {
-                id: i64,
-                api_key_hash: String,
-                key_prefix: String,
-                key_last4: String,
-                name: String,
-                description: Option<String>,
-                #[diesel(deserialize_as = crate::schema::db_enum::DbAction)]
-                default_action: Action,
-                is_enabled: bool,
-                expires_at: Option<i64>,
-                rate_limit_rpm: Option<i32>,
-                max_concurrent_requests: Option<i32>,
-                quota_daily_requests: Option<i64>,
-                quota_daily_tokens: Option<i64>,
-                quota_monthly_tokens: Option<i64>,
-                deleted_at: Option<i64>,
-                created_at: i64,
-                updated_at: i64,
-            }
-
-            #[derive(Insertable)]
-            #[diesel(table_name = api_key)]
-            pub(crate) struct NewApiKeyDb {
-                id: i64,
-                api_key_hash: String,
-                key_prefix: String,
-                key_last4: String,
-                name: String,
-                description: Option<String>,
-                #[diesel(serialize_as = crate::schema::db_enum::DbAction)]
-                default_action: Action,
-                is_enabled: bool,
-                expires_at: Option<i64>,
-                rate_limit_rpm: Option<i32>,
-                max_concurrent_requests: Option<i32>,
-                quota_daily_requests: Option<i64>,
-                quota_daily_tokens: Option<i64>,
-                quota_monthly_tokens: Option<i64>,
-                deleted_at: Option<i64>,
-                created_at: i64,
-                updated_at: i64,
-            }
-
-            #[derive(AsChangeset)]
-            #[diesel(table_name = api_key)]
-            pub(crate) struct UpdateApiKeyDataDb {
-                name: Option<String>,
-                description: Option<Option<String>>,
-                #[diesel(serialize_as = crate::schema::db_enum::DbAction)]
-                default_action: Option<Action>,
-                is_enabled: Option<bool>,
-                expires_at: Option<Option<i64>>,
-                rate_limit_rpm: Option<Option<i32>>,
-                max_concurrent_requests: Option<Option<i32>>,
-                quota_daily_requests: Option<Option<i64>>,
-                quota_daily_tokens: Option<Option<i64>>,
-                quota_monthly_tokens: Option<Option<i64>>,
-            }
-
-            impl ApiKeyDb {
-                pub(crate) fn from_db(self) -> ApiKey {
-                    ApiKey {
-                        id: self.id,
-                        api_key_hash: self.api_key_hash,
-                        key_prefix: self.key_prefix,
-                        key_last4: self.key_last4,
-                        name: self.name,
-                        description: self.description,
-                        default_action: self.default_action,
-                        is_enabled: self.is_enabled,
-                        expires_at: self.expires_at,
-                        rate_limit_rpm: self.rate_limit_rpm,
-                        max_concurrent_requests: self.max_concurrent_requests,
-                        quota_daily_requests: self.quota_daily_requests,
-                        quota_daily_tokens: self.quota_daily_tokens,
-                        quota_monthly_tokens: self.quota_monthly_tokens,
-                        deleted_at: self.deleted_at,
-                        created_at: self.created_at,
-                        updated_at: self.updated_at,
-                    }
-                }
-            }
-
-            impl NewApiKeyDb {
-                pub(crate) fn to_db(value: &NewApiKey) -> Self {
-                    Self {
-                        id: value.id,
-                        api_key_hash: value.api_key_hash.clone(),
-                        key_prefix: value.key_prefix.clone(),
-                        key_last4: value.key_last4.clone(),
-                        name: value.name.clone(),
-                        description: value.description.clone(),
-                        default_action: value.default_action.clone(),
-                        is_enabled: value.is_enabled,
-                        expires_at: value.expires_at,
-                        rate_limit_rpm: value.rate_limit_rpm,
-                        max_concurrent_requests: value.max_concurrent_requests,
-                        quota_daily_requests: value.quota_daily_requests,
-                        quota_daily_tokens: value.quota_daily_tokens,
-                        quota_monthly_tokens: value.quota_monthly_tokens,
-                        deleted_at: value.deleted_at,
-                        created_at: value.created_at,
-                        updated_at: value.updated_at,
-                    }
-                }
-            }
-
-            impl UpdateApiKeyDataDb {
-                pub(crate) fn to_db(value: &UpdateApiKeyData) -> Self {
-                    Self {
-                        name: value.name.clone(),
-                        description: value.description.clone(),
-                        default_action: value.default_action.clone(),
-                        is_enabled: value.is_enabled,
-                        expires_at: value.expires_at,
-                        rate_limit_rpm: value.rate_limit_rpm,
-                        max_concurrent_requests: value.max_concurrent_requests,
-                        quota_daily_requests: value.quota_daily_requests,
-                        quota_daily_tokens: value.quota_daily_tokens,
-                        quota_monthly_tokens: value.quota_monthly_tokens,
-                    }
-                }
-            }
-        }
-    };
+#[derive(Queryable)]
+pub(crate) struct ApiKeyDb {
+    id: i64,
+    current_version_id: i64,
+    credential_id: i64,
+    revision: i64,
+    api_key_hash: Option<String>,
+    key_prefix: String,
+    key_last4: String,
+    name: String,
+    description: Option<String>,
+    default_action: crate::schema::db_enum::DbAction,
+    is_enabled: bool,
+    expires_at: Option<i64>,
+    rate_limit_rpm: Option<i32>,
+    max_concurrent_requests: Option<i32>,
+    quota_daily_requests: Option<i64>,
+    quota_daily_tokens: Option<i64>,
+    quota_monthly_tokens: Option<i64>,
+    deleted_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
 }
 
-api_key_rows!(_postgres_model, _postgres_schema);
-api_key_rows!(_sqlite_model, _sqlite_schema);
+impl ApiKeyDb {
+    pub(crate) fn from_db(self) -> ApiKey {
+        ApiKey {
+            id: self.id,
+            current_version_id: self.current_version_id,
+            credential_id: self.credential_id,
+            revision: self.revision,
+            api_key_hash: self.api_key_hash.unwrap_or_default(),
+            key_prefix: self.key_prefix,
+            key_last4: self.key_last4,
+            name: self.name,
+            description: self.description,
+            default_action: self.default_action.into(),
+            is_enabled: self.is_enabled,
+            expires_at: self.expires_at,
+            rate_limit_rpm: self.rate_limit_rpm,
+            max_concurrent_requests: self.max_concurrent_requests,
+            quota_daily_requests: self.quota_daily_requests,
+            quota_daily_tokens: self.quota_daily_tokens,
+            quota_monthly_tokens: self.quota_monthly_tokens,
+            deleted_at: self.deleted_at,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+mod _postgres_model {}
+mod _sqlite_model {}
+
+macro_rules! api_key_projection {
+    () => {
+        (
+            api_key::dsl::id,
+            api_key::dsl::current_version_id,
+            api_key_credential::dsl::id,
+            api_key::dsl::revision,
+            api_key_credential::dsl::api_key_hash,
+            api_key_credential::dsl::key_prefix,
+            api_key_credential::dsl::key_last4,
+            api_key_version::dsl::name,
+            api_key::dsl::description,
+            api_key_version::dsl::default_action,
+            api_key_version::dsl::is_enabled,
+            api_key_version::dsl::expires_at,
+            api_key_version::dsl::rate_limit_rpm,
+            api_key_version::dsl::max_concurrent_requests,
+            api_key_version::dsl::quota_daily_requests,
+            api_key_version::dsl::quota_daily_tokens,
+            api_key_version::dsl::quota_monthly_tokens,
+            api_key::dsl::deleted_at,
+            api_key::dsl::created_at,
+            api_key::dsl::updated_at,
+        )
+    };
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -251,6 +193,7 @@ pub struct ApiKeyCreditAccountSummary {
     pub currency_code: AccountCurrency,
     pub status: CreditAccountStatus,
     pub revision: i64,
+    pub balance_revision: i64,
     pub available_amount_micros: i64,
     pub available_sub_micro_nonzero: bool,
     pub consumed_amount_micros: i64,
@@ -265,6 +208,7 @@ pub struct ApiKeyCreditAccountSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateApiKeyMetadataPayload {
+    pub expected_revision: i64,
     pub name: Option<String>,
     #[serde(default, with = "::serde_with::rust::double_option")]
     pub description: Option<Option<String>>,
@@ -288,6 +232,9 @@ pub struct UpdateApiKeyMetadataPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeySummary {
     pub id: i64,
+    pub current_version_id: i64,
+    pub credential_id: i64,
+    pub revision: i64,
     pub key_prefix: String,
     pub key_last4: String,
     pub name: String,
@@ -309,6 +256,9 @@ pub struct ApiKeySummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeyDetail {
     pub id: i64,
+    pub current_version_id: i64,
+    pub credential_id: i64,
+    pub revision: i64,
     pub key_prefix: String,
     pub key_last4: String,
     pub name: String,
@@ -331,6 +281,8 @@ pub struct ApiKeyDetail {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ApiKeyReveal {
     pub id: i64,
+    pub credential_id: i64,
+    pub revision: i64,
     pub name: String,
     pub key_prefix: String,
     pub key_last4: String,
@@ -442,6 +394,8 @@ impl std::fmt::Debug for ApiKeyRevealMetadata {
 
 pub struct ApiKeyStoredSecret {
     pub id: i64,
+    pub credential_id: i64,
+    pub revision: i64,
     pub name: String,
     pub key_prefix: String,
     pub key_last4: String,
@@ -461,12 +415,6 @@ impl std::fmt::Debug for ApiKeyStoredSecret {
             .field("secret", &"<redacted>")
             .finish()
     }
-}
-
-#[derive(QueryableByName)]
-struct CreditAccountLockRow {
-    #[diesel(sql_type = diesel::sql_types::BigInt)]
-    id: i64,
 }
 
 pub(crate) fn key_prefix(secret: &str) -> String {
@@ -500,7 +448,6 @@ macro_rules! api_key_admin_async_transaction {
                 use self::_postgres_model::*;
                 use crate::_postgres_schema::*;
                 #[allow(unused_imports)]
-                use crate::api_key_acl_rule::_postgres_model::*;
                 use crate::credit::_postgres_model::*;
                 use diesel::prelude::*;
                 use diesel_async::AsyncConnection;
@@ -511,7 +458,6 @@ macro_rules! api_key_admin_async_transaction {
                 use self::_sqlite_model::*;
                 use crate::_sqlite_schema::*;
                 #[allow(unused_imports)]
-                use crate::api_key_acl_rule::_sqlite_model::*;
                 use crate::credit::_sqlite_model::*;
                 use diesel::prelude::*;
                 use diesel_async::AsyncConnection;
@@ -584,9 +530,10 @@ fn build_credit_account_summary(
     })?;
     Ok(ApiKeyCreditAccountSummary {
         id: account.id,
-        currency_code: account.currency,
+        currency_code: account.currency_code,
         status: account.status,
         revision: account.revision,
+        balance_revision: projection.revision,
         available_amount_micros,
         available_sub_micro_nonzero: projection.available_amount_picos != 0
             && available_amount_micros == 0,
@@ -667,34 +614,6 @@ macro_rules! load_credit_account_summary_async_in_tx {
         })?
         .map(|row| row.from_db());
         build_credit_account_summary(&account, &projection, plan.as_ref())?
-    }};
-}
-
-macro_rules! load_api_key_acl_rules_async_in_tx {
-    ($conn:ident, $api_key_id:expr) => {{
-        let query = api_key_acl_rule::table
-            .filter(
-                api_key_acl_rule::dsl::api_key_id
-                    .eq($api_key_id)
-                    .and(api_key_acl_rule::dsl::deleted_at.is_null()),
-            )
-            .order((
-                api_key_acl_rule::dsl::priority.asc(),
-                api_key_acl_rule::dsl::created_at.asc(),
-                api_key_acl_rule::dsl::id.asc(),
-            ))
-            .select(ApiKeyAclRuleDb::as_select());
-        let rows: Vec<ApiKeyAclRuleDb> = diesel_async::RunQueryDsl::load(query, &mut *$conn)
-            .await
-            .map_err(|error| {
-                PersistenceError::DatabaseFatal(Some(format!(
-                    "Failed to load api key ACL rules for {}: {}",
-                    $api_key_id, error
-                )))
-            })?;
-        Ok::<Vec<ApiKeyAclRule>, PersistenceError>(
-            rows.into_iter().map(ApiKeyAclRuleDb::from_db).collect(),
-        )
     }};
 }
 
@@ -779,24 +698,6 @@ macro_rules! validate_api_key_acl_targets_async_in_tx {
     }};
 }
 
-macro_rules! insert_api_key_acl_rules_async_in_tx {
-    ($conn:ident, $api_key_id:expr, $acl_rows:expr) => {{
-        for acl_row in $acl_rows {
-            let db_row = NewApiKeyAclRuleDb::to_db(acl_row);
-            let query = diesel::insert_into(api_key_acl_rule::table).values(db_row);
-            diesel_async::RunQueryDsl::execute(query, &mut *$conn)
-                .await
-                .map_err(|error| {
-                    PersistenceError::DatabaseFatal(Some(format!(
-                        "Failed to insert ACL rules for api key {}: {}",
-                        $api_key_id, error
-                    )))
-                })?;
-        }
-        Ok::<(), PersistenceError>(())
-    }};
-}
-
 fn default_api_key_action() -> Action {
     Action::Allow
 }
@@ -804,6 +705,9 @@ fn default_api_key_action() -> Action {
 fn build_summary(row: &ApiKey, credit_account: ApiKeyCreditAccountSummary) -> ApiKeySummary {
     ApiKeySummary {
         id: row.id,
+        current_version_id: row.current_version_id,
+        credential_id: row.credential_id,
+        revision: row.revision,
         key_prefix: row.key_prefix.clone(),
         key_last4: row.key_last4.clone(),
         name: row.name.clone(),
@@ -826,6 +730,8 @@ fn build_summary(row: &ApiKey, credit_account: ApiKeyCreditAccountSummary) -> Ap
 pub fn build_reveal(row: &ApiKey, secret: String, can_reveal: bool) -> ApiKeyReveal {
     ApiKeyReveal {
         id: row.id,
+        credential_id: row.credential_id,
+        revision: row.revision,
         name: row.name.clone(),
         key_prefix: row.key_prefix.clone(),
         key_last4: row.key_last4.clone(),
@@ -842,6 +748,9 @@ fn build_detail(
 ) -> ApiKeyDetail {
     ApiKeyDetail {
         id: row.id,
+        current_version_id: row.current_version_id,
+        credential_id: row.credential_id,
+        revision: row.revision,
         key_prefix: row.key_prefix.clone(),
         key_last4: row.key_last4.clone(),
         name: row.name.clone(),
@@ -863,7 +772,10 @@ fn build_detail(
 }
 
 mod repository;
+mod versioned_write;
+
 pub use repository::ApiKeyRepository;
+pub use versioned_write::{ApiKeyVersionedWriteError, ApiKeyVersionedWriter};
 
 #[cfg(test)]
 mod tests;

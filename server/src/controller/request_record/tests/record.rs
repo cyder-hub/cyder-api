@@ -73,7 +73,7 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
         "provider_id": 2,
         "model_id": 3,
         "source_id": 4,
-        "provider_key_id": 5,
+        "provider_credential_id": 5,
         "logical_model_id": 6,
         "requested_model_namespace": "LOGICAL",
         "requested_model_variant": "SUFFIX",
@@ -92,9 +92,9 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
         "total_duration_ms_max": 40,
         "known_token_lower_bound_min": 50,
         "known_token_lower_bound_max": 60,
-        "transform_outcome": "EVIDENCE_INCOMPLETE",
+        "transform_outcome": "FAILED",
         "transform_segment": "STREAM_RESPONSE",
-        "transform_issue_outcome": "FATAL_ERROR",
+        "transform_issue_outcome": "FAILED",
         "transform_action": "TERMINATE",
         "transform_reason_code": "SOURCE_DECODE_FAILED",
         "transform_failure_origin": "UPSTREAM_PAYLOAD",
@@ -114,7 +114,7 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
     assert_eq!(filters.provider_id, Some(2));
     assert_eq!(filters.model_id, Some(3));
     assert_eq!(filters.source_id, Some(4));
-    assert_eq!(filters.provider_key_id, Some(5));
+    assert_eq!(filters.provider_credential_id, Some(5));
     assert_eq!(filters.logical_model_id, Some(6));
     assert_eq!(
         filters.requested_model_namespace,
@@ -159,7 +159,7 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
     );
     assert_eq!(
         filters.transform_outcome,
-        Some(TransformDiagnosticOutcome::EvidenceIncomplete)
+        Some(cyder_domain::request_evidence::TransformProjectionOutcome::Failed)
     );
     assert_eq!(
         filters.transform_segment,
@@ -167,7 +167,7 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
     );
     assert_eq!(
         filters.transform_issue_outcome,
-        Some(TransformIssueOutcome::FatalError)
+        Some(cyder_domain::request_evidence::TransformProjectionOutcome::Failed)
     );
     assert_eq!(filters.transform_action, Some(TransformAction::Terminate));
     assert_eq!(
@@ -201,6 +201,7 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
 #[tokio::test]
 async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
     let database = TestDatabase::new_sqlite_default("request-record-controller-list.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let received_at = 1_700_000_000_000;
     for request_id in [
@@ -243,7 +244,7 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
     assert_eq!(
         item["requested_model"],
         json!({
-            "namespace": "LOGICAL",
+            "namespace": "DIRECT",
             "variant": "BASE",
             "full_name": "gateway-model",
             "base_name": "gateway-model",
@@ -318,6 +319,7 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
 async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound() {
     let database =
         TestDatabase::new_sqlite_default("request-record-transform-filters.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let first_id = "84070000-0000-4000-8000-000000000001";
     let second_id = "84070000-0000-4000-8000-000000000002";
@@ -327,15 +329,15 @@ async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound(
     insert_fatal_transform_record(&app_state, second_id, second_at).await;
 
     for uri in [
-        "/request-records?transform_outcome=FATAL_ERROR",
-        "/request-records?transform_segment=NON_STREAM_RESPONSE&transform_outcome=FATAL_ERROR",
-        "/request-records?transform_issue_outcome=FATAL_ERROR",
+        "/request-records?transform_outcome=FAILED",
+        "/request-records?transform_segment=NON_STREAM_RESPONSE&transform_outcome=FAILED",
+        "/request-records?transform_issue_outcome=FAILED",
         "/request-records?transform_action=TERMINATE",
         "/request-records?transform_reason_code=SOURCE_DECODE_FAILED",
         "/request-records?transform_failure_origin=UPSTREAM_PAYLOAD",
         "/request-records?upstream_protocol_is_null=false",
         "/request-records?transform_failure_origin_is_null=false",
-        "/request-records?downstream_protocol=OPENAI&upstream_protocol=OPENAI&transform_segment=NON_STREAM_RESPONSE&transform_issue_outcome=FATAL_ERROR&transform_action=TERMINATE&transform_reason_code=SOURCE_DECODE_FAILED&transform_failure_origin=UPSTREAM_PAYLOAD",
+        "/request-records?downstream_protocol=OPENAI&upstream_protocol=OPENAI&transform_segment=NON_STREAM_RESPONSE&transform_issue_outcome=FAILED&transform_action=TERMINATE&transform_reason_code=SOURCE_DECODE_FAILED&transform_failure_origin=UPSTREAM_PAYLOAD",
     ] {
         let response = send(&app_state, uri).await;
         assert_eq!(response.status(), StatusCode::OK, "URI {uri}");
@@ -352,7 +354,7 @@ async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound(
     let half_open = send(
         &app_state,
         &format!(
-            "/request-records?received_at_from={first_at}&received_at_to={second_at}&transform_outcome=FATAL_ERROR"
+            "/request-records?received_at_from={first_at}&received_at_to={second_at}&transform_outcome=FAILED"
         ),
     )
     .await;
@@ -366,7 +368,7 @@ async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound(
 
     let first = send(
         &app_state,
-        "/request-records?transform_outcome=FATAL_ERROR&limit=1",
+        "/request-records?transform_outcome=FAILED&limit=1",
     )
     .await;
     assert_eq!(first.status(), StatusCode::OK);
@@ -374,7 +376,7 @@ async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound(
     let cursor = first["data"]["next_cursor"].as_str().unwrap();
     let second = send(
         &app_state,
-        &format!("/request-records?transform_outcome=FATAL_ERROR&limit=1&cursor={cursor}"),
+        &format!("/request-records?transform_outcome=FAILED&limit=1&cursor={cursor}"),
     )
     .await;
     assert_eq!(second.status(), StatusCode::OK);
@@ -384,11 +386,11 @@ async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound(
 
     for mutation in [
         "transform_outcome=EXPLICIT_REJECT",
-        "transform_outcome=FATAL_ERROR&transform_segment=NON_STREAM_RESPONSE",
-        "transform_outcome=FATAL_ERROR&transform_issue_outcome=FATAL_ERROR",
-        "transform_outcome=FATAL_ERROR&transform_action=TERMINATE",
-        "transform_outcome=FATAL_ERROR&transform_reason_code=SOURCE_DECODE_FAILED",
-        "transform_outcome=FATAL_ERROR&transform_failure_origin=UPSTREAM_PAYLOAD",
+        "transform_outcome=FAILED&transform_segment=NON_STREAM_RESPONSE",
+        "transform_outcome=FAILED&transform_issue_outcome=FAILED",
+        "transform_outcome=FAILED&transform_action=TERMINATE",
+        "transform_outcome=FAILED&transform_reason_code=SOURCE_DECODE_FAILED",
+        "transform_outcome=FAILED&transform_failure_origin=UPSTREAM_PAYLOAD",
     ] {
         assert_eq!(
             send(
@@ -407,7 +409,7 @@ async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound(
         "/request-records?transform_issue_outcome=PASSTHROUGH",
         "/request-records?transform_outcome=fatal_error",
         "/request-records?transform_segment=response",
-        "/request-records?transform_unknown=FATAL_ERROR",
+        "/request-records?transform_unknown=FAILED",
     ] {
         assert_eq!(
             send(&app_state, invalid).await.status(),
@@ -456,6 +458,7 @@ async fn http_transform_filters_are_typed_composable_half_open_and_cursor_bound(
 async fn http_usage_fact_contract_and_known_lower_bound_filter_are_exact() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-usage-fact.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "4a1cc9e5-12f7-45eb-a020-71a0b742fef4";
     let record = success_record_fixture(request_id, 1_700_000_000_400);
@@ -640,27 +643,44 @@ async fn http_usage_fact_contract_and_known_lower_bound_filter_are_exact() {
 async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
     let database =
         TestDatabase::new_sqlite_default("r54-request-record-controller-logical.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     database
         .execute_unbounded_fixture_batch(
-            "INSERT INTO provider (
-                id, provider_key, name, provider_api_key_mode,
-                is_enabled, deleted_at, created_at, updated_at
-             ) VALUES (54010, 'r54-current-provider', 'R5.4 Current Provider',
-                'QUEUE', TRUE, NULL, 1, 1);
+            "BEGIN;
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
+             ) VALUES (54010, 54014, 'r54-current-provider', 'R5.4 Current Provider',
+                0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, default_source_id, created_at
+             ) VALUES (54014, 54010, 1, 'R5.4 Current Provider', TRUE, 'QUEUE', NULL, 1);
              INSERT INTO model (
-                id, provider_id, model_name, real_model_name, model_kind,
-                source_selection_mode, billing_mode, is_enabled, deleted_at,
-                created_at, updated_at
-             ) VALUES (54011, 54010, 'r54-current-target', 'r54-upstream', 'CHAT',
-                'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
+             ) VALUES (54011, 54010, 54015, 'r54-current-target', 'CHAT',
+                'FREE', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name, upstream_model_name,
+                source_selection_mode, is_enabled, direct_access_enabled, created_at
+             ) VALUES (54015, 54011, 54010, 1, 'r54-current-target', 'r54-upstream',
+                'INHERIT_ALL', TRUE, TRUE, 1);
              INSERT INTO logical_model (
-                id, name, description, model_kind, target_model_id,
-                is_enabled, revision, deleted_at, created_at, updated_at
+                id, current_version_id, current_public_name, model_kind,
+                description, revision, deleted_at, created_at, updated_at
              ) VALUES
-                (54012, 'renamed-current-logical', NULL, 'CHAT', 54011,
-                 TRUE, 9, NULL, 1, 1),
-                (54013, 'deleted-current-logical', NULL, 'CHAT', 54011,
-                 TRUE, 7, 2, 1, 2);",
+                (54012, 54024, 'renamed-current-logical', 'CHAT', NULL, 9, NULL, 1, 1),
+                (54013, 54025, 'deleted-current-logical', 'CHAT', NULL, 7, 2, 1, 2);
+             INSERT INTO logical_model_version (
+                id, logical_model_id, version_no, public_name, target_model_id,
+                is_enabled, created_at
+             ) VALUES
+                (54022, 54012, 4, 'historical-logical', 301, TRUE, 1),
+                (54024, 54012, 9, 'renamed-current-logical', 54011, TRUE, 1),
+                (54023, 54013, 2, 'deleted-snapshot', 301, TRUE, 1),
+                (54025, 54013, 7, 'deleted-current-logical', 54011, TRUE, 1);
+             COMMIT;",
         )
         .await;
     let app_state = create_test_app_state(database.clone()).await;
@@ -670,8 +690,9 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
     live.requested_model_name = Some("historical-logical-fast".to_string());
     live.base_requested_model_name = Some("historical-logical".to_string());
     live.resolved_patch_suffix = Some("fast".to_string());
-    live.logical_model =
-        Some(LogicalModelSnapshot::try_new(54012, "historical-logical".to_string(), 4).unwrap());
+    live.logical_model = Some(
+        LogicalModelSnapshot::try_new(54012, 54022, "historical-logical".to_string(), 4).unwrap(),
+    );
     let live = EvidenceEnvelopeV12::try_new(live.request_id.clone(), live, Vec::new(), Vec::new())
         .unwrap();
     RequestRecordRepository::persist_envelope(&app_state.database(), &live)
@@ -682,8 +703,9 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
         success_record_fixture("54000000-0000-4000-8000-000000000202", 1_700_540_000_202);
     deleted.requested_model_name = Some("deleted-snapshot".to_string());
     deleted.base_requested_model_name = Some("deleted-snapshot".to_string());
-    deleted.logical_model =
-        Some(LogicalModelSnapshot::try_new(54013, "deleted-snapshot".to_string(), 2).unwrap());
+    deleted.logical_model = Some(
+        LogicalModelSnapshot::try_new(54013, 54023, "deleted-snapshot".to_string(), 2).unwrap(),
+    );
     let deleted =
         EvidenceEnvelopeV12::try_new(deleted.request_id.clone(), deleted, Vec::new(), Vec::new())
             .unwrap();
@@ -714,10 +736,10 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
     );
     assert_eq!(live_item["requested_model"]["variant"], "SUFFIX");
     assert_eq!(
-        live_item["logical_model"]["name_snapshot"],
+        live_item["logical_model"]["public_name"],
         "historical-logical"
     );
-    assert_eq!(live_item["logical_model"]["revision"], 4);
+    assert_eq!(live_item["logical_model"]["version_no"], 4);
     assert_eq!(live_item["logical_model"]["exists"], true);
     assert!(!live_list.to_string().contains("renamed-current-logical"));
 
@@ -733,8 +755,9 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
         deleted_detail["data"]["logical_model"],
         json!({
             "id": 54013,
-            "name_snapshot": "deleted-snapshot",
-            "revision": 2,
+            "version_id": 54023,
+            "version_no": 2,
+            "public_name": "deleted-snapshot",
             "exists": false,
         })
     );
@@ -742,14 +765,14 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
     let unresolved_list = json_body(
         send(
             &app_state,
-            "/request-records?requested_model_namespace=LOGICAL&request_id=54000000-0000-4000-8000-000000000203",
+            "/request-records?request_id=54000000-0000-4000-8000-000000000203",
         )
         .await,
     )
     .await;
     assert_eq!(
         unresolved_list["data"]["items"][0]["requested_model"]["namespace"],
-        "LOGICAL"
+        "DIRECT"
     );
     assert!(unresolved_list["data"]["items"][0]["logical_model"].is_null());
 
@@ -770,6 +793,7 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
 async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
     let database =
         TestDatabase::new_sqlite_default("request-record-controller-detail.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
     RequestRecordRepository::insert(
@@ -790,6 +814,8 @@ async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
         std::collections::BTreeSet::from([
+            "api_key".to_string(),
+            "evidence".to_string(),
             "identity".to_string(),
             "outcome".to_string(),
             "request".to_string(),
@@ -802,23 +828,21 @@ async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
         ])
     );
     assert_eq!(data["identity"]["request_id"], request_id);
-    assert_eq!(data["requested_model"]["namespace"], "LOGICAL");
+    assert_eq!(data["requested_model"]["namespace"], "DIRECT");
     assert_eq!(data["requested_model"]["variant"], "BASE");
     assert!(data["logical_model"].is_null());
     assert!(data["identity"].get("record_id").is_none());
     assert!(data["identity"].get("id").is_none());
-    assert_eq!(
-        data["request"]["downstream_request_url"]["truncated"],
-        false
-    );
+    assert!(data["request"].get("downstream_request_url").is_none());
+    assert_eq!(data["upstream"]["request_target"]["truncated"], false);
     assert!(
-        data["request"]["downstream_request_url"]["value"]
+        data["upstream"]["request_target"]["value"]
             .as_str()
             .unwrap()
             .contains("%5BREDACTED%5D")
     );
     assert_eq!(data["target"]["provider"]["id"], 201);
-    assert_eq!(data["target"]["source"]["provider_key"]["id"], 501);
+    assert_eq!(data["target"]["source"]["provider_credential"]["id"], 501);
     assert_eq!(data["timing"]["total_duration_ms"], 50);
     assert_eq!(data["outcome"]["actual_response_mode"], "NON_STREAMING");
     assert_eq!(data["outcome"]["downstream_http_status"], 200);
@@ -835,11 +859,20 @@ async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
     .await
     .expect("Models List detail fixture should insert");
     let models = send(&app_state, &format!("/request-records/{models_request_id}")).await;
-    assert_eq!(models.status(), StatusCode::OK);
+    let models_status = models.status();
     let models = json_body(models).await;
+    assert_eq!(models_status, StatusCode::OK, "{models}");
     assert_eq!(models["data"]["request"]["operation"], "MODELS_LIST");
     assert!(models["data"]["target"].is_null());
-    assert!(models["data"]["upstream"].is_null());
+    assert_eq!(
+        models["data"]["upstream"],
+        json!({
+            "protocol": null,
+            "outcome": "NOT_DISPATCHED",
+            "request_target": null,
+            "http_status": null,
+        })
+    );
     assert!(models["data"]["usage_fact"].is_null());
     assert!(models["data"].get("usage_summary").is_none());
     assert!(models["data"].get("cost_summary").is_none());
@@ -866,7 +899,15 @@ async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
         "The request body is invalid."
     );
     assert!(error["data"]["target"].is_null());
-    assert!(error["data"]["upstream"].is_null());
+    assert_eq!(
+        error["data"]["upstream"],
+        json!({
+            "protocol": null,
+            "outcome": "NOT_DISPATCHED",
+            "request_target": null,
+            "http_status": null,
+        })
+    );
 
     assert_eq!(
         send(&app_state, "/request-records/not-a-uuid")
@@ -1020,7 +1061,6 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         "RatingContextSnapshot",
         "RateCardBindingSnapshot",
         "RateCardVersionSnapshot",
-        "PromotionSnapshot",
     ] {
         assert!(document["components"]["schemas"][snapshot].is_mapping());
     }
@@ -1275,17 +1315,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
             .iter()
             .filter_map(serde_yaml::Value::as_str)
             .collect::<Vec<_>>(),
-        [
-            "FATAL_ERROR",
-            "EXPLICIT_REJECT",
-            "CONTROLLED_LOSS_MAJOR",
-            "EVIDENCE_INCOMPLETE",
-            "OBSERVATION_DEGRADED",
-            "CONTROLLED_LOSS_MINOR",
-            "LOSSLESS",
-            "PASSTHROUGH",
-            "NOT_REQUIRED",
-        ]
+        ["FAILED", "LOSSY", "EXACT"]
     );
     assert_eq!(
         schemas["TransformIssueOutcome"]["enum"]
@@ -1294,13 +1324,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
             .iter()
             .filter_map(serde_yaml::Value::as_str)
             .collect::<Vec<_>>(),
-        [
-            "CONTROLLED_LOSS_MINOR",
-            "CONTROLLED_LOSS_MAJOR",
-            "EXPLICIT_REJECT",
-            "FATAL_ERROR",
-            "OBSERVATION_DEGRADED",
-        ]
+        ["FAILED", "LOSSY"]
     );
     let list_description =
         document["paths"]["/ai/manager/api/request-records"]["get"]["description"]
@@ -1353,7 +1377,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         }
     }
     assert_eq!(
-        schemas["LogicalModelSnapshot"]["properties"]["exists"]["type"].as_str(),
+        schemas["HistoricalLogicalModel"]["properties"]["exists"]["type"].as_str(),
         Some("boolean")
     );
     assert_eq!(

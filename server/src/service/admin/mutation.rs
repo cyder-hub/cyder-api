@@ -60,8 +60,8 @@ pub enum AdminCatalogInvalidation {
     RequestPatchModel {
         model_id: i64,
     },
-    PromotionTimeline {
-        target: cyder_domain::cost::promotion::PromotionTarget,
+    PricingAdjustmentTimeline {
+        model_id: i64,
     },
     RateCardTimeline {
         rate_card_id: i64,
@@ -82,7 +82,7 @@ impl AdminCatalogInvalidation {
             Self::ApiKeyId { .. } => "api_key_id",
             Self::ApiKeyHash { .. } => "api_key_hash",
             Self::RequestPatchModel { .. } => "request_patch_model",
-            Self::PromotionTimeline { .. } => "promotion_timeline",
+            Self::PricingAdjustmentTimeline { .. } => "pricing_adjustment_timeline",
             Self::RateCardTimeline { .. } => "rate_card_timeline",
             Self::PublishedRateCardVersion { .. } => "published_rate_card_version",
         }
@@ -98,7 +98,7 @@ impl AdminCatalogInvalidation {
             Self::ProviderApiKeys { .. }
             | Self::ApiKeyId { .. }
             | Self::ApiKeyHash { .. }
-            | Self::PromotionTimeline { .. }
+            | Self::PricingAdjustmentTimeline { .. }
             | Self::RateCardTimeline { .. }
             | Self::PublishedRateCardVersion { .. } => false,
         }
@@ -114,7 +114,7 @@ pub(crate) enum AdminModelsCatalogWriter {
     ModelSourceConfig { model_id: i64 },
     RequestPatchSource { source_id: i64 },
     RequestPatchModel { model_id: i64 },
-    ModelRateCardBinding { model_id: i64 },
+    ModelRateCardGovernance { model_id: i64 },
     LogicalModelCreate,
     LogicalModel { logical_model_id: i64 },
 }
@@ -128,7 +128,7 @@ impl AdminModelsCatalogWriter {
             Self::ModelSourceConfig { .. } => "model_source_config",
             Self::RequestPatchSource { .. } => "request_patch_source",
             Self::RequestPatchModel { .. } => "request_patch_model",
-            Self::ModelRateCardBinding { .. } => "model_rate_card_binding",
+            Self::ModelRateCardGovernance { .. } => "model_rate_card_governance",
             Self::LogicalModelCreate | Self::LogicalModel { .. } => "logical_model",
         }
     }
@@ -143,7 +143,7 @@ impl AdminModelsCatalogWriter {
             },
             Self::Model { model_id }
             | Self::ModelSourceConfig { model_id }
-            | Self::ModelRateCardBinding { model_id } => AdminCatalogInvalidation::Model {
+            | Self::ModelRateCardGovernance { model_id } => AdminCatalogInvalidation::Model {
                 id: model_id,
                 name: None,
                 previous_name: None,
@@ -486,8 +486,10 @@ impl AdminMutationRunner {
             AdminCatalogInvalidation::RequestPatchModel { model_id } => {
                 self.catalog.invalidate_request_patch_model(*model_id).await
             }
-            AdminCatalogInvalidation::PromotionTimeline { target } => {
-                self.catalog.invalidate_promotion_timeline(*target).await
+            AdminCatalogInvalidation::PricingAdjustmentTimeline { model_id } => {
+                self.catalog
+                    .invalidate_pricing_adjustment_timeline(*model_id)
+                    .await
             }
             AdminCatalogInvalidation::RateCardTimeline { rate_card_id } => {
                 self.catalog
@@ -543,7 +545,7 @@ mod tests {
             AdminModelsCatalogWriter::ModelSourceConfig { model_id: 1 },
             AdminModelsCatalogWriter::RequestPatchSource { source_id: 1 },
             AdminModelsCatalogWriter::RequestPatchModel { model_id: 1 },
-            AdminModelsCatalogWriter::ModelRateCardBinding { model_id: 1 },
+            AdminModelsCatalogWriter::ModelRateCardGovernance { model_id: 1 },
             AdminModelsCatalogWriter::LogicalModelCreate,
             AdminModelsCatalogWriter::LogicalModel {
                 logical_model_id: 1,
@@ -564,7 +566,7 @@ mod tests {
                 "model_source_config",
                 "request_patch_source",
                 "request_patch_model",
-                "model_rate_card_binding",
+                "model_rate_card_governance",
                 "logical_model",
                 "logical_model",
             ]
@@ -589,9 +591,7 @@ mod tests {
             AdminCatalogInvalidation::ApiKeyHash {
                 api_key_hash: "hash".to_string(),
             },
-            AdminCatalogInvalidation::PromotionTimeline {
-                target: cyder_domain::cost::promotion::PromotionTarget::Provider { provider_id: 1 },
-            },
+            AdminCatalogInvalidation::PricingAdjustmentTimeline { model_id: 1 },
             AdminCatalogInvalidation::RateCardTimeline { rate_card_id: 1 },
             AdminCatalogInvalidation::PublishedRateCardVersion { version_id: 1 },
         ];

@@ -162,12 +162,14 @@ mod tests {
     use super::*;
     use crate::{
         cost::{
-            promotion::{PromotionSnapshot, PromotionTarget},
             rate_card::{
-                CurrencyCode, PriceBandCandidate, PriceItemCandidate, RateCardConfigCandidate,
-                ValidatedPublishedConfig,
+                CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1, PricingAdjustmentV1,
+                PricingPayloadV1, ValidatedPricingPayloadV1,
             },
-            rating::{RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextState},
+            rating::{
+                PricingAdjustmentSnapshot, RateCardBindingSnapshot, RateCardVersionSnapshot,
+                RatingContextState,
+            },
         },
         enums::ModelKind,
         usage::{
@@ -210,44 +212,48 @@ mod tests {
             .fact
     }
 
-    fn context(promotion_ppm: i64) -> RatingContextSnapshot {
-        let config = RateCardConfigCandidate {
-            effective_from: Some(1_000),
-            base: Some(PriceBandCandidate {
-                min_total_input_tokens: 0,
-                items: vec![PriceItemCandidate {
-                    meter: UsageMeter::TokenOutput,
-                    amount_picos: 50,
-                    pricing_quantity: 1,
-                    charge_trigger: None,
-                }],
-            }),
-            tiers: vec![],
-            tou_windows: vec![],
-        };
-        let validated = ValidatedPublishedConfig::try_new(ModelKind::Chat, config.clone()).unwrap();
+    fn context(adjustment_ppm: i64) -> RatingContextSnapshot {
+        let validated = ValidatedPricingPayloadV1::try_new(
+            ModelKind::Chat,
+            PricingPayloadV1 {
+                standard: Some(PriceProfileV1 {
+                    base: PriceBandV1 {
+                        min_total_input_tokens: 0,
+                        items: vec![PriceItemV1 {
+                            meter: UsageMeter::TokenOutput,
+                            amount_picos: 50,
+                            pricing_quantity: 1,
+                            charge_trigger: None,
+                        }],
+                    },
+                    tiers: vec![],
+                }),
+                scheduled: None,
+            },
+        )
+        .unwrap();
         let version = RateCardVersionSnapshot::try_new(
             10,
             11,
             1,
-            2,
             ModelKind::Chat,
             CurrencyCode::parse("USD").unwrap(),
             1_000,
-            validated.into_config(),
+            validated,
         )
         .unwrap();
-        let promotion = PromotionSnapshot::try_new(
-            20,
-            3,
-            PromotionTarget::model(2).unwrap(),
-            crate::cost::promotion::PromotionMultiplier::from_ppm(promotion_ppm).unwrap(),
-            1_000,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        let adjustment = PricingAdjustmentV1 {
+            id: 20,
+            model_id: 2,
+            name: "test".to_string(),
+            description: None,
+            factor_ppm: adjustment_ppm,
+            starts_at: 1_000,
+            ends_at: 2_000,
+            stopped_at: None,
+            created_at: 900,
+        };
+        let adjustment = PricingAdjustmentSnapshot::try_new(&adjustment, 2, 1_500).unwrap();
         RatingContextSnapshot::try_new(
             1_500,
             1,
@@ -255,7 +261,7 @@ mod tests {
             3,
             Some(RateCardBindingSnapshot::try_new(2, 9, 10).unwrap()),
             Some(version),
-            Some(promotion),
+            Some(adjustment),
             RatingContextState::Resolved,
         )
         .unwrap()
@@ -275,7 +281,7 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(
             first.as_hex(),
-            "5d02d0b3ebdb1cdf53121aad36025d35ddc773c39923823665700dc3fe182b1e"
+            "d0509724d2cce59478e0f784e55d31c458e2ae60835043a955f5b90f4d85bbee"
         );
         assert_eq!(first.as_hex().len(), 64);
         assert_eq!(

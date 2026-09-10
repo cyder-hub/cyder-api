@@ -7,7 +7,7 @@ use std::{
 };
 
 use thiserror::Error;
-use url::{Host, Url};
+use url::Url;
 use zeroize::Zeroizing;
 
 const KEY_PREFIX_MAX_BYTES: usize = 512;
@@ -232,18 +232,8 @@ fn validate_endpoint(value: &str) -> Result<(), OptionsError> {
         return Err(OptionsError::EndpointInvalid);
     }
     match parsed.scheme() {
-        "https" => Ok(()),
-        "http" if endpoint_host_is_literal_loopback(&parsed) => Ok(()),
+        "http" | "https" => Ok(()),
         _ => Err(OptionsError::EndpointInvalid),
-    }
-}
-
-fn endpoint_host_is_literal_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain("localhost")) => true,
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        Some(Host::Domain(_)) | None => false,
     }
 }
 
@@ -397,6 +387,46 @@ mod tests {
             "<redacted>"
         );
         assert!(!format!("{:?}", RedactedSecret::new("do-not-print")).contains("do-not-print"));
+    }
+
+    #[test]
+    fn endpoint_accepts_http_and_https_without_classifying_the_host() {
+        for endpoint_url in [
+            "http://minio:9000",
+            "http://198.51.100.10:9000",
+            "http://[2001:db8::10]:9000",
+            "http://localhost:9000",
+            "http://127.0.0.1:9000",
+            "http://[::1]:9000",
+            "https://s3.private.example",
+        ] {
+            let mut input = valid_s3_input();
+            input.endpoint_url = endpoint_url.to_string();
+            S3StoreOptions::try_new(input)
+                .unwrap_or_else(|error| panic!("{endpoint_url} should be valid: {error}"));
+        }
+    }
+
+    #[test]
+    fn endpoint_rejects_unsupported_schemes_and_non_origin_urls() {
+        for endpoint_url in [
+            "ftp://s3.private.example",
+            "s3.private.example",
+            "https://",
+            "https://user@s3.private.example",
+            "https://user:password@s3.private.example",
+            "https://s3.private.example/path",
+            "https://s3.private.example?query=value",
+            "https://s3.private.example#fragment",
+        ] {
+            let mut input = valid_s3_input();
+            input.endpoint_url = endpoint_url.to_string();
+            assert_eq!(
+                S3StoreOptions::try_new(input).unwrap_err(),
+                OptionsError::EndpointInvalid,
+                "{endpoint_url} should be invalid"
+            );
+        }
     }
 
     #[test]

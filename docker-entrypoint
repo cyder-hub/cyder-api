@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 DATA_DIR="${CYDER_DATA_DIR:-/data/cyder}"
 BINARY=/opt/cyder/bin/cyder-api
@@ -10,29 +11,5 @@ case "${1:-}" in
     set -- "$BINARY" "$@"
     ;;
 esac
-
-offline=false
-if [ "${1:-}" = "$BINARY" ]; then
-  case "${2:-}" in
-    check|config|-h|--help)
-      offline=true
-      ;;
-  esac
-fi
-
-if [ "$offline" = false ]; then
-  mkdir -p \
-    "$DATA_DIR/config" \
-    "$DATA_DIR/db" \
-    "$DATA_DIR/storage" \
-    /tmp/cyder-api
-fi
-
-if [ "$(id -u)" = "0" ]; then
-  if [ "$offline" = false ]; then
-    chown -R cyder:cyder "$DATA_DIR" /tmp/cyder-api
-  fi
-  exec su-exec cyder "$@"
-fi
 
 exec "$@"

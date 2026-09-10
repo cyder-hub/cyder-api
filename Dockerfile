@@ -44,20 +44,9 @@ RUN npm --prefix front run build
 # Final runtime image.
 FROM alpine:3.21.3
 
-RUN apk add --no-cache ca-certificates su-exec && \
-    addgroup -g 1000 -S cyder && \
-    adduser -u 1000 -S -D -H -G cyder -s /sbin/nologin cyder && \
-    mkdir -p \
-        /opt/cyder/bin \
-        /opt/cyder/public \
-        /data/cyder/config \
-        /data/cyder/db \
-        /tmp/cyder-api && \
-    chown cyder:cyder \
-        /data/cyder \
-        /data/cyder/config \
-        /data/cyder/db \
-        /tmp/cyder-api
+RUN apk add --no-cache ca-certificates && \
+    mkdir -p /data && \
+    chmod 1777 /data
 
 COPY --from=rust-builder --chmod=0755 /opt/cyder/bin/cyder-api /opt/cyder/bin/cyder-api
 COPY --from=frontend-builder /work/front/dist /opt/cyder/public/
@@ -66,8 +55,8 @@ COPY --chmod=0755 docker-entrypoint /usr/local/bin/cyder-entrypoint
 
 ENV CYDER_DATA_DIR=/data/cyder
 WORKDIR /opt/cyder
-VOLUME ["/data/cyder"]
 EXPOSE 8000
+USER 1000:1000
 
 ENTRYPOINT ["/usr/local/bin/cyder-entrypoint"]
 CMD ["/opt/cyder/bin/cyder-api"]

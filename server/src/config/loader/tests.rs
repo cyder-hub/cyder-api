@@ -855,7 +855,7 @@ fn request_artifact_local_and_s3_yaml_are_discriminated_and_redacted() {
     assert_eq!(local.min_free_percent, 50);
 
     let s3 = load_user_yaml(
-            "request_artifact:\n  backend:\n    type: S3\n    endpoint_url: https://secret-endpoint.internal\n    region: us-east-1\n    bucket: secret-bucket\n    key_prefix: secret/prefix\n    access_key_id: secret-access\n    secret_access_key: secret-value\n",
+            "request_artifact:\n  backend:\n    type: S3\n    endpoint_url: http://secret-endpoint.internal:9000\n    region: us-east-1\n    bucket: secret-bucket\n    key_prefix: secret/prefix\n    access_key_id: secret-access\n    secret_access_key: secret-value\n",
         )
         .expect("valid explicit S3 config should load");
     assert!(s3.request_artifact.s3_backend().is_some());
@@ -903,7 +903,7 @@ fn request_artifact_rejects_invalid_types_ranges_and_cross_field_values() {
         "request_artifact:\n  backend:\n    type: LOCAL\n    min_free_percent: 51\n",
         "request_artifact:\n  backend:\n    type: LOCAL\n    min_free_percent: five\n",
         "request_artifact:\n  backend:\n    type: LOCAL\n    min_free_bytes: 18446744073709551616\n",
-        "request_artifact:\n  backend:\n    type: S3\n    endpoint_url: http://remote.example\n    region: us-east-1\n    bucket: bucket-name\n    access_key_id: access\n    secret_access_key: secret\n",
+        "request_artifact:\n  backend:\n    type: S3\n    endpoint_url: ftp://remote.example\n    region: us-east-1\n    bucket: bucket-name\n    access_key_id: access\n    secret_access_key: secret\n",
         "request_artifact:\n  backend:\n    type: S3\n    endpoint_url: https://s3.example.internal\n    region: us-east-1\n    bucket: bucket-name\n    access_key_id: access\n    secret_access_key: secret\n    operation_attempt_timeout_seconds: 121\n",
     ] {
         let error = load_user_yaml(yaml)

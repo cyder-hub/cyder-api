@@ -91,7 +91,7 @@ Common validation bounds are:
 ### S3 locator and timeout grammar
 
 - `endpoint_url`, `region`, `bucket`, `access_key_id`, and `secret_access_key` are required. `key_prefix` omitted, null, or empty selects the whole dedicated bucket. Session tokens are unsupported.
-- Endpoint is exactly `scheme://host[:port]`: no userinfo, query, fragment, or non-root path. Non-loopback endpoints require HTTPS. HTTP is accepted only for literal `localhost`, `127.0.0.0/8`, or `::1`; a DNS name that happens to resolve to loopback is not exempt. Redirects are rejected.
+- Endpoint is exactly `http(s)://host[:port]`: no userinfo, query, fragment, or non-root path. HTTP is accepted without classifying or resolving the host, but must be confined to a trusted isolated network. It does not make the Bucket public or bypass SigV4, integrity verification, or redirect rejection.
 - Bucket length is 3–63 and uses lowercase ASCII letters, digits, dots, and hyphens with alphanumeric edges. Consecutive dots, IP-address form, and AWS-reserved prefixes/suffixes are rejected.
 - Region length is 1–64 and uses lowercase ASCII letters, digits, and hyphens with alphanumeric edges.
 - A non-empty key prefix is at most 512 ASCII bytes and uses letters, digits, `.`, `_`, `-`, and `/`. It cannot start/end with `/`, contain `//`, or contain `.` or `..` segments. Cyder performs no normalization.

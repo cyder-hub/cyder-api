@@ -385,7 +385,7 @@ This is not a durable message queue. While the process remains alive, every froz
 
 ### Payload Artifacts
 
-`request_artifact` is startup-only and YAML-only. Its discriminated `backend` selects exactly one `LOCAL` or `S3` adapter. Local `root: null` resolves to `<CYDER_DATA_DIR>/artifacts`; S3 requires an explicit HTTPS endpoint (literal loopback HTTP is the only exception), region, pre-created dedicated bucket, optional dedicated prefix, and credentials from this YAML only. There is no AWS environment/profile/IMDS default chain. The defaults are a 256-item queue, two blocking workers, a 512 MiB plaintext budget, 120-second completion and shutdown-drain limits, a one-hour orphan grace period, and a five-minute/128-entry reconciliation pass. `max_buffered_plaintext_bytes` must be at least `max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes)`.
+`request_artifact` is startup-only and YAML-only. Its discriminated `backend` selects exactly one `LOCAL` or `S3` adapter. Local `root: null` resolves to `<CYDER_DATA_DIR>/artifacts`; S3 requires an explicit HTTP or HTTPS endpoint, region, pre-created dedicated bucket, optional dedicated prefix, and credentials from this YAML only. Use HTTP only inside a trusted isolated network; it does not make the Bucket public or disable request signing, integrity checks, or redirect rejection. There is no AWS environment/profile/IMDS default chain. The defaults are a 256-item queue, two blocking workers, a 512 MiB plaintext budget, 120-second completion and shutdown-drain limits, a one-hour orphan grace period, and a five-minute/128-entry reconciliation pass. `max_buffered_plaintext_bytes` must be at least `max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes)`.
 
 Both backends store the same deterministic standard gzip level 6 bytes. S3 uses conditional Put below 8 MiB and sequential conditional multipart at or above 8 MiB; Manager still performs one verified sequential Get and never exposes S3 directly. Startup rejects Versioning, Object Lock, overlapping Lifecycle, unsafe namespace ownership, or missing ordinary/multipart capabilities. Before changing backend or location, stop the single instance and ensure request-derived evidence is empty; the direct cutover never copies or deletes old physical objects. Artifact failure remains proxy fail-open. R4.8 adds no dual write, fallback, presigned URL, cleanup/retention, event index, diff/search/export, replay, or bundle. See [Payload Artifacts](docs/request-payload-artifacts.md) for the full Local/S3 grammar, bucket policy boundary, credential rotation, switch procedure, runtime status, and operator response.
 
@@ -687,44 +687,29 @@ Based on the current codebase, the most valuable next steps are:
 
 ## Docker
 
-Build the standard image from the repository root. It contains SQLite,
-PostgreSQL, Local, and S3 support in one binary:
+Build the Linux amd64 image from the repository root. It contains SQLite,
+PostgreSQL, Local, and S3 support in one product binary:
 
 ```bash
-docker build -t cyder-api:latest .
+docker build --platform linux/amd64 -t cyder-api:dev .
 ```
 
-Create configuration explicitly from the image's tracked reference, replace
-the two required Secret placeholders, and restrict the file. The host shell
-owns the redirected file:
+The maintained deployment entry point is [Single-instance Docker deployment](docs/deployment.md).
+It covers the minimal and full Compose layouts, `.env`/YAML ownership, fixed
+non-root defaults and custom UID handling, internal MinIO initialization,
+Manager bootstrap, shutdown budgets, direct Docker run, diagnostics, Portable
+V2 cutover, rollback, and backup responsibility.
+
+The image defaults to numeric uid/gid `1000:1000` and never starts as root to
+repair a mount. It has no named application user, performs no recursive
+`chown`, and creates runtime subdirectories with a restrictive umask. Prepare
+every bind mount for the selected runtime uid/gid before startup.
+
+The tracked reference remains available without network or mutable setup:
 
 ```bash
-mkdir -p cyder-data
-docker run --rm --network none cyder-api:latest config example \
-  > cyder-data/config.yaml
-chmod 0600 cyder-data/config.yaml
+docker run --rm --network none cyder-api:dev config example
 ```
-
-Move the edited file to `cyder-data/config/config.yaml`, validate it without
-network access as its host owner, and then start the service:
-
-```bash
-mkdir -p cyder-data/config
-mv cyder-data/config.yaml cyder-data/config/config.yaml
-chmod 0700 cyder-data cyder-data/config
-docker run --rm --network none --read-only \
-  --user "$(id -u):$(id -g)" \
-  -v ./cyder-data/config/config.yaml:/input/config.yaml:ro \
-  -e CYDER_CONFIG_PATH=/input/config.yaml \
-  cyder-api:latest check config
-docker run --rm -p 8000:8000 \
-  -v ./cyder-data:/data/cyder cyder-api:latest
-```
-
-The explicit `--user` lets the offline checker read a mode-0600 file owned by
-the invoking host account. Normal service startup prepares the mounted data
-tree and then drops to the image's uid/gid 1000 `cyder` account; alternatively,
-pre-own the tree by 1000 when the container itself will not start as root.
 
 The unconfigured first start fails closed and never bootstraps or modifies a
 config file. Container `config example`, `check config`, and help skip mutable
@@ -753,34 +738,10 @@ Mutable local state is under `/data/cyder`:
 - SQLite database files: `/data/cyder/db`
 - managed request Artifact objects: `/data/cyder/artifacts`
 
-The image sets `CYDER_DATA_DIR=/data/cyder`, declares `/data/cyder` as the only volume, and runs the service process as the non-root `cyder` user. Temporary process files use `/tmp/cyder-api` and are not persisted.
-
-Advanced deployments can override `CYDER_DATA_DIR`, but the default and recommended path remains `/data/cyder`. When overriding it, mount the replacement directory explicitly:
-
-```bash
-docker run --rm -p 8000:8000 \
-  -e CYDER_DATA_DIR=/var/lib/cyder \
-  -v ./cyder-data:/var/lib/cyder \
-  cyder-api:latest
-```
-
-PostgreSQL and Redis are external state. Configure those services in `/data/cyder/config/config.yaml` and restart the container; do not pass database, secret, or Redis settings through environment variables.
-
-To keep the base config outside the data volume, mount it read-only and point
-`CYDER_CONFIG_PATH` at it while keeping `/data/cyder` as the persistent data
-root:
-
-```bash
-docker run --rm -p 8000:8000 \
-  -v ./cyder-data:/data/cyder \
-  -v /path/to/config.yaml:/etc/cyder/config.yaml:ro \
-  -e CYDER_CONFIG_PATH=/etc/cyder/config.yaml \
-  cyder-api:latest
-```
-
-This explicit path changes only the selected YAML file. The default SQLite and
-Artifact paths remain under `/data/cyder`; no default config snapshot is
-generated there.
+The image sets `CYDER_DATA_DIR=/data/cyder` but declares no implicit volume;
+official deployment assets use an explicit bind mount. Temporary process files
+use `/tmp/cyder-api` and are not persisted. PostgreSQL and Redis settings remain
+YAML inputs, not new environment configuration fields.
 
 ## Release Workflow
 

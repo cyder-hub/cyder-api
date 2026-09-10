@@ -7,6 +7,10 @@
 # config files
 diesel.toml
 .env
+!/deploy/minimal/.env
+!/deploy/full/.env
+/deploy/minimal/data/
+/deploy/full/data/
 
 # build
 /target

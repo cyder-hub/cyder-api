@@ -1,0 +1,33 @@
+# Copy to <CYDER_DATA_PATH>/config/config.yaml. Before first startup, replace
+# the three initial dependency passwords here and in .env with newly generated
+# matching values, replace both Cyder Secrets, and restrict the file to 0600.
+host: 0.0.0.0
+port: 8000
+base_path: /ai
+jwt_secret: REPLACE_WITH_RANDOM_JWT_SECRET
+db_url: postgres://cyder-api:4bd8ca6ed86c5b9e5e15d506f1a36c739cfc976e8d4be325@postgres:5432/cyder-api
+redis:
+  url: redis://default:f96d87fc99705ba647e3427dd5f3071e28a4f104a5603f87@redis:6379/0
+  pool_size: 10
+  key_prefix: 'cyder:'
+request_artifact:
+  backend:
+    type: S3
+    endpoint_url: http://minio:9000
+    region: us-east-1
+    bucket: cyder-api
+    key_prefix: null
+    access_key_id: cyder-api
+    secret_access_key: a2c8d2c51e026959d2a83ea7625144e70e2a61fd46e99e46
+cache:
+  catalog:
+    backend: redis
+    redis:
+      key_prefix: 'cache:'
+runtime_state:
+  backend: redis
+  redis:
+    key_prefix: 'runtime:'
+  fallback_to_memory: false
+secret_encryption:
+  encryption_key: REPLACE_WITH_64_HEX_CHARACTERS

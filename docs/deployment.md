@@ -1,0 +1,420 @@
+# Single-instance Docker deployment
+
+Cyder ships two Docker Compose layouts for one administrator and one gateway
+instance:
+
+- `deploy/minimal`: Cyder only, with SQLite, Local request Artifacts, and
+  in-process Catalog and Runtime State.
+- `deploy/full`: Cyder, PostgreSQL, Redis, and MinIO, with S3 request Artifacts
+  and both Catalog and Runtime State using Redis.
+
+Only Cyder publishes a host port. These layouts do not include a reverse proxy,
+TLS termination, monitoring stack, dependency initializer, or backup tool.
+Run them on Linux amd64. Do not run two Cyder containers against the same
+database or Artifact namespace.
+
+## Image and configuration rules
+
+Both `.env` files contain Compose interpolation values only. Cyder does not
+read `.env`, and `${NAME}` text inside YAML is never expanded. Empty non-Secret
+values use defaults from `compose.yaml`; the default application image is
+`cyderhub/cyder-api:latest`. For a controlled rollout, set `CYDER_IMAGE` and
+`CYDER_VERSION` to an immutable release or locally validated tag.
+
+Cyder still has exactly three application configuration layers: typed defaults,
+one selected YAML file, and the six allowlisted `CYDER_*` field overrides. The
+Compose files pass only the existing Manager Origin override. Database, Redis,
+S3, JWT, and encryption settings come from YAML.
+
+The image defaults to numeric uid/gid `1000:1000`, but `CYDER_USER` can override
+it in Compose. The image has no named application account, does not recursively
+change ownership, and does not pre-create `/data/cyder` subdirectories. The
+administrator must prepare a bind mount owned by the selected uid/gid. Runtime
+directories created by Cyder use its restrictive umask.
+
+The checked Compose defaults are:
+
+| Component | Default image |
+| --- | --- |
+| Cyder | `cyderhub/cyder-api:latest` |
+| PostgreSQL | `postgres:17.10@sha256:7958605b474b3d264a969cb3a123d6aa00ad1e1fe9da8a69984dabb704d93317` |
+| Redis | `redis:7.4.8-alpine3.21@sha256:7aec734b2bb298a1d769fd8729f13b8514a41bf90fcdd1f38ec52267fbaa8ee6` |
+| MinIO | `minio/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2` |
+| MinIO client | `minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727` |
+
+## Prepare a deployment directory
+
+Copy one layout to a private operations directory outside the source checkout.
+The commands below use the minimal layout; substitute `full` for the complete
+layout.
+
+```bash
+sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /opt/cyder-deployment
+cp -a deploy/minimal/. /opt/cyder-deployment/
+cd /opt/cyder-deployment
+chmod 0600 .env
+```
+
+Edit `.env` only for values that differ from Compose defaults. If
+`CYDER_HTTP_PORT` is changed, also set the exact matching
+`CYDER_MANAGER_AUTH_BROWSER_ORIGIN`. Non-loopback Manager origins must use
+HTTPS and must be the same origin that serves both UI and API.
+
+Resolve the absolute host data path from Compose before preparing the bind
+mount. The following commands use Bash and `jq`; Compose applies `.env`, shell
+overrides, and the `./data` default, while the filter selects only the mount
+source without printing dependency credentials:
+
+```bash
+set -euo pipefail
+CYDER_HOST_DATA_PATH="$(
+  docker compose --env-file .env config --format json |
+    jq -er '.services["cyder-api"].volumes[]
+      | select(.type == "bind" and .target == "/data/cyder")
+      | .source'
+)"
+```
+
+Run subsequent commands in the same shell from this deployment directory.
+Resolve `CYDER_HOST_DATA_PATH` again after changing `CYDER_DATA_PATH` or opening
+a new shell. This shell variable is the host path; the container still mounts
+it at `/data/cyder`.
+
+Select the runtime identity, create the private data tree, and install the YAML
+example for a new deployment. Change these two shell values when `CYDER_USER`
+is overridden:
+
+```bash
+CYDER_RUNTIME_UID=1000
+CYDER_RUNTIME_GID=1000
+sudo install -d -m 0700 -o "$CYDER_RUNTIME_UID" -g "$CYDER_RUNTIME_GID" \
+  "$CYDER_HOST_DATA_PATH" "$CYDER_HOST_DATA_PATH/config" \
+  "$CYDER_HOST_DATA_PATH/db" "$CYDER_HOST_DATA_PATH/artifacts"
+sudo install -m 0600 -o "$CYDER_RUNTIME_UID" -g "$CYDER_RUNTIME_GID" \
+  config.example.yaml "$CYDER_HOST_DATA_PATH/config/config.yaml"
+```
+
+Generate the two required Cyder Secrets and place them in
+`$CYDER_HOST_DATA_PATH/config/config.yaml`; do not paste command output into
+logs or commits:
+
+```bash
+openssl rand -base64 48
+openssl rand -hex 32
+```
+
+The first value replaces `jwt_secret`; the second replaces
+`secret_encryption.encryption_key`. Changing `jwt_secret` cuts over all Manager
+sessions. Encryption rotation uses the new current key plus
+`previous_encryption_key` for one successful startup as documented by the
+tracked [configuration reference](../config.example.yaml).
+
+### Complete-layout credentials
+
+The full `.env` contains three independently generated, 48-hex-character
+initial example passwords. They are public examples, not production Secrets.
+Before the first dependency startup, replace every one using:
+
+```bash
+openssl rand -hex 24
+```
+
+Keep each new value synchronized manually:
+
+| `.env` | YAML field | Default identity |
+| --- | --- | --- |
+| `POSTGRES_PASSWORD` | password in `db_url` | user `cyder-api`, database `cyder-api` |
+| `REDIS_PASSWORD` | password in `redis.url` | Redis `default` user |
+| `MINIO_ROOT_PASSWORD` | `request_artifact.backend.secret_access_key` | access key `cyder-api`, Bucket `cyder-api` |
+
+`POSTGRES_DB`, `POSTGRES_USER`, `MINIO_ROOT_USER`, and `MINIO_BUCKET` are empty
+overrides whose Compose/operator defaults are `cyder-api`. If any is changed,
+change the matching YAML value too. Hex passwords avoid URL escaping ambiguity;
+other password forms must be percent-encoded correctly in PostgreSQL/Redis
+URLs. Do not inject the whole `.env` into the Cyder service.
+
+PostgreSQL bootstrap variables affect only first initialization of an empty
+volume. Editing them later does not rotate an existing database account.
+Perform later PostgreSQL, Redis, and MinIO credential changes with each
+dependency's native administration procedure, synchronize YAML, and restart
+affected services. Never delete a persistent volume as a password-reset method.
+
+## Offline validation
+
+First validate Compose interpolation without printing the expanded document,
+which contains dependency credentials in the full layout:
+
+```bash
+docker compose --env-file .env config --quiet
+```
+
+Then validate YAML using the exact image that will run. Set the reference to the
+effective `CYDER_IMAGE:CYDER_VERSION`; this command has no network, a read-only
+root filesystem, and no data mount:
+
+```bash
+CYDER_IMAGE_REF=cyderhub/cyder-api:latest
+docker run --rm --network none --read-only \
+  --user "$CYDER_RUNTIME_UID:$CYDER_RUNTIME_GID" \
+  --mount "type=bind,src=$CYDER_HOST_DATA_PATH/config/config.yaml,dst=/input/config.yaml,readonly" \
+  --env CYDER_CONFIG_PATH=/input/config.yaml \
+  "$CYDER_IMAGE_REF" check config
+```
+
+A valid check proves only local parsing, validation, and path planning. It does
+not connect to PostgreSQL, Redis, MinIO, Providers, proxies, or the Internet.
+
+## Start the minimal layout
+
+```bash
+docker compose --env-file .env up -d
+docker compose --env-file .env ps
+```
+
+Wait until `cyder-api` is healthy, then inspect the low-volume startup tail if
+needed:
+
+```bash
+docker compose --env-file .env logs --tail 200 cyder-api
+```
+
+## Start the complete layout and create the Bucket
+
+Start only the dependencies first. PostgreSQL and Redis have client-backed
+health checks; MinIO readiness and Bucket creation remain an explicit operator
+step.
+
+```bash
+docker compose --env-file .env up -d postgres redis minio
+docker compose --env-file .env ps
+```
+
+The `.env` file is not exported into the host shell. Copy the effective values
+into shell variables explicitly. The defaults below match `compose.yaml`; if
+`COMPOSE_PROJECT_NAME`, `MC_IMAGE`, the MinIO account, or Bucket was overridden,
+change the corresponding value here. Do not persist `mc` configuration.
+
+```bash
+COMPOSE_NETWORK=cyder-api-full_default
+MC_IMAGE_REF=minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+MINIO_ROOT_USER_VALUE=cyder-api
+MINIO_ROOT_PASSWORD_VALUE='copy the replacement value from .env'
+MINIO_BUCKET_VALUE=cyder-api
+
+docker run --rm --network "$COMPOSE_NETWORK" \
+  --env "MC_HOST_cyder=http://${MINIO_ROOT_USER_VALUE}:${MINIO_ROOT_PASSWORD_VALUE}@minio:9000" \
+  "$MC_IMAGE_REF" mb --ignore-existing "cyder/${MINIO_BUCKET_VALUE}"
+```
+
+`MC_HOST_cyder` creates the temporary in-container alias. `mc mb` preserves a
+non-zero failure and `--ignore-existing` makes repeating the exact command safe;
+it does not change an existing Bucket policy or empty its contents. Do not
+enable anonymous access, versioning, Object Lock, or Lifecycle. If an existing
+Bucket has versioning ever enabled, Object Lock, or an overlapping Lifecycle,
+stop and create a new dedicated private Bucket.
+
+After Bucket creation succeeds, start Cyder:
+
+```bash
+docker compose --env-file .env up -d cyder-api
+docker compose --env-file .env ps
+```
+
+Cyder startup performs the authoritative S3 namespace and capability preflight;
+it never creates the Bucket. `http://minio:9000` is supported for this isolated
+Compose network. Use plaintext S3 only on a trusted network. HTTP does not make
+objects public, bypass SigV4/integrity checks, permit redirects, or expose
+presigned URLs.
+
+The full storage contract is documented in
+[Request payload Artifacts](request-payload-artifacts.md).
+
+## First Manager bootstrap and login
+
+Open `http://127.0.0.1:8000/ai/manager/ui` (or the exact configured origin) and
+complete Web Bootstrap. The deployment account and dependency accounts are not
+the Cyder Manager identity. Subsequent password login uses the same UI.
+
+Automation must use the current routes, not the removed single-stage login:
+
+- public status: `GET /ai/manager/api/auth/bootstrap/status`
+- first initialization: `POST /ai/manager/api/auth/bootstrap`
+- password login: `POST /ai/manager/api/auth/login/password`
+
+The two POST bodies are `{"password":"..."}`. Every state-changing or
+Cookie-consuming Auth request must send `Origin` equal to the configured exact
+origin, `Sec-Fetch-Site: same-origin`, `Content-Type: application/json`, and
+`X-Cyder-Manager-Auth: 1`. Store the returned Mediator Cookie and Access token
+as authentication material; do not print or persist them in ordinary logs.
+See [Web security and client identity](web-security-client-identity.md) for the
+complete same-origin and trusted-proxy contract.
+
+## Health, readiness, UI, and metrics
+
+With the default base path:
+
+```bash
+curl --fail http://127.0.0.1:8000/ai/health
+curl --fail http://127.0.0.1:8000/ai/ready
+curl --fail http://127.0.0.1:8000/ai/manager/ui
+```
+
+`/ai/health` is liveness and `/ai/ready` is readiness. A healthy HTTP process is
+not by itself proof that S3 or both Redis consumers are active; inspect Manager
+runtime status during acceptance.
+
+Prometheus is disabled by default. To enable it, set a dedicated random Secret
+in YAML and restart:
+
+```yaml
+prometheus:
+  enabled: true
+  secret: REPLACE_WITH_DEDICATED_METRICS_SECRET
+```
+
+The endpoint is always the listener-root `GET /metrics`, never below `/ai`:
+
+```bash
+curl --fail \
+  --header 'Authorization: Bearer REPLACE_WITH_DEDICATED_METRICS_SECRET' \
+  http://127.0.0.1:8000/metrics
+```
+
+Without a configured metrics Secret it is anonymous and startup warns. Use a
+Secret and/or network isolation before exposing the default `0.0.0.0` listener.
+Metric ownership, bounds, and names are in
+[Prometheus metrics](prometheus-metrics.md).
+
+## Stop, restart, and replace
+
+The application hard shutdown deadline defaults to 300 seconds. The Compose
+default gives Docker 330 seconds and sends SIGTERM:
+
+```bash
+docker compose --env-file .env stop --timeout 330
+docker compose --env-file .env up -d
+```
+
+Configuration is read only at startup. After changing only the selected YAML,
+repeat the offline validation and explicitly restart Cyder. Bind-mounted file
+contents do not change Compose's service configuration hash, so `up -d` alone
+can leave the existing process running with the old configuration:
+
+```bash
+docker compose --env-file .env restart --timeout 330 cyder-api
+```
+
+After changing `.env` or an image reference, repeat the offline validation and
+recreate Cyder to apply the new service configuration. Force recreation also
+applies any accompanying YAML changes:
+
+```bash
+docker compose --env-file .env up -d --force-recreate --timeout 330 cyder-api
+```
+
+If `shutdown.total_timeout_seconds` is increased, also increase
+`CYDER_STOP_GRACE_PERIOD` and the explicit CLI timeout. Do not let Docker's
+short default kill the process during persistence drain. Ordinary stop,
+upgrade, and rollback never use `down -v`, volume deletion, or database reset.
+
+## Direct Docker run for the minimal layout
+
+Stop the Compose Cyder service before using the same bind mount. The following
+is equivalent to the minimal service defaults and keeps the container for
+restart:
+
+```bash
+CYDER_IMAGE_REF=cyderhub/cyder-api:latest
+docker run --detach --name cyder-api \
+  --user "$CYDER_RUNTIME_UID:$CYDER_RUNTIME_GID" \
+  --restart unless-stopped \
+  --stop-signal SIGTERM \
+  --stop-timeout 330 \
+  --publish 8000:8000 \
+  --env CYDER_MANAGER_AUTH_BROWSER_ORIGIN=http://127.0.0.1:8000 \
+  --mount "type=bind,src=$CYDER_HOST_DATA_PATH,dst=/data/cyder" \
+  "$CYDER_IMAGE_REF"
+```
+
+Use `docker stop --time 330 cyder-api` for a graceful stop and `docker start
+cyder-api` for an unchanged restart. After stopping, `docker rm cyder-api`
+removes only the container; the explicit host bind remains. Never start the
+Compose and direct-run containers concurrently against the same data path.
+
+## Diagnostics
+
+Use bounded, targeted checks; do not dump expanded Compose configuration,
+container environments, `.env`, YAML, auth material, or Artifact bodies.
+
+```bash
+docker compose --env-file .env ps
+docker compose --env-file .env logs --tail 200 cyder-api
+sudo stat -c '%a %u:%g %n' "$CYDER_HOST_DATA_PATH" \
+  "$CYDER_HOST_DATA_PATH/config" "$CYDER_HOST_DATA_PATH/config/config.yaml"
+```
+
+Common failure boundaries:
+
+- `permission denied`: data/config directories must be 0700 and YAML 0600,
+  owned by the effective `CYDER_USER`.
+- configuration invalid: rerun the isolated `check config`; an unknown field is
+  a warning, while a recognized invalid or retired field prevents startup.
+- PostgreSQL or Redis unavailable: verify dependency health and that `.env`
+  credentials exactly match the YAML URLs. Runtime State must not silently fall
+  back because the full YAML sets `fallback_to_memory: false`.
+- Artifact startup failure: verify the private Bucket exists and the endpoint,
+  region, access key, Secret, versioning, Object Lock, Lifecycle, and namespace
+  meet the S3 preflight contract.
+- Manager `403/1461`: verify exact Origin and required Auth headers. Trusted
+  proxy CIDRs affect client-IP attribution only; they never authorize Origin.
+
+Public access requires an administrator-managed HTTPS reverse proxy and public
+domain. Preserve the browser's real Origin, keep Manager UI/API same-origin,
+and do not infer authorization from Host or forwarding headers. This repository
+does not provide or validate an Nginx/Caddy configuration.
+
+## Portable V2 cutover and rollback
+
+Portable Config moves a six-module configuration allowlist; it is not a
+database, Artifact, identity, or business-history backup. Use only a V2 export
+for current operations. See [Portable Config](portable-config.md) for the wire
+and domain contract; this deployment procedure intentionally excludes its
+historical V1 migration flow.
+
+1. Export a V2 package in the old Manager UI. Retain its passphrase separately.
+2. Gracefully stop the old environment. Retain the old image, YAML/JWT/encryption
+   keys, database, Redis location, and Local root or MinIO Bucket unchanged.
+3. Prepare a separate new data directory and new SQLite file, or a separate new
+   PostgreSQL database, plus a new Local root or MinIO Bucket. Do not reuse any
+   old/new database or Artifact location.
+4. Start the new empty environment, create a new Manager through Web Bootstrap,
+   then Inspect and Preview the V2 package in the Portable Config page.
+5. Apply the same package/passphrase and verify `APPLIED_RESTART_REQUIRED`.
+   Before restart, readiness and all Proxy dispatch must reject new work.
+6. Gracefully restart the new environment and verify activation is `ACTIVE`,
+   six-module aggregate counts match, a restored Key authenticates, and one
+   restored `FREE` model request succeeds.
+7. Stop the new environment before rollback. Restore the exact old
+   image+YAML/Secrets+database+Redis+Artifact combination, then start only the
+   old instance. Changing only the image tag while opening the new database is
+   not rollback.
+
+New API Keys are enabled with `ALLOW`, empty ACL, unlimited quotas, and a
+zero-balance account; set required ACLs, quotas, and funds before public
+exposure. Portable does not move startup YAML, Manager identity/session/TOTP,
+request/Usage/Cost/Artifact/Metrics history, ACL/quota counters, balances,
+ledger, or FX.
+
+## Data and backup responsibility
+
+| Data | Owner and backup boundary |
+| --- | --- |
+| SQLite/PostgreSQL | Administrator; use filesystem-safe SQLite or PostgreSQL-native backups |
+| Local Artifacts | Administrator; back up the Local object tree with filesystem tooling |
+| S3 Artifacts | Object-storage administrator; provide persistence and backup outside Cyder |
+| Redis | The full layout enables AOF, but this is not a zero-loss or cross-media consistency guarantee |
+| `.env`, YAML, `.cyderpc`, passphrases | Sensitive operator material; restrict access and keep Portable package/passphrase separately |
+
+Cyder does not guarantee a point-in-time-consistent backup across database,
+Redis, and Artifact media. It adds no retention policy, cleanup command,
+automatic object migration, or application-level restore utility.

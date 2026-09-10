@@ -177,7 +177,6 @@ fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
 
     let postgres = NetworkSentinel::bind("PostgreSQL");
     let redis = NetworkSentinel::bind("Redis");
-    let s3 = NetworkSentinel::bind("S3");
     let proxy = NetworkSentinel::bind("proxy");
     let provider = NetworkSentinel::bind("provider");
     let temp = tempfile::tempdir().expect("temporary directory should be created");
@@ -202,7 +201,7 @@ fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
             "request_artifact:\n",
             "  backend:\n",
             "    type: S3\n",
-            "    endpoint_url: 'http://{}/'\n",
+            "    endpoint_url: 'http://minio:9000'\n",
             "    region: '{S3_REGION}'\n",
             "    bucket: '{S3_BUCKET}'\n",
             "    key_prefix: '{S3_PREFIX}'\n",
@@ -216,7 +215,6 @@ fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
         postgres.address,
         proxy.address,
         redis.address,
-        s3.address,
         provider_address = provider.address,
         JWT_CANARY = JWT_CANARY,
         DB_USER = DB_USER,
@@ -294,7 +292,7 @@ fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
     assert_eq!(snapshot_tree(root), before_root);
     assert_eq!(snapshot_tree(Path::new("/tmp/cyder-api")), before_tmp);
     assert!(!data_dir.exists());
-    for sentinel in [&postgres, &redis, &s3, &proxy, &provider] {
+    for sentinel in [&postgres, &redis, &proxy, &provider] {
         sentinel.assert_no_connection();
     }
 }

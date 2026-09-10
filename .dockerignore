@@ -12,3 +12,4 @@ config.override.history.jsonl
 #front
 front/node_modules
 front/dist
+/deploy

@@ -183,7 +183,7 @@ function availabilityValueClass(value: boolean | null): string {
             </DrawerDescription>
           </div>
           <Badge v-if="data" variant="outline" class="shrink-0 font-mono text-[11px]">
-            #{{ data.logical_model.id }} · v{{ data.logical_model.revision }}
+            {{ data.logical_model.name }}
           </Badge>
         </div>
       </DrawerHeader>
@@ -236,7 +236,7 @@ function availabilityValueClass(value: boolean | null): string {
                   <SelectContent>
                     <SelectItem value="NONE">{{ t("logicalModelPage.availability.noApiKey") }}</SelectItem>
                     <SelectItem v-for="apiKey in apiKeys" :key="apiKey.id" :value="String(apiKey.id)">
-                      {{ apiKey.name }} · #{{ apiKey.id }}
+                      {{ apiKey.name }} · {{ apiKey.key_prefix }}••••{{ apiKey.key_last4 }}
                     </SelectItem>
                   </SelectContent>
                 </Select>
@@ -248,8 +248,8 @@ function availabilityValueClass(value: boolean | null): string {
             <div class="rounded-xl border border-gray-200 p-4">
               <h3 class="text-sm font-semibold text-gray-900">{{ t("logicalModelPage.availability.targetTitle") }}</h3>
               <dl class="mt-3 space-y-2 text-xs">
-                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.provider") }}</dt><dd class="text-right text-gray-800">{{ data.target.provider ? `${data.target.provider.name} · #${data.target.provider.id}` : t("common.notAvailable") }}</dd></div>
-                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.model") }}</dt><dd class="text-right text-gray-800">{{ data.target.model ? `${data.target.model.public_name} · #${data.target.model.id}` : t("common.notAvailable") }}</dd></div>
+                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.provider") }}</dt><dd class="text-right text-gray-800">{{ data.target.provider?.name || t("common.notAvailable") }}</dd></div>
+                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.model") }}</dt><dd class="text-right text-gray-800">{{ data.target.model?.public_name || t("common.notAvailable") }}</dd></div>
                 <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.targetState") }}</dt><dd class="text-right text-gray-800">{{ data.target.provider?.is_enabled && data.target.model?.is_enabled ? t("common.enabled") : t("common.disabled") }}</dd></div>
                 <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.directAccess") }}</dt><dd class="text-right text-gray-800">{{ data.target.model?.direct_access_enabled ? t("common.enabled") : t("common.disabled") }}</dd></div>
               </dl>
@@ -259,10 +259,10 @@ function availabilityValueClass(value: boolean | null): string {
               <h3 class="text-sm font-semibold text-gray-900">{{ t("logicalModelPage.availability.apiKeyTitle") }}</h3>
               <p v-if="!data.api_key" class="mt-3 text-xs leading-5 text-gray-500">{{ t("logicalModelPage.availability.apiKeyNotEvaluated") }}</p>
               <dl v-else class="mt-3 space-y-2 text-xs">
-                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.apiKey") }}</dt><dd class="text-right text-gray-800">{{ data.api_key.name }} · #{{ data.api_key.id }}</dd></div>
+                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.apiKey") }}</dt><dd class="text-right text-gray-800">{{ data.api_key.name }}</dd></div>
                 <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.keyState") }}</dt><dd class="font-mono text-right text-gray-800">{{ data.api_key.state }}</dd></div>
                 <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.aclDecision") }}</dt><dd class="font-mono text-right text-gray-800">{{ data.api_key.acl.effect }} · {{ data.api_key.acl.origin }}</dd></div>
-                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.matchedRule") }}</dt><dd class="font-mono text-right text-gray-800">{{ data.api_key.acl.matched_rule ? `${data.api_key.acl.matched_rule.scope} · #${data.api_key.acl.matched_rule.id}` : t("common.notAvailable") }}</dd></div>
+                <div class="flex justify-between gap-4"><dt class="text-gray-500">{{ t("logicalModelPage.availability.matchedRule") }}</dt><dd class="text-right text-gray-800">{{ data.api_key.acl.matched_rule?.scope || t("common.notAvailable") }}</dd></div>
               </dl>
             </div>
           </section>
@@ -323,7 +323,7 @@ function availabilityValueClass(value: boolean | null): string {
 
                 <p v-if="cell.selected_source" class="mt-3 text-xs text-gray-500">
                   {{ t("logicalModelPage.availability.selectedSource") }}:
-                  <span class="font-mono text-gray-800">#{{ cell.selected_source.id }} · {{ cell.selected_source.profile_type }} · {{ cell.selected_source.upstream_protocol }} · {{ cell.selected_source.selection_reason }}</span>
+                  <span class="font-mono text-gray-800">{{ cell.selected_source.profile_type }} · {{ cell.selected_source.upstream_protocol }} · {{ cell.selected_source.selection_reason }}</span>
                 </p>
 
                 <details class="group mt-3 border-t border-gray-100 pt-3">

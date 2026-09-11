@@ -4,14 +4,7 @@
       :title="t('requestPatchVariant.title')"
       :help="t('requestPatchVariant.description')"
       :help-label="t('requestPatchVariant.title')"
-    >
-      <template #actions>
-        <Button variant="ghost" size="sm" :disabled="isLoading || isRefreshing" @click="refresh">
-          <RefreshCw class="mr-1.5 h-4 w-4" :class="{ 'animate-spin': isRefreshing }" />
-          {{ t("requestPatchVariant.actions.refresh") }}
-        </Button>
-      </template>
-    </SectionHeader>
+    />
 
     <div v-if="isLoading" class="flex items-center justify-center py-16 text-sm text-gray-500">
       <Loader2 class="mr-2 h-5 w-5 animate-spin text-gray-400" />
@@ -38,14 +31,12 @@
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
               <Badge variant="outline" class="font-mono text-[10px]">{{ state.source.profile_type }}</Badge>
-              <span class="font-mono text-xs text-gray-500">#{{ state.source.id }}</span>
               <Badge v-if="!state.source.is_enabled" variant="outline" class="font-mono text-[10px] text-gray-500">{{ t("requestPatchVariant.states.sourceDisabled") }}</Badge>
               <Badge v-if="!isSourceBound(state.source.id)" variant="outline" class="font-mono text-[10px] text-gray-500">{{ t("requestPatchVariant.states.unboundDormant") }}</Badge>
             </div>
             <p class="mt-1 break-all font-mono text-xs text-gray-500">{{ state.source.base_url }}</p>
           </div>
           <div class="flex w-full flex-col gap-2 sm:w-auto sm:items-end">
-            <p class="text-xs leading-5 text-gray-500">{{ t("requestPatchVariant.model.sourceSummary", { variants: variantCount(state) }) }}</p>
             <Button
               variant="outline"
               size="sm"
@@ -122,7 +113,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Loader2, Plus, RefreshCw } from "lucide-vue-next";
+import { Loader2, Plus } from "lucide-vue-next";
 
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Badge } from "@/components/ui/badge";
@@ -160,7 +151,6 @@ const sourcesRef = computed(() => props.sources);
 const sourceConfigRef = computed(() => props.sourceConfig);
 const {
   isLoading,
-  isRefreshing,
   loadError,
   sourceStates,
   refresh,
@@ -192,13 +182,6 @@ function suffixesFor(state: ModelRequestPatchSourceState) {
     if (item.variant.current_suffix !== null) suffixes.add(item.variant.current_suffix);
   }
   return [...suffixes].sort();
-}
-
-function variantCount(state: ModelRequestPatchSourceState) {
-  return new Set([
-    ...state.sourceVariants.map((item) => item.variant.current_suffix ?? ""),
-    ...state.modelVariants.map((item) => item.variant.current_suffix ?? ""),
-  ]).size;
 }
 
 function isSourceBound(sourceId: number) {
@@ -258,6 +241,7 @@ async function showGovernedMutation(
   intent: RequestPatchMutationPreviewPayload,
   successKey: string,
   classification?: RequestPatchMutationPreview["classification"],
+  expectedRevision?: number,
 ): Promise<void> {
   await publicNameMutation.show({
     title: t(intent.operation === "DELETE" ? "requestPatchVariant.delete.title" : "requestPatchVariant.impact.title"),
@@ -273,7 +257,7 @@ async function showGovernedMutation(
         classification: classification ?? "DESTRUCTIVE",
         impact: accepted.impact,
         state_fingerprint: accepted.state_fingerprint,
-      }),
+      }, expectedRevision),
     onApplied: () => {
       isEditorOpen.value = false;
       toastController.success(t(successKey));
@@ -291,9 +275,10 @@ async function requestDelete(sourceId: number, variant: RequestPatchVariantAggre
     {
       operation: "DELETE",
       variant_id: variant.variant.id,
-      expected_revision: variant.variant.revision,
     },
     "requestPatchVariant.alert.deleted",
+    undefined,
+    variant.variant.revision,
   );
 }
 

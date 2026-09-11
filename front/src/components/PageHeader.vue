@@ -24,47 +24,19 @@ const props = withDefaults(
 </script>
 
 <template>
-  <header
-    :class="
-      cn(
-        'flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between',
-        props.class,
-      )
-    "
-  >
-    <div class="min-w-0">
-      <div class="flex min-w-0 items-center gap-1.5">
-        <h1
-          :class="
-            cn(
-              'min-w-0 text-lg font-semibold text-gray-900 tracking-tight sm:text-xl',
-              props.titleClass,
-            )
-          "
-        >
-          {{ props.title }}
-        </h1>
-        <HelpHint v-if="$slots.help" :label="props.helpLabel">
-          <slot name="help" />
-        </HelpHint>
-        <HelpHint
-          v-else-if="props.help"
-          :label="props.helpLabel"
-          :content="props.help"
-        />
-      </div>
-      <slot name="meta" />
-    </div>
+  <Teleport defer to="#app-page-actions">
     <div
-      v-if="$slots.actions"
-      :class="
-        cn(
-          'flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center',
-          props.actionsClass,
-        )
-      "
+      :class="cn('flex max-w-[55vw] min-w-0 items-center gap-2 overflow-x-auto sm:max-w-none [&_[data-slot=button]]:w-auto [&_[data-slot=button]]:shrink-0', props.actionsClass)"
     >
+      <HelpHint v-if="$slots.help" :label="props.helpLabel">
+        <slot name="help" />
+      </HelpHint>
+      <HelpHint
+        v-else-if="props.help"
+        :label="props.helpLabel"
+        :content="props.help"
+      />
       <slot name="actions" />
     </div>
-  </header>
+  </Teleport>
 </template>

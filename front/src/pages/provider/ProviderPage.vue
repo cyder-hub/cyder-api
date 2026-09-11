@@ -1,30 +1,28 @@
 <script setup lang="ts">
 import { useRouter } from "vue-router";
-import { Activity, Inbox, Layers3, Loader2, Plus, RefreshCcw } from "lucide-vue-next";
+import { Inbox, Loader2, Plus } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
-import StatsStrip from "@/components/StatsStrip.vue";
+import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
 import { Button } from "@/components/ui/button";
 import ProviderCards from "./components/ProviderCards.vue";
 import ProviderTable from "./components/ProviderTable.vue";
 import { useProviderList } from "./composables/useProviderList";
 import type { ProviderSummaryItem } from "@/services/types";
-import { buildCostContextLocation } from "@/pages/cost/composables/costContextLinks";
 import LifecycleImpactDialog from "@/components/lifecycle/LifecycleImpactDialog.vue";
 
 const router = useRouter();
 
 const {
   providers,
+  sourcesByProviderId,
   isLoading,
   error,
   providerRuntimeLevelMap,
-  summaryCards,
   runtimeLevelLabel,
   runtimeBadgeClass,
   providerStateLabel,
   providerStateClass,
-  loadData,
   deleteProvider,
   lifecycle,
 } = useProviderList();
@@ -37,16 +35,10 @@ const openProviderSources = (provider: ProviderSummaryItem) => {
   void router.push({ path: `/provider/edit/${provider.id}`, query: { tab: "sources" } });
 };
 
-const openProviderRuntime = (provider: ProviderSummaryItem) => {
-  void router.push({
-    path: "/provider/runtime",
-    query: { search: provider.provider_key },
-  });
+const openProviderRecords = (provider: ProviderSummaryItem) => {
+  void router.push({ path: "/record", query: { provider_id: String(provider.id) } });
 };
 
-const openProviderCosts = (provider: ProviderSummaryItem) => {
-  void router.push(buildCostContextLocation({ provider_id: provider.id }));
-};
 </script>
 
 <template>
@@ -57,21 +49,12 @@ const openProviderCosts = (provider: ProviderSummaryItem) => {
     :empty="!providers.length"
     content-class="space-y-4"
   >
+    <template #navigation>
+      <CatalogViewTabs model-value="providers" />
+    </template>
     <template #actions>
-      <Button variant="outline" class="w-full sm:w-auto" @click="loadData">
-        <RefreshCcw class="mr-1.5 h-4 w-4" />
-        {{ $t("common.refresh") }}
-      </Button>
-      <Button variant="outline" class="w-full sm:w-auto" @click="router.push('/model')">
-        <Layers3 class="mr-1.5 h-4 w-4" />
-        {{ $t("providerPage.viewModels") }}
-      </Button>
-      <Button variant="outline" class="w-full sm:w-auto" @click="router.push('/provider/runtime')">
-        <Activity class="mr-1.5 h-4 w-4" />
-        {{ $t("providerPage.viewRuntime") }}
-      </Button>
       <Button variant="default" class="w-full sm:w-auto" @click="router.push('/provider/new')">
-        <Plus class="mr-1.5 h-4 w-4" />
+        <Plus />
         {{ $t("providerPage.addProvider") }}
       </Button>
     </template>
@@ -96,20 +79,18 @@ const openProviderCosts = (provider: ProviderSummaryItem) => {
       </div>
     </template>
 
-    <StatsStrip :items="summaryCards" grid-class="grid-cols-2 sm:grid-cols-4" />
-
     <ProviderCards
       class="md:hidden"
       :providers="providers"
       :runtime-levels="providerRuntimeLevelMap"
+      :sources-by-provider-id="sourcesByProviderId"
       :provider-state-label="providerStateLabel"
       :provider-state-class="providerStateClass"
       :runtime-level-label="runtimeLevelLabel"
       :runtime-badge-class="runtimeBadgeClass"
       @edit="openProviderEdit"
       @sources="openProviderSources"
-      @runtime="openProviderRuntime"
-      @cost="openProviderCosts"
+      @records="openProviderRecords"
       @delete="deleteProvider"
     />
 
@@ -117,14 +98,14 @@ const openProviderCosts = (provider: ProviderSummaryItem) => {
       class="hidden md:block"
       :providers="providers"
       :runtime-levels="providerRuntimeLevelMap"
+      :sources-by-provider-id="sourcesByProviderId"
       :provider-state-label="providerStateLabel"
       :provider-state-class="providerStateClass"
       :runtime-level-label="runtimeLevelLabel"
       :runtime-badge-class="runtimeBadgeClass"
       @edit="openProviderEdit"
       @sources="openProviderSources"
-      @runtime="openProviderRuntime"
-      @cost="openProviderCosts"
+      @records="openProviderRecords"
       @delete="deleteProvider"
     />
 

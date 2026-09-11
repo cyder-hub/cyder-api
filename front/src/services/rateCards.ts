@@ -4,6 +4,7 @@ import type {
   CancelRateCardVersionPayload,
   CardRevisionPayload,
   CreateRateCardPayload,
+  CreateRateCardWithVersionPayload,
   CreateRateCardVersionPayload,
   DeleteRateCardResult,
   PreviewRateCardRequest,
@@ -33,6 +34,12 @@ export function getRateCardList(
 
 export function createRateCard(payload: CreateRateCardPayload): Promise<RateCardDetail> {
   return request.post(RATE_CARD_BASE, payload);
+}
+
+export function createRateCardWithVersion(
+  payload: CreateRateCardWithVersionPayload,
+): Promise<RateCardDetail> {
+  return request.post(`${RATE_CARD_BASE}/with-version`, payload);
 }
 
 export function getRateCard(id: number, signal?: AbortSignal): Promise<RateCardDetail> {

@@ -60,6 +60,8 @@ const dependentCounts = computed(() => {
 const providerById = computed(
   () => new Map((projection.value?.providers ?? []).map((provider) => [provider.id, provider])),
 );
+const modelName = (id: number) =>
+  projection.value?.physical_models.find((model) => model.id === id)?.model_name ?? "—";
 
 function handleOpenChange(open: boolean): void {
   if (open) {
@@ -161,21 +163,13 @@ function handleOpenChange(open: boolean): void {
         </div>
 
         <div v-else-if="projection" class="space-y-5">
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div class="sm:col-span-2">
+          <div>
+            <div>
               <p class="text-xs font-medium uppercase tracking-wider text-gray-500">
                 {{ $t("lifecycle.operationLabel") }}
               </p>
               <p class="mt-1 font-mono text-sm text-gray-900">
                 {{ $t(`lifecycle.operation.${projection.operation}`) }}
-              </p>
-            </div>
-            <div>
-              <p class="text-xs font-medium uppercase tracking-wider text-gray-500">
-                {{ $t("lifecycle.rootLabel") }}
-              </p>
-              <p class="mt-1 font-mono text-sm text-gray-900">
-                {{ projection.root.kind }} #{{ projection.root.id }}
               </p>
             </div>
           </div>
@@ -191,13 +185,13 @@ function handleOpenChange(open: boolean): void {
               <div>
                 <p class="text-xs text-gray-500">{{ $t("lifecycle.currentTarget") }}</p>
                 <p class="mt-1 font-mono text-gray-900">
-                  #{{ projection.target_transition.current_target_model_id }}
+                  {{ modelName(projection.target_transition.current_target_model_id) }}
                 </p>
               </div>
               <div>
                 <p class="text-xs text-gray-500">{{ $t("lifecycle.requestedTarget") }}</p>
                 <p class="mt-1 font-mono text-gray-900">
-                  #{{ projection.target_transition.requested_target_model_id }}
+                  {{ modelName(projection.target_transition.requested_target_model_id) }}
                 </p>
               </div>
             </div>
@@ -224,7 +218,7 @@ function handleOpenChange(open: boolean): void {
                   <div class="min-w-0">
                     <p class="break-all font-mono text-gray-900 sm:truncate">{{ model.model_name }}</p>
                     <p class="mt-1 text-xs text-gray-500">
-                      {{ model.model_kind }} · Provider #{{ model.provider_id }} · Model #{{ model.id }}
+                      {{ providerById.get(model.provider_id)?.provider_name }} · {{ model.model_kind }}
                     </p>
                   </div>
                   <div class="flex w-full shrink-0 flex-wrap justify-start gap-1 sm:w-auto sm:justify-end">
@@ -254,13 +248,8 @@ function handleOpenChange(open: boolean): void {
                 >
                   <div class="min-w-0">
                     <p class="truncate font-mono text-gray-900">{{ logical.name }}</p>
-                    <p class="mt-1 text-xs text-gray-500">
-                      #{{ logical.id }} · {{ logical.model_kind }} · Target #{{ logical.target_model_id }}
-                    </p>
                   </div>
-                  <Badge variant="outline" class="shrink-0 font-mono text-[11px]">
-                    v{{ logical.revision }}
-                  </Badge>
+                  <Badge variant="outline" class="shrink-0 text-[11px]">{{ logical.model_kind }}</Badge>
                 </div>
               </div>
             </section>
@@ -283,7 +272,7 @@ function handleOpenChange(open: boolean): void {
                   :to="{ path: '/api_key', query: { api_key_id: String(apiKey.id) } }"
                   class="rounded-md border border-gray-200 px-2.5 py-1.5 text-xs text-gray-700 hover:border-gray-400 hover:text-gray-900"
                 >
-                  {{ apiKey.name }} · #{{ apiKey.id }}
+                  {{ apiKey.name }}
                 </RouterLink>
               </div>
             </section>

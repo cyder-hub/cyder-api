@@ -182,9 +182,18 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
     assert_eq!(query.cursor.as_deref(), Some("opaque"));
     assert_eq!(query.limit, Some(90));
 
+    let numbered: RequestRecordQueryParams = serde_json::from_value(json!({
+        "page": 2,
+        "page_size": 25,
+        "snapshot_at": 1_700_000_000_000_i64
+    }))
+    .unwrap();
+    let numbered = RequestRecordListInput::try_from(numbered).unwrap();
+    assert_eq!(numbered.page, Some(2));
+    assert_eq!(numbered.page_size, Some(25));
+    assert_eq!(numbered.snapshot_at, Some(1_700_000_000_000));
+
     for retired in [
-        json!({"page": 1}),
-        json!({"page_size": 50}),
         json!({"search": "request"}),
         json!({"estimated_cost_nanos_min": 70}),
         json!({"estimated_cost_nanos_max": 80}),
@@ -254,6 +263,7 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
     assert!(item["logical_model"].is_null());
     assert_eq!(item["outcome"]["actual_response_mode"], "NON_STREAMING");
     assert_eq!(item["outcome"]["downstream_http_status"], 200);
+    assert!(item["timing"]["first_token_after_ms"].is_null());
     assert_eq!(
         item["usage"],
         json!({
@@ -261,6 +271,9 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
             "billability": "BILLABLE",
             "completeness": "PARTIAL",
             "finality": "NON_FINAL",
+            "total_input_tokens": null,
+            "cache_read_input_tokens": null,
+            "output_tokens": null,
             "observed_total_tokens": null,
             "known_token_lower_bound": 0,
             "token_usage_gap": true,
@@ -493,6 +506,9 @@ async fn http_usage_fact_contract_and_known_lower_bound_filter_are_exact() {
             "billability": "BILLABLE",
             "completeness": "COMPLETE",
             "finality": "FINAL",
+            "total_input_tokens": 10,
+            "cache_read_input_tokens": 3,
+            "output_tokens": 5,
             "observed_total_tokens": 15,
             "known_token_lower_bound": 15,
             "token_usage_gap": false,
@@ -599,6 +615,9 @@ async fn http_usage_fact_contract_and_known_lower_bound_filter_are_exact() {
             "billability": null,
             "completeness": null,
             "finality": null,
+            "total_input_tokens": null,
+            "cache_read_input_tokens": null,
+            "output_tokens": null,
             "observed_total_tokens": null,
             "known_token_lower_bound": null,
             "token_usage_gap": false,

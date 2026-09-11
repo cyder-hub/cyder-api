@@ -48,6 +48,8 @@ withDefaults(
         </template>
       </PageHeader>
 
+      <slot name="navigation" />
+
       <div class="app-section" :class="contentClass">
         <template v-if="loading">
           <slot name="loading" />

@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
-import { Database, Download, Plus, RefreshCcw } from "lucide-vue-next";
+import { Database, Download, Plus } from "lucide-vue-next";
 
 import PageHeader from "@/components/PageHeader.vue";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import FxManualRateDialog from "./components/FxManualRateDialog.vue";
 import FxStatusBanner from "./components/FxStatusBanner.vue";
 
 const { t } = useI18n();
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
 const route = useRoute();
 const state = useFxRateData();
 const showManual = ref(false);
@@ -140,20 +141,23 @@ watch(targetFactId, () => {
 </script>
 
 <template>
-  <div class="app-page">
-    <div class="app-page-shell space-y-4 sm:space-y-5">
-      <PageHeader :title="t('fxRatePage.title')" :description="t('fxRatePage.description')">
+  <div :class="props.embedded ? 'min-w-0' : 'app-page'">
+    <div :class="props.embedded ? 'flex min-w-0 flex-col gap-4' : 'app-page-shell'">
+      <PageHeader v-if="!props.embedded" :title="t('fxRatePage.title')">
         <template #actions>
-          <Button variant="outline" class="w-full sm:w-auto" :disabled="state.statusLoading.value || state.factsLoading.value" @click="revealTargetFact(true)">
-            <RefreshCcw class="mr-1.5 h-4 w-4" />
-            {{ t("common.refresh") }}
-          </Button>
           <Button class="w-full sm:w-auto" @click="showManual = true">
-            <Plus class="mr-1.5 h-4 w-4" />
+            <Plus />
             {{ t("fxRatePage.manual.action") }}
           </Button>
         </template>
       </PageHeader>
+
+      <div v-else class="flex justify-end">
+        <Button size="sm" @click="showManual = true">
+          <Plus />
+          {{ t("fxRatePage.manual.action") }}
+        </Button>
+      </div>
 
       <FxStatusBanner
         :status="state.status.value"
@@ -185,9 +189,6 @@ watch(targetFactId, () => {
             </Button>
           </div>
         </div>
-        <p v-if="state.status.value" class="mt-4 border-t border-gray-100 pt-3 text-xs text-gray-500">
-          {{ t("fxRatePage.automatic.revision", { revision: state.status.value.source_state.revision }) }}
-        </p>
       </section>
 
       <FxFactList

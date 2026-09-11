@@ -18,7 +18,7 @@
       </div>
       <div class="flex flex-wrap items-center gap-2 sm:justify-end">
         <div v-if="suffix !== null && !modelVariant" class="flex items-center gap-2 rounded-md bg-gray-50 px-2.5 py-2">
-          <Checkbox
+          <Switch
             :model-value="true"
             :disabled="!sourceBound"
             @update:model-value="(value) => onToggleInherited(state.source.id, suffix, value === true)"
@@ -87,7 +87,7 @@
 
     <div v-if="evaluation.explain.length > 0" class="mt-4 flex flex-wrap gap-1.5">
       <Badge v-for="entry in evaluation.explain" :key="`${entry.rule.version_id}-${entry.rule.ordinal}`" :variant="statusVariant(entry.status)" class="font-mono text-[10px]" :title="entry.message ?? undefined">
-        {{ originLabel(entry.origin) }} v{{ entry.rule.version_id }}:{{ entry.rule.ordinal }} · {{ statusLabel(entry.status) }}
+        {{ originLabel(entry.origin) }} · {{ statusLabel(entry.status) }}
       </Badge>
     </div>
   </div>
@@ -98,7 +98,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatRequestPatchValueForDisplay } from "@/utils/requestPatch";
 import type {

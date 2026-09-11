@@ -8,6 +8,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/utils/cn";
 
 const props = withDefaults(
@@ -59,12 +60,13 @@ function handleKeydown(event: KeyboardEvent) {
 <template>
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="icon-sm"
         :aria-label="props.label"
         :class="
           cn(
-            'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300',
+            'size-7 shrink-0 text-gray-400 hover:text-gray-700',
             props.class,
           )
         "
@@ -74,7 +76,7 @@ function handleKeydown(event: KeyboardEvent) {
         @keydown="handleKeydown"
       >
         <Info class="h-4 w-4" aria-hidden="true" />
-      </button>
+      </Button>
     </PopoverTrigger>
     <PopoverContent
       :side="props.side"

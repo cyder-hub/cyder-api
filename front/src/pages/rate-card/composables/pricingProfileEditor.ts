@@ -32,7 +32,7 @@ export const ALL_USAGE_METERS: UsageMeter[] = [
 export function applicableRateCardMeters(modelKind: ModelKind): UsageMeter[] {
   return modelKind === "CHAT"
     ? [...ALL_USAGE_METERS]
-    : ["token.uncached_input", "request.count", "image.input_count"];
+    : ["token.uncached_input", "request.count"];
 }
 
 export type PricingMode = "STANDARD" | "SCHEDULED";
@@ -80,9 +80,9 @@ export type BuildPricingResult =
 export function createPriceItem(meter: UsageMeter): EditablePriceItem {
   return {
     meter,
-    primaryAmount: "0",
-    alternateAmount: "0",
-    pricingQuantity: "1000000",
+    primaryAmount: "",
+    alternateAmount: "",
+    pricingQuantity: meter.startsWith("token.") ? "1000000" : "1",
     chargeTrigger: meter === "request.count" ? "UPSTREAM_SUCCESS" : null,
   };
 }
@@ -91,7 +91,7 @@ export function createEmptyPricingEditor(modelKind: ModelKind): PricingProfileEd
   return {
     effectiveFromUtc: new Date(Date.now() + 5 * 60_000).toISOString(),
     mode: "STANDARD",
-    timezone: "UTC",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     base: {
       threshold: "0",
       items: applicableRateCardMeters(modelKind).map(createPriceItem),
@@ -142,7 +142,7 @@ export function hydratePricingEditor(version: RateCardVersionDetail): PricingPro
 }
 
 export function addTier(state: PricingProfileEditorState): boolean {
-  if (state.tiers.length >= 32) return false;
+  if (state.tiers.length >= 5) return false;
   const source = state.tiers.at(-1) ?? state.base;
   state.tiers.push({
     threshold: "",
@@ -244,6 +244,17 @@ function buildBand(
       continue;
     }
     seen.add(item.meter);
+    if (!item.primaryAmount.trim()) {
+      if (item.alternateAmount.trim()) {
+        pushIssue(
+          issues,
+          `${itemPath}.amount_picos`,
+          "missing_primary_amount",
+          "Enter the standard price before an alternate-period price",
+        );
+      }
+      continue;
+    }
     if ((item.meter === "request.count") !== Boolean(item.chargeTrigger)) {
       pushIssue(issues, `${itemPath}.charge_trigger`, "invalid_trigger", "Charge trigger shape is invalid");
     }
@@ -255,7 +266,7 @@ function buildBand(
         charge_trigger: item.chargeTrigger,
       };
       primary.push({ ...common, amount_picos: parsePicoAmount(item.primaryAmount) });
-      alternate.push({ ...common, amount_picos: parsePicoAmount(item.alternateAmount) });
+      alternate.push({ ...common, amount_picos: parsePicoAmount(item.alternateAmount.trim() || item.primaryAmount) });
     } catch (error) {
       pushIssue(issues, itemPath, "invalid_number", error);
     }

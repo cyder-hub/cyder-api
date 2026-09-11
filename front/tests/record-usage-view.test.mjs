@@ -86,7 +86,7 @@ test("complete/final and partial/final/non-final status combinations remain orth
   assert.equal(usageFactNeedsAttention(fact("PARTIAL", "NON_FINAL", true)), true);
 });
 
-test("Record Usage UI renders the fixed 7+3 contract and diagnostics deep link", async () => {
+test("Record Usage UI keeps the fixed contract and merges positive usage with pricing", async () => {
   assert.deepEqual(TOKEN_METER_KEYS, [
     "token_uncached_input",
     "token_cache_write",
@@ -115,14 +115,16 @@ test("Record Usage UI renders the fixed 7+3 contract and diagnostics deep link",
   ]);
   assert.match(types, /usage_fact: RequestUsageFact \| null/);
   assert.doesNotMatch(types, /usage_summary/);
-  assert.match(panel, /reasoningIncluded/);
-  assert.match(panel, /usageEvidenceState/);
+  assert.match(panel, /USAGE_DETAIL_KEYS/);
   assert.match(panel, /token_usage_gap/);
   assert.match(panel, /isSafeUsageInteger/);
-  assert.match(overview, /@open-diagnostics/);
-  assert.match(drawer, /@open-diagnostics="changeTab\('timeline'\)"/);
-  assert.match(table, /known_token_lower_bound/);
-  assert.match(table, /usage\.completeness/);
+  assert.match(overview, /usageQuantities/);
+  assert.match(overview, /billingRows/);
+  assert.match(overview, /costLines/);
+  assert.match(drawer, /@open-diagnostics="changeTab\('diagnostics'\)"/);
+  assert.match(table, /total_input_tokens/);
+  assert.match(table, /output_tokens/);
+  assert.match(table, /cache_read_input_tokens/);
   assert.match(filters, /known_token_lower_bound_min/);
   assert.doesNotMatch(`${filters}\n${query}`, /total_tokens_min|total_tokens_max/);
 });

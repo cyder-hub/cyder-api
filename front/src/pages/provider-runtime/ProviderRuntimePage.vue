@@ -2,7 +2,6 @@
 import { computed, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
-import { RefreshCcw } from "lucide-vue-next";
 
 import PageHeader from "@/components/PageHeader.vue";
 import StatsStrip from "@/components/StatsStrip.vue";
@@ -433,11 +432,6 @@ function handleSearchClear() {
   void pushFilters({ search: "" });
 }
 
-function handleRefresh() {
-  searchInput.value = filters.value.search;
-  void refresh(toApiParams());
-}
-
 function handleReset() {
   resetFilters();
   void syncRouteWithFilters().then((updated) => {
@@ -482,10 +476,6 @@ onMounted(() => {
             @click="handleReset"
           >
             {{ $t("providerRuntimePage.reset") }}
-          </Button>
-          <Button class="w-full sm:w-auto" :disabled="isLoading" @click="handleRefresh">
-            <RefreshCcw class="mr-1.5 h-4 w-4" :class="{ 'animate-spin': isLoading }" />
-            {{ $t("providerRuntimePage.refresh") }}
           </Button>
         </template>
       </PageHeader>

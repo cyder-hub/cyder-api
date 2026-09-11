@@ -101,6 +101,9 @@ pub struct RequestRecordListInput {
     pub filters: RequestRecordListFiltersInput,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+    pub snapshot_at: Option<i64>,
 }
 
 impl From<RequestRecordListInput> for RequestRecordListQuery {
@@ -143,6 +146,9 @@ impl From<RequestRecordListInput> for RequestRecordListQuery {
             },
             cursor: input.cursor,
             limit: input.limit,
+            page: input.page,
+            page_size: input.page_size,
+            snapshot_at: input.snapshot_at,
         }
     }
 }
@@ -162,17 +168,23 @@ impl RequestRecordReadService {
     ) -> Result<RequestRecordListView, RequestRecordReadError> {
         let page = RequestRecordRepository::list(&self.database, input.into()).await?;
         let mut usage_facts = page.usage_facts;
+        let mut cost_summaries = page.cost_summaries;
         let items = page
             .items
             .into_iter()
             .map(|row| {
                 let usage_fact = usage_facts.remove(&row.record_id());
-                record::RequestRecordListItemResponse::try_from((row, usage_fact))
+                let cost_summary = cost_summaries.remove(&row.record_id());
+                record::RequestRecordListItemResponse::try_from((row, usage_fact, cost_summary))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(RequestRecordListView {
             items,
             next_cursor: page.next_cursor,
+            page: page.page,
+            page_size: page.page_size,
+            total: page.total,
+            snapshot_at: page.snapshot_at,
         })
     }
 

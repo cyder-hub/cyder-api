@@ -72,12 +72,7 @@
               class="scroll-mt-24 focus-visible:bg-amber-50/70 focus-visible:outline-none"
             >
               <TableCell>
-                <div class="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline" class="font-mono text-[10px]">
-                    {{ source.profile_type }}
-                  </Badge>
-                  <span class="font-mono text-xs text-gray-500">#{{ source.id }}</span>
-                </div>
+                <Badge variant="outline">{{ sourceProfileLabel(source.profile_type) }}</Badge>
               </TableCell>
               <TableCell class="max-w-[22rem]">
                 <div class="flex min-w-0 items-center gap-2">
@@ -95,10 +90,13 @@
                 </Badge>
               </TableCell>
               <TableCell>
-                <div class="flex flex-wrap gap-1.5">
-                  <Badge :class="source.is_enabled ? enabledClass : disabledClass" class="font-mono text-[10px]">
-                    {{ source.is_enabled ? $t("providerEditPage.sources.enabled") : $t("providerEditPage.sources.disabled") }}
-                  </Badge>
+                <div class="flex items-center gap-2">
+                  <Switch
+                    :model-value="source.is_enabled"
+                    :disabled="isBusy(source.id)"
+                    :aria-label="source.is_enabled ? $t('providerEditPage.sources.disableAction') : $t('providerEditPage.sources.enableAction')"
+                    @update:model-value="(enabled) => enabled !== source.is_enabled && toggleEnabled(source)"
+                  />
                   <Badge v-if="source.is_default" class="border-gray-900 bg-gray-900 font-mono text-[10px] text-white hover:bg-gray-900">
                     {{ $t("providerEditPage.sources.default") }}
                   </Badge>
@@ -114,65 +112,37 @@
               <TableCell class="text-right">
                 <div class="flex items-center justify-end gap-1">
                   <Button
-                    variant="outline"
-                    size="sm"
-                    class="mr-1 text-gray-700"
-                    :aria-label="$t('providerEditPage.sources.requestPatchAction')"
-                    :disabled="isBusy(source.id)"
-                    @click="emit('requestPatch', source.id)"
-                  >
-                    {{ $t("providerEditPage.sources.requestPatchAction") }}
-                  </Button>
-                  <Button
                     variant="ghost"
-                    size="icon-sm"
-                    class="text-gray-600"
-                    :aria-label="$t('providerEditPage.sources.checkAction')"
+                    size="sm"
                     :disabled="isBusy(source.id)"
                     @click="emit('checkSource', source.id)"
                   >
-                    <Check class="h-4 w-4" />
+                    {{ $t("providerEditPage.sources.checkAction") }}
                   </Button>
                   <Button
                     variant="ghost"
-                    size="icon-sm"
-                    class="text-gray-600"
-                    :aria-label="$t('providerEditPage.sources.editAction')"
+                    size="sm"
                     :disabled="isBusy(source.id)"
                     @click="openEdit(source)"
                   >
-                    <Pencil class="h-4 w-4" />
+                    {{ $t("common.edit") }}
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    class="text-gray-600"
-                    :aria-label="source.is_enabled ? $t('providerEditPage.sources.disableAction') : $t('providerEditPage.sources.enableAction')"
-                    :disabled="isBusy(source.id)"
-                    @click="toggleEnabled(source)"
-                  >
-                    <Power class="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    class="text-gray-600"
-                    :aria-label="source.is_default ? $t('providerEditPage.sources.unsetDefaultAction') : $t('providerEditPage.sources.setDefaultAction')"
-                    :disabled="isBusy(source.id)"
-                    @click="toggleDefault(source)"
-                  >
-                    <Star class="h-4 w-4" :class="source.is_default ? 'fill-current' : ''" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    class="text-gray-400 hover:text-red-600"
-                    :aria-label="$t('providerEditPage.sources.deleteAction')"
-                    :disabled="isBusy(source.id)"
-                    @click="deleteSource(source)"
-                  >
-                    <Trash2 class="h-4 w-4" />
-                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger as-child>
+                      <Button variant="ghost" size="icon-sm" :aria-label="$t('common.more')"><MoreHorizontal /></Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem @select="toggleDefault(source)">
+                          {{ source.is_default ? $t("providerEditPage.sources.unsetDefaultAction") : $t("providerEditPage.sources.setDefaultAction") }}
+                        </DropdownMenuItem>
+                      </DropdownMenuGroup>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem class="text-destructive" @select="deleteSource(source)">{{ $t("common.delete") }}</DropdownMenuItem>
+                      </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </div>
               </TableCell>
             </TableRow>
@@ -187,14 +157,16 @@
           :data-cost-source-id="source.id"
           tabindex="-1"
           class="scroll-mt-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
-          :title="source.profile_type"
-          :description="`#${source.id}`"
+          :title="sourceProfileLabel(source.profile_type)"
+          :description="source.base_url"
         >
           <template #header>
-            <div class="flex flex-wrap gap-1.5">
-              <Badge :class="source.is_enabled ? enabledClass : disabledClass" class="font-mono text-[10px]">
-                {{ source.is_enabled ? $t("providerEditPage.sources.enabled") : $t("providerEditPage.sources.disabled") }}
-              </Badge>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Switch
+                :model-value="source.is_enabled"
+                :disabled="isBusy(source.id)"
+                @update:model-value="(enabled) => enabled !== source.is_enabled && toggleEnabled(source)"
+              />
               <Badge v-if="source.is_default" class="border-gray-900 bg-gray-900 font-mono text-[10px] text-white hover:bg-gray-900">
                 {{ $t("providerEditPage.sources.default") }}
               </Badge>
@@ -217,10 +189,6 @@
                 {{ $t("providerEditPage.sources.officialDefault") }}
               </Badge>
             </div>
-            <div class="flex items-center justify-between rounded-lg border border-gray-100 px-3 py-2.5">
-              <span>{{ $t("providerEditPage.sources.table.profile") }}</span>
-              <span class="font-mono text-gray-700">{{ source.profile_type }} · #{{ source.id }}</span>
-            </div>
             <div class="flex items-center justify-between gap-3 rounded-lg border border-gray-100 px-3 py-2.5">
               <span>{{ $t("providerEditPage.sources.table.reportedCost") }}</span>
               <span class="text-right font-medium text-gray-700" :title="source.reported_cost_profile">
@@ -230,28 +198,25 @@
           </div>
           <template #actions>
             <Button variant="ghost" size="sm" class="w-full justify-center text-gray-600" :disabled="isBusy(source.id)" @click="emit('checkSource', source.id)">
-              <Check class="mr-1.5 h-3.5 w-3.5" />
               {{ $t("providerEditPage.sources.checkAction") }}
             </Button>
             <Button variant="ghost" size="sm" class="w-full justify-center" :disabled="isBusy(source.id)" @click="openEdit(source)">
-              <Pencil class="mr-1.5 h-3.5 w-3.5" />
               {{ $t("common.edit") }}
             </Button>
-            <Button variant="ghost" size="sm" class="w-full justify-center text-gray-600" :disabled="isBusy(source.id)" @click="toggleEnabled(source)">
-              <Power class="mr-1.5 h-3.5 w-3.5" />
-              {{ source.is_enabled ? $t("providerEditPage.sources.disableAction") : $t("providerEditPage.sources.enableAction") }}
-            </Button>
-            <Button variant="outline" size="sm" class="w-full justify-center" :disabled="isBusy(source.id)" @click="emit('requestPatch', source.id)">
-              {{ $t("providerEditPage.sources.requestPatchAction") }}
-            </Button>
-            <Button variant="ghost" size="sm" class="w-full justify-center text-gray-600" :disabled="isBusy(source.id)" @click="toggleDefault(source)">
-              <Star class="mr-1.5 h-3.5 w-3.5" :class="source.is_default ? 'fill-current' : ''" />
-              {{ source.is_default ? $t("providerEditPage.sources.unsetDefaultAction") : $t("providerEditPage.sources.setDefaultAction") }}
-            </Button>
-            <Button variant="ghost" size="sm" class="w-full justify-center text-gray-400 hover:text-red-600" :disabled="isBusy(source.id)" @click="deleteSource(source)">
-              <Trash2 class="mr-1.5 h-3.5 w-3.5" />
-              {{ $t("common.delete") }}
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger as-child>
+                <Button variant="ghost" size="icon-sm" :aria-label="$t('common.more')"><MoreHorizontal /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem @select="toggleDefault(source)">{{ source.is_default ? $t("providerEditPage.sources.unsetDefaultAction") : $t("providerEditPage.sources.setDefaultAction") }}</DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuItem class="text-destructive" @select="deleteSource(source)">{{ $t("common.delete") }}</DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </template>
         </MobileCrudCard>
       </div>
@@ -287,8 +252,7 @@
         <div v-if="isEditing" class="space-y-1.5">
           <Label id="source-profile-readonly-label" class="text-gray-700">{{ $t("providerEditPage.sources.profile") }}</Label>
           <div aria-labelledby="source-profile-readonly-label" class="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
-            <Badge variant="outline" class="font-mono text-[10px]">{{ draft.profile_type }}</Badge>
-            <span class="font-mono text-xs text-gray-500">#{{ editingSourceId }}</span>
+            <Badge variant="outline" class="text-[10px]">{{ sourceProfileLabel(draft.profile_type) }}</Badge>
           </div>
         </div>
         <div v-else class="space-y-1.5">
@@ -298,9 +262,11 @@
               <SelectValue :placeholder="$t('providerEditPage.sources.profilePlaceholder')" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem v-for="profile in providerProfileTypes" :key="profile" :value="profile">
-                {{ profile }}
-              </SelectItem>
+              <SelectGroup>
+                <SelectItem v-for="profile in providerProfileTypes" :key="profile" :value="profile">
+                  {{ sourceProfileLabel(profile) }}
+                </SelectItem>
+              </SelectGroup>
             </SelectContent>
           </Select>
         </div>
@@ -321,13 +287,15 @@
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem
-                v-for="profile in reportedCostProfiles"
-                :key="profile"
-                :value="profile"
-              >
-                {{ reportedCostProfileLabel(profile) }}
-              </SelectItem>
+              <SelectGroup>
+                <SelectItem
+                  v-for="profile in reportedCostProfiles"
+                  :key="profile"
+                  :value="profile"
+                >
+                  {{ reportedCostProfileLabel(profile) }}
+                </SelectItem>
+              </SelectGroup>
             </SelectContent>
           </Select>
           <div
@@ -366,26 +334,19 @@
           </p>
         </div>
 
-        <div
-          v-for="operation in operationRows"
-          :key="operation.key"
-          class="space-y-3 rounded-lg border border-gray-200 bg-gray-50/40 p-3.5"
-        >
+        <div v-for="operation in operationRows" :key="operation.key" class="flex flex-col gap-3 border-b border-border pb-4">
           <div class="flex items-center justify-between gap-4">
             <div>
               <Label :for="`source-operation-${operation.key}`" class="cursor-pointer text-gray-700">
                 {{ $t(`providerEditPage.sources.operations.${operation.key}.label`) }}
               </Label>
-              <p class="mt-1 text-xs leading-5 text-gray-500">
-                {{ $t(`providerEditPage.sources.operations.${operation.key}.help`) }}
-              </p>
             </div>
-            <Checkbox
+            <Switch
               :id="`source-operation-${operation.key}`"
               v-model="draft[operation.enabledKey]"
             />
           </div>
-          <div class="space-y-1.5">
+          <div v-if="draft[operation.enabledKey]" class="space-y-1.5">
             <Label :for="`source-operation-path-${operation.key}`" class="text-xs text-gray-600">
               {{ $t("providerEditPage.sources.operationPathOverride") }}
             </Label>
@@ -398,19 +359,19 @@
           </div>
         </div>
 
-        <div class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
+        <div class="flex items-center justify-between py-2">
           <Label for="source_use_proxy" class="cursor-pointer text-gray-700">
             {{ $t("providerEditPage.labelUseProxy") }}
           </Label>
-          <Checkbox id="source_use_proxy" v-model="draft.use_proxy" />
+          <Switch id="source_use_proxy" v-model="draft.use_proxy" />
         </div>
-        <div class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
+        <div class="flex items-center justify-between py-2">
           <Label for="source_enabled" class="cursor-pointer text-gray-700">
             {{ $t("providerEditPage.sources.enabled") }}
           </Label>
-          <Checkbox id="source_enabled" v-model="draft.is_enabled" />
+          <Switch id="source_enabled" v-model="draft.is_enabled" />
         </div>
-        <div class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
+        <div class="flex items-center justify-between py-2">
           <div>
             <Label for="source_default" class="cursor-pointer text-gray-700">
               {{ $t("providerEditPage.sources.default") }}
@@ -419,7 +380,17 @@
               {{ $t("providerEditPage.sources.defaultHint") }}
             </p>
           </div>
-          <Checkbox id="source_default" v-model="draft.is_default" />
+          <Switch id="source_default" v-model="draft.is_default" />
+        </div>
+
+        <div v-if="isEditing && editingData.id && editingSourceId" class="min-h-[34rem] border-t border-border pt-4">
+          <RequestPatchVariantManager
+            :open="isDrawerOpen"
+            :provider-id="editingData.id"
+            :source-id="editingSourceId"
+            :title="draft.profile_type"
+            mode="source"
+          />
         </div>
       </div>
 
@@ -456,7 +427,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMediaQuery } from "@vueuse/core";
-import { Check, Loader2, Network, Pencil, Plus, Power, Star, Trash2 } from "lucide-vue-next";
+import { Loader2, MoreHorizontal, Network, Plus } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import SectionHeader from "@/components/SectionHeader.vue";
@@ -470,7 +441,15 @@ import type {
 import { costSourceAnchor } from "@/pages/cost/composables/costContextLinks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Drawer,
   DrawerContent,
@@ -484,6 +463,7 @@ import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -497,9 +477,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { EditingProviderData } from "../types";
+import RequestPatchVariantManager from "@/components/request-patch/RequestPatchVariantManager.vue";
 import { providerProfileTypes, useProviderSources } from "../composables/useProviderSources";
 import {
   reportedCostProfiles,
+  sourceProfileLabel,
   sourceBaseUrlMayBeEmpty,
   sourceSupportsOperation,
   sourceSupportsReportedCostProfile,
@@ -510,7 +492,6 @@ const isDesktop = useMediaQuery("(min-width: 768px)");
 const editingData = defineModel<EditingProviderData>("editingData", { required: true });
 const emit = defineEmits<{
   checkSource: [sourceId: number];
-  requestPatch: [sourceId: number];
 }>();
 const {
   draft,
@@ -540,8 +521,6 @@ watch(saveError, async (error) => {
 const reportedCostProfileLabel = (profile: ReportedCostProfile) =>
   $t(`providerEditPage.sources.reportedCost.options.${profile}`);
 
-const enabledClass = computed(() => "border-emerald-200 bg-emerald-50 text-emerald-700");
-const disabledClass = computed(() => "border-gray-200 bg-gray-100 text-gray-500");
 const isBusy = (sourceId: number) => busySourceId.value === sourceId;
 const operationRows = computed(() =>
   [

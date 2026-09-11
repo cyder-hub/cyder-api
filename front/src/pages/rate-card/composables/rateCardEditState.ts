@@ -1,7 +1,9 @@
 import type {
+  ModelKind,
   RateCardDetail,
   RateCardVersionDetail,
   UsageMeter,
+  UsageSample,
 } from "../../../services/types/index";
 import { parseSafeInteger } from "./rateCardNumbers.ts";
 
@@ -42,8 +44,39 @@ export interface PreviewUsageInput {
 
 export type PreviewUsageInputs = Record<UsageMeter, PreviewUsageInput>;
 
-export function defaultPreviewSource(versions: RateCardVersionDetail[]): string {
-  return String(versions.find((version) => version.phase !== "CANCELLED")?.id ?? "INLINE");
+export function defaultPreviewSource(_versions: RateCardVersionDetail[]): string {
+  return "INLINE";
+}
+
+export type RateCardPreviewPresetKey =
+  | "normal"
+  | "cache"
+  | "cacheWrite"
+  | "large"
+  | "request"
+  | "image";
+
+export interface RateCardPreviewPreset {
+  key: RateCardPreviewPresetKey;
+  usage: UsageSample;
+}
+
+export function rateCardPreviewPresets(modelKind: ModelKind): RateCardPreviewPreset[] {
+  if (modelKind !== "CHAT") {
+    return [
+      { key: "normal", usage: { "token.uncached_input": 1_000, "request.count": 1 } },
+      { key: "large", usage: { "token.uncached_input": 1_000_000, "request.count": 1 } },
+      { key: "request", usage: { "request.count": 1 } },
+    ];
+  }
+  return [
+    { key: "normal", usage: { "token.uncached_input": 1_000, "token.output": 500, "request.count": 1 } },
+    { key: "cache", usage: { "token.uncached_input": 200, "token.cache_read": 800, "token.output": 300, "request.count": 1 } },
+    { key: "cacheWrite", usage: { "token.cache_write": 1_000, "token.output": 300, "request.count": 1 } },
+    { key: "large", usage: { "token.uncached_input": 1_000_000, "token.output": 10_000, "request.count": 1 } },
+    { key: "request", usage: { "request.count": 1 } },
+    { key: "image", usage: { "request.count": 1, "image.input_count": 1, "image.output_count": 1 } },
+  ];
 }
 
 export function createPreviewUsageInputs(): PreviewUsageInputs {

@@ -755,6 +755,33 @@ mod tests {
     }
 
     #[test]
+    fn explicit_zero_price_is_valid_while_an_empty_profile_is_not() {
+        let zero_price = PricingPayloadV1 {
+            standard: Some(PriceProfileV1 {
+                base: PriceBandV1 {
+                    min_total_input_tokens: 0,
+                    items: vec![item(UsageMeter::TokenUncachedInput, 0)],
+                },
+                tiers: Vec::new(),
+            }),
+            scheduled: None,
+        };
+        let validated =
+            ValidatedPricingPayloadV1::try_new(ModelKind::Chat, zero_price.clone()).unwrap();
+        assert_eq!(
+            validated.payload().standard.as_ref().unwrap().base.items[0].amount_picos,
+            0
+        );
+
+        let mut empty = zero_price;
+        empty.standard.as_mut().unwrap().base.items.clear();
+        assert_eq!(
+            ValidatedPricingPayloadV1::try_new(ModelKind::Chat, empty),
+            Err(RateCardV1Error::InvalidPricing)
+        );
+    }
+
+    #[test]
     fn scheduled_pricing_has_two_same_shape_profiles_and_nonoverlapping_windows() {
         let valid = PricingPayloadV1 {
             standard: None,

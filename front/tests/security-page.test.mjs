@@ -61,7 +61,8 @@ test("auth service wires lifecycle endpoints and protects only current-code requ
 test("Security page exposes disabled, enabled, and unavailable actions in one operator section", async () => {
   const page = await source("src/pages/security/SecurityPage.vue");
 
-  assert.match(page, /app-page-shell app-page-shell--narrow/);
+  assert.match(page, /id="security"/);
+  assert.doesNotMatch(page, /<PageHeader/);
   assert.match(page, /totpState === 'disabled'/);
   assert.match(page, /totpState === 'enabled'/);
   assert.match(page, /totpState === 'unavailable'/);

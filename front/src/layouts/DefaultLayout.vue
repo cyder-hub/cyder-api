@@ -2,26 +2,48 @@
 import { computed, ref, watch } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
-import LanguageSwitcher from "@/components/LanguageSwitcher.vue";
-import ManagerReauthDialog from "@/components/manager/ManagerReauthDialog.vue";
-import { Badge } from "@/components/ui/badge";
-import { navItems, navSectionOrder, type NavSection } from "@/router/nav-items";
-import { logout as logoutSession } from "@/services/auth";
-import { toastController } from "@/services/uiFeedback";
-import { useAuthStore } from "@/store/authStore";
 import {
+  Check,
+  Languages,
   LogOut,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  X,
+  Settings,
 } from "lucide-vue-next";
-import { Drawer, DrawerContent } from "@/components/ui/drawer";
 
-const { t } = useI18n();
+import ManagerReauthDialog from "@/components/manager/ManagerReauthDialog.vue";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { navItems, navSectionOrder, type NavSection } from "@/router/nav-items";
+import { logout as logoutSession } from "@/services/auth";
+import { toastController } from "@/services/uiFeedback";
+import { setStoredAppLocale } from "@/i18n";
+
+const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
-const authStore = useAuthStore();
 
 const isCollapsed = ref(false);
 const isMobileNavOpen = ref(false);
@@ -35,17 +57,42 @@ type ManagerRouteMeta = {
 };
 
 const currentRouteMeta = computed(() => route.meta as ManagerRouteMeta);
+const activeNavKey = computed(
+  () => currentRouteMeta.value.parentNavKey || currentRouteMeta.value.navKey || "",
+);
+const groupedNavItems = computed(() =>
+  navSectionOrder
+    .map((section) => ({
+      section,
+      items: navItems.filter((item) => item.section === section),
+    }))
+    .filter((group) => group.items.length > 0),
+);
 
-const toggleSidebar = () => {
-  isCollapsed.value = !isCollapsed.value;
-};
+const translateNavItem = (item: { text?: string; i18nKey?: string }) =>
+  item.i18nKey ? t(item.i18nKey) : item.text || "";
 
-const openMobileNav = () => {
-  isMobileNavOpen.value = true;
-};
+const isLinkActive = (item: { path: string; navKey: string }) =>
+  activeNavKey.value
+    ? item.navKey === activeNavKey.value
+    : route.path === item.path || route.path.startsWith(`${item.path}/`);
 
-const closeMobileNav = () => {
-  isMobileNavOpen.value = false;
+const currentPageTitle = computed(() => {
+  if (currentRouteMeta.value.titleKey) return t(currentRouteMeta.value.titleKey);
+  const item = navItems.find((entry) => isLinkActive(entry));
+  return item ? translateNavItem(item) : t("app.header");
+});
+
+const documentTitle = computed(() => {
+  const appTitle = t("app.header");
+  return currentPageTitle.value === appTitle
+    ? appTitle
+    : `${currentPageTitle.value} - ${appTitle}`;
+});
+
+const setLanguage = (value: "en" | "zh") => {
+  locale.value = value;
+  setStoredAppLocale(value);
 };
 
 const handleLogout = async () => {
@@ -53,7 +100,7 @@ const handleLogout = async () => {
   isLoggingOut.value = true;
   try {
     const outcome = await logoutSession();
-    closeMobileNav();
+    isMobileNavOpen.value = false;
     await router.replace({ name: "Login" });
     if (!outcome.serverRevocationConfirmed) {
       toastController.warn(
@@ -66,304 +113,182 @@ const handleLogout = async () => {
   }
 };
 
-const translateNavItem = (item: { text?: string; i18nKey?: string }) => {
-  if (item.i18nKey) {
-    return t(item.i18nKey);
-  }
-  return item.text || "";
-};
-
-const activeNavKey = computed(
-  () => currentRouteMeta.value.parentNavKey || currentRouteMeta.value.navKey || "",
-);
-
-const isLinkActive = (item: { path: string; navKey: string }) => {
-  if (activeNavKey.value) {
-    return item.navKey === activeNavKey.value;
-  }
-  return route.path === item.path || route.path.startsWith(`${item.path}/`);
-};
-
-const groupedNavItems = computed(() =>
-  navSectionOrder
-    .map((section) => ({
-      section,
-      items: navItems.filter((item) => item.section === section),
-    }))
-    .filter((group) => group.items.length > 0),
-);
-
-const currentPageTitle = computed(() => {
-  if (currentRouteMeta.value.titleKey) {
-    return t(currentRouteMeta.value.titleKey);
-  }
-
-  const matchedNavItem = activeNavKey.value
-    ? navItems.find((item) => item.navKey === activeNavKey.value)
-    : [...navItems]
-        .sort((a, b) => b.path.length - a.path.length)
-        .find((item) => isLinkActive(item));
-  if (matchedNavItem) {
-    return translateNavItem(matchedNavItem);
-  }
-
-  return t("app.header");
-});
-
-const documentTitle = computed(() => {
-  const pageTitle = currentPageTitle.value;
-  const appTitle = t("app.header");
-  return pageTitle && pageTitle !== appTitle ? `${pageTitle} - ${appTitle}` : appTitle;
-});
-
 watch(
   () => route.fullPath,
   () => {
-    closeMobileNav();
+    isMobileNavOpen.value = false;
   },
 );
-
-watch(
-  documentTitle,
-  (title) => {
-    document.title = title;
-  },
-  { immediate: true },
-);
+watch(documentTitle, (title) => (document.title = title), { immediate: true });
 </script>
 
 <template>
-  <div class="flex h-dvh overflow-hidden bg-gray-50 font-sans">
-    <aside
-      class="hidden md:flex h-full overflow-hidden bg-white text-gray-700 flex-col flex-shrink-0 border-r border-gray-200 transition-all duration-300 ease-in-out z-20"
-      :class="isCollapsed ? 'w-16' : 'w-56'"
-    >
-      <div
-        class="flex items-center h-16 px-4 border-b border-gray-100 flex-shrink-0"
-        :class="isCollapsed ? 'justify-center' : 'gap-3'"
+  <TooltipProvider>
+    <div class="flex h-dvh overflow-hidden bg-background font-sans">
+      <aside
+        class="hidden h-full shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:flex"
+        :class="isCollapsed ? 'w-16' : 'w-56'"
       >
         <div
-          class="w-8 h-8 rounded-lg bg-gray-900 flex items-center justify-center flex-shrink-0"
+          class="flex h-16 shrink-0 items-center border-b border-sidebar-border px-3"
+          :class="isCollapsed ? 'justify-center' : 'gap-2'"
         >
-          <span class="text-white font-bold text-sm leading-none tracking-wider">
+          <div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-sm font-semibold text-primary-foreground">
             C
+          </div>
+          <span v-if="!isCollapsed" class="min-w-0 flex-1 truncate text-sm font-semibold">
+            {{ t("app.header") }}
           </span>
-        </div>
-        <span
-          v-if="!isCollapsed"
-          class="text-base font-semibold text-gray-900 whitespace-nowrap overflow-hidden flex-1 tracking-tight"
-        >
-          {{ t("app.header") }}
-        </span>
-        <button
-          v-if="!isCollapsed"
-          @click="toggleSidebar"
-          class="p-1 rounded-md text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors focus:outline-none"
-          :aria-label="t('app.toggleSidebar')"
-        >
-          <PanelLeftClose class="h-4 w-4" />
-        </button>
-      </div>
-
-      <nav class="flex-grow overflow-y-auto overflow-x-hidden px-3 py-4">
-        <div v-for="group in groupedNavItems" :key="group.section" class="mb-4 last:mb-0">
-          <p
-            v-if="!isCollapsed"
-            class="px-3 pb-2 text-[11px] font-medium uppercase tracking-wider text-gray-400"
-          >
-            {{ t(`sidebar.sections.${group.section}`) }}
-          </p>
-          <ul class="list-none space-y-1">
-            <li v-for="item in group.items" :key="item.path">
-              <RouterLink
-                :to="item.path"
-                class="group flex items-center rounded-md py-2 px-3 text-sm font-medium transition-colors duration-200"
-                :class="{
-                  'bg-blue-50 text-blue-700': isLinkActive(item),
-                  'text-gray-600 hover:bg-gray-100 hover:text-gray-900':
-                    !isLinkActive(item),
-                  'justify-center px-0': isCollapsed,
-                }"
-                :title="isCollapsed ? translateNavItem(item) : undefined"
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                :aria-label="t('app.toggleSidebar')"
+                @click="isCollapsed = !isCollapsed"
               >
-                <span
-                  class="flex flex-shrink-0 items-center justify-center"
-                  :class="
-                    isLinkActive(item)
-                      ? 'text-blue-700'
-                      : 'text-gray-400 group-hover:text-gray-500'
-                  "
-                >
-                  <component :is="item.icon" class="h-4 w-4" />
-                </span>
-                <span
-                  v-if="!isCollapsed"
-                  class="ml-2.5 min-w-0 flex-1 overflow-hidden whitespace-nowrap"
-                >
-                  {{ translateNavItem(item) }}
-                </span>
-                <Badge
-                  v-if="item.navKey === 'security' && authStore.totpState === 'disabled' && !isCollapsed"
-                  variant="outline"
-                  class="ml-2 border-amber-200 bg-amber-50 px-1.5 text-[10px] text-amber-700"
-                >
-                  {{ t("securityPage.states.disabled") }}
-                </Badge>
-                <span
-                  v-if="item.navKey === 'security' && authStore.totpState === 'disabled' && isCollapsed"
-                  class="absolute ml-4 mt-[-1rem] h-2 w-2 rounded-full border border-white bg-amber-500"
-                  :aria-label="t('securityPage.states.disabled')"
-                />
-              </RouterLink>
-            </li>
-          </ul>
+                <PanelLeftOpen v-if="isCollapsed" />
+                <PanelLeftClose v-else />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{{ t("app.toggleSidebar") }}</TooltipContent>
+          </Tooltip>
         </div>
-      </nav>
 
-      <button
-        v-if="isCollapsed"
-        @click="toggleSidebar"
-        class="mx-auto mb-2 p-1.5 rounded-md text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors focus:outline-none"
-        :aria-label="t('app.toggleSidebar')"
-      >
-        <PanelLeftOpen class="h-4 w-4" />
-      </button>
-
-      <div class="px-2 pb-2">
-        <button
-          type="button"
-          class="group flex w-full items-center rounded-md px-3 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900"
-          :class="{ 'justify-center px-0': isCollapsed }"
-          :title="isCollapsed ? t('app.logout') : undefined"
-          :aria-label="t('app.logout')"
-          @click="handleLogout"
-          :disabled="isLoggingOut"
-        >
-          <LogOut class="h-4 w-4 flex-shrink-0 text-gray-400 group-hover:text-gray-600" />
-          <span
-            v-if="!isCollapsed"
-            class="ml-2.5 overflow-hidden whitespace-nowrap"
+        <nav class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-3">
+          <div
+            v-for="group in groupedNavItems"
+            :key="group.section"
+            class="mb-3 last:mb-0"
           >
-            {{ t("app.logout") }}
-          </span>
-        </button>
-      </div>
-
-      <LanguageSwitcher :is-collapsed="isCollapsed" />
-    </aside>
-
-    <div class="min-w-0 flex-1 flex h-full flex-col overflow-hidden">
-      <header
-        class="md:hidden sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-gray-200 bg-white/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-white/80"
-      >
-        <button
-          type="button"
-          class="inline-flex h-9 w-9 items-center justify-center rounded-md border border-gray-200 text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
-          :aria-label="t('app.toggleSidebar')"
-          @click="openMobileNav"
-        >
-          <Menu class="h-4 w-4" />
-        </button>
-        <div class="min-w-0 flex-1">
-          <div class="truncate text-sm font-semibold text-gray-900">
-            {{ currentPageTitle }}
-          </div>
-        </div>
-        <LanguageSwitcher compact />
-      </header>
-
-      <Drawer v-model:open="isMobileNavOpen" direction="left">
-        <DrawerContent
-          class="md:hidden flex flex-col h-full w-[min(20rem,calc(100vw-2rem))] sm:w-[min(20rem,calc(100vw-2rem))] md:w-[min(20rem,calc(100vw-2rem))] lg:w-[min(20rem,calc(100vw-2rem))] xl:w-[min(20rem,calc(100vw-2rem))] max-w-full rounded-none p-0 outline-none"
-        >
-          <div class="flex items-center gap-3 border-b border-gray-100 px-4 py-4">
-            <div class="w-8 h-8 rounded-lg bg-gray-900 flex items-center justify-center flex-shrink-0">
-              <span class="text-white font-bold text-sm leading-none tracking-wider">C</span>
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-sm font-semibold text-gray-900">
-                {{ t("app.header") }}
-              </div>
-              <div class="truncate text-xs text-gray-500">
-                {{ currentPageTitle }}
-              </div>
-            </div>
-            <button
-              type="button"
-              class="inline-flex h-9 w-9 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900"
-              :aria-label="t('common.close')"
-              @click="closeMobileNav"
+            <p
+              v-if="!isCollapsed"
+              class="px-2 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
-              <X class="h-4 w-4" />
-            </button>
-          </div>
-
-          <nav class="flex-1 overflow-y-auto px-3 py-4">
-            <div v-for="group in groupedNavItems" :key="group.section" class="mb-4 last:mb-0">
-              <p class="px-3 pb-2 text-[11px] font-medium uppercase tracking-wider text-gray-400">
-                {{ t(`sidebar.sections.${group.section}`) }}
-              </p>
-              <ul class="list-none space-y-1">
-                <li v-for="item in group.items" :key="item.path">
-                  <RouterLink
-                    :to="item.path"
-                    class="flex items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium transition-colors"
-                    :class="
-                      isLinkActive(item)
-                        ? 'bg-blue-50 text-blue-700'
-                        : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
-                    "
-                  >
-                    <component :is="item.icon" class="h-4 w-4 flex-shrink-0" />
-                    <span class="min-w-0 flex-1 truncate">{{ translateNavItem(item) }}</span>
-                    <Badge
-                      v-if="item.navKey === 'security' && authStore.totpState === 'disabled'"
-                      variant="outline"
-                      class="border-amber-200 bg-amber-50 px-1.5 text-[10px] text-amber-700"
+              {{ t(`sidebar.sections.${group.section}`) }}
+            </p>
+            <ul class="flex list-none flex-col gap-0.5">
+              <li v-for="item in group.items" :key="item.path">
+                <Tooltip>
+                  <TooltipTrigger as-child>
+                    <RouterLink
+                      :to="item.path"
+                      class="flex min-h-8 items-center gap-2 rounded-md px-2 text-sm font-medium transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                      :class="[
+                        isLinkActive(item) && 'bg-sidebar-accent text-sidebar-accent-foreground',
+                        isCollapsed && 'justify-center',
+                      ]"
                     >
-                      {{ t("securityPage.states.disabled") }}
-                    </Badge>
-                  </RouterLink>
-                </li>
-              </ul>
-            </div>
-          </nav>
-
-          <div class="space-y-2 border-t border-gray-100 p-3">
-            <button
-              type="button"
-              class="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
-              :aria-label="t('app.logout')"
-              @click="handleLogout"
-              :disabled="isLoggingOut"
-            >
-              <LogOut class="h-4 w-4 flex-shrink-0 text-gray-400" />
-              <span class="truncate">{{ t("app.logout") }}</span>
-            </button>
-            <LanguageSwitcher class="w-full" />
+                      <component :is="item.icon" class="size-4 shrink-0" />
+                      <span v-if="!isCollapsed" class="min-w-0 flex-1 truncate">
+                        {{ translateNavItem(item) }}
+                      </span>
+                    </RouterLink>
+                  </TooltipTrigger>
+                  <TooltipContent v-if="isCollapsed" side="right">
+                    {{ translateNavItem(item) }}
+                  </TooltipContent>
+                </Tooltip>
+              </li>
+            </ul>
           </div>
-        </DrawerContent>
-      </Drawer>
+        </nav>
+      </aside>
 
-      <main class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-        <RouterView />
-      </main>
+      <div class="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+        <header class="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-background px-3 sm:px-4 md:h-16 md:px-6">
+          <Button
+            class="md:hidden"
+            variant="outline"
+            size="icon-sm"
+            :aria-label="t('app.toggleSidebar')"
+            @click="isMobileNavOpen = true"
+          >
+            <Menu />
+          </Button>
+          <h1 class="min-w-0 flex-1 truncate text-base font-semibold tracking-tight sm:text-lg">
+            {{ currentPageTitle }}
+          </h1>
+          <div id="app-page-actions" class="flex min-w-0 items-center gap-2" />
+
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="icon" :aria-label="t('app.userMenu')">
+                <Avatar class="size-8">
+                  <AvatarFallback>A</AvatarFallback>
+                </Avatar>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="w-52">
+              <DropdownMenuLabel>{{ t("app.administrator") }}</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem @select="router.push({ name: 'Settings' })">
+                  <Settings />
+                  {{ t("settingsPage.title") }}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel class="flex items-center gap-2 text-xs font-normal text-muted-foreground">
+                <Languages />
+                {{ t("language.change") }}
+              </DropdownMenuLabel>
+              <DropdownMenuGroup>
+                <DropdownMenuItem @select="setLanguage('zh')">
+                  <Check :class="locale === 'zh' ? 'opacity-100' : 'opacity-0'" />
+                  {{ t("language.chinese") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem @select="setLanguage('en')">
+                  <Check :class="locale === 'en' ? 'opacity-100' : 'opacity-0'" />
+                  {{ t("language.english") }}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem :disabled="isLoggingOut" @select="handleLogout">
+                  <LogOut />
+                  {{ t("app.logout") }}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </header>
+
+        <Sheet v-model:open="isMobileNavOpen">
+          <SheetContent side="left" class="w-[min(19rem,calc(100vw-2rem))] p-0 sm:max-w-xs">
+            <SheetHeader class="border-b border-border px-4 py-4 text-left">
+              <SheetTitle class="flex items-center gap-3">
+                <span class="flex size-8 items-center justify-center rounded-md bg-primary text-sm text-primary-foreground">C</span>
+                {{ t("app.header") }}
+              </SheetTitle>
+            </SheetHeader>
+            <nav class="flex flex-1 flex-col gap-3 overflow-hidden px-3 py-4">
+              <div v-for="group in groupedNavItems" :key="group.section">
+                <p class="px-2 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {{ t(`sidebar.sections.${group.section}`) }}
+                </p>
+                <ul class="flex list-none flex-col gap-1">
+                  <li v-for="item in group.items" :key="item.path">
+                    <RouterLink
+                      :to="item.path"
+                      class="flex min-h-10 items-center gap-3 rounded-md px-3 text-sm font-medium hover:bg-accent"
+                      :class="isLinkActive(item) && 'bg-accent text-accent-foreground'"
+                    >
+                      <component :is="item.icon" class="size-4 shrink-0" />
+                      <span class="truncate">{{ translateNavItem(item) }}</span>
+                    </RouterLink>
+                  </li>
+                </ul>
+              </div>
+            </nav>
+          </SheetContent>
+        </Sheet>
+
+        <main class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-mobile-scroll-root>
+          <RouterView />
+        </main>
+      </div>
+      <ManagerReauthDialog />
     </div>
-    <ManagerReauthDialog />
-  </div>
+  </TooltipProvider>
 </template>
-
-<style scoped>
-nav::-webkit-scrollbar {
-  width: 3px;
-}
-
-nav::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-nav::-webkit-scrollbar-thumb {
-  background-color: #e5e7eb;
-  border-radius: 20px;
-}
-</style>

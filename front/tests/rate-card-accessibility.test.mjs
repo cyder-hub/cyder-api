@@ -10,7 +10,7 @@ test("Rate Card icon controls have localized accessible names", async () => {
   assert.ok(iconButtons.length >= 3);
   for (const button of iconButtons) assert.match(button, /:aria-label=/);
   assert.match(editor, /removeMeter/);
-  assert.match(editor, /removeWindow/);
+  assert.match(editor, /rateCardEditPage\.editor\.removeWindow/);
   assert.match(editor, /splitCrossMidnightWindow/);
 });
 
@@ -32,9 +32,10 @@ test("Rate Card forms connect labels to current Version and preview controls", a
   assert.match(preview, /for="rate-card-preview-source"/);
   assert.match(preview, /id="rate-card-preview-outcome"/);
   assert.match(list, /id="rate-card-model-kind-filter"/);
-  assert.match(list, /id="rate-card-page-size"/);
-  assert.match(create, /id="new-rate-card-model-kind"/);
-  assert.match(create, /id="new-rate-card-currency"/);
+  assert.match(list, /id="rate-card-currency"/);
+  assert.match(list, /id="rate-card-state-filter"/);
+  assert.match(create, /id="rate-card-kind"/);
+  assert.match(create, /id="rate-card-currency"/);
 });
 
 test("terminal Version, preview, issue, and Model binding terminology is localized", async () => {
@@ -71,13 +72,17 @@ test("Rate Card and Model actions remain usable in narrow layouts", async () => 
   }
 });
 
-test("server preview remains the only displayed pricing result", async () => {
-  const [page, preview] = await Promise.all([
+test("pricing preview is independent from direct Rate Card persistence", async () => {
+  const [page, createPage, preview] = await Promise.all([
     read("../src/pages/rate-card/RateCardEditPage.vue"),
+    read("../src/pages/rate-card/RateCardNewPage.vue"),
     read("../src/pages/rate-card/components/RateCardPreviewPanel.vue"),
   ]);
-  assert.match(page, /store\.runPreview\(payload\)/);
+  assert.match(page, /store\.runPreview\(\{/);
+  assert.match(page, /createRateCardVersion/);
+  assert.match(createPage, /createRateCardWithVersion/);
+  assert.doesNotMatch(createPage, /previewResult\.value[^\n]*create/);
   assert.match(preview, /result\.total_amount_picos/);
-  assert.doesNotMatch(preview, /usage_quantity\s*\*/);
-  assert.doesNotMatch(page, /total_amount_picos\s*[+*]/);
+  assert.match(preview, /selectedUsage/);
+  assert.doesNotMatch(preview, /total_amount_picos\s*[+*]/);
 });

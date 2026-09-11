@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Calculator, Loader2 } from "lucide-vue-next";
 
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   Select,
   SelectContent,
@@ -19,14 +18,15 @@ import type {
   PricingPreviewResult,
   RateCardVersionDetail,
   RequestOutcome,
+  UsageMeter,
   UsageSample,
 } from "@/services/types";
+import { usageMeterLabel } from "@/utils/usageMeter";
 import { formatPicoAmount } from "../composables/rateCardNumbers";
-import { applicableRateCardMeters } from "../composables/pricingProfileEditor";
 import {
-  buildPreviewUsage,
-  createPreviewUsageInputs,
   defaultPreviewSource,
+  rateCardPreviewPresets,
+  type RateCardPreviewPresetKey,
 } from "../composables/rateCardEditState";
 
 const props = defineProps<{
@@ -41,12 +41,21 @@ const emit = defineEmits<{
   cancel: [];
 }>();
 
-const usageInputs = reactive(createPreviewUsageInputs());
 const { t } = useI18n();
 const source = ref<string>(defaultPreviewSource(props.versions));
 const requestOutcome = ref<RequestOutcome>("UPSTREAM_SUCCESS");
-const inputError = ref<string | null>(null);
-const meters = computed(() => applicableRateCardMeters(props.modelKind));
+const preset = ref<RateCardPreviewPresetKey>("normal");
+const presets = computed(() => rateCardPreviewPresets(props.modelKind));
+const selectedPreset = computed(() =>
+  presets.value.find((item) => item.key === preset.value) ?? presets.value[0]!,
+);
+const selectedUsage = computed(() =>
+  Object.entries(selectedPreset.value.usage)
+    .filter((entry): entry is [UsageMeter, number] => typeof entry[1] === "number" && entry[1] > 0)
+    .map(([meter, value]) => ({ meter, value })),
+);
+
+const meterLabel = (meter: UsageMeter) => usageMeterLabel(meter, t);
 
 watch(
   () => props.versions,
@@ -57,24 +66,31 @@ watch(
   },
   { deep: true },
 );
+watch(() => props.modelKind, () => { preset.value = "normal"; });
 
 function run(): void {
-  const usage = buildPreviewUsage(usageInputs, meters.value);
-  if (!usage.ok) {
-    inputError.value = t("rateCardEditPage.preview.invalidUsage", { meter: usage.meter });
-    return;
-  }
-  inputError.value = null;
   const selectedSource = source.value === "INLINE" ? "INLINE" : Number(source.value);
-  if (selectedSource !== "INLINE" && (!Number.isSafeInteger(selectedSource) || selectedSource <= 0)) {
-    inputError.value = t("rateCardEditPage.preview.sourceRequired");
-    return;
-  }
+  if (selectedSource !== "INLINE" && (!Number.isSafeInteger(selectedSource) || selectedSource <= 0)) return;
   emit("preview", {
     source: selectedSource,
-    usage: usage.usage,
+    usage: { ...selectedPreset.value.usage },
     requestOutcome: requestOutcome.value,
   });
+}
+
+function selectPreset(value: unknown): void {
+  preset.value = String(value) as RateCardPreviewPresetKey;
+  if (props.result) run();
+}
+
+function selectSource(value: unknown): void {
+  source.value = String(value);
+  if (props.result) run();
+}
+
+function selectOutcome(value: unknown): void {
+  requestOutcome.value = String(value) as RequestOutcome;
+  if (props.result) run();
 }
 
 function amount(value: number | null): string {
@@ -82,73 +98,114 @@ function amount(value: number | null): string {
   try {
     return formatPicoAmount(value);
   } catch {
-    return "UNSAFE";
+    return "—";
   }
+}
+
+function factor(value: number): string {
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 }).format(value / 1_000_000);
 }
 </script>
 
 <template>
-  <section class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-6">
-    <div>
-      <h2 class="text-base font-semibold text-gray-900">{{ $t("rateCardEditPage.preview.title") }}</h2>
-      <p class="mt-1 text-sm text-gray-500">{{ $t("rateCardEditPage.preview.hint") }}</p>
-    </div>
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <div>
-        <Label for="rate-card-preview-source">{{ $t("rateCardEditPage.preview.source") }}</Label>
-        <Select v-model="source">
+  <section class="space-y-4 border-y border-border py-5">
+    <h2 class="text-sm font-semibold text-foreground">{{ t("rateCardEditPage.preview.title") }}</h2>
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+      <div v-if="versions.length" class="min-w-0 flex-1">
+        <Label for="rate-card-preview-source">{{ t("rateCardEditPage.preview.source") }}</Label>
+        <Select :model-value="source" @update:model-value="selectSource">
           <SelectTrigger id="rate-card-preview-source" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="INLINE">{{ $t("rateCardEditPage.preview.inlinePricing") }}</SelectItem>
+            <SelectItem value="INLINE">{{ t("rateCardEditPage.preview.inlinePricing") }}</SelectItem>
             <SelectItem v-for="version in versions" :key="version.id" :value="String(version.id)">
-              v{{ version.version_no }} · {{ $t(`rateCardVersion.phase.${version.phase}`) }}
+              v{{ version.version_no }} · {{ t(`rateCardVersion.phase.${version.phase}`) }}
             </SelectItem>
           </SelectContent>
         </Select>
       </div>
-      <div>
-        <Label for="rate-card-preview-outcome">{{ $t("rateCardEditPage.preview.outcome") }}</Label>
-        <Select v-model="requestOutcome">
+      <div class="min-w-0 flex-1">
+        <Label for="rate-card-preview-preset">{{ t("rateCardEditPage.preview.preset") }}</Label>
+        <Select :model-value="preset" @update:model-value="selectPreset">
+          <SelectTrigger id="rate-card-preview-preset" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="item in presets" :key="item.key" :value="item.key">
+              {{ t(`rateCardNewPage.presets.${item.key}`) }}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div class="min-w-0 flex-1">
+        <Label for="rate-card-preview-outcome">{{ t("rateCardEditPage.preview.outcome") }}</Label>
+        <Select :model-value="requestOutcome" @update:model-value="selectOutcome">
           <SelectTrigger id="rate-card-preview-outcome" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="UPSTREAM_SUCCESS">{{ $t("rateCardOutcome.UPSTREAM_SUCCESS") }}</SelectItem>
-            <SelectItem value="UPSTREAM_DISPATCHED_ONLY">{{ $t("rateCardOutcome.UPSTREAM_DISPATCHED_ONLY") }}</SelectItem>
+            <SelectItem value="UPSTREAM_SUCCESS">{{ t("rateCardOutcome.UPSTREAM_SUCCESS") }}</SelectItem>
+            <SelectItem value="UPSTREAM_DISPATCHED_ONLY">{{ t("rateCardOutcome.UPSTREAM_DISPATCHED_ONLY") }}</SelectItem>
           </SelectContent>
         </Select>
       </div>
     </div>
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      <div v-for="meter in meters" :key="meter" class="rounded-lg border border-gray-200 p-3">
-        <Label :for="`preview-${meter}`" class="break-all font-mono text-xs">{{ meter }}</Label>
-        <Input :id="`preview-${meter}`" v-model="usageInputs[meter].value" class="mt-2" inputmode="numeric" :disabled="usageInputs[meter].unavailable || meter === 'request.count'" />
-        <label class="mt-2 inline-flex items-center gap-2 text-xs text-gray-600">
-          <Checkbox v-model="usageInputs[meter].unavailable" :disabled="meter === 'request.count'" />{{ $t("rateCardEditPage.preview.unavailable") }}
-        </label>
+
+    <div>
+      <p class="text-xs font-medium text-muted-foreground">{{ t("rateCardEditPage.preview.selectedUsage") }}</p>
+      <div class="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-sm">
+        <span v-for="item in selectedUsage" :key="item.meter">
+          {{ meterLabel(item.meter) }} <strong class="ml-1 font-mono tabular-nums">{{ item.value }}</strong>
+        </span>
       </div>
-    </div>
-    <p v-if="inputError" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ inputError }}</p>
-    <p v-if="error" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ error }}</p>
-    <div class="flex flex-col gap-2 sm:flex-row sm:justify-end">
-      <Button v-if="loading" variant="outline" @click="emit('cancel')">{{ $t("common.cancel") }}</Button>
-      <Button :disabled="loading" @click="run"><Loader2 v-if="loading" class="h-4 w-4 animate-spin" /><Calculator v-else class="h-4 w-4" />{{ $t("rateCardEditPage.preview.run") }}</Button>
     </div>
 
-    <div v-if="result" class="space-y-3 border-t border-gray-100 pt-4">
-      <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div class="rounded-lg bg-gray-50 p-3"><dt class="text-xs text-gray-500">{{ $t("rateCardEditPage.preview.coverage") }}</dt><dd class="mt-1 text-sm font-semibold">{{ result.coverage }}</dd></div>
-        <div class="rounded-lg bg-gray-50 p-3"><dt class="text-xs text-gray-500">{{ $t("rateCardEditPage.preview.profile") }}</dt><dd class="mt-1 text-sm font-semibold">{{ result.selected_profile }}</dd></div>
-        <div class="rounded-lg bg-gray-50 p-3"><dt class="text-xs text-gray-500">{{ $t("rateCardEditPage.preview.adjustment") }}</dt><dd class="mt-1 text-sm font-semibold">{{ result.adjustment_factor_ppm }} ppm</dd></div>
-        <div class="rounded-lg bg-gray-900 p-3 text-white"><dt class="text-xs text-gray-300">{{ $t("rateCardEditPage.preview.total") }}</dt><dd class="mt-1 text-sm font-semibold">{{ amount(result.total_amount_picos) }} {{ result.currency }}</dd></div>
-      </dl>
-      <div v-if="result.issues.length" class="rounded-lg border border-amber-200 bg-amber-50 p-3">
-        <p class="text-sm font-semibold text-amber-800">{{ $t("rateCardEditPage.preview.issues") }}</p>
-        <ul class="mt-2 space-y-1 text-xs text-amber-700"><li v-for="(issue, index) in result.issues" :key="index">{{ $t(`rateCardPricingIssue.${issue.kind}`) }} · {{ issue.meter ?? "—" }} · {{ issue.overflow_stage ?? "—" }}</li></ul>
+    <p v-if="error" class="border-y border-destructive/20 bg-destructive/5 py-3 text-sm text-destructive">{{ error }}</p>
+    <div class="flex justify-end gap-2">
+      <Button v-if="loading" variant="outline" @click="emit('cancel')">{{ t("common.cancel") }}</Button>
+      <Button :disabled="loading" @click="run">
+        <Loader2 v-if="loading" class="h-4 w-4 animate-spin" />
+        <Calculator v-else class="h-4 w-4" />
+        {{ t("rateCardEditPage.preview.run") }}
+      </Button>
+    </div>
+
+    <div v-if="result" class="space-y-3 border-t border-border pt-4">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+          <span>{{ t("rateCardEditPage.preview.coverage") }}：{{ t(`rateCardEditPage.preview.coverageValues.${result.coverage}`) }}</span>
+          <span>{{ t("rateCardEditPage.preview.profile") }}：{{ t(`rateCardEditPage.preview.profileValues.${result.selected_profile}`) }}</span>
+          <span v-if="result.adjustment_factor_ppm !== 1_000_000">{{ t("rateCardEditPage.preview.adjustment") }}：{{ factor(result.adjustment_factor_ppm) }}</span>
+        </div>
+        <div class="text-right">
+          <p class="text-xs text-muted-foreground">{{ t("rateCardEditPage.preview.total") }}</p>
+          <p class="mt-1 font-mono text-lg font-semibold">{{ amount(result.total_amount_picos) }} {{ result.currency }}</p>
+        </div>
       </div>
-      <div class="app-scroll-x rounded-lg border border-gray-200">
-        <table class="w-full min-w-[680px] text-left text-xs">
-          <thead class="bg-gray-50 text-gray-500"><tr><th class="px-3 py-2">{{ $t("rateCardEditPage.preview.meter") }}</th><th class="px-3 py-2">{{ $t("rateCardEditPage.preview.usage") }}</th><th class="px-3 py-2">{{ $t("rateCardEditPage.preview.quote") }}</th><th class="px-3 py-2 text-right">{{ $t("rateCardEditPage.preview.amount") }}</th></tr></thead>
-          <tbody><tr v-for="line in result.lines" :key="line.meter" class="border-t border-gray-100"><td class="px-3 py-2 font-mono">{{ line.meter }}</td><td class="px-3 py-2">{{ line.observed_usage_quantity ?? "—" }}</td><td class="px-3 py-2">{{ line.formula ? `${amount(line.formula.quoted_amount_picos)} / ${line.formula.pricing_quantity}` : "—" }}</td><td class="px-3 py-2 text-right font-medium">{{ amount(line.amount_picos) }}</td></tr></tbody>
-        </table>
+      <div v-if="result.issues.length" class="border-y border-amber-200 bg-amber-50/60 py-3 text-sm text-amber-800">
+        <p v-for="(issue, index) in result.issues" :key="index">
+          {{ t(`rateCardPricingIssue.${issue.kind}`) }}<span v-if="issue.meter"> · {{ meterLabel(issue.meter) }}</span>
+        </p>
+      </div>
+      <div class="app-scroll-x">
+        <Table class="min-w-[680px] text-xs">
+          <TableHeader>
+            <TableRow class="hover:bg-transparent">
+              <TableHead>{{ t("rateCardEditPage.preview.meter") }}</TableHead>
+              <TableHead>{{ t("rateCardEditPage.preview.usage") }}</TableHead>
+              <TableHead>{{ t("rateCardEditPage.preview.quote") }}</TableHead>
+              <TableHead>{{ t("rateCardEditPage.preview.calculation") }}</TableHead>
+              <TableHead class="text-right">{{ t("rateCardEditPage.preview.amount") }}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="line in result.lines.filter((item) => (item.observed_usage_quantity ?? 0) > 0)" :key="line.meter">
+              <TableCell class="font-medium">{{ meterLabel(line.meter) }}</TableCell>
+              <TableCell class="font-mono tabular-nums">{{ line.observed_usage_quantity }}</TableCell>
+              <TableCell class="font-mono">{{ line.formula ? `${amount(line.formula.quoted_amount_picos)} ${result.currency} / ${line.formula.pricing_quantity}` : "—" }}</TableCell>
+              <TableCell class="font-mono text-muted-foreground">
+                <template v-if="line.formula">{{ line.formula.usage_quantity }} × {{ amount(line.formula.quoted_amount_picos) }} ÷ {{ line.formula.pricing_quantity }}<span v-if="line.formula.adjustment_factor_ppm !== 1_000_000"> × {{ factor(line.formula.adjustment_factor_ppm) }}</span></template>
+                <template v-else>—</template>
+              </TableCell>
+              <TableCell class="text-right font-mono font-medium">{{ amount(line.amount_picos) }} {{ result.currency }}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
       </div>
     </div>
   </section>

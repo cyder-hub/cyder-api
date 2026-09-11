@@ -82,10 +82,11 @@ test("Record and Runtime views render Source-first evidence without legacy Runti
   assert.doesNotMatch(runtimeTypes, /provider_type:/);
   assert.doesNotMatch(runtimeTypes, /\n\s*use_proxy:/);
 
-  assert.match(recordTable, /record\.target\?\.source/);
-  assert.match(recordDetail, /source\?\.selection_reason/);
-  assert.match(recordDetail, /source\?\.upstream_protocol/);
-  assert.match(recordDetail, /source\?\.provider_credential/);
+  assert.match(recordTable, /record\.target\.provider\.name/);
+  assert.match(recordTable, /record\.target\.model\.public_name/);
+  assert.doesNotMatch(recordTable, /target\?\.source\.id/);
+  assert.doesNotMatch(recordDetail, /source\.id|provider_credential|selection_reason/);
+  assert.match(recordDetail, /record\.upstream\.protocol/);
   assert.match(runtimePage, /source_id: String\(item\.source_id\)/);
   assert.match(runtimeCards, /providerRuntimePage\.source\.title/);
   assert.match(runtimeTable, /providerRuntimePage\.table\.runtime/);

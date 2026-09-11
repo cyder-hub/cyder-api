@@ -4,6 +4,7 @@ import { AlertCircle, Loader2 } from "lucide-vue-next";
 
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Badge } from "@/components/ui/badge";
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { TaskSupervision } from "@/services/types";
 import type {
   DashboardFormatDateTime,
@@ -118,75 +119,75 @@ const { t: $t } = useI18n();
       </div>
       <template v-else>
         <div class="hidden overflow-x-auto md:block">
-          <table class="w-full table-fixed border-collapse text-left text-sm">
-            <caption class="sr-only">
+          <Table class="table-fixed text-sm">
+            <TableCaption class="sr-only">
               {{ $t("dashboard.taskSupervision.title") }}
-            </caption>
-            <thead>
-              <tr class="border-b border-gray-200 text-xs uppercase tracking-wide text-gray-500">
-                <th scope="col" class="w-[22%] px-2 py-2 font-medium">
+            </TableCaption>
+            <TableHeader>
+              <TableRow class="text-xs uppercase tracking-wide text-gray-500">
+                <TableHead class="w-[22%]">
                   {{ $t("dashboard.taskSupervision.fields.task") }}
-                </th>
-                <th scope="col" class="w-[10%] px-2 py-2 font-medium">
+                </TableHead>
+                <TableHead class="w-[10%]">
                   {{ $t("dashboard.taskSupervision.fields.policy") }}
-                </th>
-                <th scope="col" class="w-[10%] px-2 py-2 font-medium">
+                </TableHead>
+                <TableHead class="w-[10%]">
                   {{ $t("dashboard.taskSupervision.fields.state") }}
-                </th>
-                <th scope="col" class="w-[14%] px-2 py-2 font-medium">
+                </TableHead>
+                <TableHead class="w-[14%]">
                   {{ $t("dashboard.taskSupervision.fields.started") }}
-                </th>
-                <th scope="col" class="w-[14%] px-2 py-2 font-medium">
+                </TableHead>
+                <TableHead class="w-[14%]">
                   {{ $t("dashboard.taskSupervision.fields.lastSuccess") }}
-                </th>
-                <th scope="col" class="w-[14%] px-2 py-2 font-medium">
+                </TableHead>
+                <TableHead class="w-[14%]">
                   {{ $t("dashboard.taskSupervision.fields.lastFailure") }}
-                </th>
-                <th scope="col" class="w-[16%] px-2 py-2 font-medium">
+                </TableHead>
+                <TableHead class="w-[16%]">
                   {{ $t("dashboard.taskSupervision.fields.failureCategory") }}
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-100">
-              <tr
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow
                 v-for="task in props.taskSupervision.tasks"
                 :key="task.task_id"
                 class="align-top"
               >
-                <td class="break-words px-2 py-3 font-mono text-xs font-medium text-gray-900">
+                <TableCell class="break-words font-mono text-xs font-medium text-gray-900">
                   {{ task.task_id }}
-                </td>
-                <td class="px-2 py-3">
+                </TableCell>
+                <TableCell>
                   <Badge
                     variant="outline"
                     :class="props.taskPolicyBadgeClass(task.policy)"
                   >
                     {{ props.taskPolicyLabel(task.policy) }}
                   </Badge>
-                </td>
-                <td class="px-2 py-3">
+                </TableCell>
+                <TableCell>
                   <Badge
                     variant="outline"
                     :class="props.taskStateBadgeClass(task.state)"
                   >
                     {{ props.taskStateLabel(task.state) }}
                   </Badge>
-                </td>
-                <td class="px-2 py-3 text-xs text-gray-600">
+                </TableCell>
+                <TableCell class="text-xs text-gray-600">
                   {{ props.formatDateTime(task.started_at) }}
-                </td>
-                <td class="px-2 py-3 text-xs text-gray-600">
+                </TableCell>
+                <TableCell class="text-xs text-gray-600">
                   {{ props.formatDateTime(task.last_success_at) }}
-                </td>
-                <td class="px-2 py-3 text-xs text-gray-600">
+                </TableCell>
+                <TableCell class="text-xs text-gray-600">
                   {{ props.formatDateTime(task.last_failure_at) }}
-                </td>
-                <td class="break-words px-2 py-3 text-xs text-gray-600">
+                </TableCell>
+                <TableCell class="break-words text-xs text-gray-600">
                   {{ props.taskFailureCategoryLabel(task.failure_category) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
         </div>
 
         <ul class="divide-y divide-gray-100 md:hidden">

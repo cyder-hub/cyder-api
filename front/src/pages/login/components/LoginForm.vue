@@ -39,9 +39,9 @@
           :placeholder="$t('loginPage.passwordPlaceholder')"
         />
         <div class="space-y-2">
-          <label class="block text-sm font-medium text-gray-700">
+          <Label class="block text-sm font-medium text-gray-700">
             {{ $t("loginPage.recoveryCodeLabel") }}
-          </label>
+          </Label>
           <Input
             v-model="recoveryCodeModel"
             :disabled="isLoading"
@@ -114,12 +114,12 @@
             {{ $t("securityPage.setup.downloadRecovery") }}
           </Button>
         </div>
-        <label class="flex cursor-pointer items-start gap-3 border-t border-gray-100 pt-4">
+        <Label class="flex cursor-pointer items-start gap-3 border-t border-gray-100 pt-4">
           <Checkbox v-model="recoveryCodesSavedModel" class="mt-0.5" />
           <span class="text-sm leading-6 text-gray-700">
             {{ $t("securityPage.setup.recoverySaved") }}
           </span>
-        </label>
+        </Label>
       </template>
 
       <div
@@ -183,6 +183,7 @@ import { useAppI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { toastController } from "@/services/uiFeedback";
 import { copyText } from "@/utils/clipboard";
 import type { LoginStage } from "../types";

@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -151,18 +152,14 @@ function submit() {
               {{ t("creditAccount.adjust.reason") }}
               <span class="ml-0.5 text-red-500">*</span>
             </Label>
-            <textarea
+            <Textarea
               id="credit-adjustment-reason"
               v-model="form.reason"
-              rows="3"
               maxlength="500"
               :disabled="busy"
-              class="flex min-h-24 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-gray-400 disabled:opacity-50"
+              class="min-h-24"
             />
           </div>
-          <p class="break-all font-mono text-[11px] leading-5 text-gray-400">
-            {{ t("creditAccount.adjust.operationId") }}: {{ form.operationId }}
-          </p>
         </div>
         <DialogFooter>
           <Button type="button" variant="ghost" :disabled="busy" @click="emit('update:open', false)">

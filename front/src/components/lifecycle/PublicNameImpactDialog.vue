@@ -108,7 +108,7 @@ const effectiveClassification = computed(
           <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div class="min-w-0">
               <p class="text-xs font-medium uppercase tracking-wider text-gray-500">{{ $t("publicNameImpact.operation") }}</p>
-              <p class="mt-1 break-all font-mono text-sm text-gray-900">{{ impact.operation }} · {{ impact.root.kind }} #{{ impact.root.id }}</p>
+              <p class="mt-1 break-all font-mono text-sm text-gray-900">{{ impact.operation }}</p>
             </div>
             <Badge :variant="effectiveClassification === 'DESTRUCTIVE' ? 'destructive' : 'outline'" class="w-fit font-mono text-[11px]">
               {{ $t(`publicNameImpact.classification.${effectiveClassification}`) }}

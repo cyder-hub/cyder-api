@@ -11,6 +11,7 @@ import type { UpstreamSource } from "@/services/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -186,9 +187,9 @@ const explainStatusKey = (status: string) =>
     </div>
 
     <div class="grid gap-1.5">
-      <label class="text-sm font-medium text-gray-700" for="model-source-mode">
+      <Label class="text-sm font-medium text-gray-700" for="model-source-mode">
         {{ t("modelSourceConfig.modeLabel") }}
-      </label>
+      </Label>
       <Select
         id="model-source-mode"
         :model-value="draft.source_selection_mode"

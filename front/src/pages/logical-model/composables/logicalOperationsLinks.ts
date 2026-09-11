@@ -1,7 +1,5 @@
 import type { RouteLocationRaw } from "vue-router";
 
-import { buildCostContextLocation } from "../../cost/composables/costContextLinks.ts";
-
 export function buildLogicalAvailabilityLocation(
   logicalModelId: number,
   apiKeyId?: number | null,
@@ -22,10 +20,4 @@ export function buildLogicalRecordLocation(
     name: "Record",
     query: { logical_model_id: String(logicalModelId) },
   };
-}
-
-export function buildLogicalCostLocation(
-  logicalModelId: number,
-): RouteLocationRaw {
-  return buildCostContextLocation({ logical_model_id: logicalModelId });
 }

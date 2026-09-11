@@ -5,12 +5,8 @@ import {
   KeyRound,
   Loader2,
   LogOut,
-  RefreshCcw,
-  ShieldCheck,
-  ShieldOff,
 } from "lucide-vue-next";
 import { useAppI18n } from "@/i18n";
-import PageHeader from "@/components/PageHeader.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import RotatePasswordDialog from "@/components/manager/RotatePasswordDialog.vue";
@@ -54,10 +50,6 @@ const stateBadgeClass = computed(() => {
   }
   return "border-red-200 bg-red-50 text-red-700";
 });
-
-const stateIcon = computed(() =>
-  totpState.value === "enabled" ? ShieldCheck : ShieldOff,
-);
 
 const enabledAt = computed(() => {
   const seconds = status.value?.enabled_at;
@@ -137,55 +129,33 @@ onBeforeRouteLeave(() => {
 </script>
 
 <template>
-  <div class="app-page">
-    <div class="app-page-shell app-page-shell--narrow">
-      <PageHeader :title="t('securityPage.title')">
-        <template #meta>
-          <p class="mt-1 max-w-2xl text-sm leading-6 text-gray-500">
-            {{ t("securityPage.description") }}
-          </p>
-        </template>
-        <template #actions>
-          <Button variant="outline" class="w-full sm:w-auto" :disabled="isLoading" @click="loadStatus">
-            <RefreshCcw class="h-4 w-4" :class="{ 'animate-spin': isLoading }" />
-            {{ t("common.refresh") }}
-          </Button>
-        </template>
-      </PageHeader>
-
+  <section id="security" class="flex flex-col gap-4 scroll-mt-6">
+    <h2 class="text-base font-semibold text-foreground">{{ t("securityPage.title") }}</h2>
       <div
         v-if="loadError"
-        class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+        class="text-sm text-destructive"
       >
         {{ t("securityPage.loadFailed") }}
       </div>
 
-      <div class="overflow-hidden rounded-lg border border-gray-200 bg-white">
+      <div class="overflow-hidden rounded-lg border border-border bg-background">
         <section class="px-4 py-5 sm:px-6">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div class="flex min-w-0 gap-3">
-              <div class="mt-0.5 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md border border-gray-200 bg-gray-50 text-gray-600">
-                <component :is="stateIcon" class="h-4 w-4" />
-              </div>
-              <div class="min-w-0">
+            <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
-                  <h2 class="text-base font-semibold text-gray-900">
+                  <h3 class="text-sm font-medium text-foreground">
                     {{ t("securityPage.totp.title") }}
-                  </h2>
+                  </h3>
                   <Badge variant="outline" :class="stateBadgeClass">
                     {{ t(`securityPage.states.${totpState}`) }}
                   </Badge>
                 </div>
-                <p class="mt-1 text-sm leading-6 text-gray-500">
-                  {{ t(`securityPage.totp.${totpState}Description`) }}
-                </p>
                 <p v-if="totpState === 'enabled' && enabledAt" class="mt-1 text-xs text-gray-500">
                   {{ t("securityPage.totp.enabledAt", { date: enabledAt }) }}
                 </p>
                 <p v-if="totpState === 'unavailable'" class="mt-2 text-sm font-medium text-red-700">
                   {{ t("securityPage.totp.recoveryGuidance") }}
                 </p>
-              </div>
             </div>
             <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
               <Button
@@ -210,19 +180,14 @@ onBeforeRouteLeave(() => {
           </div>
         </section>
 
-        <section class="border-t border-gray-100 px-4 py-5 sm:px-6">
+        <section class="border-t border-border px-4 py-5 sm:px-6">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div class="flex min-w-0 gap-3">
-              <div class="mt-0.5 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md border border-gray-200 bg-gray-50 text-gray-600">
-                <KeyRound class="h-4 w-4" />
-              </div>
+            <div class="flex min-w-0 items-center gap-3">
+              <KeyRound class="size-4 text-muted-foreground" />
               <div class="min-w-0">
-                <h2 class="text-base font-semibold text-gray-900">
+                <h3 class="text-sm font-medium text-foreground">
                   {{ t("securityPage.password.title") }}
-                </h2>
-                <p class="mt-1 text-sm leading-6 text-gray-500">
-                  {{ t("securityPage.password.description") }}
-                </p>
+                </h3>
               </div>
             </div>
             <Button
@@ -236,19 +201,14 @@ onBeforeRouteLeave(() => {
           </div>
         </section>
 
-        <section class="border-t border-gray-100 px-4 py-5 sm:px-6">
+        <section class="border-t border-border px-4 py-5 sm:px-6">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div class="flex min-w-0 gap-3">
-              <div class="mt-0.5 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md border border-gray-200 bg-gray-50 text-gray-600">
-                <LogOut class="h-4 w-4" />
-              </div>
+            <div class="flex min-w-0 items-center gap-3">
+              <LogOut class="size-4 text-muted-foreground" />
               <div class="min-w-0">
-                <h2 class="text-base font-semibold text-gray-900">
+                <h3 class="text-sm font-medium text-foreground">
                   {{ t("securityPage.sessions.title") }}
-                </h2>
-                <p class="mt-1 text-sm leading-6 text-gray-500">
-                  {{ t("securityPage.sessions.description") }}
-                </p>
+                </h3>
               </div>
             </div>
             <Button
@@ -263,11 +223,10 @@ onBeforeRouteLeave(() => {
         </section>
       </div>
 
-      <div v-if="isLoading && !status" class="flex items-center justify-center py-4 text-sm text-gray-500">
-        <Loader2 class="mr-2 h-4 w-4 animate-spin" />
+      <div v-if="isLoading && !status" class="flex items-center justify-center py-4 text-sm text-muted-foreground">
+        <Loader2 class="size-4 animate-spin" />
         {{ t("common.loading") }}
       </div>
-    </div>
 
     <TotpSetupDrawer
       ref="setupDrawer"
@@ -287,5 +246,5 @@ onBeforeRouteLeave(() => {
       v-model:open="logoutAllOpen"
       :totp-state="totpState"
     />
-  </div>
+  </section>
 </template>

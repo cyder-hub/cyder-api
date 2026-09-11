@@ -44,6 +44,18 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/rate-card/with-version:
+    post:
+      operationId: createRateCardWithVersion
+      description: Validates and atomically creates a Rate Card Root with its first immutable Version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateRateCardWithVersionRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/RateCardDetailSuccess" }
+        default: { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/rate-card/preview:
     post:
       operationId: previewRateCard
@@ -223,6 +235,18 @@ components:
         description: { type: [string, "null"], maxLength: 1000 }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
         currency_code: { $ref: "#/components/schemas/CurrencyCode" }
+    CreateRateCardWithVersionRequest:
+      type: object
+      additionalProperties: false
+      required: [name, description, model_kind, currency_code, effective_from, pricing_schema_version, pricing]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, "null"], maxLength: 1000 }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        currency_code: { $ref: "#/components/schemas/CurrencyCode" }
+        effective_from: { $ref: "#/components/schemas/Timestamp" }
+        pricing_schema_version: { type: integer, const: 1 }
+        pricing: { $ref: "#/components/schemas/PricingPayload" }
     UpdateRateCardRequest:
       type: object
       additionalProperties: false

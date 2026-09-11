@@ -78,7 +78,8 @@ test("R5.2 lifecycle services use frozen POST paths and remove root deletes", as
   assert.match(types, /direct_access_enabled: boolean/g);
   assert.match(types, /interface UpdateModelPayload[\s\S]*direct_access_enabled/);
   assert.match(modelEdit, /direct_access_enabled: detail\.model\.direct_access_enabled/);
-  assert.match(providerModels, /direct_access_enabled: modelItem\.is_direct_access_enabled/);
+  assert.match(providerModels, /<ModelEditSheet/);
+  assert.doesNotMatch(providerModels, /handleSaveSingleModel/);
 });
 
 test("quick publish parser exhausts known outcomes and fails closed on drift", () => {

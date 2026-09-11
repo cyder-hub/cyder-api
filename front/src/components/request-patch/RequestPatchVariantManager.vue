@@ -1,16 +1,8 @@
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <div class="flex flex-col gap-3 border-b border-gray-100 px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
-      <div class="min-w-0">
-        <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.manager.eyebrow") }}</p>
-        <h2 class="mt-1 truncate text-lg font-semibold text-gray-900">{{ props.title }}</h2>
-        <p class="mt-1 text-sm leading-5 text-gray-500">{{ t("requestPatchVariant.manager.description") }}</p>
-      </div>
+    <div class="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 sm:px-6">
+      <h2 class="truncate text-sm font-semibold text-gray-900">{{ props.title }}</h2>
       <div class="flex shrink-0 gap-2">
-        <Button variant="ghost" size="sm" :disabled="isLoading || isRefreshing" @click="refresh">
-          <RefreshCw class="mr-1.5 h-4 w-4" :class="{ 'animate-spin': isRefreshing }" />
-          {{ t("requestPatchVariant.actions.refresh") }}
-        </Button>
         <Button size="sm" :disabled="isLoading" @click="openCreate">
           <Plus class="mr-1.5 h-4 w-4" />
           {{ t("requestPatchVariant.actions.addVariant") }}
@@ -30,24 +22,8 @@
       </div>
 
       <div v-else class="space-y-5">
-        <div class="grid gap-3 sm:grid-cols-3">
-          <div class="rounded-lg border border-gray-200 bg-gray-50/60 px-3 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.manager.totalVariants") }}</p>
-            <p class="mt-1 font-mono text-lg text-gray-900">{{ variants.length }}</p>
-          </div>
-          <div class="rounded-lg border border-gray-200 bg-gray-50/60 px-3 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.manager.totalRules") }}</p>
-            <p class="mt-1 font-mono text-lg text-gray-900">{{ ruleCount }}</p>
-          </div>
-          <div class="rounded-lg border border-gray-200 bg-gray-50/60 px-3 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.manager.suffixVariants") }}</p>
-            <p class="mt-1 font-mono text-lg text-gray-900">{{ suffixVariants.length }}</p>
-          </div>
-        </div>
-
-        <div v-if="variants.length === 0" class="rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-4 py-10 text-center">
+        <div v-if="variants.length === 0" class="px-4 py-10 text-center">
           <p class="text-sm font-medium text-gray-600">{{ t("requestPatchVariant.manager.empty") }}</p>
-          <p class="mt-1 text-xs leading-5 text-gray-500">{{ t("requestPatchVariant.manager.emptyDescription") }}</p>
           <Button class="mt-4" variant="outline" size="sm" @click="openCreate">
             <Plus class="mr-1.5 h-4 w-4" />
             {{ t("requestPatchVariant.actions.addVariant") }}
@@ -71,7 +47,6 @@
                   <TableCell>
                     <div class="flex flex-wrap items-center gap-1.5">
                       <Badge variant="outline" class="font-mono text-[10px]">{{ variantLabel(item) }}</Badge>
-                      <span class="font-mono text-[11px] text-gray-500">#{{ item.variant.id }}</span>
                     </div>
                     <p v-if="isDisabledTombstone(item)" class="mt-1 text-xs text-gray-500">{{ t("requestPatchVariant.states.tombstone") }}</p>
                     <p v-else-if="isMetadataOnly(item)" class="mt-1 text-xs text-gray-500">{{ t("requestPatchVariant.states.metadataOverride") }}</p>
@@ -82,8 +57,8 @@
                   <TableCell class="text-right">
                     <div class="flex items-center justify-end gap-1">
                       <Button v-if="isDisabledTombstone(item)" variant="outline" size="sm" :disabled="isBusy(item.variant.id)" @click="restoreVariant(item)">{{ t("requestPatchVariant.actions.restore") }}</Button>
-                      <Button v-else variant="ghost" size="icon-sm" class="text-gray-600" :aria-label="t('requestPatchVariant.actions.editVariant')" @click="openEdit(item)"><Pencil class="h-4 w-4" /></Button>
-                      <Button v-if="!isDisabledTombstone(item)" variant="ghost" size="icon-sm" class="text-gray-400 hover:text-red-600" :aria-label="t('requestPatchVariant.actions.deleteVariant')" :disabled="isBusy(item.variant.id)" @click="askDelete(item)"><Trash2 class="h-4 w-4" /></Button>
+                      <Button v-else variant="ghost" size="sm" @click="openEdit(item)">{{ t("common.edit") }}</Button>
+                      <Button v-if="!isDisabledTombstone(item)" variant="ghost" size="sm" class="text-red-600" :disabled="isBusy(item.variant.id)" @click="askDelete(item)">{{ t("common.delete") }}</Button>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -92,7 +67,7 @@
           </div>
 
           <div class="space-y-3 md:hidden">
-            <MobileCrudCard v-for="item in variants" :key="item.variant.id" :title="variantLabel(item)" :description="`#${item.variant.id}`">
+            <MobileCrudCard v-for="item in variants" :key="item.variant.id" :title="variantLabel(item)">
               <div class="flex flex-wrap gap-1.5">
                 <Badge :variant="item.variant.is_enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ item.variant.is_enabled ? t("requestPatchVariant.states.enabled") : t("requestPatchVariant.states.disabled") }}</Badge>
                 <Badge variant="outline" class="font-mono text-[10px]">{{ t("requestPatchVariant.manager.ruleCount", { count: item.rules.length }) }}</Badge>
@@ -138,7 +113,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -165,7 +140,7 @@ import type {
   RequestPatchVariantInput,
 } from "@/services/types";
 import RequestPatchVariantEditor from "./RequestPatchVariantEditor.vue";
-import { Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-vue-next";
+import { Loader2, Pencil, Plus, Trash2 } from "lucide-vue-next";
 
 const props = defineProps<{
   open: boolean;
@@ -179,14 +154,10 @@ const props = defineProps<{
 const { t } = useI18n();
 const variants = ref<RequestPatchVariantAggregate[]>([]);
 const isLoading = ref(false);
-const isRefreshing = ref(false);
 const loadError = ref<string | null>(null);
 const isEditorOpen = ref(false);
 const editingVariant = ref<RequestPatchVariantAggregate | null>(null);
 const busyIds = ref(new Set<number>());
-
-const suffixVariants = computed(() => variants.value.filter((item) => item.variant.current_suffix !== null));
-const ruleCount = computed(() => variants.value.reduce((total, item) => total + item.rules.length, 0));
 
 function isBusy(id: number) {
   return busyIds.value.has(id);
@@ -208,8 +179,7 @@ async function refresh() {
   const sourceId = props.sourceId;
   if (!sourceId || (props.mode === "source" && !props.providerId) || (props.mode === "model" && !props.modelId)) return;
   loadError.value = null;
-  if (variants.value.length === 0) isLoading.value = true;
-  else isRefreshing.value = true;
+  isLoading.value = true;
   try {
     const response = props.mode === "source"
       ? await requestPatchService.listSourceRequestPatchVariants(props.providerId!, sourceId)
@@ -219,7 +189,6 @@ async function refresh() {
     loadError.value = normalizeError(error, t("common.unknownError")).message;
   } finally {
     isLoading.value = false;
-    isRefreshing.value = false;
   }
 }
 
@@ -285,12 +254,16 @@ function applyMutation(
 function applyPayload(
   intent: RequestPatchMutationPreviewPayload,
   preview: RequestPatchMutationPreview,
+  expectedRevision?: number,
 ): RequestPatchMutationApplyPayload {
   const common = {
     contract_version: preview.impact.contract_version,
     state_fingerprint: preview.state_fingerprint,
   } as const;
-  if (intent.operation === "DELETE") return { ...intent, ...common };
+  if (intent.operation === "DELETE") {
+    if (expectedRevision === undefined) throw new Error("DELETE apply requires expected_revision");
+    return { ...intent, expected_revision: expectedRevision, ...common };
+  }
   return {
     ...intent,
     variant_id:
@@ -308,6 +281,7 @@ async function showMutationImpact(
   confirmLabel: string,
   classification?: RequestPatchMutationPreview["classification"],
   successKey = "requestPatchVariant.alert.updated",
+  expectedRevision?: number,
 ): Promise<void> {
   await publicNameMutation.show({
     title,
@@ -322,7 +296,7 @@ async function showMutationImpact(
           classification: classification ?? "DESTRUCTIVE",
           impact: accepted.impact,
           state_fingerprint: accepted.state_fingerprint,
-        }),
+        }, expectedRevision),
       ),
     onApplied: () => {
       isEditorOpen.value = false;
@@ -343,7 +317,6 @@ async function askDelete(item: RequestPatchVariantAggregate) {
   const intent: RequestPatchMutationPreviewPayload = {
     operation: "DELETE",
     variant_id: item.variant.id,
-    expected_revision: item.variant.revision,
   };
   await showMutationImpact(
     intent,
@@ -354,6 +327,7 @@ async function askDelete(item: RequestPatchVariantAggregate) {
     t(restoring ? "requestPatchVariant.restore.confirm" : "common.delete"),
     undefined,
     restoring ? "requestPatchVariant.alert.restored" : "requestPatchVariant.alert.deleted",
+    item.variant.revision,
   );
 }
 

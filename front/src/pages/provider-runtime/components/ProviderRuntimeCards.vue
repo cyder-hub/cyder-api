@@ -103,17 +103,14 @@ const transformLabel = (item: ProviderRuntimeItem) => {
           <p class="mt-2 truncate font-mono text-xs text-gray-600" :title="formatSafeSourceBaseUrl(item.source_base_url, '-')">
             {{ formatSafeSourceBaseUrl(item.source_base_url, "-") }}
           </p>
-          <p class="mt-1 font-mono text-[11px] text-gray-400">
-            source #{{ item.source_id }}
-          </p>
           <div class="mt-3 flex min-w-0 items-center justify-between gap-2 border-t border-gray-200 pt-3">
             <span class="shrink-0 text-[11px] font-medium uppercase tracking-wide text-gray-500">
               {{ $t("providerRuntimePage.table.transform") }}
             </span>
-            <button
+            <Button
               v-if="transformView(item).canDrillDown"
-              type="button"
-              class="flex min-w-0 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+              variant="ghost"
+              class="h-auto min-w-0 gap-2 p-0 text-left"
               :aria-label="$t('providerRuntimePage.transform.viewRecords', {
                 outcome: transformLabel(item),
                 count: transformView(item).requestCount,
@@ -128,7 +125,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
                   count: transformView(item).requestCount,
                 }) }}
               </span>
-            </button>
+            </Button>
             <Badge v-else class="max-w-full truncate" :class="transformView(item).badgeClass">
               {{ transformLabel(item) }}
             </Badge>

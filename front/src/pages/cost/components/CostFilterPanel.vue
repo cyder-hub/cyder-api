@@ -369,11 +369,12 @@ function applyPreset(days: number): void {
     </div>
 
     <div v-if="logicalFilterChips.length" class="mt-3 flex flex-wrap gap-2" :aria-label="t('costPage.filter.appliedLogicalFilters')">
-      <button
+      <Button
         v-for="chip in logicalFilterChips"
         :key="chip.key"
-        type="button"
-        class="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+        variant="ghost"
+        size="sm"
+        class="h-auto rounded-full p-0"
         :aria-label="t('costPage.filter.removeFilter', { label: chip.label })"
         @click="clearLogicalFilter(chip.key)"
       >
@@ -382,7 +383,7 @@ function applyPreset(days: number): void {
           <span class="font-mono text-gray-800">{{ chip.value }}</span>
           <span aria-hidden="true">×</span>
         </Badge>
-      </button>
+      </Button>
     </div>
 
     <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">

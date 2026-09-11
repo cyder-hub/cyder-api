@@ -2,15 +2,19 @@
 import { useI18n } from "vue-i18n";
 import {
   Copy,
-  BadgeDollarSign,
-  Eye,
   Loader2,
-  Pencil,
-  RotateCcw,
-  Trash2,
+  MoreHorizontal,
 } from "lucide-vue-next";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type {
   ApiKeyDetail,
   ApiKeyReveal,
@@ -71,31 +75,29 @@ const { t } = useI18n();
             </div>
 
         <div v-if="detail" class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-end">
-          <Button variant="outline" class="w-full sm:w-auto" @click="$emit('cost', detail.id)">
-            <BadgeDollarSign class="mr-1.5 h-4 w-4" />
-            {{ t("apiKeyPage.actions.viewCosts") }}
-          </Button>
-          <Button
-            v-if="detail.can_reveal"
-            variant="outline"
-            class="w-full sm:w-auto"
-            @click="$emit('reveal', detail.id)"
-          >
-            <Eye class="mr-1.5 h-4 w-4" />
-            {{ t("apiKeyPage.actions.reveal") }}
-          </Button>
-          <Button variant="outline" class="w-full sm:w-auto" @click="$emit('rotate', detail.id)">
-            <RotateCcw class="mr-1.5 h-4 w-4" />
-            {{ t("apiKeyPage.actions.rotate") }}
-          </Button>
-          <Button variant="outline" class="w-full sm:w-auto" @click="$emit('edit', detail.id)">
-            <Pencil class="mr-1.5 h-4 w-4" />
+          <Button variant="outline" size="sm" @click="$emit('edit', detail.id)">
             {{ t("common.edit") }}
           </Button>
-          <Button variant="destructive" class="w-full sm:w-auto" @click="$emit('delete', detail.id)">
-            <Trash2 class="mr-1.5 h-4 w-4" />
-            {{ t("common.delete") }}
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="sm">
+                {{ t("common.more") }}
+                <MoreHorizontal class="ml-1 size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem v-if="detail.can_reveal" @select="$emit('reveal', detail.id)">
+                {{ t("apiKeyPage.actions.reveal") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem @select="$emit('rotate', detail.id)">
+                {{ t("apiKeyPage.actions.rotate") }}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem class="text-destructive focus:text-destructive" @select="$emit('delete', detail.id)">
+                {{ t("common.delete") }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
           </div>
           <p
@@ -127,9 +129,6 @@ const { t } = useI18n();
             <h3 class="text-sm font-semibold text-gray-900">
               {{ t("apiKeyPage.secret.title") }}
             </h3>
-            <p class="mt-1 text-xs leading-5 text-gray-500">
-              {{ t("apiKeyPage.secret.revealedDescription") }}
-            </p>
           </div>
           <div class="flex gap-2">
             <Button
@@ -151,10 +150,9 @@ const { t } = useI18n();
             </Button>
           </div>
         </div>
-        <textarea
+        <Input
           readonly
-          rows="3"
-          class="mt-3 flex w-full rounded-md border border-gray-200 bg-white px-3 py-2 font-mono text-sm text-gray-900 outline-none"
+          class="mt-3 font-mono text-sm"
           :value="secretReveal.api_key"
         />
       </div>

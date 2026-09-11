@@ -36,16 +36,13 @@ const REQUIRED_COPY = [
   "portableConfigPage.errors.semanticUnsupported",
 ];
 
-test("Portable Config is a Governance route and does not restore retired system paths", async () => {
+test("Portable Config redirects to independent Settings and does not restore retired system paths", async () => {
   const routeSource = await source("src/router/index.ts");
   const item = navItems.find((candidate) => candidate.path === "/portable-config");
 
-  assert.ok(item);
-  assert.equal(item.navKey, "portableConfig");
-  assert.equal(item.section, "governance");
+  assert.equal(item, undefined);
   assert.match(routeSource, /path:\s*"portable-config"[\s\S]*name:\s*"PortableConfig"/);
-  assert.match(routeSource, /titleKey:\s*"portableConfigPage\.title"/);
-  assert.match(routeSource, /navGroup:\s*"governance"/);
+  assert.match(routeSource, /name:\s*"PortableConfig"[\s\S]*redirect:\s*\{ name:\s*"Settings"/);
   assert.equal(routeSource.includes("system/portable"), false);
   assert.equal(navItems.some((candidate) => candidate.path === "/system/portable"), false);
 });

@@ -10,9 +10,6 @@
         <DrawerTitle class="text-lg font-semibold text-gray-900">
           {{ props.variant ? t("requestPatchVariant.editor.editTitle") : t("requestPatchVariant.editor.addTitle") }}
         </DrawerTitle>
-        <DrawerDescription class="mt-1 text-sm leading-6 text-gray-500">
-          {{ props.readOnlyRules ? t("requestPatchVariant.editor.readOnlyDescription") : t("requestPatchVariant.editor.description") }}
-        </DrawerDescription>
       </DrawerHeader>
 
       <div class="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6">
@@ -24,36 +21,26 @@
               :placeholder="t('requestPatchVariant.editor.suffixPlaceholder')"
               class="font-mono text-sm"
             />
-            <p class="text-xs leading-5 text-gray-500">
-              {{ t("requestPatchVariant.editor.suffixHelp") }}
-            </p>
           </div>
 
-          <div class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
+          <div class="flex items-center justify-between py-2">
             <div>
               <Label class="text-gray-700">{{ t("requestPatchVariant.fields.enabled") }}</Label>
-              <p class="mt-1 text-xs text-gray-500">{{ t("requestPatchVariant.editor.enabledHelp") }}</p>
             </div>
-            <Checkbox v-model="draft.enabled" />
+            <Switch v-model="draft.enabled" />
           </div>
 
-          <div class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
+          <div class="flex items-center justify-between py-2">
             <div>
               <Label class="text-gray-700">{{ t("requestPatchVariant.fields.expose") }}</Label>
-              <p class="mt-1 text-xs text-gray-500">{{ t("requestPatchVariant.editor.exposeHelp") }}</p>
             </div>
-            <Checkbox v-model="draft.expose_in_models" />
+            <Switch v-model="draft.expose_in_models" />
           </div>
         </div>
 
         <section class="space-y-3">
           <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h3 class="text-sm font-semibold text-gray-900">{{ t("requestPatchVariant.fields.rules") }}</h3>
-              <p class="mt-1 text-xs leading-5 text-gray-500">
-                {{ t("requestPatchVariant.editor.rulesHelp") }}
-              </p>
-            </div>
+            <h3 class="text-sm font-semibold text-gray-900">{{ t("requestPatchVariant.fields.rules") }}</h3>
             <Button
               v-if="!props.readOnlyRules"
               variant="outline"
@@ -201,18 +188,18 @@
             {{ t("requestPatchVariant.fields.value") }}
             <span v-if="ruleForm.operation === 'SET'" class="ml-0.5 text-red-500">*</span>
           </Label>
-          <textarea
+          <Textarea
             v-model="ruleForm.value_json_text"
             :disabled="ruleForm.operation === 'REMOVE'"
             :placeholder="ruleForm.operation === 'REMOVE' ? t('requestPatchVariant.editor.removeValuePlaceholder') : t('requestPatchVariant.editor.valuePlaceholder')"
-            class="min-h-32 w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm text-gray-900 outline-none transition focus:border-gray-300 focus:ring-2 focus:ring-gray-200 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
+            class="min-h-32 font-mono text-sm"
           />
           <p class="text-xs leading-5 text-gray-500">{{ t("requestPatchVariant.editor.valueHelp") }}</p>
         </div>
 
         <div class="space-y-1.5">
           <Label class="text-gray-700">{{ t("requestPatchVariant.fields.description") }}</Label>
-          <textarea v-model="ruleForm.description" :placeholder="t('requestPatchVariant.editor.descriptionPlaceholder')" class="min-h-24 w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition focus:border-gray-300 focus:ring-2 focus:ring-gray-200" />
+          <Textarea v-model="ruleForm.description" :placeholder="t('requestPatchVariant.editor.descriptionPlaceholder')" class="min-h-24" />
         </div>
 
         <p v-if="ruleError" class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm leading-5 text-red-700">{{ ruleError }}</p>
@@ -235,7 +222,6 @@ import { Loader2, Pencil, Plus, Trash2 } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Drawer,
   DrawerContent,
@@ -246,6 +232,8 @@ import {
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,

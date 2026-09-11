@@ -19,7 +19,8 @@ test("Logical public-name report and rename use the dedicated governed APIs", as
   assert.match(service, /public-name-registry/);
   assert.match(service, /rename\/preview/);
   assert.match(service, /rename\/apply/);
-  assert.match(page, /LogicalPublicNameRegistryPanel/);
+  assert.doesNotMatch(page, /LogicalPublicNameRegistryPanel/);
+  assert.match(page, /CatalogViewTabs/);
   assert.match(page, /LogicalModelRenameDialog/);
   assert.match(page, /usePublicNameDialog/);
   assert.match(form, /return \{\s+\.\.\.common,\s+expected_revision: draft\.expected_revision/);

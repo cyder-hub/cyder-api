@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use {
+    cyder_database::cost_fact::RequestCostSummary,
     cyder_database::request_record::{
         RequestApiKeyHistory, RequestLogicalModelHistory, RequestModelHistory,
         RequestProviderCredentialHistory, RequestProviderHistory, RequestRecordListRow,
@@ -138,6 +139,7 @@ struct RequestRecordListTimingResponse {
     received_at: i64,
     completed_at: i64,
     total_duration_ms: i64,
+    first_token_after_ms: Option<i64>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -146,9 +148,20 @@ struct RequestRecordListUsageResponse {
     billability: Option<UsageBillability>,
     completeness: Option<UsageCompleteness>,
     finality: Option<UsageFinality>,
+    total_input_tokens: Option<i64>,
+    cache_read_input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
     observed_total_tokens: Option<i64>,
     known_token_lower_bound: Option<i64>,
     token_usage_gap: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct RequestRecordListCostResponse {
+    status: String,
+    currency: Option<String>,
+    amount_picos: Option<i64>,
+    settled: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -162,12 +175,21 @@ pub(super) struct RequestRecordListItemResponse {
     outcome: RequestRecordListOutcomeResponse,
     timing: RequestRecordListTimingResponse,
     usage: RequestRecordListUsageResponse,
+    cost: Option<RequestRecordListCostResponse>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestRecordListView {
     pub(super) items: Vec<RequestRecordListItemResponse>,
     pub(super) next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) page: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) page_size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) total: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) snapshot_at: Option<i64>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -514,6 +536,9 @@ fn list_usage_response(
             billability: None,
             completeness: None,
             finality: None,
+            total_input_tokens: None,
+            cache_read_input_tokens: None,
+            output_tokens: None,
             observed_total_tokens: None,
             known_token_lower_bound: None,
             token_usage_gap: false,
@@ -529,17 +554,47 @@ fn list_usage_response(
         billability: Some(fact.billability()),
         completeness: Some(fact.completeness()),
         finality: Some(fact.finality()),
+        total_input_tokens: derived.total_input_tokens,
+        cache_read_input_tokens: fact.meters().get(UsageMeter::TokenCacheRead).quantity(),
+        output_tokens: fact.meters().get(UsageMeter::TokenOutput).quantity(),
         observed_total_tokens: derived.total_tokens,
         known_token_lower_bound: Some(derived.known_token_lower_bound),
         token_usage_gap: derived.token_usage_gap,
     })
 }
 
-impl TryFrom<(RequestRecordListRow, Option<UsageFact>)> for RequestRecordListItemResponse {
+fn list_cost_response(summary: RequestCostSummary) -> RequestRecordListCostResponse {
+    let settled = summary.settled_amount_picos.is_some();
+    RequestRecordListCostResponse {
+        status: summary.settlement_status.unwrap_or(summary.rating_status),
+        currency: if settled {
+            summary.settlement_currency_code
+        } else {
+            summary.currency_code
+        },
+        amount_picos: summary
+            .settled_amount_picos
+            .or(summary.calculated_amount_picos)
+            .or(summary.known_subtotal_amount_picos),
+        settled,
+    }
+}
+
+impl
+    TryFrom<(
+        RequestRecordListRow,
+        Option<UsageFact>,
+        Option<RequestCostSummary>,
+    )> for RequestRecordListItemResponse
+{
     type Error = RequestRecordReadError;
 
     fn try_from(
-        (row, usage_fact): (RequestRecordListRow, Option<UsageFact>),
+        (row, usage_fact, cost_summary): (
+            RequestRecordListRow,
+            Option<UsageFact>,
+            Option<RequestCostSummary>,
+        ),
     ) -> Result<Self, Self::Error> {
         let completed_at = row
             .completed_at()
@@ -580,8 +635,10 @@ impl TryFrom<(RequestRecordListRow, Option<UsageFact>)> for RequestRecordListIte
                 received_at: row.received_at,
                 completed_at,
                 total_duration_ms: row.total_duration_ms,
+                first_token_after_ms: row.first_token_after_ms,
             },
             usage: list_usage_response(usage_fact.as_ref())?,
+            cost: cost_summary.map(list_cost_response),
         })
     }
 }

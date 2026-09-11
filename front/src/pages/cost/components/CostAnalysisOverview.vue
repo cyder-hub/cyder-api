@@ -221,11 +221,11 @@ function contributionClass(value: string): string {
           <p>{{ t("costPage.currency.onlyUnknown") }}</p>
         </div>
         <div v-else class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <button
+          <Button
             v-for="partition in query.by_currency"
             :key="partition.currency_code"
-            type="button"
-            class="group rounded-lg border border-gray-200 p-4 text-left transition-colors hover:border-gray-400 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400"
+            variant="outline"
+            class="group h-auto flex-col items-stretch p-4 text-left hover:border-gray-400 hover:bg-gray-50"
             @click="emit('currency', partition.currency_code)"
           >
             <div class="flex items-center justify-between gap-3">
@@ -238,7 +238,7 @@ function contributionClass(value: string): string {
             <p class="mt-1 text-xs text-gray-500">
               {{ t("costPage.currency.requestsRated", { requests: formatNumberValue(partition.request_count), rated: formatNumberValue(partition.rated_request_count) }) }}
             </p>
-          </button>
+          </Button>
         </div>
       </section>
 

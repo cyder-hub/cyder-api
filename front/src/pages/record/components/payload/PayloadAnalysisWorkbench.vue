@@ -5,80 +5,58 @@
         <h3 :id="headingId" class="text-sm font-semibold text-gray-900">
           {{ t("recordPage.payload.workbench.analysisTitle") }}
         </h3>
-        <p class="mt-1 text-xs leading-5 text-gray-500">
-          {{ t("recordPage.payload.workbench.analysisDescription") }}
-        </p>
       </div>
-      <div
-        class="grid w-full grid-cols-2 rounded-md border border-gray-200 bg-gray-50 p-1 sm:grid-cols-4 lg:flex lg:w-auto"
-        :aria-label="t('recordPage.payload.workbench.modeLabel')"
-      >
-        <button
-          v-for="mode in modes"
-          :key="mode"
-          type="button"
-          class="min-h-9 flex-1 rounded px-3 text-xs font-medium whitespace-nowrap outline-none transition focus-visible:ring-2 focus-visible:ring-gray-400 lg:flex-none"
-          :class="mode === activeMode ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'"
-          :aria-pressed="mode === activeMode"
-          @click="$emit('update-mode', mode)"
-        >
-          {{ t(`recordPage.payload.workbench.modes.${mode}`) }}
-        </button>
-      </div>
+      <Tabs :model-value="activeMode" @update:model-value="$emit('update-mode', $event as PayloadAnalysisMode)">
+        <TabsList class="grid h-auto w-full grid-cols-2 sm:grid-cols-4 lg:w-auto">
+          <TabsTrigger v-for="mode in modes" :key="mode" :value="mode" class="text-xs">
+            {{ t(`recordPage.payload.workbench.modes.${mode}`) }}
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
     </div>
 
     <div v-if="activeMode === 'search'" class="grid grid-cols-1 gap-3 md:grid-cols-[12rem_minmax(0,1fr)_12rem]">
-      <label class="space-y-1.5 text-xs font-medium text-gray-600">
+      <Label class="flex-col items-stretch space-y-1.5 text-xs font-medium text-gray-600">
         {{ t("recordPage.payload.workbench.searchScope") }}
-        <select
-          class="min-h-9 w-full rounded-md border border-gray-200 bg-white px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-gray-400"
-          :value="inputs.searchScope"
-          @change="update('searchScope', ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="stage">{{ t("recordPage.payload.workbench.currentStage") }}</option>
-          <option value="all">{{ t("recordPage.payload.workbench.allStages") }}</option>
-        </select>
-      </label>
-      <label class="space-y-1.5 text-xs font-medium text-gray-600">
+        <Select :model-value="inputs.searchScope" @update:model-value="update('searchScope', String($event))">
+          <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectGroup><SelectItem value="stage">{{ t("recordPage.payload.workbench.currentStage") }}</SelectItem><SelectItem value="all">{{ t("recordPage.payload.workbench.allStages") }}</SelectItem></SelectGroup></SelectContent>
+        </Select>
+      </Label>
+      <Label class="flex-col items-stretch space-y-1.5 text-xs font-medium text-gray-600">
         {{ t("recordPage.payload.workbench.searchLiteral") }}
         <Input
           :model-value="inputs.searchLiteral"
           :placeholder="t('recordPage.payload.workbench.searchPlaceholder')"
           @update:model-value="update('searchLiteral', String($event))"
         />
-      </label>
-      <label class="space-y-1.5 text-xs font-medium text-gray-600">
+      </Label>
+      <Label class="flex-col items-stretch space-y-1.5 text-xs font-medium text-gray-600">
         {{ t("recordPage.payload.workbench.caseMode") }}
-        <select
-          class="min-h-9 w-full rounded-md border border-gray-200 bg-white px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-gray-400"
-          :value="inputs.searchCaseMode"
-          @change="update('searchCaseMode', ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="exact">{{ t("recordPage.payload.workbench.exact") }}</option>
-          <option value="ascii-insensitive">{{ t("recordPage.payload.workbench.asciiInsensitive") }}</option>
-        </select>
-      </label>
+        <Select :model-value="inputs.searchCaseMode" @update:model-value="update('searchCaseMode', String($event))">
+          <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectGroup><SelectItem value="exact">{{ t("recordPage.payload.workbench.exact") }}</SelectItem><SelectItem value="ascii-insensitive">{{ t("recordPage.payload.workbench.asciiInsensitive") }}</SelectItem></SelectGroup></SelectContent>
+        </Select>
+      </Label>
     </div>
 
     <div v-if="activeMode === 'events'" class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
-      <label v-for="control in eventControls" :key="control.key" class="space-y-1.5 text-xs font-medium text-gray-600">
+      <Label v-for="control in eventControls" :key="control.key" class="flex-col items-stretch space-y-1.5 text-xs font-medium text-gray-600">
         {{ control.label }}
-        <select
+        <Select
           v-if="control.options"
-          class="min-h-9 w-full rounded-md border border-gray-200 bg-white px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-gray-400"
-          :value="inputs[control.key]"
-          @change="update(control.key, ($event.target as HTMLSelectElement).value)"
+          :model-value="inputs[control.key]"
+          @update:model-value="update(control.key, String($event))"
         >
-          <option v-for="option in control.options" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
+          <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectGroup><SelectItem v-for="option in control.options" :key="option.value" :value="option.value">{{ option.label }}</SelectItem></SelectGroup></SelectContent>
+        </Select>
         <Input
           v-else
           :model-value="inputs[control.key]"
           @update:model-value="update(control.key, String($event))"
         />
-      </label>
+      </Label>
     </div>
 
     <div
@@ -99,7 +77,7 @@
     </div>
 
     <div class="flex flex-col gap-3 border-y border-gray-100 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <p class="text-xs leading-5" :class="unavailableReason ? 'text-amber-700' : 'text-gray-500'">
+      <p v-if="unavailableReason" class="text-xs leading-5 text-amber-700">
         {{ actionExplanation }}
       </p>
       <div class="grid w-full shrink-0 grid-cols-1 gap-2 sm:flex sm:w-auto">
@@ -108,17 +86,15 @@
         </Button>
         <Button size="sm" :disabled="active !== null || unavailableReason !== null" @click="$emit('run')">
           <Loader2 v-if="active" class="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
-          {{ resultSlot ? t("recordPage.payload.workbench.rerun") : t("recordPage.payload.workbench.run") }}
+          {{ actionLabel }}
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          :disabled="active !== null || outputDownloadActive || !downloadable"
-          @click="$emit('download')"
-        >
-          <Download class="mr-1.5 h-4 w-4" aria-hidden="true" />
-          {{ outputDownloadActive ? t("recordPage.payload.output.downloading") : t("recordPage.payload.output.download") }}
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child><Button variant="outline" size="sm"><MoreHorizontal class="h-4 w-4" />{{ t("common.more") }}</Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem :disabled="active !== null || outputDownloadActive || !downloadable" @select="$emit('download')"><Download class="h-4 w-4" />{{ outputDownloadActive ? t("recordPage.payload.output.downloading") : t("recordPage.payload.output.download") }}</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!resultSlot" @select="$emit('export')">{{ t("recordPage.payload.output.export") }}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
 
@@ -146,19 +122,19 @@
       :export-error="exportError"
       @export="$emit('export')"
     />
-    <div v-else-if="!active" class="rounded-md border border-dashed border-gray-200 py-10 text-center">
-      <p class="text-sm font-medium text-gray-700">{{ t("recordPage.payload.workbench.noResult") }}</p>
-      <p class="mt-1 text-xs leading-5 text-gray-500">{{ t("recordPage.payload.workbench.noResultDescription") }}</p>
-    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { Download, Loader2 } from "lucide-vue-next";
+import { Download, Loader2, MoreHorizontal } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { RequestArtifactList, RequestRecordDetail } from "@/services/types";
 import type {
   PayloadAnalysisBuildError,
@@ -233,6 +209,9 @@ const actionExplanation = computed(() =>
   unavailableReason.value
     ? t(`recordPage.payload.workbench.unavailable.${unavailableReason.value}`)
     : t(`recordPage.payload.workbench.ready.${props.activeMode}`),
+);
+const actionLabel = computed(() =>
+  t(`recordPage.payload.workbench.actions.${props.activeMode}`),
 );
 const selectedArtifact = computed(() => {
   const kind = PAYLOAD_STAGE_DEFINITIONS.find(

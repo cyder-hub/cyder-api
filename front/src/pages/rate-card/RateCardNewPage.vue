@@ -1,131 +1,190 @@
 <script setup lang="ts">
-import { computed, reactive } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import { useI18n } from "vue-i18n";
 import { ArrowLeft, Loader2, Save } from "lucide-vue-next";
 
 import PageHeader from "@/components/PageHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { createRateCard } from "@/services/rateCards";
-import {
-  createRateCardCreateController,
-  createRateCardCreateState,
-  validateRateCardIdentity,
-} from "./composables/rateCardCreateState";
-import {
-  CREATE_RATE_CARD_CURRENCIES,
-} from "./types";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { createRateCardWithVersion, previewRateCard } from "@/services/rateCards";
+import type { ModelKind, PricingPreviewResult, RequestOutcome, UsageSample } from "@/services/types";
+import { toastController } from "@/services/uiFeedback";
+import RateCardPreviewPanel from "./components/RateCardPreviewPanel.vue";
+import RateCardVersionEditor from "./components/RateCardVersionEditor.vue";
+import { buildPricingPayload, createEmptyPricingEditor } from "./composables/pricingProfileEditor";
+import { CREATE_RATE_CARD_CURRENCIES, type CreateRateCardCurrency } from "./types";
 
 const router = useRouter();
-const state = reactive(createRateCardCreateState());
-const controller = createRateCardCreateController(
-  createRateCard,
-  (id) => router.push({ name: "RateCardEdit", params: { id } }),
-  state,
-);
-const validation = computed(() => validateRateCardIdentity(state.form));
-const nameError = computed(() => validation.value.name);
-const descriptionError = computed(() => validation.value.description);
-const canSubmit = computed(
-  () => !state.submitting && validation.value.valid,
-);
+const { t } = useI18n();
+const form = reactive({
+  name: "",
+  description: "",
+  modelKind: "CHAT" as ModelKind,
+  currency: "USD" as CreateRateCardCurrency,
+});
+const editor = ref(createEmptyPricingEditor(form.modelKind));
+const issues = ref<string[]>([]);
+const previewLoading = ref(false);
+const previewError = ref<string | null>(null);
+const previewResult = ref<PricingPreviewResult | null>(null);
+const saving = ref(false);
+const canCreate = computed(() => Boolean(form.name.trim()) && !saving.value);
+let previewController: AbortController | null = null;
+let previewSequence = 0;
 
-async function submit(): Promise<void> {
-  await controller.submit();
+function clearPreview(): void {
+  previewController?.abort();
+  previewController = null;
+  previewSequence += 1;
+  previewLoading.value = false;
+  previewError.value = null;
+  previewResult.value = null;
 }
+
+watch(() => form.modelKind, (kind) => {
+  editor.value = createEmptyPricingEditor(kind);
+  issues.value = [];
+  clearPreview();
+});
+watch(() => form.currency, clearPreview);
+watch(editor, () => {
+  if (previewResult.value || previewError.value) clearPreview();
+}, { deep: true });
+
+async function runPreview(input: {
+  usage: UsageSample;
+  requestOutcome: RequestOutcome;
+}): Promise<void> {
+  const built = buildPricingPayload(editor.value, form.modelKind, 0);
+  if (!built.ok) {
+    issues.value = built.issues.map((issue) => issue.message);
+    previewResult.value = null;
+    return;
+  }
+  issues.value = [];
+  previewController?.abort();
+  const controller = new AbortController();
+  previewController = controller;
+  const sequence = ++previewSequence;
+  previewLoading.value = true;
+  previewError.value = null;
+  try {
+    const result = await previewRateCard({
+      source: "INLINE_PRICING",
+      model_kind: form.modelKind,
+      currency_code: form.currency,
+      pricing_schema_version: 1,
+      pricing: built.pricing,
+      usage: input.usage,
+      request_outcome: input.requestOutcome,
+    }, controller.signal);
+    if (sequence === previewSequence) previewResult.value = result;
+  } catch (error) {
+    if (!controller.signal.aborted && sequence === previewSequence) {
+      previewError.value = error instanceof Error ? error.message : String(error);
+      previewResult.value = null;
+    }
+  } finally {
+    if (sequence === previewSequence) previewLoading.value = false;
+  }
+}
+
+async function create(): Promise<void> {
+  if (!canCreate.value) return;
+  const built = buildPricingPayload(editor.value, form.modelKind);
+  if (!built.ok) {
+    issues.value = built.issues.map((issue) => issue.message);
+    return;
+  }
+  issues.value = [];
+  saving.value = true;
+  try {
+    const result = await createRateCardWithVersion({
+      name: form.name.trim(),
+      description: form.description.trim() || null,
+      model_kind: form.modelKind,
+      currency_code: form.currency,
+      effective_from: built.effectiveFrom,
+      pricing_schema_version: 1,
+      pricing: built.pricing,
+    });
+    toastController.success(t("rateCardNewPage.created"));
+    await router.replace({ name: "RateCardEdit", params: { id: result.id } });
+  } catch (error) {
+    toastController.error(error instanceof Error ? error.message : String(error));
+  } finally {
+    saving.value = false;
+  }
+}
+
+onBeforeUnmount(() => previewController?.abort());
 </script>
 
 <template>
   <div class="app-page">
-    <div class="app-page-shell max-w-4xl">
-      <PageHeader :title="$t('rateCardNewPage.title')">
+    <div class="app-page-shell max-w-6xl space-y-5">
+      <PageHeader :title="t('rateCardNewPage.title')">
         <template #actions>
-          <Button variant="outline" class="w-full sm:w-auto" @click="router.push({ name: 'RateCard' })">
-            <ArrowLeft class="h-4 w-4" />
-            {{ $t("rateCardNewPage.back") }}
+          <Button variant="outline" @click="router.push({ name: 'RateCard' })">
+            <ArrowLeft class="h-4 w-4" />{{ t("common.back") }}
+          </Button>
+          <Button :disabled="!canCreate" @click="create">
+            <Loader2 v-if="saving" class="h-4 w-4 animate-spin" />
+            <Save v-else class="h-4 w-4" />
+            {{ t("rateCardNewPage.create") }}
           </Button>
         </template>
       </PageHeader>
 
-      <form class="app-section space-y-5" @submit.prevent="submit">
-        <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-6">
-          <div class="max-w-2xl space-y-5">
-            <div>
-              <h2 class="text-sm font-semibold text-gray-900">{{ $t("rateCardNewPage.identityTitle") }}</h2>
-              <p class="mt-1 text-sm text-gray-500">{{ $t("rateCardNewPage.identityHint") }}</p>
-            </div>
-            <div>
-              <Label for="rate-card-name">{{ $t("rateCardNewPage.name") }}</Label>
-              <Input id="rate-card-name" v-model="state.form.name" class="mt-1.5" maxlength="120" autofocus :aria-invalid="Boolean(nameError)" />
-              <p v-if="nameError" class="mt-1.5 text-xs text-red-600">
-                {{ $t(`rateCardNewPage.validation.name.${nameError}`) }}
-              </p>
-            </div>
-            <div>
-              <Label for="rate-card-description">{{ $t("rateCardNewPage.description") }}</Label>
-              <textarea
-                id="rate-card-description"
-                v-model="state.form.description"
-                rows="4"
-                maxlength="1000"
-                class="mt-1.5 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm outline-none focus:border-gray-400 focus:ring-2 focus:ring-gray-100"
-                :aria-invalid="Boolean(descriptionError)"
-              />
-              <p class="mt-1.5 text-xs text-gray-500">{{ state.form.description.length }} / 1000</p>
-            </div>
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <Label for="new-rate-card-model-kind">{{ $t("rateCardNewPage.modelKind") }}</Label>
-                <Select v-model="state.form.modelKind">
-                  <SelectTrigger id="new-rate-card-model-kind" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="CHAT">CHAT</SelectItem>
-                    <SelectItem value="EMBEDDING">EMBEDDING</SelectItem>
-                    <SelectItem value="RERANK">RERANK</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div>
-                <Label for="new-rate-card-currency">{{ $t("rateCardNewPage.currency") }}</Label>
-                <Select v-model="state.form.currency">
-                  <SelectTrigger id="new-rate-card-currency" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem v-for="option in CREATE_RATE_CARD_CURRENCIES" :key="option.value" :value="option.value">
-                      {{ option.label }}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-            <p class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs leading-5 text-gray-600">
-              {{ $t("rateCardNewPage.immutableHint") }}
-            </p>
-          </div>
-        </section>
-
-        <div v-if="state.error" role="alert" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          {{ state.error }}
+      <section class="grid gap-4 border-y border-border py-5 sm:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <Label for="rate-card-name">{{ t("rateCardNewPage.name") }}</Label>
+          <Input id="rate-card-name" v-model="form.name" class="mt-1.5" maxlength="120" autofocus />
         </div>
-
-        <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button type="button" variant="outline" :disabled="state.submitting" @click="router.push({ name: 'RateCard' })">
-            {{ $t("common.cancel") }}
-          </Button>
-          <Button type="submit" :disabled="!canSubmit">
-            <Loader2 v-if="state.submitting" class="h-4 w-4 animate-spin" />
-            <Save v-else class="h-4 w-4" />
-            {{ state.submitting ? $t("common.saving") : $t("rateCardNewPage.create") }}
-          </Button>
+        <div>
+          <Label for="rate-card-kind">{{ t("rateCardNewPage.modelKind") }}</Label>
+          <Select v-model="form.modelKind">
+            <SelectTrigger id="rate-card-kind" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="CHAT">{{ t("modelKinds.CHAT") }}</SelectItem>
+              <SelectItem value="EMBEDDING">{{ t("modelKinds.EMBEDDING") }}</SelectItem>
+              <SelectItem value="RERANK">{{ t("modelKinds.RERANK") }}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-      </form>
+        <div>
+          <Label for="rate-card-currency">{{ t("rateCardNewPage.currency") }}</Label>
+          <Select v-model="form.currency">
+            <SelectTrigger id="rate-card-currency" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="option in CREATE_RATE_CARD_CURRENCIES" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label for="rate-card-description">{{ t("rateCardNewPage.description") }}</Label>
+          <Textarea id="rate-card-description" v-model="form.description" class="mt-1.5 min-h-9" maxlength="1000" />
+        </div>
+      </section>
+
+      <RateCardVersionEditor v-model="editor" :model-kind="form.modelKind" />
+      <div v-if="issues.length" class="border-y border-destructive/20 bg-destructive/5 py-3 text-sm text-destructive">
+        <p v-for="issue in issues" :key="issue">{{ issue }}</p>
+      </div>
+
+      <RateCardPreviewPanel
+        :model-kind="form.modelKind"
+        :versions="[]"
+        :loading="previewLoading"
+        :error="previewError"
+        :result="previewResult"
+        @preview="runPreview"
+        @cancel="clearPreview"
+      />
     </div>
   </div>
 </template>

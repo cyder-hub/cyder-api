@@ -1,4 +1,12 @@
 {
+  "pricing": { "tabs": { "rateCards": "Rate Cards", "adjustments": "Price Adjustments" } },
+  "catalog": {
+    "tabs": {
+      "providers": "Providers",
+      "models": "Model library",
+      "logical": "Logical models"
+    }
+  },
   "providerPage": {
     "editModel": "Edit model: {public_name}",
     "title": "Providers Management",
@@ -6,6 +14,7 @@
     "viewModels": "Open Model Library",
     "viewRuntime": "View Runtime",
     "viewCosts": "View costs",
+    "viewRecords": "Records",
     "loading": "Loading providers...",
     "error": "Error loading providers: {error}",
     "noData": "No providers found. Click 'Add New Provider' to get started.",
@@ -164,6 +173,39 @@
   },
   "dashboard": {
     "title": "Dashboard",
+    "period": {
+      "ranges": { "today": "Today", "yesterday": "Yesterday", "last7": "Last 7 days", "last30": "Last 30 days", "month": "This month", "previousMonth": "Previous month" },
+      "allApiKeys": "All API Keys",
+      "cost": "Spend",
+      "requests": "Requests",
+      "tokens": "Token usage",
+      "success": "Success",
+      "failed": "Failed",
+      "input": "Uncached input tokens",
+      "cacheWrite": "Cache write tokens",
+      "cacheRead": "Cache read tokens",
+      "output": "Output tokens",
+      "cacheRate": "Overall cache rate",
+      "evidence": "Usage evidence",
+      "evidenceCount": "{count} facts",
+      "meter": "Meter",
+      "knownUsage": "Known usage",
+      "coverage": "Coverage",
+      "coverageValue": "{known}/{total} facts",
+      "requestMeter": "Requests",
+      "imageInputCount": "Input images",
+      "imageOutputCount": "Output images",
+      "reasoningOutput": "Reasoning output tokens",
+      "imageInputTokens": "Image input tokens",
+      "imageOutputTokens": "Image output tokens",
+      "complete": "Complete evidence",
+      "partial": "Partial evidence",
+      "gaps": "Token gaps",
+      "observedCacheRate": "Cache rate is based on currently observed evidence",
+      "loadFailed": "Period data is temporarily unavailable"
+    },
+    "latestFx": { "title": "Latest FX rates" },
+    "activeRuntime": { "title": "Active providers in the last hour", "provider": "Provider / Source", "requests": "Requests", "successRate": "Success rate", "latency": "Latency", "lastRequest": "Last request" },
     "sections": {
       "resources": {
         "title": "Resources"
@@ -1242,6 +1284,8 @@
     "header": "AI Gateway Manager",
     "footer": "© 2025 AI Gateway Manager. All rights reserved.",
     "toggleSidebar": "Toggle Sidebar",
+    "userMenu": "Administrator menu",
+    "administrator": "Administrator",
     "rotatePassword": "Change password",
     "logout": "Log out this session",
     "logoutLocalOnlyTitle": "Logged out locally",
@@ -1261,6 +1305,19 @@
     "englishShort": "En",
     "chineseShort": "Zh"
   },
+  "settingsPage": {
+    "title": "Settings",
+    "back": "Back to console",
+    "fx": {
+      "lastObserved": "Last observed"
+    },
+    "portable": {
+      "title": "Export and import",
+      "fileHint": "Move portable gateway configuration",
+      "export": "Export",
+      "import": "Import"
+    }
+  },
   "recordPage": {
     "title": "Request Records",
     "fetchFailed": "Failed to fetch records",
@@ -1271,12 +1328,14 @@
       "all": "All",
       "requestIdLabel": "Exact request ID",
       "clientRequestIdLabel": "Exact client request ID",
-      "apiKeyIdLabel": "API Key ID",
-      "providerIdLabel": "Provider ID",
-      "modelIdLabel": "Model ID",
-      "sourceIdLabel": "Source ID",
-      "providerCredentialIdLabel": "Provider Credential ID",
-      "logicalModelIdLabel": "Logical Model ID",
+      "apiKeyIdLabel": "API Key",
+      "providerIdLabel": "Provider",
+      "modelIdLabel": "Model",
+      "allModels": "All providers and models",
+      "allProviderModels": "All {provider} models",
+      "sourceIdLabel": "Source",
+      "providerCredentialIdLabel": "Provider credential",
+      "logicalModelIdLabel": "Logical Model",
       "requestedNamespaceLabel": "Requested namespace",
       "requestedVariantLabel": "Requested variant",
       "appliedLogicalFilters": "Applied requested-identity filters",
@@ -1322,7 +1381,16 @@
       "provider": "Provider",
       "operation": "Operation",
       "outcome": "Outcome",
+      "apiKey": "API Key",
       "usage": "Usage",
+      "cacheRate": "Cache rate",
+      "cost": "Spend",
+      "estimated": "Estimated",
+      "free": "Free",
+      "input": "Input",
+      "output": "Output",
+      "total": "Total",
+      "ttft": "TTFT",
       "tokens": "Tokens",
       "duration": "Duration",
       "time": "Time",
@@ -1330,6 +1398,9 @@
       "noRecordsMatch": "No records found matching your criteria.",
       "view": "View",
       "viewDetails": "View Details"
+    },
+    "pagination": {
+      "total": "{total} requests"
     },
     "identity": {
       "states": {
@@ -1580,6 +1651,7 @@
         "adjustmentFactor": "Adjustment factor (ppm)",
         "unadjustedSubtotal": "Unadjusted subtotal",
         "usageQuantity": "Usage quantity",
+        "unitPrice": "Unit price",
         "usageSource": "Usage source",
         "band": "Price band",
         "priceReference": "Profile / Band / Item",
@@ -1899,8 +1971,6 @@
         "REASONING_DELTA": "Reasoning delta",
         "BLOB_DELTA": "Blob delta",
         "STREAM_ERROR": "Stream error",
-        "USAGE": "Usage",
-        "MODEL": "Model",
         "ROLE": "Role",
         "STRUCTURED_OUTPUT": "Structured output",
         "METADATA": "Metadata",
@@ -2089,6 +2159,12 @@
       "crossWireHint": "Different wire families are shown side by side; Transform owns semantic conversion evidence.",
       "run": "Run analysis",
       "rerun": "Rerun from source",
+      "actions": {
+        "inspect": "View content",
+        "compare": "Compare payloads",
+        "search": "Search",
+        "events": "Parse events"
+      },
       "ready": {
         "inspect": "Reads the selected JSON or small text Artifact from source.",
         "compare": "Reads both request or response JSON Artifacts from source.",
@@ -2292,6 +2368,7 @@
       "tabs": {
         "label": "Request detail views",
         "overview": "Overview",
+        "diagnostics": "Diagnostics",
         "cost": "Cost",
         "timeline": "Timeline",
         "patch": "Patch",
@@ -2308,6 +2385,8 @@
         "timing": "Timing",
         "usage": "Usage summary"
       },
+      "usagePricing": "Usage and pricing",
+      "unpriced": "No price configured",
       "fields": {
         "requestId": "Gateway request ID",
         "clientRequestId": "Client request ID",
@@ -2397,6 +2476,7 @@
     "save": "Save Changes",
     "cancel": "Cancel",
     "select": "Select",
+    "view": "View",
     "selected": "Selected",
     "notAvailable": "N/A",
     "noSamples": "No observed samples",
@@ -2407,8 +2487,10 @@
     "retry": "Retry",
     "check": "Check",
     "close": "Close",
+    "clear": "Clear",
     "confirm": "Confirm",
     "actions": "Actions",
+    "more": "More",
     "saving": "Saving...",
     "pageNotFound": "Page Not Found",
     "pageNotFoundDescription": "The page you are looking for does not exist or has been moved.",
@@ -2653,12 +2735,17 @@
     "title": "Model Library",
     "actions": {
       "backToProviders": "Back to Providers",
-      "viewCosts": "View costs"
+      "viewCosts": "View costs",
+      "test": "Test",
+      "more": "More"
     },
     "loading": "Loading model summaries...",
     "noData": "No model summaries found yet.",
     "noSearchResults": "No matching models found.",
     "noMappedModel": "Unmapped model",
+    "testSuccess": "Model {name} passed the test",
+    "testFailed": "Model {name} failed the test",
+    "testUnavailable": "This model has no testable source",
     "searchPlaceholder": "Search by provider, provider key, model name, or real model name",
     "summary": {
       "total": "Total Models",
@@ -2676,6 +2763,19 @@
       "rateCard": "Rate Card",
       "enabled": "Enabled"
     },
+    "filters": {
+      "provider": "Provider",
+      "kind": "Kind",
+      "billing": "Billing",
+      "source": "Upstream source type",
+      "enabled": "Enabled"
+    },
+    "billingStatus": {
+      "noRateCard": "Metered · No Rate Card",
+      "tiers": "{count} additional pricing tiers"
+    },
+    "logicalNames": "Logical models",
+    "allSources": "All sources",
     "sourceWarnings": "{count} warning(s)"
   },
   "logicalModelPage": {
@@ -2887,12 +2987,20 @@
     },
     "actions": {
       "advanced": "Open advanced editor",
+      "preview": "Preview pricing",
       "bind": "Bind",
       "switch": "Switch",
       "unbind": "Unbind",
       "bindWithoutCurrent": "Bind without current pricing",
       "copy": "Copy and customize",
       "quickCreate": "Quick create"
+    },
+    "preview": {
+      "title": "Rate Card pricing preview",
+      "accessibleDescription": "Inspect the actual pricing content of each Rate Card Version.",
+      "loading": "Loading Rate Card pricing...",
+      "version": "Select pricing Version",
+      "empty": "This Rate Card has no Version to preview."
     },
     "search": {
       "title": "Share an existing Rate Card",
@@ -3226,6 +3334,9 @@
       "expiringSoon": "Expiring Soon"
     },
     "table": {
+      "name": "Name",
+      "maskedKey": "Key",
+      "todayCost": "Today's cost",
       "description": "Description",
       "status": "Status",
       "defaultAction": "Default Action",
@@ -3402,9 +3513,9 @@
       "success": "The server confirmed the account currency."
     },
     "transactions": {
-      "title": "Transactions",
+      "title": "Balance adjustments",
       "description": "Read-only ledger facts. Historical amounts remain unchanged.",
-      "empty": "No credit transactions have been recorded.",
+      "empty": "No balance adjustments have been recorded.",
       "loadFailed": "Failed to load transactions: {error}",
       "loadMore": "Load older transactions",
       "cycle": "Replenishment cycle #{id}",
@@ -3562,7 +3673,7 @@
     "buttonSaveAndTest": "Save & Test",
     "alert": {
       "fetchDetailFailed": "Failed to fetch provider detail for ID {providerId}",
-      "loadDataFailed": "Failed to load provider data for ID: {providerId}.",
+      "loadDataFailed": "Failed to load provider data.",
       "providerTypeRequired": "Provider Type cannot be empty.",
       "profileTypeRequired": "Initial Source Profile cannot be empty.",
       "nameRequired": "Name cannot be empty.",
@@ -3624,11 +3735,13 @@
         "title": "Advanced",
         "description": "Manage extra API keys, more models, and runtime checks here."
       },
-      "modelsDescription": "Edit model name, mapped model name, Source Config summary, and enabled state inline. Full configuration still lives in ModelEdit."
+      "modelsDescription": "Use the list to review and test models. Make configuration changes in the shared model editor."
     },
     "modelSourceConfig": {
       "title": "Source Config",
-      "warningCount": "{count} warning(s)"
+      "warningCount": "{count} warning(s)",
+      "explicit": "Selected Sources",
+      "selectedCount": "{count} selected"
     },
     "linkedLogical": {
       "title": "Associated Logical Models",
@@ -3867,7 +3980,11 @@
     "modelKind": "Model kind",
     "currency": "Currency",
     "immutableHint": "Model kind and currency are permanent after creation. The create selector intentionally offers only CNY and USD.",
-    "create": "Create and continue",
+    "create": "Create Rate Card",
+    "review": "Preview and create",
+    "previewTitle": "Review pricing",
+    "created": "Rate Card and initial Version created",
+    "presets": { "normal": "Typical chat", "cache": "Cache read", "cacheWrite": "Cache write", "large": "Large context", "request": "Per request", "image": "Image request" },
     "validation": {
       "name": {
         "required": "Name is required.",
@@ -3897,8 +4014,8 @@
     },
     "editor": {
       "title": "New immutable Version",
-      "hint": "Edits stay in this browser until you create a Version. Preview and persistence use the same server validator.",
-      "effectiveFrom": "Effective from (absolute UTC)",
+      "hint": "Enter pricing and create the Version directly.",
+      "effectiveFrom": "Effective from",
       "utcHint": "Use an ISO timestamp ending in Z. Past-effective creation is rejected.",
       "mode": "Pricing mode",
       "standard": "Standard profile",
@@ -3906,6 +4023,7 @@
       "profiles": "Price profiles",
       "profileShapeHint": "Default and alternate profiles share bands, meters, quantities, and triggers; only amounts differ.",
       "addTier": "Add Tier",
+      "maxTiers": "Up to Base + 5 Tiers",
       "base": "Base band",
       "tier": "Tier {number}",
       "addMeter": "Add Meter",
@@ -3915,9 +4033,15 @@
       "alternateAmount": "Alternate amount",
       "quantity": "Pricing quantity",
       "trigger": "Charge trigger",
+      "triggerSuccess": "Upstream success",
+      "triggerDispatched": "Sent upstream",
       "timezone": "IANA timezone",
       "addWindow": "Add schedule window",
       "days": "Day selector",
+      "everyDay": "Every day",
+      "weekdays": "Weekdays",
+      "weekends": "Weekends",
+      "customDays": "Custom days",
       "explicitDays": "ISO weekdays, for example 1,2,3",
       "start": "Start [inclusive]",
       "end": "End [exclusive]",
@@ -3934,26 +4058,35 @@
       "configSummary": "{items} Base items · {tiers} Tiers · {windows} UTC windows",
       "reuse": "Use as starting point",
       "cancelledReason": "Cancellation reason: {reason}",
-      "cancelFuture": "Cancel future Version"
+      "cancelFuture": "Cancel future Version",
+      "defaultPeriod": "Default period",
+      "alternatePeriod": "Scheduled period",
+      "preview": "View pricing",
+      "tierMinimum": "Input ≥ {count} Tokens"
     },
     "preview": {
-      "title": "Server preview",
-      "hint": "The server validator and pricing kernel are authoritative. Omitted values default to known zero; mark unavailable explicitly.",
+      "title": "Pricing preview",
+      "hint": "Choose a usage scenario to inspect its calculated price.",
       "source": "Preview source",
       "inlinePricing": "Current unsaved pricing",
+      "preset": "Usage scenario",
+      "selectedUsage": "Preview usage",
       "outcome": "Request outcome",
       "unavailable": "Usage unavailable",
       "invalidUsage": "Enter a non-negative safe integer for {meter}, or mark it unavailable.",
       "sourceRequired": "Select unsaved pricing or a persisted Version.",
       "run": "Run preview",
       "coverage": "Coverage",
+      "coverageValues": { "REQUEST_ONLY": "Per request", "USAGE_AWARE": "Usage based" },
       "profile": "Selected profile",
+      "profileValues": { "STANDARD": "Standard pricing", "DEFAULT": "Default period pricing", "ALTERNATE": "Scheduled alternate pricing" },
       "adjustment": "Adjustment factor",
       "total": "Server total",
       "issues": "Pricing issues",
       "meter": "Meter",
       "usage": "Observed usage",
       "quote": "Quoted amount / quantity",
+      "calculation": "Calculation",
       "amount": "Line amount"
     },
     "confirm": {
@@ -3998,6 +4131,7 @@
     "empty": "No Model pricing adjustments match this view.",
     "actions": { "create": "Create Adjustment", "stop": "Stop now" },
     "filters": { "model": "Model", "phase": "Phase" },
+    "phases": { "FUTURE": "Scheduled", "CURRENT": "Active", "HISTORICAL": "Ended", "STOPPED": "Stopped" },
     "table": { "identity": "Adjustment", "factor": "Factor", "interval": "UTC interval" },
     "form": {
       "title": "Create Model Adjustment",
@@ -4006,13 +4140,13 @@
       "note": "Description",
       "factor": "Factor",
       "factorHint": "Enter 0 through 10 with up to six decimal places. 1 means unchanged.",
-      "startsAt": "Starts at (absolute UTC)",
-      "endsAt": "Ends at (absolute UTC)"
+      "startsAt": "Starts at",
+      "endsAt": "Ends at"
     },
     "validation": {
       "model": "Select one Model.",
       "name": "Name is required.",
-      "startsAt": "Start must be a future absolute UTC time.",
+      "startsAt": "Start must be in the future.",
       "endsAt": "End must be later than start."
     },
     "confirm": {
@@ -4071,7 +4205,7 @@
   },
   "modelEditPage": {
     "title": "Edit Model",
-    "buttonViewPricingAdjustments": "View Pricing Adjustments",
+    "buttonViewPricingAdjustments": "Add Price Adjustment",
     "createTitle": "Create Model",
     "createDescription": "Create the model and its Source Config together. You can refine either part independently later.",
     "loading": "Loading model data...",
@@ -4094,7 +4228,7 @@
     "directAccessHelp": "Controls downstream provider/model and physical suffix calls only. Logical Model execution that targets this Model is not affected.",
     "alert": {
       "missingId": "Model ID is missing. Cannot edit.",
-      "loadDataFailed": "Failed to load model data for ID: {modelId}.",
+      "loadDataFailed": "Failed to load model data.",
       "nameRequired": "Model Name cannot be empty.",
       "updateSuccess": "Model updated successfully.",
       "reloadAfterSaveFailed": "The model was saved, but its server-owned readiness could not be reloaded. Refresh before making another change.",

@@ -9,8 +9,13 @@ export const useRequestRecordStore = defineStore("request-record", () => {
   const items = ref<RequestRecordListItem[]>([]);
   const cursorChain = ref<string[]>([]);
   const initialCursor = ref("");
+  const currentCursor = ref("");
   const nextCursor = ref<string | null>(null);
   const limit = ref(50);
+  const page = ref(1);
+  const pageSize = ref(50);
+  const total = ref(0);
+  const snapshotAt = ref<number | null>(null);
   const scrollPosition = ref(0);
   const querySignature = ref("");
   const initialized = ref(false);
@@ -23,10 +28,15 @@ export const useRequestRecordStore = defineStore("request-record", () => {
   ) => {
     filters.value = { ...nextFilters };
     items.value = [];
-    cursorChain.value = cursor ? [cursor] : [];
+    cursorChain.value = [];
     initialCursor.value = cursor;
+    currentCursor.value = cursor;
     nextCursor.value = null;
     limit.value = nextLimit;
+    page.value = 1;
+    pageSize.value = nextLimit;
+    total.value = 0;
+    snapshotAt.value = null;
     scrollPosition.value = 0;
     querySignature.value = signature;
     initialized.value = false;
@@ -38,12 +48,27 @@ export const useRequestRecordStore = defineStore("request-record", () => {
     initialized.value = true;
   };
 
-  const appendPage = (page: RequestRecordListPage, usedCursor: string) => {
-    const seen = new Set(items.value.map((item) => item.identity.request_id));
-    items.value.push(
-      ...page.items.filter((item) => !seen.has(item.identity.request_id)),
-    );
-    cursorChain.value.push(usedCursor);
+  const acceptNumberedPage = (response: RequestRecordListPage) => {
+    items.value = response.items;
+    nextCursor.value = null;
+    page.value = response.page ?? page.value;
+    pageSize.value = response.page_size ?? pageSize.value;
+    total.value = response.total ?? response.items.length;
+    snapshotAt.value = response.snapshot_at ?? snapshotAt.value;
+    initialized.value = true;
+  };
+
+  const acceptNextPage = (page: RequestRecordListPage, usedCursor: string) => {
+    cursorChain.value.push(currentCursor.value);
+    currentCursor.value = usedCursor;
+    items.value = page.items;
+    nextCursor.value = page.next_cursor;
+  };
+
+  const acceptPreviousPage = (page: RequestRecordListPage, cursor: string) => {
+    cursorChain.value.pop();
+    currentCursor.value = cursor;
+    items.value = page.items;
     nextCursor.value = page.next_cursor;
   };
 
@@ -56,14 +81,21 @@ export const useRequestRecordStore = defineStore("request-record", () => {
     items,
     cursorChain,
     initialCursor,
+    currentCursor,
     nextCursor,
     limit,
+    page,
+    pageSize,
+    total,
+    snapshotAt,
     scrollPosition,
     querySignature,
     initialized,
     startQuery,
     acceptFirstPage,
-    appendPage,
+    acceptNextPage,
+    acceptPreviousPage,
+    acceptNumberedPage,
     rememberScroll,
   };
 });

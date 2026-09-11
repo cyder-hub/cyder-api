@@ -123,14 +123,14 @@ onBeforeUnmount(() => {
             <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.costEvent") }}</dt><dd class="mt-1 text-gray-900">{{ formatTimestamp(request.cost_event_at, locale) }}</dd></div>
             <div>
               <dt class="text-xs text-gray-500">{{ t("costPage.filter.apiKey") }}</dt>
-              <dd class="mt-1 break-words text-gray-900">{{ request.api_key_name }} · {{ request.api_key_prefix }}…{{ request.api_key_last4 }} · #{{ request.api_key_id }}</dd>
+              <dd class="mt-1 break-words text-gray-900">{{ request.api_key_name }} · {{ request.api_key_prefix }}…{{ request.api_key_last4 }}</dd>
               <p class="mt-1 text-[11px] text-gray-400">{{ t("costPage.detail.snapshotEvidence") }}</p>
             </div>
             <div>
               <dt class="text-xs text-gray-500">{{ t("costPage.filter.provider") }}</dt>
               <dd class="mt-1 text-gray-900">
                 <RouterLink v-if="request.provider_exists && request.provider_id" :to="{ name: 'ProviderEdit', params: { id: request.provider_id } }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">
-                  {{ display(request.provider_name) }} · #{{ request.provider_id }} <ExternalLink class="h-3 w-3" />
+                  {{ display(request.provider_name) }} <ExternalLink class="h-3 w-3" />
                 </RouterLink>
                 <span v-else>{{ snapshotUnavailable(request.provider_name) }}</span>
               </dd>
@@ -139,7 +139,7 @@ onBeforeUnmount(() => {
               <dt class="text-xs text-gray-500">{{ t("costPage.filter.model") }}</dt>
               <dd class="mt-1 text-gray-900">
                 <RouterLink v-if="request.model_exists && request.model_id" :to="{ name: 'ModelEdit', params: { id: request.model_id } }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">
-                  {{ display(request.model_public_name) }} · #{{ request.model_id }} <ExternalLink class="h-3 w-3" />
+                  {{ display(request.model_public_name) }} <ExternalLink class="h-3 w-3" />
                 </RouterLink>
                 <span v-else>{{ snapshotUnavailable(request.model_public_name) }}</span>
               </dd>
@@ -148,7 +148,7 @@ onBeforeUnmount(() => {
               <dt class="text-xs text-gray-500">{{ t("costPage.filter.source") }}</dt>
               <dd class="mt-1 text-gray-900">
                 <RouterLink v-if="request.provider_exists && request.provider_id && request.source_exists && request.source_id" :to="buildProviderSourceLocation(request.provider_id, request.source_id)" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">
-                  {{ display(request.source_name) }} · #{{ request.source_id }} <ExternalLink class="h-3 w-3" />
+                  {{ display(request.source_name) }} <ExternalLink class="h-3 w-3" />
                 </RouterLink>
                 <span v-else>{{ snapshotUnavailable(request.source_name) }}</span>
               </dd>
@@ -172,7 +172,7 @@ onBeforeUnmount(() => {
             <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.requestedSuffix") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ display(requestedIdentity.suffix) }}</dd></div>
             <div v-if="requestedIdentity.logicalModel" class="sm:col-span-2">
               <dt class="text-xs text-gray-500">{{ t("costPage.detail.logicalSnapshot") }}</dt>
-              <dd class="mt-1 font-mono text-gray-900">{{ requestedIdentity.logicalModel.public_name }} · #{{ requestedIdentity.logicalModel.id }} · v{{ requestedIdentity.logicalModel.version_no }}</dd>
+              <dd class="mt-1 font-mono text-gray-900">{{ requestedIdentity.logicalModel.public_name }}</dd>
               <p class="mt-1 text-[11px]" :class="requestedIdentity.logicalModel.exists ? 'text-gray-500' : 'text-amber-700'">
                 {{ requestedIdentity.logicalModel.exists ? t("recordPage.identity.current") : t("recordPage.identity.deletedSnapshot") }}
               </p>
@@ -215,12 +215,11 @@ onBeforeUnmount(() => {
               <dt class="text-xs text-gray-500">{{ t("costPage.detail.rateCard") }}</dt>
               <dd class="mt-1 font-mono text-gray-900">
                 <RouterLink v-if="request.local_cost.rate_card_exists && request.local_cost.rate_card_id" :to="{ name: 'RateCardEdit', params: { id: request.local_cost.rate_card_id } }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">
-                  #{{ request.local_cost.rate_card_id }} / #{{ display(request.local_cost.rate_card_version_id) }} · {{ display(request.local_cost.selected_price_profile) }} <ExternalLink class="h-3 w-3" />
+                  {{ display(request.local_cost.selected_price_profile) }} <ExternalLink class="h-3 w-3" />
                 </RouterLink>
                 <span v-else>{{ t("costPage.detail.contextUnavailable") }}</span>
               </dd>
             </div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.pricingAdjustment") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ request.local_cost.pricing_adjustment_id === null ? t("common.notAvailable") : `#${request.local_cost.pricing_adjustment_id}` }}</dd></div>
           </dl>
         </section>
 
@@ -245,11 +244,11 @@ onBeforeUnmount(() => {
             <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.settledAt") }}</dt><dd class="mt-1 text-gray-900">{{ formatTimestamp(settlement.created_at, locale) }}</dd></div>
             <div>
               <dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.creditAccount") }}</dt>
-              <dd class="mt-1 text-gray-900"><RouterLink :to="{ name: 'ApiKey', query: { api_key_id: String(settlement.api_key_id) } }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">{{ t("recordPage.cost.settlement.openCredit", { id: settlement.credit_account_id }) }} <ExternalLink class="h-3 w-3" /></RouterLink></dd>
+              <dd class="mt-1 text-gray-900"><RouterLink :to="{ name: 'ApiKey', query: { api_key_id: String(settlement.api_key_id) } }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">{{ request.api_key_name }} <ExternalLink class="h-3 w-3" /></RouterLink></dd>
             </div>
             <div>
               <dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.fxFact") }}</dt>
-              <dd class="mt-1 text-gray-900"><RouterLink :to="{ name: 'FxRate', query: { fact_id: String(settlement.fx_rate_fact_id) }, hash: `#fx-fact-${settlement.fx_rate_fact_id}` }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">#{{ settlement.fx_rate_fact_id }} <ExternalLink class="h-3 w-3" /></RouterLink></dd>
+              <dd class="mt-1 text-gray-900"><RouterLink :to="{ name: 'FxRate', query: { fact_id: String(settlement.fx_rate_fact_id) }, hash: `#fx-fact-${settlement.fx_rate_fact_id}` }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">{{ t("common.view") }} <ExternalLink class="h-3 w-3" /></RouterLink></dd>
             </div>
           </dl>
         </section>

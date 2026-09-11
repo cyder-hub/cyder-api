@@ -123,7 +123,7 @@ test("adjustment intent IDs are UUIDs and remain caller-owned across a retry", (
   );
 });
 
-test("API key credit UI uses server contracts, keyset pagination, conflict reload, and exact Record cost links", async () => {
+test("API key credit UI keeps server mutations and shows bounded non-cost adjustments", async () => {
   const [service, edit, adjustment, state, panel, types] = await Promise.all([
     readSource("src/services/creditAccounts.ts"),
     readSource("src/pages/api-key/composables/useApiKeyGovernance.ts"),
@@ -143,10 +143,10 @@ test("API key credit UI uses server contracts, keyset pagination, conflict reloa
   assert.match(adjustment, /props\.intentResetToken/);
   assert.match(state, /isCreditRevisionConflict\(error\)/);
   assert.match(state, /await loadAccount\(accountId\)/);
-  assert.match(panel, /lastAdjustment\.receipt\.balance_revision/);
   assert.match(panel, /lastAdjustment\.receipt\.applied_delta_micros/);
-  assert.match(panel, /account\.balance_revision/);
-  assert.match(panel, /buildRecordCostLocation\(transaction\.request_id\)/);
+  assert.match(panel, /adjustmentTransactions/);
+  assert.match(panel, /transaction\.kind !== "COST_DEBIT"/);
+  assert.doesNotMatch(panel, /buildRecordCostLocation|account\.balance_revision/);
   assert.match(panel, /replenishment_timezone/);
   assert.match(panel, /transactions\.loadMore/);
   assert.doesNotMatch(panel, /rerate|re-rate/i);

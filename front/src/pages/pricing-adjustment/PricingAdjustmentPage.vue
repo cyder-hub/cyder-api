@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useMediaQuery } from "@vueuse/core";
-import { Loader2, Plus, RefreshCcw, Square, Trash2 } from "lucide-vue-next";
+import { useRoute } from "vue-router";
+import { Loader2, Plus, Square, Trash2 } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
+import PricingTabs from "@/components/pricing/PricingTabs.vue";
+import ProviderModelFilter from "@/pages/record/components/ProviderModelFilter.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +19,7 @@ import {
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   Select,
   SelectContent,
@@ -41,6 +45,7 @@ import { formatFactorPpm, parseFactorPpm } from "@/pages/rate-card/composables/r
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
+const route = useRoute();
 const isDesktop = useMediaQuery("(min-width: 768px)");
 const items = ref<PricingAdjustmentDetail[]>([]);
 const models = ref<ModelSummaryItem[]>([]);
@@ -64,17 +69,34 @@ const form = reactive({
   startsAt: "",
   endsAt: "",
 });
+const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const routeModelId = computed(() => typeof route.query.model_id === "string" && /^\d+$/.test(route.query.model_id) ? route.query.model_id : "");
+const lockedModel = computed(() => routeModelId.value ? models.value.find((model) => String(model.id) === routeModelId.value) ?? null : null);
+const providerOptions = computed(() => [...new Map(models.value.map((model) => [model.provider_id, { value: String(model.provider_id), label: model.provider_name }])).values()]);
+const modelOptions = computed(() => models.value.map((model) => ({ value: String(model.id), label: model.public_name, providerId: String(model.provider_id) })));
+const localInput = (timestamp: number) => {
+  const date = new Date(timestamp - new Date(timestamp).getTimezoneOffset() * 60_000);
+  return date.toISOString().slice(0, 16);
+};
+const localPreview = computed(() => {
+  const starts = Date.parse(form.startsAt); const ends = Date.parse(form.endsAt);
+  return {
+    local: Number.isFinite(starts) && Number.isFinite(ends) ? `${new Date(starts).toLocaleString()} → ${new Date(ends).toLocaleString()}` : "",
+    utc: Number.isFinite(starts) && Number.isFinite(ends) ? `${new Date(starts).toISOString()} → ${new Date(ends).toISOString()}` : "",
+  };
+});
 
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
+const phaseLabel = (phase: PricingAdjustmentPhase) => t(`pricingAdjustmentPage.phases.${phase}`);
 
 function resetForm(): void {
   const start = Date.now() + 5 * 60_000;
-  form.modelId = modelFilter.value === "ALL" ? "" : modelFilter.value;
+  form.modelId = routeModelId.value || (modelFilter.value === "ALL" ? "" : modelFilter.value);
   form.name = "";
   form.description = "";
   form.factor = "1";
-  form.startsAt = new Date(start).toISOString();
-  form.endsAt = new Date(start + 24 * 60 * 60_000).toISOString();
+  form.startsAt = localInput(start);
+  form.endsAt = localInput(start + 24 * 60 * 60_000);
   formError.value = null;
 }
 
@@ -186,8 +208,11 @@ function applyFilters(): void {
   void load();
 }
 
-onMounted(() => {
-  void Promise.all([loadModels(), load()]);
+onMounted(async () => {
+  await loadModels();
+  if (routeModelId.value) modelFilter.value = routeModelId.value;
+  await load();
+  if (route.query.create === "1") openCreate();
 });
 onBeforeUnmount(() => controller.value?.abort());
 </script>
@@ -200,8 +225,8 @@ onBeforeUnmount(() => controller.value?.abort());
     :empty="!items.length"
     content-class="space-y-4"
   >
+    <template #navigation><PricingTabs model-value="adjustments" /></template>
     <template #actions>
-      <Button variant="outline" class="w-full sm:w-auto" @click="load"><RefreshCcw class="h-4 w-4" />{{ $t("common.refresh") }}</Button>
       <Button class="w-full sm:w-auto" @click="openCreate"><Plus class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.create") }}</Button>
     </template>
     <template #loading><div class="flex items-center justify-center py-16"><Loader2 class="h-5 w-5 animate-spin" /></div></template>
@@ -209,21 +234,24 @@ onBeforeUnmount(() => controller.value?.abort());
 
     <section class="rounded-xl border border-gray-200 bg-white p-4">
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div><Label for="adjustment-model-filter">{{ $t("pricingAdjustmentPage.filters.model") }}</Label><Select v-model="modelFilter" @update:model-value="applyFilters"><SelectTrigger id="adjustment-model-filter" class="mt-1.5 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ $t("common.all") }}</SelectItem><SelectItem v-for="model in models" :key="model.id" :value="String(model.id)">{{ model.public_name }} · #{{ model.id }}</SelectItem></SelectContent></Select></div>
-        <div><Label for="adjustment-phase-filter">{{ $t("pricingAdjustmentPage.filters.phase") }}</Label><Select v-model="phaseFilter" @update:model-value="applyFilters"><SelectTrigger id="adjustment-phase-filter" class="mt-1.5 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ $t("common.all") }}</SelectItem><SelectItem value="FUTURE">FUTURE</SelectItem><SelectItem value="CURRENT">CURRENT</SelectItem><SelectItem value="HISTORICAL">HISTORICAL</SelectItem><SelectItem value="STOPPED">STOPPED</SelectItem></SelectContent></Select></div>
+        <div><Label for="adjustment-model-filter">{{ $t("pricingAdjustmentPage.filters.model") }}</Label><Select v-model="modelFilter" @update:model-value="applyFilters"><SelectTrigger id="adjustment-model-filter" class="mt-1.5 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ $t("common.all") }}</SelectItem><SelectItem v-for="model in models" :key="model.id" :value="String(model.id)">{{ model.public_name }} · {{ model.provider_name }}</SelectItem></SelectContent></Select></div>
+        <div><Label for="adjustment-phase-filter">{{ $t("pricingAdjustmentPage.filters.phase") }}</Label><Select v-model="phaseFilter" @update:model-value="applyFilters"><SelectTrigger id="adjustment-phase-filter" class="mt-1.5 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ $t("common.all") }}</SelectItem><SelectItem value="FUTURE">{{ phaseLabel("FUTURE") }}</SelectItem><SelectItem value="CURRENT">{{ phaseLabel("CURRENT") }}</SelectItem><SelectItem value="HISTORICAL">{{ phaseLabel("HISTORICAL") }}</SelectItem><SelectItem value="STOPPED">{{ phaseLabel("STOPPED") }}</SelectItem></SelectContent></Select></div>
       </div>
     </section>
 
     <div class="space-y-3 md:hidden">
       <article v-for="item in items" :key="item.id" class="rounded-xl border border-gray-200 bg-white p-4">
-        <div class="flex items-start justify-between gap-3"><div class="min-w-0"><h2 class="truncate text-sm font-semibold text-gray-900">{{ item.name }}</h2><p class="mt-1 text-xs text-gray-500">{{ item.model_public_name ?? `#${item.model_id}` }}</p></div><Badge variant="outline" class="font-mono text-xs">{{ item.phase }}</Badge></div>
+        <div class="flex items-start justify-between gap-3"><div class="min-w-0"><h2 class="truncate text-sm font-semibold text-gray-900">{{ item.name }}</h2><p v-if="item.model_public_name" class="mt-1 text-xs text-gray-500">{{ item.model_public_name }}</p></div><Badge variant="outline" class="text-xs">{{ phaseLabel(item.phase) }}</Badge></div>
         <dl class="mt-4 grid grid-cols-2 gap-3 text-xs"><div><dt class="text-gray-500">{{ $t("pricingAdjustmentPage.table.factor") }}</dt><dd class="mt-1 font-mono">{{ formatFactorPpm(item.factor_ppm) }}</dd></div><div><dt class="text-gray-500">{{ $t("pricingAdjustmentPage.table.interval") }}</dt><dd class="mt-1">{{ formatTimestamp(item.starts_at) }}<br>{{ formatTimestamp(item.stopped_at ?? item.ends_at) }}</dd></div></dl>
         <div class="mt-4 flex gap-2"><Button v-if="item.can_stop" size="sm" variant="outline" :disabled="busyId === item.id" @click="stop(item)"><Square class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.stop") }}</Button><Button v-if="item.can_delete" size="sm" variant="ghost" class="text-gray-500 hover:text-red-600" :disabled="busyId === item.id" @click="remove(item)"><Trash2 class="h-4 w-4" />{{ $t("common.delete") }}</Button></div>
       </article>
     </div>
 
     <div class="hidden overflow-hidden rounded-xl border border-gray-200 bg-white md:block">
-      <table class="w-full text-left text-sm"><thead class="bg-gray-50/80 text-xs font-medium uppercase tracking-wider text-gray-500"><tr><th class="px-4 py-3">{{ $t("pricingAdjustmentPage.table.identity") }}</th><th class="px-4 py-3">{{ $t("pricingAdjustmentPage.filters.model") }}</th><th class="px-4 py-3">{{ $t("pricingAdjustmentPage.table.factor") }}</th><th class="px-4 py-3">{{ $t("pricingAdjustmentPage.table.interval") }}</th><th class="px-4 py-3">{{ $t("pricingAdjustmentPage.filters.phase") }}</th><th class="px-4 py-3 text-right">{{ $t("common.actions") }}</th></tr></thead><tbody><tr v-for="item in items" :key="item.id" class="border-t border-gray-100"><td class="px-4 py-3"><div class="font-medium text-gray-900">{{ item.name }}</div><div class="mt-1 text-xs text-gray-500">#{{ item.id }}</div></td><td class="px-4 py-3">{{ item.model_public_name ?? `#${item.model_id}` }}</td><td class="px-4 py-3 font-mono">{{ formatFactorPpm(item.factor_ppm) }}</td><td class="px-4 py-3 text-xs">{{ formatTimestamp(item.starts_at) }}<br>{{ formatTimestamp(item.stopped_at ?? item.ends_at) }}</td><td class="px-4 py-3"><Badge variant="outline" class="font-mono text-xs">{{ item.phase }}</Badge></td><td class="px-4 py-3"><div class="flex justify-end gap-1"><Button v-if="item.can_stop" size="sm" variant="ghost" :disabled="busyId === item.id" @click="stop(item)"><Square class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.stop") }}</Button><Button v-if="item.can_delete" size="icon-sm" variant="ghost" class="text-gray-400 hover:text-red-600" :disabled="busyId === item.id" @click="remove(item)"><Trash2 class="h-4 w-4" /></Button></div></td></tr></tbody></table>
+      <Table>
+        <TableHeader><TableRow class="bg-gray-50/80 hover:bg-gray-50/80"><TableHead>{{ $t("pricingAdjustmentPage.table.identity") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.filters.model") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.table.factor") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.table.interval") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.filters.phase") }}</TableHead><TableHead class="text-right">{{ $t("common.actions") }}</TableHead></TableRow></TableHeader>
+        <TableBody><TableRow v-for="item in items" :key="item.id"><TableCell class="font-medium">{{ item.name }}</TableCell><TableCell>{{ item.model_public_name || $t("common.notAvailable") }}</TableCell><TableCell class="font-mono">{{ formatFactorPpm(item.factor_ppm) }}</TableCell><TableCell class="text-xs">{{ formatTimestamp(item.starts_at) }}<br>{{ formatTimestamp(item.stopped_at ?? item.ends_at) }}</TableCell><TableCell><Badge variant="outline">{{ phaseLabel(item.phase) }}</Badge></TableCell><TableCell><div class="flex justify-end gap-1"><Button v-if="item.can_stop" size="sm" variant="ghost" :disabled="busyId === item.id" @click="stop(item)"><Square class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.stop") }}</Button><Button v-if="item.can_delete" size="sm" variant="ghost" class="text-red-600" :disabled="busyId === item.id" @click="remove(item)">{{ $t("common.delete") }}</Button></div></TableCell></TableRow></TableBody>
+      </Table>
     </div>
 
     <div v-if="pageCount > 1" class="flex items-center justify-between text-sm"><span class="text-gray-500">{{ page }} / {{ pageCount }}</span><div class="flex gap-2"><Button variant="outline" size="sm" :disabled="page <= 1" @click="page -= 1; load()">{{ $t("common.previous") }}</Button><Button variant="outline" size="sm" :disabled="page >= pageCount" @click="page += 1; load()">{{ $t("common.next") }}</Button></div></div>
@@ -234,12 +262,14 @@ onBeforeUnmount(() => controller.value?.abort());
       <DrawerHeader><DrawerTitle>{{ $t("pricingAdjustmentPage.form.title") }}</DrawerTitle><DrawerDescription>{{ $t("pricingAdjustmentPage.form.description") }}</DrawerDescription></DrawerHeader>
       <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="submit">
         <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-6 sm:px-6">
-          <div><Label for="adjustment-model">{{ $t("pricingAdjustmentPage.filters.model") }}</Label><Select v-model="form.modelId"><SelectTrigger id="adjustment-model" class="mt-1.5 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="model in models" :key="model.id" :value="String(model.id)">{{ model.public_name }} · #{{ model.id }}</SelectItem></SelectContent></Select></div>
+          <div v-if="lockedModel"><Label>{{ $t("pricingAdjustmentPage.filters.model") }}</Label><Input class="mt-1.5" :model-value="`${lockedModel.provider_name} · ${lockedModel.public_name}`" disabled /></div>
+          <ProviderModelFilter v-else :provider-id="''" :model-id="form.modelId" :providers="providerOptions" :models="modelOptions" @select="form.modelId = $event.model_id" />
           <div><Label for="adjustment-name">{{ $t("pricingAdjustmentPage.form.name") }}</Label><Input id="adjustment-name" v-model="form.name" class="mt-1.5" maxlength="120" /></div>
           <div><Label for="adjustment-description">{{ $t("pricingAdjustmentPage.form.note") }}</Label><Input id="adjustment-description" v-model="form.description" class="mt-1.5" maxlength="1000" /></div>
           <div><Label for="adjustment-factor">{{ $t("pricingAdjustmentPage.form.factor") }}</Label><Input id="adjustment-factor" v-model="form.factor" class="mt-1.5 font-mono" inputmode="decimal" /><p class="mt-1 text-xs text-gray-500">{{ $t("pricingAdjustmentPage.form.factorHint") }}</p></div>
-          <div><Label for="adjustment-start">{{ $t("pricingAdjustmentPage.form.startsAt") }}</Label><Input id="adjustment-start" v-model="form.startsAt" class="mt-1.5 font-mono" /></div>
-          <div><Label for="adjustment-end">{{ $t("pricingAdjustmentPage.form.endsAt") }}</Label><Input id="adjustment-end" v-model="form.endsAt" class="mt-1.5 font-mono" /></div>
+          <div><Label for="adjustment-start">{{ $t("pricingAdjustmentPage.form.startsAt") }}</Label><Input id="adjustment-start" v-model="form.startsAt" type="datetime-local" step="60" class="mt-1.5" /></div>
+          <div><Label for="adjustment-end">{{ $t("pricingAdjustmentPage.form.endsAt") }}</Label><Input id="adjustment-end" v-model="form.endsAt" type="datetime-local" step="60" class="mt-1.5" /></div>
+          <dl v-if="localPreview.local" class="space-y-2 border-y border-border py-3 text-xs"><div><dt class="text-muted-foreground">{{ browserTimezone }}</dt><dd class="mt-1 font-mono">{{ localPreview.local }}</dd></div><div><dt class="text-muted-foreground">UTC</dt><dd class="mt-1 font-mono">{{ localPreview.utc }}</dd></div></dl>
           <p v-if="formError" role="alert" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ formError }}</p>
         </div>
         <DrawerFooter class="border-t border-gray-100 px-4 py-4 sm:flex-row sm:justify-end sm:px-6"><Button type="button" variant="ghost" :disabled="formSaving" @click="formOpen = false">{{ $t("common.cancel") }}</Button><Button type="submit" :disabled="formSaving"><Loader2 v-if="formSaving" class="h-4 w-4 animate-spin" /><Plus v-else class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.create") }}</Button></DrawerFooter>

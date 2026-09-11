@@ -5,7 +5,7 @@ import { AlertTriangle, Loader2, Save } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import {
   Drawer,
   DrawerContent,
@@ -15,6 +15,7 @@ import {
   DrawerTitle,
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -73,7 +74,7 @@ const targetHasWarning = computed(() => {
 const descriptionLength = computed(() => Array.from(draft.value.description).length);
 
 function targetLabel(model: ModelSummaryItem): string {
-  return `${model.public_name} · ${model.provider_name} · #${model.id}`;
+  return `${model.provider_name} · ${model.public_name}`;
 }
 
 function validationMessage(code: LogicalModelFormErrorCode): string {
@@ -154,12 +155,11 @@ watch(
 
           <div class="space-y-1.5">
             <Label for="logical-model-description">{{ $t("logicalModelPage.form.descriptionLabel") }}</Label>
-            <textarea
+            <Textarea
               id="logical-model-description"
               v-model="draft.description"
-              rows="4"
               maxlength="500"
-              class="w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm outline-none focus:border-gray-400 focus:ring-2 focus:ring-gray-100"
+              class="min-h-24"
               :aria-invalid="Boolean(errors.description)"
               :aria-describedby="errors.description ? 'logical-model-description-error' : 'logical-model-description-count'"
             />
@@ -210,11 +210,7 @@ watch(
             </div>
             <dl class="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
               <dt class="text-gray-500">{{ $t("logicalModelPage.form.physicalModel") }}</dt>
-              <dd class="truncate font-mono text-gray-800">{{ detail.target.public_name }} · #{{ detail.target.id }}</dd>
-              <dt class="text-gray-500">{{ $t("logicalModelPage.form.provider") }}</dt>
-              <dd class="truncate text-gray-800">{{ detail.target.provider.name }} · {{ detail.target.provider.provider_key }}</dd>
-              <dt class="text-gray-500">{{ $t("logicalModelPage.table.revision") }}</dt>
-              <dd class="font-mono text-gray-800">v{{ detail.logical_model.revision }}</dd>
+              <dd class="truncate font-mono text-gray-800">{{ detail.target.provider.name }} · {{ detail.target.public_name }}</dd>
             </dl>
             <p class="text-xs leading-5 text-gray-500">{{ $t("logicalModelPage.form.targetReadonly") }}</p>
           </div>
@@ -234,7 +230,7 @@ watch(
               </Label>
               <p class="mt-1 text-xs leading-5 text-gray-500">{{ $t("logicalModelPage.form.enabledHelp") }}</p>
             </div>
-            <Checkbox
+            <Switch
               id="logical-model-enabled"
               :model-value="draft.is_enabled"
               @update:model-value="draft.is_enabled = Boolean($event)"

@@ -1097,11 +1097,11 @@ test("runtime auth sources contain no refresh bearer or persistent access contra
   );
 });
 
-test("desktop and mobile layouts keep current logout while centralizing sensitive actions under Security", async () => {
-  const layout = await readFile(
-    new URL("src/layouts/DefaultLayout.vue", ROOT),
-    "utf8",
-  );
+test("the fixed console layout centralizes account actions and opens independent Settings", async () => {
+  const [layout, settings] = await Promise.all([
+    readFile(new URL("src/layouts/DefaultLayout.vue", ROOT), "utf8"),
+    readFile(new URL("src/pages/settings/SettingsPage.vue", ROOT), "utf8"),
+  ]);
   const router = await readFile(new URL("src/router/index.ts", ROOT), "utf8");
   const navItems = await readFile(
     new URL("src/router/nav-items.ts", ROOT),
@@ -1109,10 +1109,12 @@ test("desktop and mobile layouts keep current logout while centralizing sensitiv
   );
   assert.match(layout, /logout as logoutSession/);
   assert.match(layout, /logoutLocalOnlyTitle/);
-  assert.equal((layout.match(/@click="handleLogout"/g) ?? []).length, 2);
+  assert.equal((layout.match(/@select="handleLogout"/g) ?? []).length, 1);
   assert.doesNotMatch(layout, /handleLogoutAll|RotatePasswordDialog/);
-  assert.match(layout, /authStore\.totpState === 'disabled'/);
   assert.match(router, /path: "security"[\s\S]*name: "Security"/);
-  assert.match(navItems, /path: "\/security"[\s\S]*navKey: "security"/);
+  assert.match(router, /path: "\/settings"[\s\S]*name: "Settings"/);
+  assert.doesNotMatch(navItems, /path: "\/security"/);
+  assert.match(settings, /<SecurityPage/);
+  assert.match(layout, /Settings[\s\S]*Languages[\s\S]*LogOut/);
   assert.doesNotMatch(layout, /window\.confirm/);
 });

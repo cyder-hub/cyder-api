@@ -23,8 +23,8 @@ test("legacy custom fields and global Request Patch products are absent", async 
 
   assert.equal(routerSource.includes("custom_fields"), false);
   assert.equal(navSource.includes("/custom_fields"), false);
-  assert.match(providerEditSource, /ProviderRequestPatchPanel/);
-  assert.match(providerEditSource, /@request-patch/);
+  assert.doesNotMatch(providerEditSource, /ProviderRequestPatchPanel|@request-patch/);
+  assert.match(providerEditSource, /<ProviderSourceList/);
   assert.equal(providerEditSource.includes("ReasoningConfigPanel"), false);
   assert.equal(modelEditSource.includes("ReasoningConfigPanel"), false);
   assert.equal(providerEditSource.includes("RuntimeFeatureConfigPanel"), false);
@@ -59,9 +59,26 @@ test("Source and Model Request Patch services expose aggregate lists and governe
   assert.doesNotMatch(typesSource, /source_rule_id: number|effective_rule_id: number/);
   assert.match(typesSource, /export interface RequestPatchVariantInput/);
   assert.match(typesSource, /"CREATE" \| "REPLACE" \| "DELETE"/);
+  assert.match(typesSource, /\{ operation: "DELETE"; variant_id: number \};/);
+  assert.doesNotMatch(
+    typesSource,
+    /operation: "DELETE"; variant_id: number; expected_revision: number \};\n\nexport type RequestPatchMutationApplyPayload/,
+  );
   assert.equal(typesSource.includes("RequestPatchScopeKind"), false);
   assert.match(managerSource, /RequestPatchVariantEditor/);
   assert.match(managerSource, /expected_revision: editingVariant\.value\.variant\.revision/);
+  const managerDeletePreview = managerSource.slice(
+    managerSource.indexOf("const intent: RequestPatchMutationPreviewPayload = {\n    operation: \"DELETE\""),
+    managerSource.indexOf("await showMutationImpact", managerSource.indexOf("async function askDelete")),
+  );
+  assert.doesNotMatch(managerDeletePreview, /expected_revision/);
+  assert.match(managerSource, /item\.variant\.revision/);
+  const modelDeletePreview = modelPanelSource.slice(
+    modelPanelSource.indexOf("async function requestDelete"),
+    modelPanelSource.indexOf("function previewEditingVariant"),
+  );
+  assert.doesNotMatch(modelDeletePreview, /expected_revision/);
+  assert.match(modelDeletePreview, /variant\.variant\.revision/);
   assert.match(modelPanelSource, /addModelSuffix/);
   assert.match(modelPanelSource, /:require-suffix="editingRequiresSuffix"/);
   assert.match(modelPanelSource, /:on-delete="requestDelete"/);

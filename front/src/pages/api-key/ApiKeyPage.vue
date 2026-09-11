@@ -2,10 +2,9 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
-import { KeyRound, Loader2, Plus, RefreshCcw } from "lucide-vue-next";
+import { KeyRound, Loader2, Plus } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
-import StatsStrip from "@/components/StatsStrip.vue";
 import { Button } from "@/components/ui/button";
 import ApiKeyDetailDrawer from "./components/ApiKeyDetailDrawer.vue";
 import ApiKeyEditDialog from "./components/ApiKeyEditDialog.vue";
@@ -19,7 +18,6 @@ import { useApiKeyGovernance } from "./composables/useApiKeyGovernance";
 import { useApiKeyList } from "./composables/useApiKeyList";
 import { useApiKeySecretState } from "./composables/useApiKeySecretState";
 import { useAuthStore } from "@/store/authStore";
-import { buildCostContextLocation } from "@/pages/cost/composables/costContextLinks";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -40,7 +38,7 @@ const {
   runtimeById,
   loading,
   error,
-  summaryCards,
+  todayCostById,
   providerStore,
   modelStore,
   logicalModels,
@@ -79,10 +77,6 @@ const {
   handleRotateKey,
   handleDeleteKey,
 } = apiKeyGovernance;
-
-function handleRefresh() {
-  void refreshSelected(selectedKeyId.value);
-}
 
 function handleCreditChanged() {
   void refreshSelected(selectedKeyId.value);
@@ -133,11 +127,6 @@ async function openLinkedApiKey(value: unknown) {
   if (id === null) return;
   await refreshSelected(id);
   if (selectedKeyId.value === id) isDetailOpen.value = true;
-}
-
-function openKeyCosts(id: number) {
-  isDetailOpen.value = false;
-  void router.push(buildCostContextLocation({ api_key_id: id }));
 }
 
 function openSensitiveAction(action: ApiKeySensitiveAction, id: number) {
@@ -208,16 +197,12 @@ watch(
     content-class="flex flex-col gap-4 sm:gap-5"
   >
     <template #actions>
-      <Button variant="outline" class="w-full sm:w-auto" @click="handleRefresh">
-        <RefreshCcw class="mr-1.5 h-4 w-4" />
-        {{ t("common.refresh") }}
-      </Button>
       <Button
         variant="outline"
         class="w-full sm:w-auto"
         @click="handleStartEditing()"
       >
-        <Plus class="mr-1.5 h-4 w-4" />
+        <Plus />
         {{ t("apiKeyPage.addApiKey") }}
       </Button>
     </template>
@@ -246,12 +231,11 @@ watch(
       </div>
     </template>
 
-    <StatsStrip :items="summaryCards" grid-class="grid-cols-2 sm:grid-cols-3 xl:grid-cols-5" />
-
     <div>
       <ApiKeyTable
         :api-keys="apiKeys"
         :runtime-by-id="runtimeById"
+        :today-cost-by-id="todayCostById"
         :selected-key-id="selectedKeyId"
         @select="onSelectKey"
       />
@@ -272,7 +256,6 @@ watch(
       @delete="openSensitiveAction('delete', $event)"
       @copy-secret="copySecret"
       @close-secret="secretState.setRevealedSecret(null)"
-      @cost="openKeyCosts"
       @credit-changed="handleCreditChanged"
       @update:open="onDetailOpenChange"
     />

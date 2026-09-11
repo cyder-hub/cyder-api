@@ -37,6 +37,9 @@ pub(super) struct RequestRecordQueryParams {
     transform_failure_origin_is_null: Option<bool>,
     cursor: Option<String>,
     limit: Option<i64>,
+    page: Option<i64>,
+    page_size: Option<i64>,
+    snapshot_at: Option<i64>,
 }
 
 impl TryFrom<RequestRecordQueryParams> for RequestRecordListInput {
@@ -88,6 +91,9 @@ impl TryFrom<RequestRecordQueryParams> for RequestRecordListInput {
             },
             cursor: value.cursor,
             limit: value.limit,
+            page: value.page,
+            page_size: value.page_size,
+            snapshot_at: value.snapshot_at,
         })
     }
 }

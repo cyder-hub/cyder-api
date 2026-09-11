@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
-import { Archive, ArrowLeft, Loader2, RefreshCcw, Save, Trash2 } from "lucide-vue-next";
+import { Archive, ArrowLeft, Loader2, Save, Trash2 } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Button } from "@/components/ui/button";
@@ -15,11 +15,11 @@ import {
   deleteRateCard,
   updateRateCard,
 } from "@/services/rateCards";
-import type { PreviewRateCardRequest, RateCardDetail, RequestOutcome, UsageSample } from "@/services/types";
+import type { RateCardDetail, RequestOutcome, UsageSample } from "@/services/types";
 import { confirm, toastController } from "@/services/uiFeedback";
 import { useRateCardStore } from "@/store/rateCardStore";
-import RateCardPreviewPanel from "./components/RateCardPreviewPanel.vue";
 import RateCardStatusBadges from "./components/RateCardStatusBadges.vue";
+import RateCardPreviewPanel from "./components/RateCardPreviewPanel.vue";
 import RateCardTimeline from "./components/RateCardTimeline.vue";
 import RateCardVersionEditor from "./components/RateCardVersionEditor.vue";
 import {
@@ -101,20 +101,57 @@ async function saveVersion(): Promise<void> {
   }
   editorIssues.value = [];
   try {
-    const next = await store.runDetailMutation(() =>
-      createRateCardVersion(current.id, {
-        expected_revision: current.revision,
-        effective_from: built.effectiveFrom,
-        pricing_schema_version: 1,
-        pricing: built.pricing,
-      }),
-    );
+    const next = await store.runDetailMutation(() => createRateCardVersion(current.id, {
+      expected_revision: current.revision,
+      effective_from: built.effectiveFrom,
+      pricing_schema_version: 1,
+      pricing: built.pricing,
+    }));
     if (next) {
       resetEditor(next);
       toastController.success(t("rateCardEditPage.messages.versionCreated"));
     }
   } catch {
     // The store owns the visible mutation error.
+  }
+}
+
+async function runPricingPreview(input: {
+  source: "INLINE" | number;
+  usage: UsageSample;
+  requestOutcome: RequestOutcome;
+}): Promise<void> {
+  const current = detail.value;
+  if (!current || !editor.value) return;
+  try {
+    if (input.source !== "INLINE") {
+      await store.runPreview({
+        source: "PERSISTED_VERSION",
+        rate_card_id: current.id,
+        version_id: input.source,
+        usage: input.usage,
+        request_outcome: input.requestOutcome,
+      });
+      return;
+    }
+    const built = buildPricingPayload(editor.value, current.model_kind, 0);
+    if (!built.ok) {
+      editorIssues.value = built.issues;
+      store.preview = null;
+      return;
+    }
+    editorIssues.value = [];
+    await store.runPreview({
+      source: "INLINE_PRICING",
+      model_kind: current.model_kind,
+      currency_code: current.currency_code,
+      pricing_schema_version: 1,
+      pricing: built.pricing,
+      usage: input.usage,
+      request_outcome: input.requestOutcome,
+    });
+  } catch {
+    // The store owns the visible preview error.
   }
 }
 
@@ -176,52 +213,21 @@ async function deleteCard(): Promise<void> {
   }
 }
 
-async function preview(input: {
-  source: "INLINE" | number;
-  usage: UsageSample;
-  requestOutcome: RequestOutcome;
-}): Promise<void> {
-  const current = detail.value;
-  if (!current || !editor.value) return;
-  let payload: PreviewRateCardRequest;
-  if (input.source === "INLINE") {
-    const built = buildPricingPayload(editor.value, current.model_kind, 0);
-    if (!built.ok) {
-      editorIssues.value = built.issues;
-      return;
-    }
-    payload = {
-      source: "INLINE_PRICING",
-      model_kind: current.model_kind,
-      currency_code: current.currency_code,
-      pricing_schema_version: 1,
-      pricing: built.pricing,
-      usage: input.usage,
-      request_outcome: input.requestOutcome,
-    };
-  } else {
-    payload = {
-      source: "PERSISTED_VERSION",
-      rate_card_id: current.id,
-      version_id: input.source,
-      usage: input.usage,
-      request_outcome: input.requestOutcome,
-    };
-  }
-  try {
-    await store.runPreview(payload);
-  } catch {
-    // The store owns the visible preview error.
-  }
-}
-
 function back(): void {
   const returnTo = typeof route.query.returnTo === "string" ? route.query.returnTo : "/rate-card";
   void router.push(returnTo);
 }
 
 watch(metadata, () => { metadataDirty.value = true; }, { deep: true });
-watch(editor, () => { if (editor.value) store.markUnsavedChanges(true); }, { deep: true });
+watch(editor, () => {
+  if (!editor.value) return;
+  store.markUnsavedChanges(true);
+  if (store.preview || store.previewError) {
+    store.cancelPreview();
+    store.preview = null;
+    store.previewError = null;
+  }
+}, { deep: true });
 watch(id, () => void load());
 onMounted(() => void load());
 onBeforeUnmount(() => store.stop());
@@ -245,14 +251,13 @@ onBeforeRouteLeave(async () => {
   >
     <template #actions>
       <Button variant="outline" class="w-full sm:w-auto" @click="back"><ArrowLeft class="h-4 w-4" />{{ $t("common.back") }}</Button>
-      <Button variant="outline" class="w-full sm:w-auto" @click="load"><RefreshCcw class="h-4 w-4" />{{ $t("common.refresh") }}</Button>
     </template>
     <template #loading><div class="flex items-center justify-center py-20 text-gray-500"><Loader2 class="h-5 w-5 animate-spin" /></div></template>
 
     <template v-if="detail && editor">
-      <section class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-6">
+      <section class="space-y-4 border-y border-border bg-background py-5">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div><RateCardStatusBadges :card="detail" /><p class="mt-2 font-mono text-xs text-gray-500">{{ detail.name_key }} · {{ detail.model_kind }} · {{ detail.currency_code }} · revision {{ detail.revision }}</p></div>
+          <div><RateCardStatusBadges :card="detail" /><p class="mt-2 text-xs text-muted-foreground">{{ $t(`modelKinds.${detail.model_kind}`) }} · {{ detail.currency_code }}</p></div>
           <div class="flex flex-col gap-2 sm:flex-row">
             <Button v-if="capabilities?.canArchive" variant="outline" :disabled="store.mutationLoading" @click="archiveCard"><Archive class="h-4 w-4" />{{ $t("rateCardEditPage.actions.archive") }}</Button>
             <Button v-if="capabilities?.canDelete" variant="ghost" class="text-gray-500 hover:text-red-600" :disabled="store.mutationLoading" @click="deleteCard"><Trash2 class="h-4 w-4" />{{ $t("common.delete") }}</Button>
@@ -266,16 +271,25 @@ onBeforeRouteLeave(async () => {
       </section>
 
       <RateCardVersionEditor v-model="editor" :model-kind="detail.model_kind" :disabled="store.mutationLoading || detail.state === 'ARCHIVED'" />
-      <div v-if="editorIssues.length" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+      <div v-if="editorIssues.length" role="alert" class="border-y border-destructive/20 bg-destructive/5 py-4 text-sm text-destructive">
         <p class="font-semibold">{{ $t("rateCardEditPage.editor.validationTitle") }}</p>
         <ul class="mt-2 space-y-1"><li v-for="issue in editorIssues" :key="`${issue.path}:${issue.code}`"><span class="font-mono">{{ issue.path }}</span>: {{ issue.message }}</li></ul>
       </div>
       <div class="flex justify-end"><Button :disabled="store.mutationLoading || !capabilities?.canCreateVersion" @click="saveVersion"><Loader2 v-if="store.mutationLoading" class="h-4 w-4 animate-spin" /><Save v-else class="h-4 w-4" />{{ $t("rateCardEditPage.actions.createVersion") }}</Button></div>
 
-      <RateCardPreviewPanel :model-kind="detail.model_kind" :versions="detail.versions" :loading="store.previewLoading" :error="store.previewError?.message ?? null" :result="store.preview" @preview="preview" @cancel="store.cancelPreview" />
+      <RateCardPreviewPanel
+        :model-kind="detail.model_kind"
+        :versions="detail.versions"
+        :loading="store.previewLoading"
+        :error="store.previewError?.message ?? null"
+        :result="store.preview"
+        @preview="runPricingPreview"
+        @cancel="store.cancelPreview"
+      />
+
       <RateCardTimeline :detail="detail" :busy="store.mutationLoading" @reuse-version="reuseVersion" @cancel-version="cancelVersion" />
 
-      <p v-if="store.mutationError" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{{ store.mutationError.message }}</p>
+      <p v-if="store.mutationError" role="alert" class="border-y border-destructive/20 bg-destructive/5 py-4 text-sm text-destructive">{{ store.mutationError.message }}</p>
     </template>
   </CrudPageLayout>
 </template>

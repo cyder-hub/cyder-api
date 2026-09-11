@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
-import { ArrowRight, CreditCard, Link2, Link2Off, Loader2, Search } from "lucide-vue-next";
+import { ArrowRight, CreditCard, Eye, Link2, Link2Off, Loader2, Search } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import { getRateCardList } from "@/services/rateCards";
 import type { BillingMode, ModelKind, ModelRateCardSummary, RateCardSummary } from "@/services/types";
 import { confirm, toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
+import RateCardLatestVersionPopover from "../../rate-card/components/RateCardLatestVersionPopover.vue";
 import ModelRateCardStatus from "../../model/components/ModelRateCardStatus.vue";
 import {
   createCompatibleRateCardSearchController,
@@ -37,7 +38,7 @@ const searchController = createCompatibleRateCardSearchController(
 const mutationLoading = ref(false);
 const mutationError = ref<string | null>(null);
 
-async function mutate(currentRateCardId: number | null, message: string): Promise<void> {
+async function mutate(currentRateCardId: number | null, message: string): Promise<boolean> {
   mutationLoading.value = true;
   mutationError.value = null;
   try {
@@ -49,15 +50,17 @@ async function mutate(currentRateCardId: number | null, message: string): Promis
     toastController.success(message);
     emit("refresh");
     await searchController.run(searchState.query);
+    return true;
   } catch (error) {
     mutationError.value = normalizeError(error, t("common.unknownError")).message;
+    return false;
   } finally {
     mutationLoading.value = false;
   }
 }
 
-async function bind(candidate: RateCardSummary): Promise<void> {
-  if (mutationLoading.value) return;
+async function bind(candidate: RateCardSummary): Promise<boolean> {
+  if (mutationLoading.value) return false;
   if (!candidate.current_version) {
     const accepted = await confirm({
       title: t("modelRateCard.confirm.noEffectiveTitle"),
@@ -67,9 +70,9 @@ async function bind(candidate: RateCardSummary): Promise<void> {
       }),
       confirmText: t("modelRateCard.actions.bindWithoutCurrent"),
     });
-    if (!accepted) return;
+    if (!accepted) return false;
   }
-  await mutate(
+  return mutate(
     candidate.id,
     props.rateCard ? t("modelRateCard.messages.switched") : t("modelRateCard.messages.bound"),
   );
@@ -106,6 +109,15 @@ onBeforeUnmount(() => searchController.stop());
         <p class="mt-1 text-sm leading-6 text-gray-500">{{ t(billingMode === "FREE" ? "modelRateCard.descriptionFree" : "modelRateCard.descriptionMetered") }}</p>
       </div>
       <div class="grid grid-cols-1 gap-2 sm:flex">
+        <RateCardLatestVersionPopover
+          v-if="rateCard"
+          :rate-card-id="rateCard.rate_card_id"
+          :rate-card-name="rateCard.name"
+        >
+          <Button variant="ghost" size="sm">
+            <Eye data-icon="inline-start" />{{ t("modelRateCard.actions.preview") }}
+          </Button>
+        </RateCardLatestVersionPopover>
         <Button v-if="rateCard" variant="outline" size="sm" @click="openRateCard(rateCard.rate_card_id)">{{ t("modelRateCard.actions.advanced") }}<ArrowRight class="h-4 w-4" /></Button>
         <Button v-if="rateCard" variant="outline" size="sm" :disabled="mutationLoading" @click="unbind"><Link2Off class="h-4 w-4" />{{ t("modelRateCard.actions.unbind") }}</Button>
       </div>
@@ -127,8 +139,15 @@ onBeforeUnmount(() => searchController.stop());
       <p v-else-if="!searchState.items.length" class="rounded-lg border border-dashed border-gray-200 py-6 text-center text-sm text-gray-500">{{ t("modelRateCard.search.empty") }}</p>
       <div v-else class="grid grid-cols-1 gap-2 lg:grid-cols-2">
         <article v-for="candidate in searchState.items" :key="candidate.id" class="flex flex-col gap-3 rounded-lg border border-gray-200 p-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="min-w-0"><p class="truncate text-sm font-medium text-gray-900">{{ candidate.name }}</p><div class="mt-1 flex flex-wrap gap-1.5"><Badge variant="outline">{{ candidate.currency_code }}</Badge><Badge v-if="candidate.current_version" variant="secondary">v{{ candidate.current_version.version_no }}</Badge><Badge v-else variant="outline" class="border-amber-300 text-amber-700">{{ t("modelRateCard.search.noCurrent") }}</Badge></div></div>
-          <Button size="sm" :disabled="mutationLoading || candidate.id === rateCard?.rate_card_id" @click="bind(candidate)"><Link2 class="h-4 w-4" />{{ rateCard ? t("modelRateCard.actions.switch") : t("modelRateCard.actions.bind") }}</Button>
+          <div class="min-w-0"><p class="truncate text-sm font-medium text-gray-900">{{ candidate.name }}</p><div class="mt-1 flex flex-wrap gap-1.5"><Badge variant="outline">{{ candidate.currency_code }}</Badge><Badge v-if="!candidate.current_version" variant="outline" class="border-amber-300 text-amber-700">{{ t("modelRateCard.search.noCurrent") }}</Badge></div></div>
+          <div class="flex shrink-0 items-center gap-1">
+            <RateCardLatestVersionPopover :rate-card-id="candidate.id" :rate-card-name="candidate.name">
+              <Button variant="ghost" size="sm">
+                <Eye data-icon="inline-start" />{{ t("modelRateCard.actions.preview") }}
+              </Button>
+            </RateCardLatestVersionPopover>
+            <Button size="sm" :disabled="mutationLoading || candidate.id === rateCard?.rate_card_id" @click="bind(candidate)"><Link2 class="h-4 w-4" />{{ rateCard ? t("modelRateCard.actions.switch") : t("modelRateCard.actions.bind") }}</Button>
+          </div>
         </article>
       </div>
     </div>

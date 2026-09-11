@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { toastController } from "@/services/uiFeedback";
 import type { ManualFxRatePayload } from "@/services/types";
@@ -113,7 +114,7 @@ function submit() {
           </div>
           <div class="space-y-1.5 sm:col-span-2">
             <Label for="fx-reason">{{ t("fxRatePage.manual.reason") }}</Label>
-            <textarea id="fx-reason" v-model="form.reason" rows="3" maxlength="500" :disabled="busy" class="flex min-h-24 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm outline-none focus:border-gray-400 disabled:opacity-50" />
+            <Textarea id="fx-reason" v-model="form.reason" maxlength="500" :disabled="busy" class="min-h-24" />
           </div>
           <p class="break-all font-mono text-[11px] leading-5 text-gray-400 sm:col-span-2">{{ t("fxRatePage.manual.operationId") }}: {{ form.operationId }}</p>
         </div>

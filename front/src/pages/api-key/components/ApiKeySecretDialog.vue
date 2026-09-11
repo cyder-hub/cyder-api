@@ -3,6 +3,7 @@ import { Copy, KeyRound, TriangleAlert } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -63,10 +64,9 @@ const { t } = useI18n();
           <p class="text-xs font-medium text-gray-500">
             {{ secret.name }} · {{ secret.key_prefix }}...{{ secret.key_last4 }}
           </p>
-          <textarea
+          <Textarea
             readonly
-            rows="3"
-            class="mt-2 flex w-full resize-none rounded-md border border-gray-200 bg-white px-3 py-2 font-mono text-sm text-gray-900 outline-none"
+            class="mt-2 min-h-24 resize-none bg-white font-mono text-sm"
             :value="secret.api_key"
           />
           <Button

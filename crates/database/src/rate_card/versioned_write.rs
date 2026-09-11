@@ -37,6 +37,86 @@ impl From<diesel::result::Error> for RateCardV1WriteError {
 pub struct RateCardV1Writer;
 
 impl RateCardV1Writer {
+    pub async fn create_root_with_version(
+        database: &DatabaseRuntime,
+        mut root: RateCardRootV1,
+        plan: RateCardVersionPlanV1,
+    ) -> Result<i64, RateCardV1WriteError> {
+        let RateCardVersionPlanV1::Create {
+            expected_revision,
+            new_revision,
+            version,
+        } = plan;
+        if expected_revision != root.revision
+            || version.rate_card_id != root.id
+            || new_revision != expected_revision.saturating_add(1)
+        {
+            return Err(RateCardV1WriteError::InvalidPayload);
+        }
+        root.revision = new_revision;
+        root.updated_at = version.created_at;
+        RateCardAggregateV1 {
+            root: root.clone(),
+            versions: vec![version.clone()],
+        }
+        .validate(version.created_at)
+        .map_err(|_| RateCardV1WriteError::InvalidPayload)?;
+        let version_id = version.id;
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(rate_card::table).values((
+                                    rate_card::dsl::id.eq(root.id),
+                                    rate_card::dsl::name_key.eq(&root.name_key),
+                                    rate_card::dsl::name.eq(&root.name),
+                                    rate_card::dsl::description.eq(&root.description),
+                                    rate_card::dsl::model_kind.eq(model_kind_name(root.model_kind)),
+                                    rate_card::dsl::currency_code.eq(root.currency_code.as_str()),
+                                    rate_card::dsl::archived_at.eq(root.archived_at),
+                                    rate_card::dsl::revision.eq(root.revision),
+                                    rate_card::dsl::created_at.eq(root.created_at),
+                                    rate_card::dsl::updated_at.eq(root.updated_at),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(rate_card_version::table).values((
+                                    rate_card_version::dsl::id.eq(version.id),
+                                    rate_card_version::dsl::rate_card_id.eq(version.rate_card_id),
+                                    rate_card_version::dsl::version_no.eq(version.version_no),
+                                    rate_card_version::dsl::effective_from
+                                        .eq(version.effective_from),
+                                    rate_card_version::dsl::pricing_schema_version
+                                        .eq(i16::try_from(version.pricing_schema_version)
+                                            .map_err(|_| RateCardV1WriteError::InvalidPayload)?),
+                                    rate_card_version::dsl::pricing_payload
+                                        .eq(&version.pricing_payload),
+                                    rate_card_version::dsl::payload_hash
+                                        .eq(version.payload_hash.as_bytes().as_slice()),
+                                    rate_card_version::dsl::cancelled_at.eq(version.cancelled_at),
+                                    rate_card_version::dsl::cancellation_reason
+                                        .eq(&version.cancellation_reason),
+                                    rate_card_version::dsl::created_at.eq(version.created_at),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            Ok(version_id)
+                        })
+                        .await
+                    })
+                })
+            })
+            .await
+    }
+
     pub async fn create_root(
         database: &DatabaseRuntime,
         root: RateCardRootV1,

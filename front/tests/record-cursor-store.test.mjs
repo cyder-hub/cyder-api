@@ -7,21 +7,24 @@ import { DEFAULT_RECORD_FILTERS } from "../src/pages/record/composables/useRecor
 
 const item = (request_id) => ({ identity: { request_id } });
 
-test("RequestRecord store retains items, cursor chain, and scroll across Drawer navigation", () => {
+test("RequestRecord store moves between opaque cursor pages and retains scroll", () => {
   setActivePinia(createPinia());
   const store = useRequestRecordStore();
   store.startQuery(DEFAULT_RECORD_FILTERS, "", 50, "signature-a");
   store.acceptFirstPage({ items: [item("a")], next_cursor: "cursor-a" });
   store.rememberScroll(640);
-  store.appendPage(
-    { items: [item("a"), item("b")], next_cursor: "cursor-b" },
+  store.acceptNextPage(
+    { items: [item("b")], next_cursor: "cursor-b" },
     "cursor-a",
   );
 
-  assert.deepEqual(store.items.map((entry) => entry.identity.request_id), ["a", "b"]);
-  assert.deepEqual(store.cursorChain, ["cursor-a"]);
+  assert.deepEqual(store.items.map((entry) => entry.identity.request_id), ["b"]);
+  assert.deepEqual(store.cursorChain, [""]);
   assert.equal(store.nextCursor, "cursor-b");
   assert.equal(store.scrollPosition, 640);
+  store.acceptPreviousPage({ items: [item("a")], next_cursor: "cursor-a" }, "");
+  assert.deepEqual(store.items.map((entry) => entry.identity.request_id), ["a"]);
+  assert.deepEqual(store.cursorChain, []);
 });
 
 test("filter changes clear the previous cursor chain and cached rows", () => {

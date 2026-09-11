@@ -137,6 +137,12 @@ export interface CreateRateCardPayload {
   currency_code: string;
 }
 
+export interface CreateRateCardWithVersionPayload extends CreateRateCardPayload {
+  effective_from: number;
+  pricing_schema_version: 1;
+  pricing: PricingPayload;
+}
+
 export interface UpdateRateCardPayload {
   expected_revision: number;
   name: string;

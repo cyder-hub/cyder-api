@@ -11,6 +11,7 @@ import {
   buildRateCardLifecycleCapabilities,
   buildPreviewUsage,
   createPreviewUsageInputs,
+  rateCardPreviewPresets,
 } from "../src/pages/rate-card/composables/rateCardEditState.ts";
 import {
   formatFactorPpm,
@@ -74,6 +75,20 @@ test("standard pricing produces exactly one profile with exact integer amounts",
   assert.equal(built.pricing.standard.base.items[0].amount_picos, 1_234_567_890_123);
 });
 
+test("blank prices are omitted while an explicit zero remains a priced Meter", () => {
+  const editor = createEmptyPricingEditor("CHAT");
+  editor.effectiveFromUtc = new Date(NOW + 60_000).toISOString();
+  assert.ok(editor.base.items.every((item) => item.primaryAmount === ""));
+  editor.base.items[0].primaryAmount = "0";
+
+  const built = buildPricingPayload(editor, "CHAT", NOW);
+  assert.equal(built.ok, true);
+  assert.deepEqual(
+    built.pricing.standard.base.items.map((item) => [item.meter, item.amount_picos]),
+    [["token.uncached_input", 0]],
+  );
+});
+
 test("scheduled pricing constructs two same-shape profiles whose amounts may differ", () => {
   const editor = createEmptyPricingEditor("EMBEDDING");
   editor.effectiveFromUtc = new Date(NOW + 60_000).toISOString();
@@ -96,6 +111,7 @@ test("scheduled pricing constructs two same-shape profiles whose amounts may dif
 test("cross-midnight schedules split into explicit half-open weekday rows and overlap is rejected", () => {
   const editor = createEmptyPricingEditor("CHAT");
   editor.effectiveFromUtc = new Date(NOW + 60_000).toISOString();
+  editor.base.items[0].primaryAmount = "0";
   editor.mode = "SCHEDULED";
   editor.windows.push({ selectorKind: "WEEKDAYS", weekdays: [], start: "22:00", end: "02:00" });
   assert.equal(splitCrossMidnightWindow(editor, 0), true);
@@ -110,6 +126,7 @@ test("cross-midnight schedules split into explicit half-open weekday rows and ov
 
 test("invalid IANA timezone and past-effective creation fail before a request", () => {
   const editor = createEmptyPricingEditor("CHAT");
+  editor.base.items[0].primaryAmount = "0";
   editor.mode = "SCHEDULED";
   editor.timezone = "Mars/Olympus";
   editor.windows.push({ selectorKind: "EVERY_DAY", weekdays: [], start: "01:00", end: "02:00" });
@@ -153,8 +170,24 @@ test("preview keeps known zero distinct from unavailable and factors stay exact"
   assert.throws(() => parseFactorPpm("10.000001"));
 });
 
-test("frontend routes expose direct Version and Model-only Adjustment operations", async () => {
-  const [rateCards, rateCardTypes, adjustments, router, nav, modelPanel, editPage] = await Promise.all([
+test("preview presets send only positive meters applicable to the selected model kind", () => {
+  for (const preset of rateCardPreviewPresets("CHAT")) {
+    assert.ok(Object.values(preset.usage).every((value) => value > 0));
+  }
+  for (const kind of ["EMBEDDING", "RERANK"]) {
+    for (const preset of rateCardPreviewPresets(kind)) {
+      assert.deepEqual(
+        Object.keys(preset.usage).every((meter) =>
+          ["token.uncached_input", "request.count"].includes(meter),
+        ),
+        true,
+      );
+    }
+  }
+});
+
+test("frontend routes expose direct Version and in-context Model-only Adjustment operations", async () => {
+  const [rateCards, rateCardTypes, adjustments, router, nav, modelPanel, editPage, modelEdit, adjustmentPage, adjustmentDrawer] = await Promise.all([
     read("../src/services/rateCards.ts"),
     read("../src/services/types/rateCards.ts"),
     read("../src/services/pricingAdjustments.ts"),
@@ -162,6 +195,9 @@ test("frontend routes expose direct Version and Model-only Adjustment operations
     read("../src/router/nav-items.ts"),
     read("../src/pages/model-edit/components/ModelRateCardPanel.vue"),
     read("../src/pages/rate-card/RateCardEditPage.vue"),
+    read("../src/pages/model-edit/ModelEditPage.vue"),
+    read("../src/pages/pricing-adjustment/PricingAdjustmentPage.vue"),
+    read("../src/pages/model-edit/components/ModelPricingAdjustmentDrawer.vue"),
   ]);
   assert.match(rateCards, /\/version`/);
   assert.match(rateCardTypes, /INLINE_PRICING/);
@@ -170,7 +206,12 @@ test("frontend routes expose direct Version and Model-only Adjustment operations
   assert.match(adjustments, /\/stop/);
   assert.doesNotMatch(adjustments, /provider_id|scope|permanent/i);
   assert.match(router, /path: "pricing-adjustment"/);
-  assert.match(nav, /navKey: "pricingAdjustment"/);
+  assert.doesNotMatch(nav, /navKey: "pricingAdjustment"/);
+  assert.match(adjustmentPage, /PricingTabs model-value="adjustments"/);
+  assert.match(modelEdit, /<ModelPricingAdjustmentDrawer/);
+  assert.doesNotMatch(modelEdit, /name: "PricingAdjustment"/);
+  assert.match(adjustmentDrawer, /model_id: props\.modelId/);
+  assert.match(adjustmentDrawer, /direction="isDesktop \? 'right' : 'bottom'"/);
   assert.match(modelPanel, /current_rate_card_id/);
   assert.match(modelPanel, /missingMeteredBinding/);
   assert.match(modelPanel, /freePrebindingHint/);

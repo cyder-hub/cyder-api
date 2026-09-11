@@ -5,7 +5,7 @@ import { Plus, Trash2 } from "lucide-vue-next";
 
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
   DialogContent,
@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -117,11 +118,10 @@ const {
                 <Label for="api-key-description" class="text-gray-700">
                   {{ t("apiKeyEditModal.labelDescription") }}
                 </Label>
-                <textarea
+                <Textarea
                   id="api-key-description"
                   v-model="editingData.description"
-                  rows="3"
-                  class="flex min-h-24 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-gray-400"
+                  class="min-h-24"
                 />
               </div>
 
@@ -174,7 +174,7 @@ const {
               <Label class="cursor-pointer text-sm font-medium leading-none">
                 {{ t("apiKeyEditModal.labelEnabled") }}
               </Label>
-              <Checkbox v-model="editingData.is_enabled" />
+              <Switch v-model="editingData.is_enabled" />
             </div>
           </section>
 
@@ -230,7 +230,7 @@ const {
                   {{ t("creditAccount.plan.serverTimezoneHint") }}
                 </p>
               </div>
-              <Checkbox v-model="editingData.has_replenishment_plan" />
+              <Switch v-model="editingData.has_replenishment_plan" />
             </div>
 
             <CreditPlanFields
@@ -588,7 +588,7 @@ const {
                   <Label class="cursor-pointer text-sm font-medium leading-none">
                     {{ t("apiKeyEditModal.labelRuleEnabled") }}
                   </Label>
-                  <Checkbox v-model="rule.is_enabled" />
+                  <Switch v-model="rule.is_enabled" />
                 </div>
               </div>
             </div>

@@ -57,18 +57,16 @@ test("provider checks use one dialog, enabled automatic candidates, and impact p
   assert.match(sourceState, /impactUnavailable/);
 });
 
-test("Provider Credential rows and Record Detail expose the durable credential ID", async () => {
+test("Provider Credential rows and Record Detail show masked names without durable IDs", async () => {
   const [keys, detail] = await Promise.all([
     readSource("src/pages/provider-edit/components/ProviderCredentialList.vue"),
     readSource("src/pages/record/components/RecordOverviewPanel.vue"),
   ]);
 
   assert.match(keys, /keyItem\.id/);
-  assert.match(keys, /providerEditPage\.credentials\.keyId/);
+  assert.doesNotMatch(keys, /providerEditPage\.credentials\.keyId/);
   assert.match(keys, /font-mono/);
-  assert.match(detail, /source\.provider_credential\.id/);
-  assert.match(detail, /providerCredentialId/);
-  assert.match(detail, /providerCredentialMask/);
+  assert.doesNotMatch(detail, /provider_credential|providerCredentialId|providerCredentialMask/);
 });
 
 test("credential secrets are opaque text while dialog cleanup and reveal governance remain", async () => {
@@ -124,11 +122,11 @@ test("retired Source deep links remain selectable in the historical record filte
   assert.equal(buildRecordListParams(parsed.filters).source_id, 999);
 });
 
-test("Source rows expose a Source-bound Request Patch action", async () => {
+test("Source editing embeds Source-bound Request Patch management", async () => {
   const panel = await readSource("src/pages/provider-edit/components/ProviderSourceList.vue");
-  assert.match(panel, /requestPatch/);
-  assert.match(panel, /requestPatchAction/);
-  assert.match(panel, /emit\('requestPatch'/);
+  assert.match(panel, /RequestPatchVariantManager/);
+  assert.match(panel, /:source-id="editingSourceId"/);
+  assert.doesNotMatch(panel, /emit\('requestPatch'/);
 });
 
 test("Source mutations reconcile direct failures and governed deletion commits", async () => {

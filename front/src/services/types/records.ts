@@ -147,21 +147,35 @@ export interface RequestRecordListItem {
     received_at: number;
     completed_at: number;
     total_duration_ms: number;
+    first_token_after_ms: number | null;
   };
   usage: {
     fact_present: boolean;
     billability: UsageBillability | null;
     completeness: UsageCompleteness | null;
     finality: UsageFinality | null;
+    total_input_tokens: number | null;
+    cache_read_input_tokens: number | null;
+    output_tokens: number | null;
     observed_total_tokens: number | null;
     known_token_lower_bound: number | null;
     token_usage_gap: boolean;
   };
+  cost: {
+    status: string;
+    currency: string | null;
+    amount_picos: number | null;
+    settled: boolean;
+  } | null;
 }
 
 export interface RequestRecordListPage {
   items: RequestRecordListItem[];
   next_cursor: string | null;
+  page: number | null;
+  page_size: number | null;
+  total: number | null;
+  snapshot_at: number | null;
 }
 
 export interface RequestRecordDetail {
@@ -968,6 +982,9 @@ export interface RequestRecordListParams {
   transform_failure_origin_is_null?: boolean;
   cursor?: string;
   limit?: number;
+  page?: number;
+  page_size?: number;
+  snapshot_at?: number;
 }
 
 // Transitional aliases are intentionally absent: consumers must use the

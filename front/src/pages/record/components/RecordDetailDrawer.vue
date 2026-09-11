@@ -8,19 +8,9 @@
       class="flex h-[calc(100dvh-0.5rem)] max-h-[calc(100dvh-0.5rem)] flex-col p-0 outline-none data-[vaul-drawer-direction=right]:h-full data-[vaul-drawer-direction=right]:w-[92vw] data-[vaul-drawer-direction=right]:max-w-[96rem] data-[vaul-drawer-direction=right]:sm:w-[92vw] data-[vaul-drawer-direction=right]:md:w-[92vw] data-[vaul-drawer-direction=right]:lg:w-[92vw] data-[vaul-drawer-direction=right]:xl:w-[92vw] data-[vaul-drawer-direction=right]:2xl:w-[92vw]"
     >
       <DrawerHeader class="flex-none border-b border-gray-100 px-4 py-4 text-left sm:px-6">
-        <div class="flex items-start justify-between gap-3">
-          <div class="min-w-0">
-            <DrawerTitle class="text-base font-semibold text-gray-900 sm:text-lg">
-              {{ t("recordPage.detail.workbenchTitle") }}
-            </DrawerTitle>
-            <p v-if="requestId" class="mt-1 truncate font-mono text-[11px] text-gray-500">
-              {{ requestId }}
-            </p>
-          </div>
-          <Badge v-if="record" :variant="getStatusBadgeVariant(record.outcome.status)">
-            {{ record.outcome.status }}
-          </Badge>
-        </div>
+        <DrawerTitle class="text-base font-semibold text-gray-900 sm:text-lg">
+          {{ t("recordPage.detail.workbenchTitle") }}
+        </DrawerTitle>
       </DrawerHeader>
 
       <Tabs
@@ -36,17 +26,8 @@
             <TabsTrigger value="overview">
               {{ t("recordPage.detail.tabs.overview") }}
             </TabsTrigger>
-            <TabsTrigger value="cost">
-              {{ t("recordPage.detail.tabs.cost") }}
-            </TabsTrigger>
-            <TabsTrigger value="timeline">
-              {{ t("recordPage.detail.tabs.timeline") }}
-            </TabsTrigger>
-            <TabsTrigger value="patch">
-              {{ t("recordPage.detail.tabs.patch") }}
-            </TabsTrigger>
-            <TabsTrigger value="transform">
-              {{ t("recordPage.detail.tabs.transform") }}
+            <TabsTrigger value="diagnostics">
+              {{ t("recordPage.detail.tabs.diagnostics") }}
             </TabsTrigger>
             <TabsTrigger value="payload">
               {{ t("recordPage.detail.tabs.payload") }}
@@ -59,24 +40,16 @@
             :loading="detailLoading"
             :error="detailError"
             :record="record"
+            :cost-loading="costLoading"
+            :cost-error="costError"
+            :cost-view="costView"
             @retry="$emit('retry-detail')"
-            @open-diagnostics="changeTab('timeline')"
+            @retry-cost="$emit('retry-cost')"
+            @open-diagnostics="changeTab('diagnostics')"
           />
         </TabsContent>
-        <TabsContent value="cost" class="overflow-y-auto" tabindex="0">
-          <RecordCostPanel
-            :loading="costLoading"
-            :error="costError"
-            :view="costView"
-            :runtime-loading="costRuntimeLoading"
-            :runtime-error="costRuntimeError"
-            :runtime="costRuntime"
-            @retry="$emit('retry-cost')"
-            @retry-runtime="$emit('retry-cost-runtime')"
-          />
-        </TabsContent>
-        <TabsContent value="timeline" class="overflow-y-auto" tabindex="0">
-          <RecordTimelinePanel
+        <TabsContent value="diagnostics" class="overflow-y-auto" tabindex="0">
+          <RecordDiagnosticsPanel
             :detail-loading="detailLoading"
             :detail-error="detailError"
             :record="record"
@@ -85,22 +58,6 @@
             :diagnostics="diagnostics"
             @retry-detail="$emit('retry-detail')"
             @retry-diagnostics="$emit('retry-diagnostics')"
-          />
-        </TabsContent>
-        <TabsContent value="patch" class="overflow-y-auto" tabindex="0">
-          <RecordPatchPanel
-            :loading="diagnosticsLoading"
-            :error="diagnosticsError"
-            :diagnostics="diagnostics"
-            @retry="$emit('retry-diagnostics')"
-          />
-        </TabsContent>
-        <TabsContent value="transform" class="overflow-y-auto" tabindex="0">
-          <RecordTransformPanel
-            :loading="diagnosticsLoading"
-            :error="diagnosticsError"
-            :diagnostics="diagnostics"
-            @retry="$emit('retry-diagnostics')"
           />
         </TabsContent>
         <TabsContent value="payload" class="overflow-y-auto" tabindex="0">
@@ -149,7 +106,6 @@
 import { watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMediaQuery } from "@vueuse/core";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Drawer,
@@ -166,23 +122,18 @@ import {
 } from "@/components/ui/tabs";
 import type {
   CostFactView,
-  RequestEvidenceRuntime,
   RequestArtifactList,
   RequestDiagnosticTimeline,
   RequestRecordDetail,
 } from "@/services/types";
 import { createRecordDrawerCloseGate } from "../composables/recordDrawer";
-import { getStatusBadgeVariant } from "../composables/recordFormat";
 import {
   RECORD_TABS,
   type RecordTab,
 } from "../composables/useRecordQuery";
 import RecordOverviewPanel from "./RecordOverviewPanel.vue";
-import RecordCostPanel from "./RecordCostPanel.vue";
-import RecordPatchPanel from "./RecordPatchPanel.vue";
+import RecordDiagnosticsPanel from "./RecordDiagnosticsPanel.vue";
 import RecordPayloadPanel from "./RecordPayloadPanel.vue";
-import RecordTimelinePanel from "./RecordTimelinePanel.vue";
-import RecordTransformPanel from "./RecordTransformPanel.vue";
 import type {
   PayloadAnalysisBuildError,
   PayloadAnalysisResultSlot,
@@ -205,9 +156,6 @@ const props = defineProps<{
   costLoading: boolean;
   costError: string | null;
   costView: CostFactView | null;
-  costRuntimeLoading: boolean;
-  costRuntimeError: string | null;
-  costRuntime: RequestEvidenceRuntime | null;
   diagnosticsLoading: boolean;
   diagnosticsError: string | null;
   diagnostics: RequestDiagnosticTimeline | null;
@@ -236,7 +184,6 @@ const emit = defineEmits<{
   "update-tab": [tab: RecordTab];
   "retry-detail": [];
   "retry-cost": [];
-  "retry-cost-runtime": [];
   "retry-diagnostics": [];
   "retry-payload-metadata": [];
   "update-payload-stage": [stage: PayloadRouteStage];

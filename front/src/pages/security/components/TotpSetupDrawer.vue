@@ -7,6 +7,7 @@ import { Check, Copy, Download, Loader2, X } from "lucide-vue-next";
 import { useAppI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import {
   Drawer,
   DrawerContent,
@@ -382,12 +383,12 @@ defineExpose({ reset });
               {{ t("securityPage.setup.downloadRecovery") }}
             </Button>
           </div>
-          <label class="flex cursor-pointer items-start gap-3 border-t border-gray-100 pt-4">
+          <Label class="flex cursor-pointer items-start gap-3 border-t border-gray-100 pt-4">
             <Checkbox v-model="recoveryCodesSaved" class="mt-0.5" />
             <span class="text-sm leading-6 text-gray-700">
               {{ t("securityPage.setup.recoverySaved") }}
             </span>
-          </label>
+          </Label>
         </div>
 
         <div

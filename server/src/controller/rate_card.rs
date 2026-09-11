@@ -8,9 +8,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::service::admin::rate_card::{
-    CardState, CreateRateCardInput, CreateRateCardVersionInput, PreviewRateCardInput,
-    PreviewRateCardSourceInput, PricingPreviewResult, RateCardDetail, RateCardListPage,
-    RateCardSummary, RateCardVersionFeature, UpdateRateCardInput,
+    CardState, CreateRateCardInput, CreateRateCardVersionInput, CreateRateCardWithVersionInput,
+    PreviewRateCardInput, PreviewRateCardSourceInput, PricingPreviewResult, RateCardDetail,
+    RateCardListPage, RateCardSummary, RateCardVersionFeature, UpdateRateCardInput,
 };
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::utils::HttpResult;
@@ -27,6 +27,18 @@ struct CreateRateCardRequest {
     description: Option<String>,
     model_kind: ModelKind,
     currency_code: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateRateCardWithVersionRequest {
+    name: String,
+    description: Option<String>,
+    model_kind: ModelKind,
+    currency_code: String,
+    effective_from: i64,
+    pricing_schema_version: u32,
+    pricing: PricingPayloadV1,
 }
 
 #[derive(Debug, Deserialize)]
@@ -233,6 +245,28 @@ async fn create_rate_card(
     ))
 }
 
+async fn create_rate_card_with_version(
+    State(app_state): State<Arc<AppState>>,
+    payload: Result<Json<CreateRateCardWithVersionRequest>, JsonRejection>,
+) -> Result<HttpResult<RateCardDetail>, ManagerApiError> {
+    let request = json(payload)?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .rate_card
+            .create_with_version(CreateRateCardWithVersionInput {
+                name: request.name,
+                description: request.description,
+                model_kind: request.model_kind,
+                currency_code: request.currency_code,
+                effective_from: request.effective_from,
+                pricing_schema_version: request.pricing_schema_version,
+                pricing: request.pricing,
+            })
+            .await?,
+    ))
+}
+
 async fn get_rate_card(
     State(app_state): State<Arc<AppState>>,
     Path(id): Path<i64>,
@@ -387,6 +421,10 @@ pub(super) fn create_rate_card_router() -> StateRouter {
     create_state_router()
         .route("/rate-card/list", get(list_rate_cards))
         .route("/rate-card", post(create_rate_card))
+        .route(
+            "/rate-card/with-version",
+            post(create_rate_card_with_version),
+        )
         .route("/rate-card/preview", post(preview_rate_card))
         .route(
             "/rate-card/{id}",

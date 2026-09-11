@@ -1,612 +1,152 @@
-<template>
-  <div v-if="loading" class="flex min-h-72 items-center justify-center px-4 py-16">
-    <Loader2 class="mr-2 h-5 w-5 animate-spin text-gray-400" />
-    <span class="text-sm text-gray-500">{{ t("recordPage.detail.loading") }}</span>
-  </div>
-
-  <div
-    v-else-if="error"
-    class="flex min-h-72 flex-col items-center justify-center px-6 py-16 text-center"
-  >
-    <CircleAlert class="h-7 w-7 text-red-500" />
-    <h3 class="mt-3 text-sm font-semibold text-gray-900">
-      {{ t("recordPage.detail.errorTitle") }}
-    </h3>
-    <p class="mt-1 max-w-lg text-xs leading-5 text-gray-500">{{ error }}</p>
-    <Button class="mt-4" variant="outline" @click="$emit('retry')">
-      <RotateCcw class="mr-2 h-4 w-4" />
-      {{ t("common.retry") }}
-    </Button>
-  </div>
-
-  <div v-else-if="record" class="divide-y divide-gray-100">
-    <OverviewSection
-      :title="t('recordPage.detail.sections.identity')"
-      :fields="identityFields"
-      @copy="copyValue"
-    />
-    <OverviewSection
-      :title="t('recordPage.detail.sections.request')"
-      :fields="requestFields"
-      @copy="copyValue"
-    />
-    <OverviewSection
-      :title="t('recordPage.detail.sections.requestIdentity')"
-      :fields="requestedIdentityFields"
-      @copy="copyValue"
-    />
-    <section
-      v-if="record.requested_model.namespace === 'LOGICAL'"
-      class="px-4 py-4 sm:px-6"
-      data-record-logical-context
-    >
-      <div class="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="min-w-0">
-            <p class="text-xs font-medium text-gray-700">
-              {{ t("recordPage.identity.currentLogicalTitle") }}
-            </p>
-            <p class="mt-1 break-words text-xs leading-5 text-gray-500">
-              {{
-                record.logical_model?.exists
-                  ? t("recordPage.identity.currentLogicalHint")
-                  : record.logical_model
-                    ? t("recordPage.identity.deletedReadOnly")
-                    : t("recordPage.identity.unresolvedReadOnly")
-              }}
-            </p>
-          </div>
-          <Button v-if="record.logical_model?.exists" as-child variant="outline" size="sm" class="w-full sm:w-auto">
-            <RouterLink :to="buildLogicalAvailabilityLocation(record.logical_model.id)">
-              <Boxes class="h-4 w-4" />
-              {{ t("recordPage.identity.openLogical") }}
-              <ExternalLink class="h-3.5 w-3.5" />
-            </RouterLink>
-          </Button>
-        </div>
-      </div>
-    </section>
-    <OverviewSection
-      :title="t('recordPage.detail.sections.target')"
-      :fields="targetFields"
-      :empty-reason="targetFields ? undefined : targetMissingReason"
-      @copy="copyValue"
-    />
-    <OverviewSection
-      :title="t('recordPage.detail.sections.upstream')"
-      :fields="upstreamFields"
-      :empty-reason="upstreamFields ? undefined : upstreamMissingReason"
-      @copy="copyValue"
-    />
-    <OverviewSection
-      :title="t('recordPage.detail.sections.outcome')"
-      :fields="outcomeFields"
-      :tone="record.outcome.status === 'ERROR' ? 'error' : 'default'"
-      @copy="copyValue"
-    />
-    <OverviewSection
-      :title="t('recordPage.detail.sections.timing')"
-      :fields="timingFields"
-      @copy="copyValue"
-    />
-    <RecordUsagePanel
-      :record="record"
-      @open-diagnostics="$emit('open-diagnostics')"
-    />
-  </div>
-
-  <div v-else class="px-6 py-16 text-center text-sm text-gray-500">
-    {{ t("recordPage.detail.noRecord") }}
-  </div>
-</template>
-
 <script setup lang="ts">
-import { computed, defineComponent, h, type PropType } from "vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Boxes, CircleAlert, Copy, ExternalLink, Loader2, RotateCcw } from "lucide-vue-next";
+import { CircleAlert, Loader2 } from "lucide-vue-next";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type {
-  ExecutionStage,
-  RequestRecordDetail,
-} from "@/services/types";
-import { toastController } from "@/services/uiFeedback";
-import { copyText } from "@/utils/clipboard";
-import {
-  formatDate,
-  formatMilliseconds,
-} from "../composables/recordFormat";
-import RecordUsagePanel from "./RecordUsagePanel.vue";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import type { CostFactLine, CostFactView, RequestRecordDetail, UsageMeter } from "@/services/types";
+import { usageMeterLabel } from "@/utils/usageMeter";
+import { formatDate, formatMilliseconds, getStatusBadgeVariant } from "../composables/recordFormat";
+import { formatPicoAmount } from "../composables/costPresentation";
 import { presentRequestIdentity } from "../composables/requestIdentityPresentation";
-import { buildLogicalAvailabilityLocation } from "@/pages/logical-model/composables/logicalOperationsLinks";
-
-interface DetailField {
-  label: string;
-  value: string | number;
-  mono?: boolean;
-  copy?: string;
-}
 
 const props = defineProps<{
   loading: boolean;
   error: string | null;
   record: RequestRecordDetail | null;
+  costLoading: boolean;
+  costError: string | null;
+  costView: CostFactView | null;
 }>();
+defineEmits<{ retry: []; retryCost: []; openDiagnostics: [] }>();
+const { t, te } = useI18n();
 
-defineEmits<{
-  retry: [];
-  "open-diagnostics": [];
-}>();
-
-const { t } = useI18n();
-const unavailable = () => t("recordPage.value.unavailable");
-const value = (input: string | number | null | undefined) =>
-  input == null || input === "" ? unavailable() : input;
-const maskedKey = (prefix: string, last4: string) => `${prefix}••••${last4}`;
-const requestTargetValue = (
-  target: RequestRecordDetail["upstream"]["request_target"],
-) => {
-  if (!target) return unavailable();
-  return target.truncated
-    ? `${target.value} · ${t("recordPage.value.truncated", { bytes: target.original_bytes })}`
-    : target.value;
-};
-
-const stages: ExecutionStage[] = [
-  "receive",
-  "authentication",
-  "parse",
-  "capability",
-  "patch",
-  "transform",
-  "materialize",
-  "governance",
-  "connect",
-  "upstream_response",
-  "downstream_send",
-];
-const reached = (required: ExecutionStage) => {
-  const terminal = props.record?.outcome.terminal_stage;
-  return terminal != null && stages.indexOf(terminal) >= stages.indexOf(required);
-};
-const missingReason = (required: ExecutionStage) => {
-  const record = props.record;
-  if (record?.request.operation === "MODELS_LIST") {
-    return t("recordPage.value.notApplicableOperation");
-  }
-  return reached(required)
-    ? t("recordPage.value.notObserved")
-    : t("recordPage.value.notFormedAtStage", {
-        stage: record?.outcome.terminal_stage || "receive",
-      });
-};
-const stageValue = (input: number | null, required: ExecutionStage) =>
-  input == null ? missingReason(required) : formatMilliseconds(input);
-
-const identityFields = computed<DetailField[]>(() => {
-  const record = props.record;
-  if (!record) return [];
-  return [
-    {
-      label: t("recordPage.detail.fields.requestId"),
-      value: record.identity.request_id,
-      copy: record.identity.request_id,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.clientRequestId"),
-      value: value(record.identity.client_request_id),
-      copy: record.identity.client_request_id || undefined,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.apiKey"),
-      value: `${record.api_key.name} · #${record.api_key.id} · v${record.api_key.version_no}`,
-    },
-    {
-      label: t("recordPage.detail.fields.apiKeyMask"),
-      value: maskedKey(
-        record.api_key.credential.key_prefix,
-        record.api_key.credential.key_last4,
-      ),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.clientIp"),
-      value: value(record.identity.client_ip),
-      mono: true,
-    },
-  ];
+const integer = (value: number | null | undefined) =>
+  value == null || !Number.isSafeInteger(value) ? null : new Intl.NumberFormat().format(value);
+const meterLabel = (meter: UsageMeter) => usageMeterLabel(meter, t);
+const statusLabel = computed(() => {
+  const status = props.record?.outcome.status;
+  if (!status) return "";
+  const key = `recordPage.diagnostics.enum.${status}`;
+  return te(key) ? t(key) : status;
 });
-
-const requestFields = computed<DetailField[]>(() => {
-  const record = props.record;
-  if (!record) return [];
-  return [
-    {
-      label: t("recordPage.detail.fields.operation"),
-      value: record.request.operation,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.downstreamProtocol"),
-      value: record.request.downstream_protocol,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.streamMode"),
-      value: record.request.stream_mode,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.method"),
-      value: record.request.method,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.requestUrl"),
-      value: record.request.route_id,
-      copy: record.request.route_id,
-      mono: true,
-    },
-  ];
-});
-
-const requestedIdentityFields = computed<DetailField[]>(() => {
-  const record = props.record;
-  if (!record) return [];
-  const identity = presentRequestIdentity(
-    record.requested_model,
-    record.logical_model,
-  );
-  const fields: DetailField[] = [
-    {
-      label: t("recordPage.detail.fields.identityState"),
-      value: t(`recordPage.identity.states.${identity.state}`),
-    },
-    {
-      label: t("recordPage.detail.fields.requestedNamespace"),
-      value: record.requested_model.namespace,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.requestedVariant"),
-      value: identity.variant,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.requestedModel"),
-      value: value(identity.fullName),
-      copy: identity.fullName || undefined,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.baseModel"),
-      value: value(identity.baseName),
-      copy: identity.baseName || undefined,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.patchSuffix"),
-      value: value(identity.suffix),
-      mono: true,
-    },
-  ];
-  if (identity.logicalModel) {
-    fields.push(
-      {
-        label: t("recordPage.detail.fields.logicalModel"),
-        value: `${identity.logicalModel.public_name} · #${identity.logicalModel.id}`,
-        mono: true,
-      },
-      {
-        label: t("recordPage.detail.fields.logicalRevision"),
-        value: `v${identity.logicalModel.version_no} · #${identity.logicalModel.version_id}`,
-        mono: true,
-      },
-      {
-        label: t("recordPage.detail.fields.logicalExists"),
-        value: identity.logicalModel.exists
-          ? t("recordPage.identity.current")
-          : t("recordPage.identity.deletedSnapshot"),
-      },
-    );
-  }
-  return fields;
-});
-
-const targetFields = computed<DetailField[] | null>(() => {
-  const target = props.record?.target;
-  if (!target) return null;
-  const source = target.source;
-  return [
-    {
-      label: t("recordPage.detail.fields.provider"),
-      value: `${target.provider.name} · #${target.provider.id}`,
-    },
-    {
-      label: t("recordPage.detail.fields.providerKey"),
-      value: target.provider.provider_key,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.model"),
-      value: `${target.model.public_name} · #${target.model.id} · v${target.model.version_no}`,
-    },
-    {
-      label: t("recordPage.detail.fields.realModel"),
-      value: target.model.upstream_model_name,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.modelKind"),
-      value: target.model.model_kind,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.source"),
-      value: source ? `#${source.id} · ${source.profile_type}` : unavailable(),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.upstreamProtocol"),
-      value: source?.upstream_protocol || unavailable(),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.selectionReason"),
-      value: value(source?.selection_reason),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.providerCredentialId"),
-      value: source?.provider_credential
-        ? `#${source.provider_credential.id}`
-        : unavailable(),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.providerCredentialMask"),
-      value: source?.provider_credential
-        ? maskedKey(
-            source.provider_credential.key_prefix,
-            source.provider_credential.key_last4,
-          )
-        : unavailable(),
-      mono: true,
-    },
-  ];
-});
-const targetMissingReason = computed(() => missingReason("materialize"));
-
-const upstreamFields = computed<DetailField[] | null>(() => {
-  const upstream = props.record?.upstream;
-  if (!upstream) return null;
-  return [
-    {
-      label: t("recordPage.detail.fields.method"),
-      value: value(upstream.protocol),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.requestUrl"),
-      value: requestTargetValue(upstream.request_target),
-      copy: upstream.request_target?.value,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.httpStatus"),
-      value: value(upstream.http_status),
-      mono: true,
-    },
-  ];
-});
-const upstreamMissingReason = computed(() => missingReason("connect"));
-
-const outcomeFields = computed<DetailField[]>(() => {
-  const outcome = props.record?.outcome;
-  if (!outcome) return [];
-  return [
-    {
-      label: t("recordPage.detail.fields.status"),
-      value: outcome.status,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.terminalStage"),
-      value: outcome.terminal_stage,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.visibility"),
-      value: outcome.visibility,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.errorCode"),
-      value: value(outcome.error_code),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.errorHttpStatus"),
-      value: value(outcome.error_http_status),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.timeoutPhase"),
-      value: value(outcome.timeout_phase),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.retryAfter"),
-      value: value(outcome.retry_after_seconds),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.errorSummary"),
-      value: value(outcome.error_summary),
-    },
-  ];
-});
-
-const timingFields = computed<DetailField[]>(() => {
+const usage = computed(() => props.record?.usage_fact ?? null);
+const inputTokens = computed(() => usage.value?.derived.total_input_tokens ?? null);
+const outputTokens = computed(() => usage.value?.meters.token_output?.quantity ?? null);
+const tps = computed(() => {
   const timing = props.record?.timing;
-  if (!timing) return [];
-  return [
-    {
-      label: t("recordPage.detail.fields.receivedAt"),
-      value: formatDate(timing.received_at),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.completedAt"),
-      value: formatDate(timing.completed_at),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.persistedAt"),
-      value: formatDate(timing.persisted_at),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.totalDuration"),
-      value: formatMilliseconds(timing.total_duration_ms),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.upstreamSent"),
-      value: stageValue(timing.upstream_request_sent_after_ms, "connect"),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.upstreamHeaders"),
-      value: stageValue(
-        timing.upstream_response_headers_after_ms,
-        "upstream_response",
-      ),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.upstreamFirstBody"),
-      value: stageValue(
-        timing.upstream_first_body_chunk_after_ms,
-        "upstream_response",
-      ),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.firstResponseBody"),
-      value: stageValue(
-        timing.first_response_body_after_ms,
-        "downstream_send",
-      ),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.firstToken"),
-      value: stageValue(timing.first_token_after_ms, "downstream_send"),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.maxIdle"),
-      value: stageValue(
-        timing.max_upstream_response_idle_ms,
-        "upstream_response",
-      ),
-      mono: true,
-    },
-  ];
+  const output = outputTokens.value;
+  if (!timing || output == null || output <= 0 || timing.first_token_after_ms == null) return null;
+  const generationMs = timing.total_duration_ms - timing.first_token_after_ms;
+  return generationMs > 0 ? output / (generationMs / 1_000) : null;
 });
-
-const copyValue = async (content: string) => {
-  if (await copyText(content)) {
-    toastController.success(t("recordPage.detail.copySuccess"));
-  } else {
-    toastController.error(t("recordPage.detail.copyFailed"));
+const requestIdentity = computed(() =>
+  props.record ? presentRequestIdentity(props.record.requested_model, props.record.logical_model) : null,
+);
+const costAmount = computed(() => {
+  const view = props.costView;
+  if (!view) return null;
+  if (view.settlement?.converted_amount_picos != null) {
+    return { text: formatPicoAmount(view.settlement.converted_amount_picos, view.settlement.account_currency), estimated: false };
   }
-};
-
-const OverviewSection = defineComponent({
-  props: {
-    title: { type: String, required: true },
-    fields: { type: Array as PropType<DetailField[] | null>, default: null },
-    emptyReason: { type: String, default: "" },
-    tone: { type: String as PropType<"default" | "error">, default: "default" },
-  },
-  emits: ["copy"],
-  setup(sectionProps, { emit }) {
-    return () =>
-      h("section", { class: "px-4 py-5 sm:px-6" }, [
-        h(
-          "h3",
-          { class: "text-sm font-semibold text-gray-900" },
-          sectionProps.title,
-        ),
-        sectionProps.fields
-          ? h(
-              "dl",
-              { class: "mt-3 divide-y divide-gray-100 border-y border-gray-100" },
-              sectionProps.fields.map((detailField) =>
-                h(
-                  "div",
-                  {
-                    key: detailField.label,
-                    class:
-                      "grid gap-1 py-3 sm:grid-cols-[11rem_minmax(0,1fr)] sm:gap-4",
-                  },
-                  [
-                    h(
-                      "dt",
-                      { class: "text-xs font-medium text-gray-500" },
-                      detailField.label,
-                    ),
-                    h(
-                      "dd",
-                      {
-                        class:
-                          "flex min-w-0 items-start justify-between gap-2 text-sm text-gray-900",
-                      },
-                      [
-                        h(
-                          "span",
-                          {
-                            class: [
-                              "min-w-0 break-words",
-                              detailField.mono && "font-mono text-xs leading-5",
-                              sectionProps.tone === "error" &&
-                                detailField.label.toLowerCase().includes("error") &&
-                                "text-red-700",
-                            ],
-                          },
-                          String(detailField.value),
-                        ),
-                        detailField.copy
-                          ? h(
-                              Button,
-                              {
-                                variant: "ghost",
-                                size: "icon",
-                                class: "h-7 w-7 flex-none text-gray-500",
-                                "aria-label": t("recordPage.detail.copy"),
-                                onClick: () => emit("copy", detailField.copy),
-                              },
-                              () => h(Copy, { class: "h-3.5 w-3.5" }),
-                            )
-                          : null,
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            )
-          : h(
-              "p",
-              {
-                class:
-                  "mt-3 rounded-md border border-dashed border-gray-200 bg-gray-50 px-3 py-3 text-xs leading-5 text-gray-500",
-              },
-              sectionProps.emptyReason,
-            ),
-      ]);
-  },
+  const money = view.local?.fact.calculated ?? view.local?.fact.known_subtotal ?? null;
+  if (view.local?.fact.status === "NOT_BILLABLE") return { text: t("recordPage.table.free"), estimated: false };
+  return money ? { text: formatPicoAmount(money.amount_picos, money.currency), estimated: true } : null;
 });
+const metrics = computed(() => {
+  const record = props.record;
+  if (!record) return [];
+  return [
+    record.timing.first_token_after_ms != null ? { label: "TTFT", value: formatMilliseconds(record.timing.first_token_after_ms) } : null,
+    tps.value != null ? { label: "TPS", value: tps.value.toFixed(1) } : null,
+    costAmount.value?.text ? { label: t("recordPage.table.cost"), value: `${costAmount.value.text}${costAmount.value.estimated ? ` · ${t("recordPage.table.estimated")}` : ""}` } : null,
+    inputTokens.value != null ? { label: t("recordPage.table.input"), value: integer(inputTokens.value) } : null,
+    outputTokens.value != null ? { label: t("recordPage.table.output"), value: integer(outputTokens.value) } : null,
+    { label: t("recordPage.detail.fields.receivedAt"), value: formatDate(record.timing.received_at) },
+    { label: t("recordPage.detail.fields.totalDuration"), value: formatMilliseconds(record.timing.total_duration_ms) },
+  ].filter((item): item is { label: string; value: string } => Boolean(item?.value));
+});
+
+const usageQuantities = computed<Record<UsageMeter, number | null>>(() => ({
+  "token.uncached_input": usage.value?.meters.token_uncached_input?.quantity ?? null,
+  "token.cache_write": usage.value?.meters.token_cache_write?.quantity ?? null,
+  "token.cache_read": usage.value?.meters.token_cache_read?.quantity ?? null,
+  "token.output": usage.value?.meters.token_output?.quantity ?? null,
+  "request.count": usage.value?.meters.request_count.quantity ?? null,
+  "image.input_count": usage.value?.meters.image_input_count?.quantity ?? null,
+  "image.output_count": usage.value?.meters.image_output_count?.quantity ?? null,
+}));
+const costLines = computed(() => new Map((props.costView?.local?.fact.lines ?? []).map((line) => [line.meter, line])));
+const billingRows = computed(() =>
+  (Object.entries(usageQuantities.value) as Array<[UsageMeter, number | null]>)
+    .filter(([, quantity]) => quantity != null && quantity > 0)
+    .map(([meter, quantity]) => ({ meter, quantity: quantity!, line: costLines.value.get(meter) ?? null })),
+);
+const unitPrice = (line: CostFactLine) =>
+  `${formatPicoAmount(line.quoted_amount_picos, line.currency) ?? ""} / ${new Intl.NumberFormat().format(line.pricing_quantity)}`;
+const adjustment = (line: CostFactLine) => `${(line.adjustment_factor_ppm / 1_000_000).toFixed(4)}×`;
 </script>
+
+<template>
+  <div v-if="loading" class="flex min-h-72 items-center justify-center px-4 py-16">
+    <Loader2 class="mr-2 size-5 animate-spin text-muted-foreground" />
+    <span class="text-sm text-muted-foreground">{{ t("recordPage.detail.loading") }}</span>
+  </div>
+  <div v-else-if="error" class="flex min-h-72 flex-col items-center justify-center px-6 py-16 text-center">
+    <CircleAlert class="size-7 text-destructive" />
+    <p class="mt-3 text-sm font-semibold">{{ t("recordPage.detail.errorTitle") }}</p>
+    <p class="mt-1 max-w-lg text-xs text-muted-foreground">{{ error }}</p>
+    <Button class="mt-4" variant="outline" @click="$emit('retry')">{{ t("common.retry") }}</Button>
+  </div>
+  <div v-else-if="record" class="divide-y divide-border">
+    <section class="px-4 py-4 sm:px-6">
+      <div class="flex items-center justify-between gap-3">
+        <Badge :variant="getStatusBadgeVariant(record.outcome.status)">{{ statusLabel }}</Badge>
+        <span v-if="record.outcome.error_summary" class="truncate text-xs text-destructive">{{ record.outcome.error_summary }}</span>
+      </div>
+      <dl class="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4 xl:grid-cols-7">
+        <div v-for="metric in metrics" :key="metric.label" class="min-w-0">
+          <dt class="text-xs text-muted-foreground">{{ metric.label }}</dt>
+          <dd class="mt-1 truncate font-mono text-sm font-semibold">{{ metric.value }}</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="px-4 py-4 sm:px-6">
+      <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ t("recordPage.detail.sections.target") }}</h3>
+      <dl class="mt-3 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div v-if="record.logical_model"><dt class="text-xs text-muted-foreground">{{ t("recordPage.detail.fields.logicalModel") }}</dt><dd class="mt-1 text-sm">{{ record.logical_model.public_name }}</dd></div>
+        <div v-if="requestIdentity?.fullName"><dt class="text-xs text-muted-foreground">{{ t("recordPage.detail.fields.requestedModel") }}</dt><dd class="mt-1 font-mono text-xs">{{ requestIdentity.fullName }}</dd></div>
+        <div v-if="record.target"><dt class="text-xs text-muted-foreground">{{ t("recordPage.detail.fields.provider") }}</dt><dd class="mt-1 text-sm">{{ record.target.provider.name }}</dd></div>
+        <div v-if="record.target"><dt class="text-xs text-muted-foreground">{{ t("recordPage.detail.fields.model") }}</dt><dd class="mt-1 font-mono text-xs">{{ record.target.model.public_name }}</dd></div>
+        <div v-if="record.target"><dt class="text-xs text-muted-foreground">{{ t("recordPage.detail.fields.realModel") }}</dt><dd class="mt-1 font-mono text-xs">{{ record.target.model.upstream_model_name }}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{{ t("recordPage.detail.fields.apiKey") }}</dt><dd class="mt-1 text-sm">{{ record.api_key.name }}</dd></div>
+        <div><dt class="text-xs text-muted-foreground">{{ t("recordPage.detail.fields.downstreamProtocol") }}</dt><dd class="mt-1 text-sm">{{ record.request.downstream_protocol }}<span v-if="record.upstream.protocol"> → {{ record.upstream.protocol }}</span></dd></div>
+      </dl>
+    </section>
+
+    <section v-if="billingRows.length || costError" class="px-4 py-4 sm:px-6">
+      <div class="flex items-center justify-between gap-3">
+        <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ t("recordPage.detail.usagePricing") }}</h3>
+        <Button v-if="costError" variant="ghost" size="sm" @click="$emit('retryCost')">{{ t("common.retry") }}</Button>
+      </div>
+      <div v-if="costLoading" class="mt-4 flex items-center text-xs text-muted-foreground"><Loader2 class="mr-2 size-4 animate-spin" />{{ t("recordPage.cost.loading") }}</div>
+      <div v-else-if="billingRows.length" class="mt-3 overflow-x-auto border-y border-border">
+        <Table>
+          <TableHeader><TableRow class="bg-muted/50 hover:bg-muted/50"><TableHead>{{ t("recordPage.cost.fields.meter") }}</TableHead><TableHead>{{ t("recordPage.cost.fields.usageQuantity") }}</TableHead><TableHead>{{ t("recordPage.cost.fields.unitPrice") }}</TableHead><TableHead>{{ t("recordPage.cost.fields.adjustmentFactor") }}</TableHead><TableHead class="text-right">{{ t("recordPage.cost.fields.lineAmount") }}</TableHead></TableRow></TableHeader>
+          <TableBody>
+            <TableRow v-for="row in billingRows" :key="row.meter">
+              <TableCell class="font-medium">{{ meterLabel(row.meter) }}</TableCell>
+              <TableCell class="font-mono text-xs">{{ integer(row.quantity) }}</TableCell>
+              <TableCell class="font-mono text-xs">{{ row.line ? unitPrice(row.line) : "" }}</TableCell>
+              <TableCell class="font-mono text-xs">{{ row.line ? adjustment(row.line) : "" }}</TableCell>
+              <TableCell class="text-right font-mono text-xs font-medium">{{ row.line ? formatPicoAmount(row.line.amount_picos, row.line.currency) : t("recordPage.detail.unpriced") }}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+    </section>
+  </div>
+  <div v-else class="px-6 py-16 text-center text-sm text-muted-foreground">{{ t("recordPage.detail.noRecord") }}</div>
+</template>

@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useAppI18n, type AppI18nKey } from "@/i18n";
 import { formatTimestamp } from "@/utils/datetime";
 import { savePortableConfigPackage } from "@/services/portableConfigDownload";
@@ -52,7 +53,6 @@ type ExportSummary = Pick<
   | "skipped_invalid_credential_keys"
 >;
 
-const fileInput = ref<HTMLInputElement | null>(null);
 const exportPassphrase = ref("");
 const exportPassphraseConfirmation = ref("");
 const exportSummary = ref<ExportSummary | null>(null);
@@ -555,7 +555,12 @@ async function handleExport(): Promise<void> {
 function clearImport(): void {
   store.cancel();
   importPassphraseConfirmation.value = "";
-  if (fileInput.value) fileInput.value.value = "";
+  resetFileInput();
+}
+
+function resetFileInput(): void {
+  const input = document.getElementById("portable-config-file") as HTMLInputElement | null;
+  if (input) input.value = "";
 }
 
 function clearPageState(): void {
@@ -566,7 +571,7 @@ function clearPageState(): void {
   exportFeedback.value = null;
   exportBrowserSaveFailed.value = false;
   importPassphraseConfirmation.value = "";
-  if (fileInput.value) fileInput.value.value = "";
+  resetFileInput();
 }
 
 onMounted(() => {
@@ -766,9 +771,9 @@ onBeforeUnmount(() => {
             <CardContent class="space-y-4">
               <div class="grid gap-3">
                 <div>
-                  <label for="portable-config-export-passphrase" class="mb-1.5 block text-sm font-medium text-gray-800">
+                  <Label for="portable-config-export-passphrase" class="mb-1.5 block text-sm font-medium text-gray-800">
                     {{ t("portableConfigPage.export.passphrase") }}
-                  </label>
+                  </Label>
                   <Input
                     id="portable-config-export-passphrase"
                     v-model="exportPassphrase"
@@ -783,9 +788,9 @@ onBeforeUnmount(() => {
                   </p>
                 </div>
                 <div>
-                  <label for="portable-config-export-confirm" class="mb-1.5 block text-sm font-medium text-gray-800">
+                  <Label for="portable-config-export-confirm" class="mb-1.5 block text-sm font-medium text-gray-800">
                     {{ t("portableConfigPage.export.confirm") }}
-                  </label>
+                  </Label>
                   <Input
                     id="portable-config-export-confirm"
                     v-model="exportPassphraseConfirmation"
@@ -843,19 +848,18 @@ onBeforeUnmount(() => {
 
               <div>
                 <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <input
+                  <Input
                     id="portable-config-file"
-                    ref="fileInput"
                     class="peer sr-only"
                     type="file"
                     accept=".cyderpc,application/vnd.cyder.portable-config"
                     :disabled="store.isBusy"
                     @change="handleFileChange"
                   />
-                  <label for="portable-config-file" class="inline-flex min-h-10 w-full cursor-pointer touch-manipulation items-center justify-center gap-2 rounded-md border bg-white px-4 py-2.5 text-sm font-medium text-gray-800 shadow-sm transition hover:bg-gray-50 focus-within:ring-2 focus-within:ring-gray-400 peer-focus-visible:border-gray-900 peer-focus-visible:ring-2 peer-focus-visible:ring-gray-400 sm:w-auto">
+                  <Label for="portable-config-file" class="inline-flex min-h-10 w-full cursor-pointer touch-manipulation items-center justify-center gap-2 rounded-md border bg-white px-4 py-2.5 text-sm font-medium text-gray-800 shadow-sm transition hover:bg-gray-50 focus-within:ring-2 focus-within:ring-gray-400 peer-focus-visible:border-gray-900 peer-focus-visible:ring-2 peer-focus-visible:ring-gray-400 sm:w-auto">
                     <FileUp class="h-4 w-4" aria-hidden="true" />
                     {{ t("portableConfigPage.import.chooseFile") }}
-                  </label>
+                  </Label>
                   <span class="text-sm text-gray-600" aria-live="polite">
                     {{ store.file ? t("portableConfigPage.import.selectedFile") : t("portableConfigPage.import.noFile") }}
                   </span>
@@ -866,9 +870,9 @@ onBeforeUnmount(() => {
               </div>
 
               <div>
-                <label for="portable-config-import-passphrase" class="mb-1.5 block text-sm font-medium text-gray-800">
+                <Label for="portable-config-import-passphrase" class="mb-1.5 block text-sm font-medium text-gray-800">
                   {{ t("portableConfigPage.import.passphrase") }}
-                </label>
+                </Label>
                 <Input
                   id="portable-config-import-passphrase"
                   :model-value="store.passphrase"
@@ -889,9 +893,9 @@ onBeforeUnmount(() => {
               </div>
 
               <div>
-                <label for="portable-config-import-confirm" class="mb-1.5 block text-sm font-medium text-gray-800">
+                <Label for="portable-config-import-confirm" class="mb-1.5 block text-sm font-medium text-gray-800">
                   {{ t("portableConfigPage.import.confirmPassphrase") }}
-                </label>
+                </Label>
                 <Input
                   id="portable-config-import-confirm"
                   v-model="importPassphraseConfirmation"
@@ -1289,9 +1293,9 @@ onBeforeUnmount(() => {
                 @update:model-value="handleApplyAcknowledgement"
               />
               <div class="min-w-0 flex-1">
-                <label for="portable-config-apply-confirmation" class="cursor-pointer text-sm font-medium leading-6 text-gray-900">
+                <Label for="portable-config-apply-confirmation" class="cursor-pointer text-sm font-medium leading-6 text-gray-900">
                   {{ t("portableConfigPage.import.confirmation") }}
-                </label>
+                </Label>
                 <p class="mt-1 text-xs leading-5 text-gray-500">
                   {{ t("portableConfigPage.import.confirmationDescription") }}
                 </p>

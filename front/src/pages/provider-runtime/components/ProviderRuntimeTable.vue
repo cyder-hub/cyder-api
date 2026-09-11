@@ -103,7 +103,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
               {{ formatSafeSourceBaseUrl(item.source_base_url, "-") }}
             </p>
             <p class="mt-1 font-mono text-[11px] text-gray-400">
-              #{{ item.source_id }} · {{ $t("providerRuntimePage.metrics.proxy") }}:
+              {{ $t("providerRuntimePage.metrics.proxy") }}:
               {{ item.source_use_proxy ? $t("common.yes") : $t("common.no") }}
             </p>
           </TableCell>
@@ -113,10 +113,10 @@ const transformLabel = (item: ProviderRuntimeItem) => {
             </Badge>
           </TableCell>
           <TableCell class="align-top">
-            <button
+            <Button
               v-if="transformView(item).canDrillDown"
-              type="button"
-              class="rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+              variant="ghost"
+              class="h-auto flex-col items-start p-0 text-left"
               :aria-label="$t('providerRuntimePage.transform.viewRecords', {
                 outcome: transformLabel(item),
                 count: props.formatCount(transformView(item).requestCount),
@@ -131,7 +131,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
                   count: props.formatCount(transformView(item).requestCount),
                 }) }}
               </p>
-            </button>
+            </Button>
             <Badge v-else :class="transformView(item).badgeClass">
               {{ transformLabel(item) }}
             </Badge>

@@ -83,19 +83,20 @@ test("provider failures map to closed safe copy and never expose a raw response"
   assert.equal(safeFxProviderErrorKey(null), null);
 });
 
-test("FX route, operations navigation, services, stale guards, and Dashboard action are wired", async () => {
-  const [router, service, state, page, dashboard] = await Promise.all([
+test("FX history is available from Settings while services and stale guards remain wired", async () => {
+  const [router, service, state, page, settings, dashboard] = await Promise.all([
     readSource("src/router/index.ts"),
     readSource("src/services/fxRates.ts"),
     readSource("src/pages/fx-rate/composables/useFxRateData.ts"),
     readSource("src/pages/fx-rate/FxRatePage.vue"),
+    readSource("src/pages/settings/components/SettingsFxSection.vue"),
     readSource("src/pages/dashboard/components/DashboardFxSignal.vue"),
   ]);
   const nav = navItems.find((item) => item.path === "/fx-rate");
-  assert.equal(nav?.section, "operations");
-  assert.equal(nav?.navKey, "fxRate");
+  assert.equal(nav, undefined);
   assert.match(router, /path:\s*"fx-rate"[\s\S]*name:\s*"FxRate"/);
-  assert.match(router, /navKey:\s*"fxRate"[\s\S]*navGroup:\s*"operations"/);
+  assert.match(router, /name:\s*"FxRate"[\s\S]*redirect:\s*\{ name:\s*"Settings"/);
+  assert.match(settings, /<FxRatePage v-if="open" embedded/);
   for (const route of ["status", "facts", "manual", "automatic-source", "refresh"]) {
     assert.match(service, new RegExp(`fx-rates/${route}`));
   }

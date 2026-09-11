@@ -23,18 +23,18 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
 
   const byPath = new Map(navItems.map((item) => [item.path, item]));
 
-  assert.equal(byPath.get("/provider/runtime")?.section, "operations");
-  assert.equal(byPath.get("/cost")?.section, "operations");
-  assert.equal(byPath.get("/fx-rate")?.section, "operations");
+  assert.equal(byPath.has("/provider/runtime"), false);
+  assert.equal(byPath.has("/cost"), false);
+  assert.equal(byPath.has("/fx-rate"), false);
   assert.equal(byPath.has("/alerts"), false);
   assert.equal(byPath.has("/notifications"), false);
   assert.equal(byPath.get("/record")?.section, "traffic");
   assert.equal(byPath.has("/model_route"), false);
   assert.equal(byPath.get("/provider")?.section, "resources");
-  assert.equal(byPath.get("/model")?.section, "resources");
+  assert.equal(byPath.has("/model"), false);
+  assert.equal(byPath.has("/logical-model"), false);
   assert.equal(byPath.get("/api_key")?.section, "resources");
   assert.equal(byPath.get("/rate-card")?.section, "governance");
-  assert.equal(byPath.get("/cost")?.navKey, "cost");
   assert.equal(byPath.has("/system/portable"), false);
   assert.equal(byPath.has("/system/config"), false);
   assert.equal(byPath.has("/custom_fields"), false);
@@ -49,10 +49,11 @@ test("router uses Dashboard as the default entry and defines manager route metad
 
   assert.match(routerSource, /path:\s*""[\s\S]*redirect:\s*\{\s*name:\s*"Dashboard"\s*\}/);
   assert.equal(routerSource.includes("@/pages/Index.vue"), false);
-  assert.match(routerSource, /path:\s*"cost"[\s\S]*name:\s*"Cost"/);
-  assert.match(routerSource, /titleKey:\s*"costPage\.title"/);
+  assert.match(routerSource, /path:\s*"cost"[\s\S]*name:\s*"Cost"[\s\S]*redirect:\s*\{ name:\s*"Dashboard", hash:\s*"#cost" \}/);
+  assert.match(routerSource, /path:\s*"provider\/runtime"[\s\S]*redirect:\s*\{ name:\s*"Dashboard", hash:\s*"#runtime" \}/);
   assert.match(routerSource, /path:\s*"fx-rate"[\s\S]*name:\s*"FxRate"/);
-  assert.match(routerSource, /navKey:\s*"cost"[\s\S]*navGroup:\s*"operations"/);
+  assert.match(routerSource, /name:\s*"FxRate"[\s\S]*redirect:\s*\{ name:\s*"Settings"/);
+  assert.doesNotMatch(routerSource, /navKey:\s*"cost"/);
   assert.match(routerSource, /to\.name === "Login"[\s\S]*next\(\{ name: "Dashboard" \}\)/);
 
   for (const navGroup of ["operations", "traffic", "resources", "governance"]) {
@@ -63,7 +64,7 @@ test("router uses Dashboard as the default entry and defines manager route metad
     routerSource,
     /name:\s*"ProviderEdit"[\s\S]*parentNavKey:\s*"provider"/,
   );
-  assert.match(routerSource, /name:\s*"ModelEdit"[\s\S]*parentNavKey:\s*"model"/);
+  assert.match(routerSource, /name:\s*"ModelEdit"[\s\S]*redirect:[\s\S]*name:\s*"Model"[\s\S]*edit:/);
   assert.match(routerSource, /name:\s*"RateCard"[\s\S]*navGroup:\s*"governance"/);
   assert.match(routerSource, /name:\s*"RateCardNew"[\s\S]*parentNavKey:\s*"rateCard"/);
   assert.match(routerSource, /name:\s*"RateCardEdit"[\s\S]*parentNavKey:\s*"rateCard"/);

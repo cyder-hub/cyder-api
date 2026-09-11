@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
-import { Boxes, Loader2, Plus, RefreshCcw, Search } from "lucide-vue-next";
+import { computed, ref, watch } from "vue";
+import { Boxes, Loader2, Plus, Search } from "lucide-vue-next";
 
+import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,7 +21,6 @@ import LogicalModelCards from "./components/LogicalModelCards.vue";
 import LogicalAvailabilityDrawer from "./components/LogicalAvailabilityDrawer.vue";
 import LogicalModelFormDrawer from "./components/LogicalModelFormDrawer.vue";
 import LogicalModelRenameDialog from "./components/LogicalModelRenameDialog.vue";
-import LogicalPublicNameRegistryPanel from "./components/LogicalPublicNameRegistryPanel.vue";
 import LogicalModelTable from "./components/LogicalModelTable.vue";
 import { normalizeLogicalModelError } from "./composables/logicalModelErrors";
 import {
@@ -41,7 +41,6 @@ const {
   pageState,
   loadList,
   loadTargets,
-  refresh,
 } = useLogicalModelList();
 
 const formOpen = ref(false);
@@ -51,9 +50,6 @@ const formDetail = ref<LogicalModelDetail | null>(null);
 const formSaving = ref(false);
 const formServerError = ref<string | null>(null);
 const busyId = ref<number | null>(null);
-const registry = ref<Awaited<ReturnType<typeof logicalModelService.getLogicalPublicNameRegistry>> | null>(null);
-const registryLoading = ref(false);
-const registryError = ref<string | null>(null);
 const renameOpen = ref(false);
 const renameDetail = ref<LogicalModelDetail | null>(null);
 const renameName = ref("");
@@ -73,27 +69,8 @@ watch(
   },
   { immediate: true },
 );
-async function loadRegistry(): Promise<void> {
-  registryLoading.value = true;
-  registryError.value = null;
-  try {
-    registry.value = await logicalModelService.getLogicalPublicNameRegistry();
-  } catch (error) {
-    registryError.value = normalizeLogicalModelError(
-      error,
-      t("logicalModelPage.registry.loadFailed"),
-    ).message;
-  } finally {
-    registryLoading.value = false;
-  }
-}
-
 async function refreshPublicNameState(): Promise<void> {
-  await Promise.all([loadList(), loadRegistry(), refreshLifecycleStores()]);
-}
-
-async function refreshAll(): Promise<void> {
-  await Promise.all([refresh(), loadRegistry()]);
+  await Promise.all([loadList(), refreshLifecycleStores()]);
 }
 
 const publicNameDialog = usePublicNameDialog(refreshPublicNameState);
@@ -274,10 +251,6 @@ async function reviewRename(name: string): Promise<void> {
   });
 }
 
-onMounted(() => {
-  void loadRegistry();
-});
-
 function openTargetSwitch(item: LogicalModelDetail): void {
   switchDetail.value = item;
   switchOpen.value = true;
@@ -346,13 +319,12 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
     :empty="pageState.isPageEmpty"
     content-class="space-y-4"
   >
+    <template #navigation>
+      <CatalogViewTabs model-value="logical" />
+    </template>
     <template #actions>
-      <Button variant="outline" class="w-full sm:w-auto" @click="refreshAll">
-        <RefreshCcw class="mr-1.5 h-4 w-4" />
-        {{ $t("common.refresh") }}
-      </Button>
       <Button variant="outline" class="w-full sm:w-auto" @click="openCreate">
-        <Plus class="mr-1.5 h-4 w-4" />
+        <Plus />
         {{ $t("logicalModelPage.actions.create") }}
       </Button>
     </template>
@@ -380,13 +352,6 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
         </Button>
       </div>
     </template>
-
-    <LogicalPublicNameRegistryPanel
-      :report="registry"
-      :loading="registryLoading"
-      :error="registryError"
-      @refresh="loadRegistry"
-    />
 
     <div class="relative">
       <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />

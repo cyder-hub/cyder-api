@@ -49,7 +49,7 @@ paths:
   /ai/manager/api/request-records:
     get:
       operationId: listRequestRecords
-      description: Keyset-paginated RequestRecord summaries. Diagnostic detail rows are not embedded in the response; typed existence and classification filters query immutable Diagnostic V3 facts without changing the one-row-per-RequestRecord result shape.
+      description: Snapshot-stable numbered RequestRecord summaries for the Manager UI, with the legacy keyset mode retained for compatible clients. The immutable Diagnostic V3 facts and other diagnostic detail rows are not embedded in the response.
       x-cyder-error-codes: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
       parameters:
         - { name: request_id, in: query, schema: { $ref: "#/components/schemas/RequestId" } }
@@ -84,6 +84,9 @@ paths:
         - { name: known_token_lower_bound_max, in: query, schema: { type: integer, format: int64, minimum: 0 } }
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: page, in: query, description: Enables numbered pagination and cannot be combined with cursor or limit., schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: snapshot_at, in: query, description: Persisted-at upper bound returned by the first numbered page., schema: { type: integer, format: int64, minimum: 0 } }
       responses:
         "200":
           description: RequestRecord summary page.
@@ -873,7 +876,7 @@ components:
     RequestRecordListItem:
       type: object
       additionalProperties: false
-      required: [identity, api_key, request, requested_model, logical_model, target, outcome, timing, usage]
+      required: [identity, api_key, request, requested_model, logical_model, target, outcome, timing, usage, cost]
       properties:
         identity:
           type: object
@@ -911,16 +914,21 @@ components:
         timing:
           type: object
           additionalProperties: false
-          required: [received_at, completed_at, total_duration_ms]
+          required: [received_at, completed_at, total_duration_ms, first_token_after_ms]
           properties:
             received_at: { type: integer, format: int64 }
             completed_at: { type: integer, format: int64 }
             total_duration_ms: { type: integer, format: int64, minimum: 0 }
+            first_token_after_ms: { $ref: "#/components/schemas/NullableInt64" }
         usage: { $ref: "#/components/schemas/RequestRecordListUsage" }
+        cost:
+          oneOf:
+            - { $ref: "#/components/schemas/RequestRecordListCost" }
+            - { type: "null" }
     RequestRecordListUsage:
       type: object
       additionalProperties: false
-      required: [fact_present, billability, completeness, finality, observed_total_tokens, known_token_lower_bound, token_usage_gap]
+      required: [fact_present, billability, completeness, finality, total_input_tokens, cache_read_input_tokens, output_tokens, observed_total_tokens, known_token_lower_bound, token_usage_gap]
       properties:
         fact_present: { type: boolean }
         billability:
@@ -929,9 +937,21 @@ components:
           oneOf: [{ $ref: "#/components/schemas/UsageCompleteness" }, { type: "null" }]
         finality:
           oneOf: [{ $ref: "#/components/schemas/UsageFinality" }, { type: "null" }]
+        total_input_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
+        cache_read_input_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
+        output_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
         observed_total_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
         known_token_lower_bound: { type: [integer, "null"], format: int64, minimum: 0 }
         token_usage_gap: { type: boolean }
+    RequestRecordListCost:
+      type: object
+      additionalProperties: false
+      required: [status, currency, amount_picos, settled]
+      properties:
+        status: { type: string }
+        currency: { type: [string, "null"] }
+        amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
+        settled: { type: boolean }
     RequestRecordListPage:
       type: object
       additionalProperties: false
@@ -939,6 +959,10 @@ components:
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/RequestRecordListItem" }, maxItems: 200 }
         next_cursor: { $ref: "#/components/schemas/NullableString" }
+        page: { type: [integer, "null"], minimum: 1 }
+        page_size: { type: [integer, "null"], minimum: 1, maximum: 200 }
+        total: { type: [integer, "null"], format: int64, minimum: 0 }
+        snapshot_at: { type: [integer, "null"], format: int64, minimum: 0 }
     RequestRecordListEnvelope:
       type: object
       additionalProperties: false

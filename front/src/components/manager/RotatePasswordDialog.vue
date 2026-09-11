@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import TotpField from "@/pages/login/components/TotpField.vue";
 import { rotatePassword } from "@/services/auth";
 import { authErrorCode } from "@/services/authErrors";
@@ -115,9 +116,9 @@ const submit = async () => {
 
       <form class="space-y-4 px-4 sm:px-6" @submit.prevent="submit">
         <div class="space-y-2">
-          <label class="text-sm font-medium text-gray-700">
+          <Label class="text-sm font-medium text-gray-700">
             {{ t("rotatePassword.currentPassword") }}
-          </label>
+          </Label>
           <Input
             v-model="currentPassword"
             :type="showPasswords ? 'text' : 'password'"
@@ -141,9 +142,9 @@ const submit = async () => {
           {{ t("rotatePassword.errors.totpUnavailable") }}
         </div>
         <div class="space-y-2">
-          <label class="text-sm font-medium text-gray-700">
+          <Label class="text-sm font-medium text-gray-700">
             {{ t("rotatePassword.newPassword") }}
-          </label>
+          </Label>
           <div class="relative">
             <Input
               v-model="newPassword"
@@ -153,22 +154,24 @@ const submit = async () => {
               required
               class="w-full pr-11"
             />
-            <button
+            <Button
               type="button"
-              class="absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center text-gray-400 transition-colors hover:text-gray-700"
+              variant="ghost"
+              size="icon"
+              class="absolute inset-y-0 right-0 h-full rounded-l-none text-gray-400 hover:text-gray-700"
               :aria-label="t(showPasswords ? 'authPassword.hide' : 'authPassword.show')"
               @click="showPasswords = !showPasswords"
             >
               <EyeOff v-if="showPasswords" class="h-4 w-4" />
               <Eye v-else class="h-4 w-4" />
-            </button>
+            </Button>
           </div>
           <p class="text-xs leading-5 text-gray-500">{{ t("authPassword.policy") }}</p>
         </div>
         <div class="space-y-2">
-          <label class="text-sm font-medium text-gray-700">
+          <Label class="text-sm font-medium text-gray-700">
             {{ t("rotatePassword.confirmPassword") }}
-          </label>
+          </Label>
           <Input
             v-model="confirmation"
             :type="showPasswords ? 'text' : 'password'"

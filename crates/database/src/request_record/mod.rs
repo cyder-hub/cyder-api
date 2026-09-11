@@ -150,13 +150,21 @@ pub struct RequestRecordListQuery {
     pub filters: RequestRecordListFilters,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+    pub snapshot_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct RequestRecordListPage {
     pub items: Vec<RequestRecordListRow>,
     pub usage_facts: BTreeMap<i64, UsageFact>,
+    pub cost_summaries: BTreeMap<i64, super::cost_fact::RequestCostSummary>,
     pub next_cursor: Option<String>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+    pub total: Option<i64>,
+    pub snapshot_at: Option<i64>,
 }
 
 pub struct RequestRecordRepository;

@@ -369,12 +369,12 @@ test("Transform segment views consume all API context states without recreating 
 });
 
 test("Drawer integrates complete responsive panels without raw JSON rendering", async () => {
-  const [page, drawer, overview, usage, timeline, patch, transform, card, presentation] =
+  const [page, drawer, overview, diagnosticsPanel, timeline, patch, transform, card, presentation] =
     await Promise.all([
       readSource("src/pages/record/RecordPage.vue"),
       readSource("src/pages/record/components/RecordDetailDrawer.vue"),
       readSource("src/pages/record/components/RecordOverviewPanel.vue"),
-      readSource("src/pages/record/components/RecordUsagePanel.vue"),
+      readSource("src/pages/record/components/RecordDiagnosticsPanel.vue"),
       readSource("src/pages/record/components/RecordTimelinePanel.vue"),
       readSource("src/pages/record/components/RecordPatchPanel.vue"),
       readSource("src/pages/record/components/RecordTransformPanel.vue"),
@@ -394,27 +394,18 @@ test("Drawer integrates complete responsive panels without raw JSON rendering", 
   assert.match(drawer, /isDesktop \? 'right' : 'bottom'/);
   assert.match(drawer, /h-\[calc\(100dvh-0\.5rem\)\]/);
   assert.match(drawer, /TabsTrigger value="overview"/);
-  assert.match(drawer, /TabsTrigger value="cost"/);
-  assert.match(drawer, /TabsTrigger value="timeline"/);
-  assert.match(drawer, /TabsTrigger value="patch"/);
-  assert.match(drawer, /TabsTrigger value="transform"/);
+  assert.match(drawer, /TabsTrigger value="diagnostics"/);
   assert.match(drawer, /TabsTrigger value="payload"/);
-  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 6);
+  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 3);
   assert.match(drawer, /RecordOverviewPanel/);
-  assert.match(drawer, /RecordCostPanel/);
-  assert.match(drawer, /RecordTimelinePanel/);
-  assert.match(drawer, /RecordPatchPanel/);
-  assert.match(drawer, /RecordTransformPanel/);
+  assert.match(drawer, /RecordDiagnosticsPanel/);
   assert.match(drawer, /RecordPayloadPanel/);
-
-  for (const section of ["identity", "request", "target", "upstream", "outcome", "timing"]) {
-    assert.match(overview, new RegExp(`sections\\.${section}`));
+  for (const tab of ["timeline", "patch", "transform"]) {
+    assert.match(diagnosticsPanel, new RegExp(`TabsTrigger value="${tab}"`));
   }
-  assert.match(overview, /RecordUsagePanel/);
-  assert.match(usage, /recordPage\.usage\.title/);
-  assert.match(usage, /open-diagnostics/);
-  assert.match(overview, /copyValue/);
-  assert.match(overview, /missingReason/);
+  assert.match(overview, /first_token_after_ms/);
+  assert.match(overview, /billingRows/);
+  assert.doesNotMatch(overview, /version_no|providerCredentialId/);
   assert.match(timeline, /lifecycle\.synthesized/);
   assert.match(timeline, /v-for="event in decisionEvents"/);
   assert.doesNotMatch(timeline, /\.sort\(/);

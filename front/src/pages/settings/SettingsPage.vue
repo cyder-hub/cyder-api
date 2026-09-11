@@ -1,0 +1,43 @@
+<script setup lang="ts">
+import { nextTick, onMounted, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import { useRoute, useRouter } from "vue-router";
+import { ArrowLeft } from "lucide-vue-next";
+
+import { Button } from "@/components/ui/button";
+import SecurityPage from "@/pages/security/SecurityPage.vue";
+import PortableConfigSettingsSection from "./components/PortableConfigSettingsSection.vue";
+import SettingsFxSection from "./components/SettingsFxSection.vue";
+
+const { t } = useI18n();
+const route = useRoute();
+const router = useRouter();
+
+async function revealSection() {
+  await nextTick();
+  if (!["#security", "#fx-rate", "#portable-config"].includes(route.hash)) return;
+  document.querySelector(route.hash)?.scrollIntoView({ block: "start" });
+}
+
+watch(() => route.hash, revealSection);
+onMounted(revealSection);
+</script>
+
+<template>
+  <div class="flex h-full flex-col overflow-hidden">
+    <header class="flex h-16 shrink-0 items-center gap-3 border-b border-border px-4 sm:px-6">
+      <Button variant="ghost" size="icon-sm" :aria-label="t('settingsPage.back')" @click="router.push({ name: 'Dashboard' })">
+        <ArrowLeft />
+      </Button>
+      <h1 class="text-lg font-semibold tracking-tight">{{ t("settingsPage.title") }}</h1>
+    </header>
+
+    <main class="min-h-0 flex-1 overflow-y-auto">
+      <div class="mx-auto flex w-full max-w-4xl flex-col gap-10 px-4 py-6 sm:px-6 sm:py-10">
+        <SecurityPage />
+        <SettingsFxSection />
+        <PortableConfigSettingsSection />
+      </div>
+    </main>
+  </div>
+</template>

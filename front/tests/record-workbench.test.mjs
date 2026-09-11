@@ -25,7 +25,7 @@ const ROOT = new URL("../", import.meta.url);
 const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
 const item = (request_id) => ({ identity: { request_id } });
 
-test("typed filters map to the fixed API surface without search or offset paging", () => {
+test("typed filters map to the fixed API surface with numbered pagination", () => {
   const parsed = parseRecordRouteState({
     filter_request_id: "018f0f55-1111-7111-8111-111111111111",
     client_request_id: "caller-7",
@@ -48,10 +48,11 @@ test("typed filters map to the fixed API surface without search or offset paging
   assert.equal(params.provider_id, 8);
   assert.equal(params.operation, "GENERATION");
   assert.equal(params.status, "ERROR");
-  assert.equal(params.cursor, "opaque");
-  assert.equal(params.limit, 100);
+  assert.equal(params.cursor, undefined);
+  assert.equal(params.limit, undefined);
+  assert.equal(params.page, 1);
+  assert.equal(params.page_size, 100);
   assert.equal("search" in params, false);
-  assert.equal("page" in params, false);
 });
 
 test("int64 usage bounds survive route parsing and API serialization exactly", () => {
@@ -96,22 +97,26 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
   assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "cost" })
       .recordTab,
-    "cost",
+    "overview",
   );
   assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "timeline" })
       .recordTab,
-    "timeline",
+    "overview",
   );
   assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "patch" })
       .recordTab,
-    "patch",
+    "overview",
   );
   assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "transform" })
       .recordTab,
-    "transform",
+    "overview",
+  );
+  assert.equal(
+    parseRecordRouteState({ request_id: "direct", record_tab: "diagnostics" }).recordTab,
+    "diagnostics",
   );
   assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "payload" })
@@ -123,12 +128,8 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
     true,
   );
   assert.deepEqual(
-    buildRecordTabQuery(open.query, "timeline"),
-    { ...open.query, record_tab: "timeline" },
-  );
-  assert.deepEqual(
-    buildRecordTabQuery(open.query, "transform"),
-    { ...open.query, record_tab: "transform" },
+    buildRecordTabQuery(open.query, "diagnostics"),
+    { ...open.query, record_tab: "diagnostics" },
   );
   assert.deepEqual(
     buildRecordTabQuery(open.query, "payload"),
@@ -139,12 +140,13 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
       payload_mode: DEFAULT_PAYLOAD_ROUTE_MODE,
     },
   );
-  assert.deepEqual(buildRecordTabQuery(query, "patch"), query);
+  assert.deepEqual(buildRecordTabQuery(query, "overview"), query);
   assert.equal(recordTabRequiresDiagnostics("overview"), false);
   assert.equal(recordTabRequiresDiagnostics("cost"), false);
-  assert.equal(recordTabRequiresDiagnostics("timeline"), true);
-  assert.equal(recordTabRequiresDiagnostics("patch"), true);
-  assert.equal(recordTabRequiresDiagnostics("transform"), true);
+  assert.equal(recordTabRequiresDiagnostics("diagnostics"), true);
+  assert.equal(recordTabRequiresDiagnostics("timeline"), false);
+  assert.equal(recordTabRequiresDiagnostics("patch"), false);
+  assert.equal(recordTabRequiresDiagnostics("transform"), false);
   assert.equal(recordTabRequiresDiagnostics("payload"), false);
 });
 
@@ -228,7 +230,7 @@ test("record list route matching distinguishes a true no-op filter apply", () =>
   assert.equal(recordListRouteMatches({ status: "ERROR" }, filters), true);
   assert.equal(
     recordListRouteMatches({ status: "ERROR", cursor: "older" }, filters),
-    false,
+    true,
   );
   assert.equal(
     recordListRouteMatches(
@@ -239,13 +241,13 @@ test("record list route matching distinguishes a true no-op filter apply", () =>
   );
 });
 
-test("list loading appends by opaque cursor and restarts on filter change", async () => {
+test("list loads numbered snapshot pages and restarts on filter change", async () => {
   setActivePinia(createPinia());
   const calls = [];
   const pages = [
-    { items: [item("a")], next_cursor: "cursor-a" },
-    { items: [item("b")], next_cursor: null },
-    { items: [item("error-a")], next_cursor: null },
+    { items: [item("a")], next_cursor: null, page: 1, page_size: 1, total: 2, snapshot_at: 100 },
+    { items: [item("b")], next_cursor: null, page: 2, page_size: 1, total: 2, snapshot_at: 100 },
+    { items: [item("error-a")], next_cursor: null, page: 1, page_size: 1, total: 1, snapshot_at: 200 },
   ];
   const list = useRecordList((key) => key, {
     getRequestRecordList: async (params) => {
@@ -254,16 +256,16 @@ test("list loading appends by opaque cursor and restarts on filter change", asyn
     },
   });
 
-  await list.loadFirst(DEFAULT_RECORD_FILTERS, "", 50);
+  await list.loadFirst(DEFAULT_RECORD_FILTERS, "", 1);
   await list.loadNext();
   assert.deepEqual(
     list.records.value.map((entry) => entry.identity.request_id),
-    ["a", "b"],
+    ["b"],
   );
-  assert.equal(calls[1].cursor, "cursor-a");
-  assert.deepEqual(list.cursorChain.value, ["cursor-a"]);
+  assert.equal(calls[1].page, 2);
+  assert.equal(calls[1].snapshot_at, 100);
 
-  await list.loadFirst({ ...DEFAULT_RECORD_FILTERS, status: "ERROR" }, "", 50);
+  await list.loadFirst({ ...DEFAULT_RECORD_FILTERS, status: "ERROR" }, "", 1);
   assert.deepEqual(
     list.records.value.map((entry) => entry.identity.request_id),
     ["error-a"],
@@ -271,29 +273,33 @@ test("list loading appends by opaque cursor and restarts on filter change", asyn
   assert.deepEqual(list.cursorChain.value, []);
 });
 
-test("stale continuation pages are discarded after the filter query changes", async () => {
+test("stale numbered pages are discarded after the filter query changes", async () => {
   setActivePinia(createPinia());
   let resolveStaleContinuation;
   const list = useRecordList((key) => key, {
     getRequestRecordList: async (params) => {
-      if (params.cursor === "old-next") {
+      if (params.page === 2) {
         return new Promise((resolve) => {
           resolveStaleContinuation = resolve;
         });
       }
       if (params.status === "ERROR") {
-        return { items: [item("new-filter")], next_cursor: "new-next" };
+        return { items: [item("new-filter")], next_cursor: null, page: 1, page_size: 1, total: 1, snapshot_at: 200 };
       }
-      return { items: [item("old-filter")], next_cursor: "old-next" };
+      return { items: [item("old-filter")], next_cursor: null, page: 1, page_size: 1, total: 2, snapshot_at: 100 };
     },
   });
 
-  await list.loadFirst(DEFAULT_RECORD_FILTERS, "", 50);
+  await list.loadFirst(DEFAULT_RECORD_FILTERS, "", 1);
   const staleContinuation = list.loadNext();
-  await list.loadFirst({ ...DEFAULT_RECORD_FILTERS, status: "ERROR" }, "", 50);
+  await list.loadFirst({ ...DEFAULT_RECORD_FILTERS, status: "ERROR" }, "", 1);
   resolveStaleContinuation({
     items: [item("stale-continuation")],
-    next_cursor: "stale-next",
+    next_cursor: null,
+    page: 2,
+    page_size: 1,
+    total: 2,
+    snapshot_at: 100,
   });
   await staleContinuation;
 
@@ -301,8 +307,8 @@ test("stale continuation pages are discarded after the filter query changes", as
     list.records.value.map((entry) => entry.identity.request_id),
     ["new-filter"],
   );
-  assert.equal(list.nextCursor.value, "new-next");
-  assert.deepEqual(list.cursorChain.value, []);
+  assert.equal(list.currentPage.value, 1);
+  assert.equal(list.total.value, 1);
 });
 
 test("detail loading is independent, keeps errors in place, and retries", async () => {
@@ -349,7 +355,7 @@ test("Drawer close requests are one-shot until a new open cycle", () => {
   assert.equal(closeCount, 2);
 });
 
-test("Record page implements push/back/replace restoration and the responsive six-tab Drawer", async () => {
+test("Record page implements push/back restoration and the responsive three-tab Drawer", async () => {
   const [page, drawer, overview, payload] = await Promise.all([
     readSource("src/pages/record/RecordPage.vue"),
     readSource("src/pages/record/components/RecordDetailDrawer.vue"),
@@ -375,16 +381,9 @@ test("Record page implements push/back/replace restoration and the responsive si
   assert.match(drawer, /@update:open="handleOpenChange"/);
   assert.match(drawer, /@click="requestClose"/);
   assert.match(drawer, /TabsTrigger value="overview"/);
-  assert.match(drawer, /TabsTrigger value="cost"/);
-  assert.match(drawer, /TabsTrigger value="timeline"/);
-  assert.match(drawer, /TabsTrigger value="patch"/);
-  assert.match(drawer, /TabsTrigger value="transform"/);
+  assert.match(drawer, /TabsTrigger value="diagnostics"/);
   assert.match(drawer, /TabsTrigger value="payload"/);
-  assert.ok(
-    drawer.indexOf('TabsTrigger value="transform"') <
-      drawer.indexOf('TabsTrigger value="payload"'),
-  );
-  assert.match(drawer, /RecordTransformPanel/);
+  assert.match(drawer, /RecordDiagnosticsPanel/);
   assert.match(drawer, /RecordPayloadPanel/);
   assert.match(drawer, /:detail-loading="detailLoading"/);
   assert.match(drawer, /:detail-error="detailError"/);
@@ -392,10 +391,9 @@ test("Record page implements push/back/replace restoration and the responsive si
   assert.match(drawer, /overflow-x-auto/);
   assert.match(payload, /PayloadStageMatrix/);
   assert.match(payload, /PayloadAnalysisWorkbench/);
-  assert.match(payload, /captureAxis[\s\S]*readAxis[\s\S]*analysisAxis/);
+  assert.doesNotMatch(payload, /captureAxis|readAxis|analysisAxis/);
   assert.doesNotMatch(payload, /<a\b/i);
-  assert.match(overview, /sectionProps\.fields\.map\(\(detailField\) =>/);
-  assert.doesNotMatch(overview, /\(\) =>\s*sectionProps\.fields\?\.map/);
+  assert.match(overview, /billingRows/);
   assert.doesNotMatch(overview, /Timeline|Payload|record_tab/);
 });
 

@@ -5,6 +5,7 @@ import { ArrowUpDown, Search, X } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -96,14 +97,15 @@ function handleOnlyEnabledChange(value: boolean | "indeterminate") {
             @update:model-value="emit('update:searchInput', String($event))"
             @keydown.enter="emit('applySearch')"
           />
-          <button
+          <Button
             v-if="props.searchInput"
-            type="button"
-            class="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-gray-400 transition-colors hover:text-gray-600"
+            variant="ghost"
+            size="icon-sm"
+            class="absolute inset-y-0 right-0 h-full text-gray-400 hover:text-gray-600"
             @click="emit('clearSearch')"
           >
             <X class="h-4 w-4" />
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -161,13 +163,13 @@ function handleOnlyEnabledChange(value: boolean | "indeterminate") {
     </div>
 
     <div class="mt-4 flex flex-col gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
-      <label class="inline-flex items-center gap-2 text-sm text-gray-600">
+      <Label class="inline-flex items-center gap-2 text-sm text-gray-600">
         <Checkbox
           :model-value="props.filters.only_enabled"
           @update:model-value="handleOnlyEnabledChange"
         />
         <span>{{ $t("providerRuntimePage.activeOnly") }}</span>
-      </label>
+      </Label>
       <Button variant="outline" class="sm:hidden" @click="emit('applySearch')">
         {{ $t("recordPage.filter.applyButton") }}
       </Button>

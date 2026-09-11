@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-vue-next";
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { FxRateFact } from "@/services/types";
 import { formatTimestamp } from "@/utils/datetime";
 import {
@@ -46,7 +47,7 @@ function handleContinuation() {
       <div class="divide-y divide-gray-100 md:hidden">
         <article v-for="fact in facts" :key="fact.id" :data-fx-fact-id="fact.id" class="space-y-3 p-4 scroll-mt-4" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
           <div class="flex items-start justify-between gap-3">
-            <div><p class="text-sm font-semibold text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p><p class="mt-1 text-xs text-gray-500">#{{ fact.id }} · {{ fact.source.toUpperCase() }}</p></div>
+            <div><p class="text-sm font-semibold text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p><p class="mt-1 text-xs text-gray-500">{{ fact.source.toUpperCase() }}</p></div>
             <Badge class="bg-gray-50 text-gray-700">{{ t(derivationLabelKey(fact.derivation)) }}</Badge>
           </div>
           <dl class="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
@@ -59,19 +60,19 @@ function handleContinuation() {
         </article>
       </div>
       <div class="hidden overflow-x-auto md:block">
-        <table class="w-full min-w-[860px] text-left text-xs">
-          <thead class="border-b border-gray-100 bg-gray-50 text-gray-500"><tr><th class="px-4 py-3 font-medium">{{ t("fxRatePage.facts.pair") }}</th><th class="px-4 py-3 font-medium">{{ t("fxRatePage.facts.source") }}</th><th class="px-4 py-3 font-medium">{{ t("fxRatePage.facts.ratio") }}</th><th class="px-4 py-3 font-medium">{{ t("fxRatePage.facts.derivation") }}</th><th class="px-4 py-3 font-medium">{{ t("fxRatePage.facts.observed") }}</th><th class="px-4 py-3 font-medium">{{ t("fxRatePage.facts.reason") }}</th></tr></thead>
-          <tbody class="divide-y divide-gray-100">
-            <tr v-for="fact in facts" :key="fact.id" :data-fx-fact-id="fact.id" class="scroll-mt-4 align-top" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
-              <td class="px-4 py-3"><p class="font-medium text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p><p class="mt-1 text-gray-400">#{{ fact.id }}</p></td>
-              <td class="px-4 py-3 text-gray-700"><p>{{ fact.source.toUpperCase() }}</p><p class="mt-1">{{ fact.observation_kind }}</p></td>
-              <td class="max-w-64 break-all px-4 py-3 font-mono text-gray-800">{{ formatFxRatio(fact.rate_numerator, fact.rate_denominator) }}</td>
-              <td class="px-4 py-3 text-gray-700">{{ t(derivationLabelKey(fact.derivation)) }}</td>
-              <td class="px-4 py-3 text-gray-700"><p>{{ fact.provider_date ?? t("common.notAvailable") }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.publishedShort") }} {{ fact.published_at == null ? t("common.notAvailable") : formatDate(fact.published_at) }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.fetchedShort") }} {{ formatDate(fact.observed_at) }}</p></td>
-              <td class="max-w-56 px-4 py-3 text-gray-600"><p class="truncate" :title="fact.manual_reason ?? undefined">{{ fact.manual_reason ?? t("common.notAvailable") }}</p><p v-if="fact.parent_fact_ids.length" class="mt-1 text-gray-400">{{ t("fxRatePage.facts.parents", { ids: fact.parent_fact_ids.join(', ') }) }}</p></td>
-            </tr>
-          </tbody>
-        </table>
+        <Table class="min-w-[860px] text-xs">
+          <TableHeader><TableRow class="bg-gray-50 hover:bg-gray-50"><TableHead>{{ t("fxRatePage.facts.pair") }}</TableHead><TableHead>{{ t("fxRatePage.facts.source") }}</TableHead><TableHead>{{ t("fxRatePage.facts.ratio") }}</TableHead><TableHead>{{ t("fxRatePage.facts.derivation") }}</TableHead><TableHead>{{ t("fxRatePage.facts.observed") }}</TableHead><TableHead>{{ t("fxRatePage.facts.reason") }}</TableHead></TableRow></TableHeader>
+          <TableBody>
+            <TableRow v-for="fact in facts" :key="fact.id" :data-fx-fact-id="fact.id" class="scroll-mt-4 align-top" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
+              <TableCell><p class="font-medium text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p></TableCell>
+              <TableCell class="text-gray-700"><p>{{ fact.source.toUpperCase() }}</p><p class="mt-1">{{ fact.observation_kind }}</p></TableCell>
+              <TableCell class="max-w-64 break-all font-mono text-gray-800">{{ formatFxRatio(fact.rate_numerator, fact.rate_denominator) }}</TableCell>
+              <TableCell class="text-gray-700">{{ t(derivationLabelKey(fact.derivation)) }}</TableCell>
+              <TableCell class="text-gray-700"><p>{{ fact.provider_date ?? t("common.notAvailable") }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.publishedShort") }} {{ fact.published_at == null ? t("common.notAvailable") : formatDate(fact.published_at) }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.fetchedShort") }} {{ formatDate(fact.observed_at) }}</p></TableCell>
+              <TableCell class="max-w-56 text-gray-600"><p v-if="fact.manual_reason" class="truncate" :title="fact.manual_reason">{{ fact.manual_reason }}</p></TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
       </div>
       <div v-if="hasMore || (error && facts.length)" class="border-t border-gray-100 p-4">
         <Button variant="outline" class="w-full" :disabled="loading" @click="handleContinuation">

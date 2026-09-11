@@ -1,6 +1,7 @@
 use chrono::Utc;
 use diesel::prelude::*;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 use super::{
@@ -60,6 +61,18 @@ pub struct PersistedCostFact {
     pub request_record_id: i64,
     pub created_at: i64,
     pub fact: StoredCostFactV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestCostSummary {
+    pub request_record_id: i64,
+    pub rating_status: String,
+    pub currency_code: Option<String>,
+    pub calculated_amount_picos: Option<i64>,
+    pub known_subtotal_amount_picos: Option<i64>,
+    pub settlement_status: Option<String>,
+    pub settlement_currency_code: Option<String>,
+    pub settled_amount_picos: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

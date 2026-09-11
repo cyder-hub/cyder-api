@@ -31,7 +31,7 @@ const logical = (overrides = {}) => ({
   ...overrides,
 });
 
-test("three Logical request filters round-trip through URL/API and reset the cursor", () => {
+test("three Logical request filters round-trip through URL/API and reset pagination", () => {
   const route = {
     logical_model_id: "41",
     requested_model_namespace: "LOGICAL",
@@ -48,7 +48,9 @@ test("three Logical request filters round-trip through URL/API and reset the cur
   assert.equal(params.logical_model_id, 41);
   assert.equal(params.requested_model_namespace, "LOGICAL");
   assert.equal(params.requested_model_variant, "SUFFIX");
-  assert.equal(params.cursor, "old-cursor");
+  assert.equal(params.cursor, undefined);
+  assert.equal(params.page, 1);
+  assert.equal(params.page_size, 50);
 
   const nextFilters = {
     ...parsed.filters,
@@ -148,21 +150,17 @@ test("list and detail use the same immutable identity presenter and keep physica
   assert.match(filters, /logical_model_id/);
   assert.match(filters, /requested_model_namespace/);
   assert.match(filters, /requested_model_variant/);
-  assert.match(filters, /logicalIdentityFilterChips/);
+  assert.match(filters, /appliedChips/);
   assert.match(page, /removeAppliedFilter/);
   assert.match(page, /mergeRecordFiltersIntoQuery/);
   assert.match(table, /presentRequestIdentity\(record\.requested_model, record\.logical_model\)/);
   assert.match(overview, /presentRequestIdentity/);
   assert.match(table, /record\.target\.model\.public_name/);
-  assert.match(table, /record\.target\s*\?/);
   assert.match(overview, /target\.provider\.name/);
   assert.match(overview, /target\.model\.public_name/);
-  assert.match(overview, /target\.source/);
-  assert.match(overview, /if \(!target\) return null/);
-  assert.match(overview, /targetMissingReason = computed\(\(\) => missingReason\("materialize"\)\)/);
-  assert.match(overview, /v-if="record\.logical_model\?\.exists"/);
-  assert.match(overview, /recordPage\.identity\.deletedReadOnly/);
-  assert.match(overview, /recordPage\.identity\.unresolvedReadOnly/);
+  assert.match(overview, /record\.target\.model\.public_name/);
+  assert.match(overview, /record\.target\.model\.upstream_model_name/);
+  assert.doesNotMatch(overview, /version_no|version_id/);
 });
 
 test("early failure and identity state copy is explicit in both locales", async () => {

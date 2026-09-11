@@ -30,8 +30,7 @@ test("Provider Credential filter and historical credential labels use the termin
   assert.match(filters, /filters\.provider_credential_id/);
   assert.match(filters, /providerCredentialIdLabel/);
   assert.doesNotMatch(filters, /providerKeyIdLabel/);
-  assert.match(overview, /providerCredentialId/);
-  assert.match(overview, /providerCredentialMask/);
+  assert.doesNotMatch(overview, /providerCredentialId|providerCredentialMask|provider_credential/);
   for (const messages of [en, zh]) {
     assert.ok(messages.recordPage.filter.providerCredentialIdLabel);
     assert.ok(messages.recordPage.detail.fields.providerCredentialId);
@@ -39,27 +38,24 @@ test("Provider Credential filter and historical credential labels use the termin
   }
 });
 
-test("desktop and mobile record views open by canonical request ID", async () => {
+test("desktop and mobile record views use canonical request IDs without displaying them as a column", async () => {
   const source = await readSource("src/pages/record/components/RecordTable.vue");
-  assert.match(source, /break-all[\s\S]*record\.identity\.request_id/);
-  assert.match(source, /truncate font-mono[\s\S]*record\.identity\.request_id/);
-  assert.match(source, /emit\('open', record\.identity\.request_id\)/);
+  assert.match(source, /\$emit\('open', record\.identity\.request_id\)/);
+  assert.doesNotMatch(source, /\{\{\s*record\.identity\.request_id\s*\}\}/);
   assert.doesNotMatch(source, /record\.id\b/);
 });
 
-test("Overview panel shows historical versions and redacted HTTP target evidence", async () => {
+test("Overview panel shows operator-facing names without internal identities or raw targets", async () => {
   const source = await readSource(
     "src/pages/record/components/RecordOverviewPanel.vue",
   );
-  assert.match(source, /record\.identity\.request_id/);
-  assert.match(source, /record\.identity\.client_request_id/);
-  assert.match(source, /record\.api_key\.version_no/);
-  assert.match(source, /record\.request\.route_id/);
-  assert.match(source, /upstream\.request_target/);
-  assert.match(source, /target\.model\.version_no/);
+  assert.doesNotMatch(source, /record\.identity\.request_id|record\.identity\.client_request_id/);
+  assert.doesNotMatch(source, /version_no|version_id/);
+  assert.match(source, /record\.api_key\.name/);
+  assert.match(source, /record\.target\.provider\.name/);
+  assert.match(source, /record\.target\.model\.public_name/);
   assert.doesNotMatch(source, /downstream_request_url/);
-  assert.doesNotMatch(source, /source\?\.base_url/);
-  assert.match(source, /await copyText\(content\)/);
+  assert.doesNotMatch(source, /request_target|route_id|source\?\.base_url/);
   assert.doesNotMatch(source, /Record ID|record\.id\b/);
 });
 

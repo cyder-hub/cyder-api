@@ -60,7 +60,7 @@
           <Label for="provider_enabled" class="cursor-pointer text-gray-700">
             {{ $t("providerEditPage.labelEnabled") }}
           </Label>
-          <Checkbox id="provider_enabled" v-model="editingData.is_enabled" />
+          <Switch id="provider_enabled" v-model="editingData.is_enabled" />
         </div>
 
         <div v-if="editingData.id" class="space-y-1.5">
@@ -256,7 +256,7 @@
                 {{ $t(`providerEditPage.sources.operations.${operation.key}.help`) }}
               </p>
             </div>
-            <Checkbox :id="`quick-source-${operation.key}`" v-model="quickStart[operation.enabledKey]" />
+            <Switch :id="`quick-source-${operation.key}`" v-model="quickStart[operation.enabledKey]" />
           </div>
           <Label :for="`quick-source-path-${operation.key}`" class="text-xs text-gray-600">
             {{ $t("providerEditPage.sources.operationPathOverride") }}
@@ -274,7 +274,7 @@
         <Label for="provider_quick_start_proxy" class="cursor-pointer text-gray-700">
           {{ $t("providerEditPage.labelUseProxy") }}
         </Label>
-        <Checkbox id="provider_quick_start_proxy" v-model="quickStart.use_proxy" />
+        <Switch id="provider_quick_start_proxy" v-model="quickStart.use_proxy" />
       </div>
     </div>
 
@@ -372,7 +372,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,

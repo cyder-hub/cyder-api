@@ -11,10 +11,15 @@
         <RecordFilters
           :filters="draftFilters"
           :applied-filters="store.filters"
-          :panel-open="filterPanelOpen"
           :advanced-open="advancedFiltersOpen"
+          :provider-options="filterOptions.providers"
+          :model-options="filterOptions.models"
+          :logical-model-options="filterOptions.logicalModels"
+          :api-key-options="filterOptions.apiKeys"
+          :source-options="filterOptions.sources"
+          :credential-options="filterOptions.credentials"
           @update-filter="updateDraftFilter"
-          @toggle-panel="filterPanelOpen = !filterPanelOpen"
+          @select-filter="applyDiscreteFilters"
           @toggle-advanced="advancedFiltersOpen = !advancedFiltersOpen"
           @apply="applyFilters"
           @reset="resetFilters"
@@ -26,9 +31,11 @@
           :loading="loading"
           :loading-more="loadingMore"
           :error="error"
-          :next-cursor="nextCursor"
+          :current-page="currentPage"
+          :page-size="pageSize"
+          :total="total"
           @open="openRecord"
-          @continue="loadNext"
+          @page="loadPage"
           @retry="retryList"
         />
       </div>
@@ -44,9 +51,6 @@
       :cost-loading="cost.loading.value"
       :cost-error="cost.error.value"
       :cost-view="cost.view.value"
-      :cost-runtime-loading="cost.runtimeLoading.value"
-      :cost-runtime-error="cost.runtimeError.value"
-      :cost-runtime="cost.runtime.value"
       :diagnostics-loading="diagnostics.loading.value"
       :diagnostics-error="diagnostics.error.value"
       :diagnostics="diagnostics.diagnostics.value"
@@ -69,7 +73,6 @@
       @update-tab="changeRecordTab"
       @retry-detail="detail.retry"
       @retry-cost="cost.retry"
-      @retry-cost-runtime="cost.retryRuntime"
       @retry-diagnostics="diagnostics.retry"
       @retry-payload-metadata="payload.retryMetadata"
       @update-payload-stage="changePayloadStage"
@@ -90,6 +93,10 @@ import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
 import * as recordService from "@/services/records";
 import * as costFactService from "@/services/costFacts";
+import * as providerService from "@/services/providers";
+import * as modelService from "@/services/models";
+import * as logicalModelService from "@/services/logicalModels";
+import * as apiKeyService from "@/services/apiKeys";
 import { downloadManagerArtifact } from "@/services/managerArtifactRuntime";
 import { useAuthStore } from "@/store/authStore";
 import RecordDetailDrawer from "./components/RecordDetailDrawer.vue";
@@ -128,15 +135,14 @@ import {
   type RecordTab,
 } from "./composables/useRecordQuery";
 import type { PayloadAnalysisMode } from "./payload-analysis/contracts";
-import type { RecordFilters as RecordFilterState } from "./types";
-import { COST_RECORD_RETURN_STATE } from "@/pages/cost/composables/costContextLinks";
+import type { FilterOption, RecordFilters as RecordFilterState } from "./types";
+import { sourceProfileLabel } from "@/pages/provider-edit/composables/sourceProfileContract";
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const listScrollElement = ref<HTMLElement | null>(null);
-const filterPanelOpen = ref(false);
 const advancedFiltersOpen = ref(false);
 const selectedRequestId = ref("");
 const activeRecordTab = ref<RecordTab>("overview");
@@ -144,23 +150,96 @@ const activePayloadStage = ref<PayloadRouteStage>(DEFAULT_PAYLOAD_ROUTE_STAGE);
 const activePayloadMode = ref<PayloadAnalysisMode>(DEFAULT_PAYLOAD_ROUTE_MODE);
 const ready = ref(false);
 const draftFilters = reactive<RecordFilterState>({ ...DEFAULT_RECORD_FILTERS });
+const dirtyInputFilters = new Set<keyof RecordFilterState>();
+const filterOptions = reactive({
+  providers: [] as FilterOption[],
+  models: [] as FilterOption[],
+  logicalModels: [] as FilterOption[],
+  apiKeys: [] as FilterOption[],
+  sources: [] as FilterOption[],
+  credentials: [] as FilterOption[],
+});
 
 const list = useRecordList(t, recordService);
 const {
   records,
-  nextCursor,
+  currentPage,
+  pageSize,
+  total,
   loading,
   loadingMore,
   error,
   loadFirst,
-  loadNext,
+  loadPage,
   matchesCache,
   store,
 } = list;
+
+const sourceHost = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+const loadFilterOptions = async () => {
+  const [providers, models, logicalModels, apiKeys] = await Promise.allSettled([
+    providerService.getProviderDetailList(),
+    modelService.getModelSummaryList(),
+    logicalModelService.getLogicalModelList(),
+    apiKeyService.getApiKeyList(),
+  ]);
+  const providerItems = providers.status === "fulfilled" ? providers.value : [];
+  const providerName = new Map(
+    providerItems.map(({ provider }) => [provider.id, provider.name]),
+  );
+  filterOptions.providers = [
+    ...providerItems.map(({ provider }) => ({
+      value: String(provider.id),
+      label: provider.name,
+    })),
+  ];
+  filterOptions.models = [
+    ...(models.status === "fulfilled" ? models.value : []).map((model) => ({
+      value: String(model.id),
+      label: model.public_name,
+      providerId: String(model.provider_id),
+    })),
+  ];
+  filterOptions.logicalModels = [
+    ...(logicalModels.status === "fulfilled" ? logicalModels.value : []).map(
+      ({ logical_model: logical }) => ({
+        value: String(logical.id),
+        label: logical.public_name,
+      }),
+    ),
+  ];
+  filterOptions.apiKeys = [
+    ...(apiKeys.status === "fulfilled" ? apiKeys.value : []).map((key) => ({
+      value: String(key.id),
+      label: `${key.name} · ${key.key_prefix}••••${key.key_last4}`,
+    })),
+  ];
+  filterOptions.sources = [
+    ...providerItems.flatMap(({ provider }) =>
+      provider.upstream_sources.map((source) => ({
+        value: String(source.id),
+        label: `${providerName.get(source.provider_id) || provider.name} · ${sourceProfileLabel(source.profile_type)} · ${sourceHost(source.base_url)}`,
+      })),
+    ),
+  ];
+  filterOptions.credentials = [
+    ...providerItems.flatMap(({ provider, provider_credentials: credentials }) =>
+      credentials.map((credential) => ({
+        value: String(credential.id),
+        label: `${provider.name} · ${credential.description || `${credential.key_prefix}••••${credential.key_last4}`}`,
+      })),
+    ),
+  ];
+};
 const detail = useRecordDetail(t, recordService);
 const cost = useRecordCost(t, {
   getRequestCostFacts: costFactService.getRequestCostFacts,
-  getRequestEvidenceRuntime: recordService.getRequestEvidenceRuntime,
 });
 const diagnostics = useRecordDiagnostics(t, recordService);
 const payload = useRecordPayload(t, recordService);
@@ -224,7 +303,9 @@ const normalizeInvalidTab = async () => {
 
 const applyRouteState = async ({ forceListRefresh = false } = {}) => {
   const parsed = parseRecordRouteState(route.query);
+  const pendingInputs = [...dirtyInputFilters].map((key) => [key, draftFilters[key]] as const);
   Object.assign(draftFilters, parsed.filters);
+  for (const [key, value] of pendingInputs) draftFilters[key] = value as never;
   const previousRequestId = selectedRequestId.value;
   const previousTab = activeRecordTab.value;
   const previousPayloadStage = activePayloadStage.value;
@@ -243,6 +324,7 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
     payloadOutput.reset();
     payloadAnalysis.beginRequest(parsed.selectedRequestId);
     detailRequest = detail.load(parsed.selectedRequestId);
+    costRequest = cost.load(parsed.selectedRequestId);
   } else if (!parsed.selectedRequestId && previousRequestId) {
     detail.reset();
     cost.reset();
@@ -252,9 +334,6 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
     payloadAnalysis.reset("drawer-close");
     await restoreScroll();
   } else if (parsed.selectedRequestId) {
-    if (previousTab === "cost" && parsed.recordTab !== "cost") {
-      cost.reset();
-    }
     if (previousTab === "payload" && parsed.recordTab !== "payload") {
       changePayloadContext("tab-exit");
     } else if (
@@ -270,7 +349,7 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
   ) {
     diagnosticsRequest = diagnostics.load(parsed.selectedRequestId);
   }
-  if (parsed.selectedRequestId && parsed.recordTab === "cost") {
+  if (parsed.selectedRequestId && parsed.recordTab === "overview" && !cost.view.value) {
     costRequest = cost.load(parsed.selectedRequestId);
   }
 
@@ -283,6 +362,16 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
 
 const updateDraftFilter = (key: keyof RecordFilterState, value: string) => {
   draftFilters[key] = value as never;
+  dirtyInputFilters.add(key);
+};
+
+const applyDiscreteFilters = async (updates: Partial<RecordFilterState>) => {
+  const parsed = parseRecordRouteState(route.query);
+  const filters = { ...parsed.filters, ...updates };
+  for (const [key, value] of Object.entries(updates) as Array<[keyof RecordFilterState, RecordFilterState[keyof RecordFilterState]]>) {
+    draftFilters[key] = value as never;
+  }
+  await router.replace({ query: mergeRecordFiltersIntoQuery(route.query, filters) });
 };
 
 const replaceListFilters = async () => {
@@ -295,14 +384,15 @@ const replaceListFilters = async () => {
 };
 
 const applyFilters = async () => {
-  filterPanelOpen.value = false;
+  advancedFiltersOpen.value = false;
+  dirtyInputFilters.clear();
   await replaceListFilters();
 };
 
 const resetFilters = async () => {
   Object.assign(draftFilters, DEFAULT_RECORD_FILTERS);
+  dirtyInputFilters.clear();
   advancedFiltersOpen.value = false;
-  filterPanelOpen.value = false;
   await replaceListFilters();
 };
 
@@ -331,10 +421,7 @@ const closeRecord = async () => {
   payloadOutput.reset();
   payloadAnalysis.reset("drawer-close");
   const historyState = (globalThis.history?.state || {}) as Record<string, unknown>;
-  if (
-    historyState.requestRecordDrawerFromList === true ||
-    historyState[COST_RECORD_RETURN_STATE] === true
-  ) {
+  if (historyState.requestRecordDrawerFromList === true) {
     router.back();
     return;
   }
@@ -452,6 +539,7 @@ watch(
 );
 
 onMounted(async () => {
+  void loadFilterOptions();
   await normalizeInvalidTab();
   await applyRouteState({ forceListRefresh: true });
   ready.value = true;

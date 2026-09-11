@@ -79,8 +79,8 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
     </p>
   </div>
 
-  <div v-else class="flex flex-col gap-4 h-full">
-    <section class="rounded-lg border border-gray-200 bg-white">
+  <div v-else class="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+    <section class="h-fit min-w-0 rounded-lg border border-gray-200 bg-white">
       <SectionHeader
         :title="$t('dashboard.sections.operations.title')"
         class="border-b border-gray-100 px-4 py-4 sm:px-6"
@@ -121,11 +121,12 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
           </div>
 
           <div class="mt-3 flex flex-wrap gap-2" :aria-label="$t('dashboard.transform.distribution')">
-            <button
+            <Button
               v-for="bucket in props.operationsSection.transform_diagnostics.outcomes"
               :key="bucket.outcome"
-              type="button"
-              class="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300 disabled:cursor-default disabled:opacity-50"
+              variant="ghost"
+              size="sm"
+              class="h-auto rounded-full p-0 disabled:cursor-default"
               :disabled="bucket.request_count === 0"
               :aria-label="$t('dashboard.transform.outcomeRecords', {
                 outcome: props.transformOutcomeLabel(bucket.outcome),
@@ -137,7 +138,7 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
                 {{ props.transformOutcomeLabel(bucket.outcome) }}
                 <span class="ml-1 font-mono">{{ props.formatCount(bucket.request_count) }}</span>
               </Badge>
-            </button>
+            </Button>
           </div>
 
           <div v-if="props.topTransformIssues.length" class="mt-4">
@@ -153,9 +154,9 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
                 issue.reason_code,
                 issue.failure_origin,
               ].join('-')">
-                <button
-                  type="button"
-                  class="flex w-full min-w-0 items-start justify-between gap-3 py-2.5 text-left hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-300"
+                <Button
+                  variant="ghost"
+                  class="h-auto w-full min-w-0 items-start justify-between gap-3 rounded-none py-2.5 text-left hover:bg-gray-50"
                   @click="emit('viewTransformIssue', issue)"
                 >
                   <span class="min-w-0">
@@ -179,7 +180,7 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
                       }) }}
                     </span>
                   </span>
-                </button>
+                </Button>
               </li>
             </ul>
           </div>
@@ -267,7 +268,7 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
       </div>
     </section>
 
-    <section class="rounded-lg border border-gray-200 bg-white">
+    <section class="h-fit min-w-0 rounded-lg border border-gray-200 bg-white">
       <SectionHeader
         :title="$t('dashboard.sections.topProviders.title')"
         class="border-b border-gray-100 px-4 py-4 sm:px-6"
@@ -328,7 +329,7 @@ function formatKnownTokenLowerBound(usage: UsageAggregate) {
       </div>
     </section>
 
-    <section class="rounded-lg border border-gray-200 bg-white">
+    <section class="h-fit min-w-0 rounded-lg border border-gray-200 bg-white">
       <SectionHeader
         :title="$t('dashboard.sections.topModels.title')"
         class="border-b border-gray-100 px-4 py-4 sm:px-6"

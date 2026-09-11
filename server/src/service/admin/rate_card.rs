@@ -161,6 +161,17 @@ pub struct CreateRateCardVersionInput {
 }
 
 #[derive(Clone, Debug)]
+pub struct CreateRateCardWithVersionInput {
+    pub name: String,
+    pub description: Option<String>,
+    pub model_kind: ModelKind,
+    pub currency_code: String,
+    pub effective_from: i64,
+    pub pricing_schema_version: u32,
+    pub pricing: PricingPayloadV1,
+}
+
+#[derive(Clone, Debug)]
 pub enum PreviewRateCardSourceInput {
     PersistedVersion {
         rate_card_id: i64,
@@ -388,6 +399,53 @@ impl RateCardAdminService {
         };
         RateCardV1Writer::create_root(&self.mutation_runner.database(), root.clone()).await?;
         self.invalidate_card(root.id, None).await;
+        self.get(root.id).await
+    }
+
+    pub async fn create_with_version(
+        &self,
+        input: CreateRateCardWithVersionInput,
+    ) -> Result<RateCardDetail, RateCardAdminError> {
+        if input.pricing_schema_version != cyder_domain::cost::rate_card::PRICING_SCHEMA_VERSION {
+            return Err(RateCardAdminError::InvalidInput(Some(
+                "unsupported pricing_schema_version".into(),
+            )));
+        }
+        let now = Utc::now().timestamp_millis().max(0);
+        let name = normalize_name(&input.name)?;
+        let root = RateCardRootV1 {
+            id: self.mutation_runner.database().id_generator().generate_id(),
+            name_key: name.to_lowercase(),
+            name,
+            description: normalize_description(input.description)?,
+            model_kind: input.model_kind,
+            currency_code: CurrencyCode::parse(&input.currency_code).map_err(|_| {
+                RateCardAdminError::InvalidInput(Some("invalid currency_code".into()))
+            })?,
+            archived_at: None,
+            revision: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        let pricing = ValidatedPricingPayloadV1::try_new(root.model_kind, input.pricing)?;
+        let aggregate = RateCardAggregateV1 {
+            root: root.clone(),
+            versions: Vec::new(),
+        };
+        let plan = aggregate.plan_version(
+            0,
+            self.mutation_runner.database().id_generator().generate_id(),
+            input.effective_from,
+            pricing,
+            now,
+        )?;
+        let version_id = RateCardV1Writer::create_root_with_version(
+            &self.mutation_runner.database(),
+            root.clone(),
+            plan,
+        )
+        .await?;
+        self.invalidate_card(root.id, Some(version_id)).await;
         self.get(root.id).await
     }
 
@@ -924,7 +982,10 @@ fn build_preview_usage(
     requested: &BTreeMap<UsageMeter, Option<i64>>,
 ) -> Result<UsageFact, RateCardAdminError> {
     let profile = match model_kind {
-        ModelKind::Chat => UsageProducerProfile::OpenAiGeneration,
+        // CHAT Rate Cards are protocol-neutral and may price every CHAT meter.
+        // AnthropicGeneration is the complete generation usage profile, including
+        // cache-write observations, so it matches the Rate Card model-kind contract.
+        ModelKind::Chat => UsageProducerProfile::AnthropicGeneration,
         ModelKind::Embedding => UsageProducerProfile::OpenAiEmbedding,
         ModelKind::Rerank => UsageProducerProfile::OpenAiRerank,
     };
@@ -1129,5 +1190,37 @@ fn normalize_description(value: Option<String>) -> Result<Option<String>, RateCa
         )))
     } else {
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod preview_usage_tests {
+    use super::*;
+
+    #[test]
+    fn chat_preview_accepts_every_rate_card_meter() {
+        let requested = UsageMeter::ALL
+            .into_iter()
+            .map(|meter| {
+                let quantity = if meter == UsageMeter::RequestCount {
+                    1
+                } else {
+                    10
+                };
+                (meter, Some(quantity))
+            })
+            .collect();
+
+        let fact = build_preview_usage(ModelKind::Chat, &requested)
+            .expect("CHAT preview should accept every meter allowed by CHAT Rate Cards");
+
+        assert!(
+            fact.validate_for_profile(UsageProducerProfile::AnthropicGeneration)
+                .is_ok()
+        );
+        assert_eq!(
+            fact.meters().get(UsageMeter::TokenCacheWrite).quantity(),
+            Some(10)
+        );
     }
 }

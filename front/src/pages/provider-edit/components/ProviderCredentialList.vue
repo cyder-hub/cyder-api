@@ -1,6 +1,10 @@
 <template>
   <section class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
-    <SectionHeader :title="$t('providerEditPage.sectionApiKeys')">
+    <SectionHeader
+      :title="$t('providerEditPage.sectionApiKeys')"
+      :help="$t('providerEditPage.credentials.providerOwnership')"
+      :help-label="$t('providerEditPage.sectionApiKeys')"
+    >
       <template #meta>
         <p class="mt-1 text-xs text-gray-500">
           {{ editingData.provider_credentials.length }} {{ $t("providerEditPage.credentials.items") }}
@@ -15,10 +19,6 @@
         </div>
       </template>
     </SectionHeader>
-
-    <div class="rounded-lg border border-gray-200 bg-gray-50/60 px-3.5 py-3 text-xs leading-5 text-gray-600">
-      {{ $t("providerEditPage.credentials.providerOwnership") }}
-    </div>
 
     <div
       v-if="editingData.provider_credentials.length === 0"
@@ -41,9 +41,6 @@
             <code class="rounded bg-gray-100 px-2 py-1 text-xs text-gray-800">
               {{ keyMask(keyItem) }}
             </code>
-            <code class="rounded border border-gray-200 bg-white px-2 py-1 font-mono text-[11px] text-gray-500">
-              {{ $t("providerEditPage.credentials.keyId", { id: keyItem.id }) }}
-            </code>
             <Badge :variant="keyItem.is_enabled ? 'secondary' : 'outline'">
               {{
                 $t(
@@ -54,9 +51,7 @@
               }}
             </Badge>
           </div>
-          <p class="truncate text-sm text-gray-600">
-            {{ keyItem.description || $t("providerEditPage.credentials.noDescription") }}
-          </p>
+          <p v-if="keyItem.description" class="truncate text-sm text-gray-600">{{ keyItem.description }}</p>
           <p
             v-if="keyItem.checkMessage"
             class="text-xs"
@@ -168,10 +163,10 @@
             <Label>{{ $t("providerEditPage.tableHeaderDescription") }}</Label>
             <Input v-model="metadataDescription" :placeholder="$t('providerEditPage.placeholderDescription')" />
           </div>
-          <label class="flex items-center justify-between rounded-lg border border-gray-200 p-3 text-sm text-gray-700">
+          <Label class="flex items-center justify-between rounded-lg border border-gray-200 p-3 text-sm text-gray-700">
             {{ $t("providerEditPage.credentials.enabled") }}
-            <Checkbox v-model="metadataEnabled" />
-          </label>
+            <Switch v-model="metadataEnabled" />
+          </Label>
         </div>
         <DialogFooter>
           <Button variant="ghost" @click="closeMetadataDialog">{{ $t("common.cancel") }}</Button>
@@ -195,11 +190,10 @@
             }}
           </DialogDescription>
         </DialogHeader>
-        <textarea
+        <Textarea
           v-if="revealedSecret"
           readonly
-          rows="7"
-          class="flex w-full resize-none rounded-md border border-gray-200 bg-gray-50 px-3 py-2 font-mono text-sm text-gray-900 outline-none"
+          class="min-h-32 resize-none bg-gray-50 font-mono text-sm"
           :value="revealedSecret.api_key"
         />
         <DialogFooter>
@@ -233,7 +227,6 @@ import { useI18n } from "vue-i18n";
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -244,6 +237,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import * as providerService from "@/services/providers";
 import {
   isManagerReauthCancelled,

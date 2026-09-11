@@ -1,131 +1,21 @@
-<template>
-  <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
-    <Table>
-      <TableHeader>
-        <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
-          <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
-            {{ t("providerPage.table.name") }}
-          </TableHead>
-          <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
-            {{ t("providerPage.table.key") }}
-          </TableHead>
-          <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
-            {{ t("providerPage.table.sources") }}
-          </TableHead>
-          <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
-            {{ t("providerPage.table.status") }}
-          </TableHead>
-          <TableHead class="text-right text-xs font-medium uppercase tracking-wider text-gray-500">
-            {{ t("common.actions") }}
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        <TableRow v-for="provider in providers" :key="provider.id">
-          <TableCell>
-            <div class="font-medium text-gray-900">{{ provider.name }}</div>
-            <div class="mt-0.5 text-xs text-gray-500">
-              {{ t("providerPage.subtitle") }}
-            </div>
-          </TableCell>
-          <TableCell class="font-mono text-sm text-gray-700">
-            {{ provider.provider_key }}
-          </TableCell>
-          <TableCell>
-            <div class="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" class="font-mono text-[10px]">
-                {{ t("providerPage.sources.count", { count: provider.source_count }) }}
-              </Badge>
-              <span class="font-mono text-xs text-gray-500">
-                {{ t("providerPage.sources.enabled", { count: provider.enabled_source_count }) }}
-              </span>
-            </div>
-            <div v-if="provider.default_source_id" class="mt-1 flex items-center gap-2">
-              <Badge class="border-gray-900 bg-gray-900 font-mono text-[10px] text-white hover:bg-gray-900">
-                {{ t("providerPage.sources.default") }}
-              </Badge>
-              <span class="font-mono text-xs text-gray-700">
-                {{ provider.default_source_profile_type }} · #{{ provider.default_source_id }}
-              </span>
-            </div>
-            <Badge v-else class="mt-1 border-amber-200 bg-amber-50 font-mono text-[10px] text-amber-700 hover:bg-amber-50">
-              {{ t("providerPage.sources.noDefault") }}
-            </Badge>
-          </TableCell>
-          <TableCell>
-            <div class="flex flex-wrap items-center gap-2">
-              <Badge :class="providerStateClass(provider)" class="font-mono text-[11px]">
-                {{ providerStateLabel(provider) }}
-              </Badge>
-              <Badge
-                v-if="runtimeLevels[provider.id]"
-                :class="runtimeBadgeClass(runtimeLevels[provider.id])"
-                class="font-mono text-[11px]"
-              >
-                {{ runtimeLevelLabel(runtimeLevels[provider.id]) }}
-              </Badge>
-            </div>
-          </TableCell>
-          <TableCell class="text-right">
-            <div class="flex items-center justify-end gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                class="h-8 px-2 text-gray-600"
-                :aria-label="t('providerPage.viewCosts')"
-                @click="$emit('cost', provider)"
-              >
-                <BadgeDollarSign class="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                class="h-8 px-2 text-gray-600"
-                @click="$emit('edit', provider)"
-              >
-                <Server class="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                class="h-8 px-2 text-gray-600"
-                :aria-label="t('providerPage.sources.manage')"
-                @click="$emit('sources', provider)"
-              >
-                <Network class="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                class="h-8 px-2 text-gray-600"
-                @click="$emit('runtime', provider)"
-              >
-                <Activity class="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                class="h-8 px-2 text-gray-400 hover:text-red-600"
-                @click="$emit('delete', provider)"
-              >
-                <Trash2 class="h-4 w-4" />
-              </Button>
-            </div>
-          </TableCell>
-        </TableRow>
-      </TableBody>
-    </Table>
-  </div>
-</template>
-
 <script setup lang="ts">
-import { Activity, BadgeDollarSign, Network, Server, Trash2 } from "lucide-vue-next";
+import { MoreHorizontal } from "lucide-vue-next";
 
-import { useAppI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { ProviderSummaryItem } from "@/services/types";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAppI18n } from "@/i18n";
+import type { ProviderSummaryItem, UpstreamSource } from "@/services/types";
+import { sourceProfileLabel } from "@/pages/provider-edit/composables/sourceProfileContract";
 import type {
   ProviderBadgeClassResolver,
   ProviderLabelResolver,
@@ -136,6 +26,7 @@ import type {
 
 defineProps<{
   providers: ProviderSummaryItem[];
+  sourcesByProviderId: Map<number, UpstreamSource[]>;
   runtimeLevels: ProviderRuntimeLevelMap;
   providerStateLabel: ProviderLabelResolver;
   providerStateClass: ProviderBadgeClassResolver;
@@ -146,10 +37,111 @@ defineProps<{
 defineEmits<{
   edit: [provider: ProviderSummaryItem];
   sources: [provider: ProviderSummaryItem];
-  runtime: [provider: ProviderSummaryItem];
-  cost: [provider: ProviderSummaryItem];
+  records: [provider: ProviderSummaryItem];
   delete: [provider: ProviderSummaryItem];
 }>();
 
 const { t } = useAppI18n();
+
+function sourceLabel(source: UpstreamSource) {
+  return sourceProfileLabel(source.profile_type);
+}
+
+function safeSourceUrl(source: UpstreamSource) {
+  if (!source.base_url) return "";
+  try {
+    const url = new URL(source.base_url);
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
 </script>
+
+<template>
+  <div class="overflow-hidden rounded-lg border border-border bg-background">
+    <Table>
+      <TableHeader>
+        <TableRow class="bg-muted/50 hover:bg-muted/50">
+          <TableHead>{{ t("providerPage.table.name") }}</TableHead>
+          <TableHead>{{ t("providerPage.table.key") }}</TableHead>
+          <TableHead>{{ t("providerPage.table.sources") }}</TableHead>
+          <TableHead>{{ t("providerPage.table.status") }}</TableHead>
+          <TableHead class="text-right">{{ t("common.actions") }}</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        <TableRow v-for="provider in providers" :key="provider.id">
+          <TableCell class="font-medium">{{ provider.name }}</TableCell>
+          <TableCell class="font-mono text-xs text-muted-foreground">
+            {{ provider.provider_key }}
+          </TableCell>
+          <TableCell>
+            <TooltipProvider :delay-duration="180">
+              <div class="flex max-w-xl flex-wrap gap-1.5">
+                <Tooltip v-for="source in sourcesByProviderId.get(provider.id) ?? []" :key="source.id">
+                  <TooltipTrigger as-child>
+                    <Badge :variant="source.is_default ? 'default' : 'outline'" :class="!source.is_enabled && 'opacity-50 line-through'">
+                      {{ sourceLabel(source) }}
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent class="max-w-sm space-y-1.5 p-3">
+                    <p v-if="safeSourceUrl(source)" class="break-all font-mono text-xs">{{ safeSourceUrl(source) }}</p>
+                    <p class="text-xs">{{ source.is_enabled ? t("common.enabled") : t("common.disabled") }}</p>
+                  </TooltipContent>
+                </Tooltip>
+              </div>
+            </TooltipProvider>
+          </TableCell>
+          <TableCell>
+            <div class="flex flex-wrap gap-1.5">
+              <Badge :class="providerStateClass(provider)">
+                {{ providerStateLabel(provider) }}
+              </Badge>
+              <Badge
+                v-if="runtimeLevels[provider.id]"
+                :class="runtimeBadgeClass(runtimeLevels[provider.id])"
+              >
+                {{ runtimeLevelLabel(runtimeLevels[provider.id]) }}
+              </Badge>
+            </div>
+          </TableCell>
+          <TableCell>
+            <div class="flex items-center justify-end gap-1">
+              <Button variant="ghost" size="sm" @click="$emit('records', provider)">
+                {{ t("providerPage.viewRecords") }}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <Button variant="ghost" size="icon-sm" :aria-label="t('common.more')">
+                    <MoreHorizontal />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem @select="$emit('edit', provider)">
+                      {{ t("common.edit") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="$emit('sources', provider)">
+                      {{ t("providerPage.sources.manage") }}
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem class="text-destructive" @select="$emit('delete', provider)">
+                      {{ t("common.delete") }}
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </TableCell>
+        </TableRow>
+      </TableBody>
+    </Table>
+  </div>
+</template>

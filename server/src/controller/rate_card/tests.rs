@@ -70,6 +70,47 @@ fn repeated_version_features_are_deduplicated_and_invalid_values_are_rejected() 
 }
 
 #[tokio::test]
+async fn create_with_version_persists_a_ready_card_in_one_request() {
+    let database = TestDatabase::new_sqlite_default("rate-card-create-with-version.sqlite").await;
+    let state = create_test_app_state(database.clone()).await;
+    let response = create_rate_card_router()
+        .with_state(Arc::clone(&state))
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/rate-card/with-version")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "name": "One-shot card",
+                        "description": null,
+                        "model_kind": "CHAT",
+                        "currency_code": "USD",
+                        "effective_from": chrono::Utc::now().timestamp_millis() + 10_000,
+                        "pricing_schema_version": 1,
+                        "pricing": pricing()
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["name"], "One-shot card");
+    assert_eq!(body["data"]["revision"], 1);
+    assert_eq!(body["data"]["versions"].as_array().unwrap().len(), 1);
+    let cards = RateCardV1Repository::list(&database).await.unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].root.revision, 1);
+    assert_eq!(cards[0].versions.len(), 1);
+}
+
+#[tokio::test]
 async fn inline_preview_uses_the_runtime_rating_contract_without_writes() {
     let database = TestDatabase::new_sqlite_default("rate-card-inline-preview.sqlite").await;
     let state = create_test_app_state(database.clone()).await;

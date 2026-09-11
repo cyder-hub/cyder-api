@@ -1,9 +1,9 @@
 <template>
   <div class="space-y-2">
     <div class="flex items-center justify-between gap-3">
-      <label :for="inputId" class="block text-sm font-medium text-gray-700">
+      <Label :for="inputId" class="block text-sm font-medium text-gray-700">
         {{ label }}
-      </label>
+      </Label>
       <span
         aria-hidden="true"
         class="font-mono text-[11px] tabular-nums text-gray-400"
@@ -16,9 +16,8 @@
       class="relative flex gap-1.5 sm:gap-2"
       :class="disabled ? 'cursor-not-allowed opacity-60' : 'cursor-text'"
     >
-      <input
+      <Input
         :id="inputId"
-        ref="inputRef"
         v-model="model"
         :disabled="disabled"
         :placeholder="placeholder"
@@ -69,6 +68,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from "vue";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 const CODE_LENGTH = 6;
 
@@ -80,7 +81,6 @@ defineProps<{
 
 const model = defineModel<string>({ required: true });
 const inputId = useId();
-const inputRef = ref<HTMLInputElement | null>(null);
 const isFocused = ref(false);
 
 const digits = computed(() =>
@@ -115,18 +115,22 @@ const handlePaste = (event: ClipboardEvent): void => {
 
   event.preventDefault();
   model.value = normalized;
-  if (inputRef.value) inputRef.value.value = normalized;
-  void nextTick(moveCaretToEnd);
+  const input = event.currentTarget as HTMLInputElement;
+  input.value = normalized;
+  void nextTick(() => moveCaretToEnd(input));
 };
 
-const moveCaretToEnd = (): void => {
+const moveCaretToEnd = (eventOrInput?: MouseEvent | HTMLInputElement): void => {
   const end = model.value.length;
-  inputRef.value?.setSelectionRange(end, end);
+  const input = eventOrInput instanceof HTMLInputElement
+    ? eventOrInput
+    : eventOrInput?.currentTarget as HTMLInputElement | undefined;
+  input?.setSelectionRange(end, end);
 };
 
-const handleFocus = async (): Promise<void> => {
+const handleFocus = async (event: FocusEvent): Promise<void> => {
   isFocused.value = true;
   await nextTick();
-  moveCaretToEnd();
+  moveCaretToEnd(event.currentTarget as HTMLInputElement);
 };
 </script>

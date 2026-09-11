@@ -89,12 +89,13 @@ test("Record and Cost details distinguish source cost, account debit, FX, credit
   ]);
 
   for (const source of [recordPanel, costDrawer]) {
-    assert.match(source, /settlementAccountAmount/);
-    assert.match(source, /name: 'ApiKey'/);
-    assert.match(source, /name: 'FxRate'/);
+    assert.match(source, /converted_amount_picos/);
     assert.doesNotMatch(source, /converted_amount_picos\s*[+*]/);
     assert.doesNotMatch(source, /unknown_exposure_delta|settlementSourceAmount/);
   }
+  assert.match(recordPanel, /settlementAmount/);
+  assert.match(costDrawer, /name: 'ApiKey'/);
+  assert.match(costDrawer, /name: 'FxRate'/);
   assert.match(costTypes, /settlement: CreditSettlementView \| null/);
   assert.match(apiKeyPage, /route\.query\.api_key_id/);
 });

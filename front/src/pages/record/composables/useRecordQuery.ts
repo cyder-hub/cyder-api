@@ -29,10 +29,7 @@ import type { RecordFilters } from "../types";
 export const DEFAULT_RECORD_LIMIT = 50;
 export const RECORD_TABS = [
   "overview",
-  "cost",
-  "timeline",
-  "patch",
-  "transform",
+  "diagnostics",
   "payload",
 ] as const;
 export type RecordTab = (typeof RECORD_TABS)[number];
@@ -92,11 +89,8 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
-  "logical_model_id",
   "requested_model_namespace",
   "requested_model_variant",
-  "api_key_id",
-  "model_id",
   "source_id",
   "provider_credential_id",
   "stream_mode",
@@ -470,8 +464,10 @@ const nullablePredicate = (value: string) =>
 
 export const buildRecordListParams = (
   filters: RecordFilters,
-  cursor = "",
+  _cursor = "",
   limit = DEFAULT_RECORD_LIMIT,
+  page = 1,
+  snapshotAt?: number | null,
 ): RequestRecordListParams => ({
   request_id: filters.request_id || undefined,
   client_request_id: filters.client_request_id || undefined,
@@ -507,8 +503,9 @@ export const buildRecordListParams = (
   transform_failure_origin_is_null: nullablePredicate(
     filters.transform_failure_origin,
   ),
-  cursor: cursor || undefined,
-  limit,
+  page,
+  page_size: limit,
+  snapshot_at: snapshotAt ?? undefined,
 });
 
 export const recordFilterSignature = (
@@ -735,4 +732,4 @@ export const buildPayloadAnalysisQuery = (
 };
 
 export const recordTabRequiresDiagnostics = (tab: RecordTab) =>
-  tab === "timeline" || tab === "patch" || tab === "transform";
+  tab === "diagnostics";

@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from "vue-router";
 import DefaultLayout from "@/layouts/DefaultLayout.vue";
 import LoginLayout from "@/layouts/LoginLayout.vue";
+import SettingsLayout from "@/layouts/SettingsLayout.vue";
 import { useAuthStore } from "@/store/authStore";
 import { getBootstrapStatus, restoreSession } from "@/services/auth";
 import { registerLoginNavigation } from "@/services/authRuntime";
@@ -65,24 +66,12 @@ const router = createRouter({
         {
           path: "security",
           name: "Security",
-          component: () => import("@/pages/security/SecurityPage.vue"),
-          meta: {
-            titleKey: "securityPage.title",
-            navKey: "security",
-            navGroup: "governance",
-            operatorPriority: "secondary",
-          },
+          redirect: { name: "Settings", hash: "#security" },
         },
         {
           path: "portable-config",
           name: "PortableConfig",
-          component: () => import("@/pages/portable-config/PortableConfigPage.vue"),
-          meta: {
-            titleKey: "portableConfigPage.title",
-            navKey: "portableConfig",
-            navGroup: "governance",
-            operatorPriority: "secondary",
-          },
+          redirect: { name: "Settings", hash: "#portable-config" },
         },
         {
           path: "provider",
@@ -100,8 +89,8 @@ const router = createRouter({
           name: "Model",
           component: () => import("@/pages/model/ModelPage.vue"),
           meta: {
-            titleKey: "modelPage.title",
-            navKey: "model",
+            titleKey: "providerPage.title",
+            navKey: "provider",
             navGroup: "resources",
             operatorPriority: "secondary",
           },
@@ -111,8 +100,8 @@ const router = createRouter({
           name: "LogicalModel",
           component: () => import("@/pages/logical-model/LogicalModelPage.vue"),
           meta: {
-            titleKey: "logicalModelPage.title",
-            navKey: "logicalModel",
+            titleKey: "providerPage.title",
+            navKey: "provider",
             navGroup: "resources",
             operatorPriority: "secondary",
           },
@@ -120,35 +109,17 @@ const router = createRouter({
         {
           path: "provider/runtime",
           name: "ProviderRuntime",
-          component: () => import("@/pages/provider-runtime/ProviderRuntimePage.vue"),
-          meta: {
-            titleKey: "providerRuntimePage.title",
-            navKey: "providerRuntime",
-            navGroup: "operations",
-            operatorPriority: "secondary",
-          },
+          redirect: { name: "Dashboard", hash: "#runtime" },
         },
         {
           path: "cost",
           name: "Cost",
-          component: () => import("@/pages/cost/CostPage.vue"),
-          meta: {
-            titleKey: "costPage.title",
-            navKey: "cost",
-            navGroup: "operations",
-            operatorPriority: "primary",
-          },
+          redirect: { name: "Dashboard", hash: "#cost" },
         },
         {
           path: "fx-rate",
           name: "FxRate",
-          component: () => import("@/pages/fx-rate/FxRatePage.vue"),
-          meta: {
-            titleKey: "fxRatePage.title",
-            navKey: "fxRate",
-            navGroup: "operations",
-            operatorPriority: "primary",
-          },
+          redirect: { name: "Settings", hash: "#fx-rate" },
         },
         {
           path: "record",
@@ -212,14 +183,23 @@ const router = createRouter({
         {
           path: "model/edit/:id",
           name: "ModelEdit",
-          component: () => import("@/pages/model-edit/ModelEditPage.vue"),
-          meta: {
-            titleKey: "modelEditPage.title",
-            navKey: "modelEdit",
-            parentNavKey: "model",
-            navGroup: "resources",
-            operatorPriority: "detail",
-          },
+          redirect: (to) => ({
+            name: "Model",
+            query: { ...to.query, edit: String(to.params.id) },
+          }),
+        },
+      ],
+    },
+    {
+      path: "/settings",
+      component: SettingsLayout,
+      meta: { requiresAuth: true },
+      children: [
+        {
+          path: "",
+          name: "Settings",
+          component: () => import("@/pages/settings/SettingsPage.vue"),
+          meta: { titleKey: "settingsPage.title" },
         },
       ],
     },

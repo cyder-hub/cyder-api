@@ -50,7 +50,7 @@ test("model edit submits future mode changes and accepts readiness only from rel
   ]);
 
   assert.match(form, /v-model="editingData\.billing_mode"/);
-  assert.match(form, /modelBilling\.futureOnlyHelp/);
+  assert.doesNotMatch(form, /modelBilling\.futureOnlyHelp/);
   assert.match(state, /billing_mode: editingData\.value\.billing_mode/);
   assert.match(state, /updateModel\(editingData\.value\.id, payload\)/);
   assert.match(state, /reloaded = await modelService\.getModelDetail/);
@@ -59,7 +59,7 @@ test("model edit submits future mode changes and accepts readiness only from rel
   assert.doesNotMatch(state, /rate_card[^\n]*\?[^\n]*billing_mode/);
 });
 
-test("provider onboarding and saved model editing keep billing mode explicit", async () => {
+test("provider onboarding keeps billing explicit while saved rows edit through the shared drawer", async () => {
   const [providerState, baseForm, modelList] = await Promise.all([
     readSource("src/pages/provider-edit/composables/providerEditState.ts"),
     readSource("src/pages/provider-edit/components/ProviderBaseInfoForm.vue"),
@@ -70,18 +70,19 @@ test("provider onboarding and saved model editing keep billing mode explicit", a
   assert.match(providerState, /billing_mode: form\.billing_mode/);
   assert.match(baseForm, /v-model="quickStart\.billing_mode"/);
   assert.match(baseForm, /provider-bootstrap-billing-mode/);
-  assert.match(modelList, /v-model="model\.billing_mode"/);
-  assert.match(modelList, /billing_mode: modelItem\.billing_mode/);
-  assert.match(modelList, /getModelDetail\(modelItem\.id\)/);
-  assert.match(modelList, /billing_readiness: detail\.billing_readiness/);
-  assert.match(modelList, /persisted_billing_mode === model\.billing_mode/);
+  assert.doesNotMatch(modelList, /v-model="model\.billing_mode"/);
+  assert.doesNotMatch(modelList, /handleSaveSingleModel/);
+  assert.match(modelList, /<ModelEditSheet/);
+  assert.match(modelList, /<ModelBillingStatus/);
+  assert.match(modelList, /DropdownMenuItem[^>]*@select="handleOpenModelEditSheet/);
   assert.match(modelList, /md:hidden/);
 });
 
-test("list and detail surfaces render server readiness with an accessible Rate Card action", async () => {
-  const [table, cards, badge, page, sheet, rateCardPanel] = await Promise.all([
+test("list shows compact billing details while model detail keeps Rate Card management", async () => {
+  const [table, cards, billingCell, badge, page, sheet, rateCardPanel] = await Promise.all([
     readSource("src/pages/model/components/ModelTable.vue"),
     readSource("src/pages/model/components/ModelCards.vue"),
+    readSource("src/pages/model/components/ModelBillingCell.vue"),
     readSource("src/pages/model/components/ModelBillingStatus.vue"),
     readSource("src/pages/model-edit/ModelEditPage.vue"),
     readSource("src/pages/model-edit/components/ModelEditSheet.vue"),
@@ -89,16 +90,19 @@ test("list and detail surfaces render server readiness with an accessible Rate C
   ]);
 
   for (const source of [table, cards]) {
-    assert.match(source, /:readiness="model\.billing_readiness"/);
-    assert.match(source, /:billing-mode="model\.billing_mode"/);
+    assert.match(source, /ModelBillingCell/);
+    assert.doesNotMatch(source, /ModelBillingStatus/);
   }
+  assert.match(billingCell, /model\.billing_mode/);
+  assert.match(billingCell, /getRateCard/);
+  assert.match(billingCell, /TooltipContent/);
   assert.match(badge, /role="status"/);
   assert.match(badge, /:aria-label=/);
-  assert.match(page, /billingReadinessView\?\.needsRateCardAction/);
-  assert.match(page, /id="model-rate-card-panel"/);
-  assert.match(page, /scrollIntoView/);
-  assert.match(sheet, /billingReadinessView\?\.needsRateCardAction/);
-  assert.match(sheet, /#model-rate-card-panel/);
+  assert.match(page, /<ModelRateCardPanel/);
+  assert.match(page, /TabsTrigger value="billing"/);
+  assert.match(sheet, /TabsTrigger value="billing"/);
+  assert.match(sheet, /<ModelRateCardPanel/);
+  assert.match(sheet, /<ModelPricingAdjustmentDrawer/);
   assert.match(rateCardPanel, /billingMode === "FREE"/);
   assert.match(rateCardPanel, /descriptionFree/);
   assert.match(rateCardPanel, /descriptionMetered/);

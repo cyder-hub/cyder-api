@@ -1,6 +1,86 @@
 use super::*;
 
 impl CostFactRepository {
+    pub async fn load_request_summaries(
+        database: &DatabaseRuntime,
+        request_record_ids: &[i64],
+    ) -> Result<BTreeMap<i64, RequestCostSummary>, CostFactRepositoryError> {
+        if request_record_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let request_record_ids = request_record_ids.to_vec();
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let rows = diesel_async::RunQueryDsl::load::<(
+                            i64,
+                            String,
+                            Option<String>,
+                            Option<i64>,
+                            Option<i64>,
+                            Option<String>,
+                            Option<String>,
+                            Option<i64>,
+                        )>(
+                            cost_fact::table
+                                .left_join(
+                                    credit_settlement::table
+                                        .on(credit_settlement::dsl::request_record_id
+                                            .eq(cost_fact::dsl::request_record_id)),
+                                )
+                                .filter(
+                                    cost_fact::dsl::request_record_id.eq_any(&request_record_ids),
+                                )
+                                .select((
+                                    cost_fact::dsl::request_record_id,
+                                    cost_fact::dsl::rating_status,
+                                    cost_fact::dsl::currency_code,
+                                    cost_fact::dsl::calculated_amount_picos,
+                                    cost_fact::dsl::known_subtotal_amount_picos,
+                                    credit_settlement::dsl::status.nullable(),
+                                    credit_settlement::dsl::account_currency_code.nullable(),
+                                    credit_settlement::dsl::converted_amount_picos.nullable(),
+                                )),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("load Request cost summaries", source))?;
+                        Ok(rows
+                            .into_iter()
+                            .map(
+                                |(
+                                    request_record_id,
+                                    rating_status,
+                                    currency_code,
+                                    calculated_amount_picos,
+                                    known_subtotal_amount_picos,
+                                    settlement_status,
+                                    settlement_currency_code,
+                                    settled_amount_picos,
+                                )| {
+                                    (
+                                        request_record_id,
+                                        RequestCostSummary {
+                                            request_record_id,
+                                            rating_status,
+                                            currency_code,
+                                            calculated_amount_picos,
+                                            known_subtotal_amount_picos,
+                                            settlement_status,
+                                            settlement_currency_code,
+                                            settled_amount_picos,
+                                        },
+                                    )
+                                },
+                            )
+                            .collect())
+                    })
+                })
+            })
+            .await
+    }
+
     pub async fn insert_once(
         database: &DatabaseRuntime,
         request_record_id: i64,

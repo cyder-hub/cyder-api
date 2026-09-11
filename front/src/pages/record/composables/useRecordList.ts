@@ -33,10 +33,10 @@ export const useRecordList = (
     loadingMore.value = false;
     error.value = null;
     try {
-      const page = await api.getRequestRecordList(
-        buildRecordListParams(filters, initialCursor, limit),
+      const response = await api.getRequestRecordList(
+        buildRecordListParams(filters, initialCursor, limit, 1),
       );
-      if (generation === requestGeneration) store.acceptFirstPage(page);
+      if (generation === requestGeneration) store.acceptNumberedPage(response);
     } catch (cause: unknown) {
       if (generation === requestGeneration) {
         error.value = normalizeError(cause, translate("recordPage.fetchFailed")).message;
@@ -46,28 +46,34 @@ export const useRecordList = (
     }
   };
 
-  const loadNext = async () => {
-    const cursor = store.nextCursor;
-    if (!cursor || loadingMore.value) return;
+  const loadPage = async (targetPage: number) => {
+    const pageCount = Math.max(1, Math.ceil(store.total / store.pageSize));
+    if (
+      loadingMore.value ||
+      targetPage < 1 ||
+      targetPage > pageCount ||
+      targetPage === store.page
+    ) return;
     const generation = requestGeneration;
     const signature = store.querySignature;
-    const params = buildRecordListParams(store.filters, cursor, store.limit);
     loadingMore.value = true;
     error.value = null;
     try {
-      const page = await api.getRequestRecordList(params);
-      if (
-        generation === requestGeneration &&
-        signature === store.querySignature
-      ) {
-        store.appendPage(page, cursor);
+      const response = await api.getRequestRecordList(
+        buildRecordListParams(
+          store.filters,
+          "",
+          store.pageSize,
+          targetPage,
+          store.snapshotAt,
+        ),
+      );
+      if (generation === requestGeneration && signature === store.querySignature) {
+        store.acceptNumberedPage(response);
       }
     } catch (cause: unknown) {
       if (generation === requestGeneration) {
-        error.value = normalizeError(
-          cause,
-          translate("recordPage.fetchFailed"),
-        ).message;
+        error.value = normalizeError(cause, translate("recordPage.fetchFailed")).message;
       }
     } finally {
       if (generation === requestGeneration) loadingMore.value = false;
@@ -86,11 +92,16 @@ export const useRecordList = (
     records: computed(() => store.items),
     nextCursor: computed(() => store.nextCursor),
     cursorChain: computed(() => store.cursorChain),
+    currentPage: computed(() => store.page),
+    pageSize: computed(() => store.pageSize),
+    total: computed(() => store.total),
     loading,
     loadingMore,
     error,
     loadFirst,
-    loadNext,
+    loadNext: () => loadPage(store.page + 1),
+    loadPrevious: () => loadPage(store.page - 1),
+    loadPage,
     matchesCache,
     store,
   };

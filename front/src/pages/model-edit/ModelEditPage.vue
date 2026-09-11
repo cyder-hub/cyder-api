@@ -1,25 +1,24 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
 
 import PageHeader from "@/components/PageHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { BadgePercent, Loader2 } from "lucide-vue-next";
+import { Loader2 } from "lucide-vue-next";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ModelBaseInfoForm from "./components/ModelBaseInfoForm.vue";
 import ModelRequestPatchPanel from "./components/ModelRequestPatchPanel.vue";
 import ModelRateCardPanel from "./components/ModelRateCardPanel.vue";
 import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
 import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourceConfigEditor.vue";
 import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
+import ModelPricingAdjustmentDrawer from "./components/ModelPricingAdjustmentDrawer.vue";
 import { useModelEdit } from "./composables/useModelEdit";
-import { buildModelBillingReadinessView } from "@/pages/model/composables/modelBillingViewModel";
 
 const { t } = useI18n();
-const router = useRouter();
+const adjustmentOpen = ref(false);
 const {
-  modelId,
   isLoading,
   modelDetail,
   editingData,
@@ -41,46 +40,18 @@ const {
   handleNavigateToProviders,
 } = useModelEdit();
 
-const openPricingAdjustments = () => {
-  if (!editingData.value?.id) return;
-  void router.push({
-    name: "PricingAdjustment",
-    query: {
-      model_id: String(editingData.value.id),
-      page: "1",
-      page_size: "20",
-    },
-  });
-};
-
-const billingReadinessView = computed(() =>
-  modelDetail.value
-    ? buildModelBillingReadinessView(modelDetail.value.billing_readiness)
-    : null,
-);
-
-const openRateCardSetup = () => {
-  document.getElementById("model-rate-card-panel")?.scrollIntoView({
-    behavior: "smooth",
-    block: "start",
-  });
-};
 </script>
 
 <template>
   <div class="app-page">
     <div class="app-page-shell app-page-shell--narrow">
-      <PageHeader :title="t('modelEditPage.title')" actions-class="sm:flex-col">
+      <PageHeader :title="t('modelEditPage.title')">
         <template #actions>
-          <Button v-if="editingData?.id" variant="outline" @click="openPricingAdjustments">
-            <BadgePercent class="h-4 w-4" />
-            {{ t("modelEditPage.buttonViewPricingAdjustments") }}
-          </Button>
           <Button variant="outline" @click="handleNavigateToModels">
             {{ t("modelEditPage.buttonBackToModels") }}
           </Button>
-          <Button variant="ghost" @click="handleNavigateToProviders">
-            {{ t("modelEditPage.buttonBackToProviders") }}
+          <Button v-if="editingData" @click="handleSaveModel">
+            {{ t("common.save") }}
           </Button>
         </template>
       </PageHeader>
@@ -100,112 +71,74 @@ const openRateCardSetup = () => {
           class="bg-destructive/10 text-destructive border border-destructive/20 rounded-lg p-6 text-center"
         >
           <p class="text-sm font-medium">
-            {{ t("modelEditPage.alert.loadDataFailed", { modelId: modelId }) }}
+            {{ t("modelEditPage.alert.loadDataFailed") }}
           </p>
           <Button class="mt-4" @click="fetchData">{{ t("common.retry") }}</Button>
         </div>
       </div>
 
-      <div v-else-if="editingData" class="space-y-6">
-        <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div class="min-w-0">
-              <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">
-                {{ t("modelEditPage.providerSummary.title") }}
-              </p>
-              <h2 class="mt-1 text-base font-semibold text-gray-900">
+      <div v-else-if="editingData" class="flex flex-col gap-5">
+        <Tabs default-value="basic">
+          <TabsList class="w-full justify-start overflow-x-auto">
+            <TabsTrigger value="basic">{{ t("common.basicInfo") }}</TabsTrigger>
+            <TabsTrigger value="sources">{{ t("modelPage.table.sourceConfig") }}</TabsTrigger>
+            <TabsTrigger value="billing">{{ t("modelPage.table.billing") }}</TabsTrigger>
+            <TabsTrigger value="patch">{{ t("requestPatchVariant.manager.eyebrow") }}</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="basic" class="flex flex-col gap-4 pt-2">
+            <div class="flex items-center gap-2 text-sm">
+              <span class="text-muted-foreground">{{ t("modelEditPage.providerSummary.title") }}</span>
+              <Button variant="link" class="h-auto p-0" @click="handleNavigateToProviders">
                 {{ currentProvider?.name || t("modelEditPage.providerSummary.unknown") }}
-              </h2>
-              <p class="mt-1 font-mono text-xs text-gray-500">
-                {{ currentProvider?.provider_key || "/" }}
-              </p>
+              </Button>
+              <Badge :variant="currentProvider?.is_enabled ? 'secondary' : 'outline'">
+                {{ currentProvider?.is_enabled ? t("common.enabled") : t("common.disabled") }}
+              </Badge>
             </div>
-            <Badge
-              :variant="currentProvider?.is_enabled ? 'secondary' : 'outline'"
-              class="w-fit font-mono text-[11px]"
-            >
-              {{
-                currentProvider?.is_enabled
-                  ? t("modelEditPage.providerSummary.enabled")
-                  : t("modelEditPage.providerSummary.disabled")
-              }}
-            </Badge>
-          </div>
-        </section>
+            <ModelBaseInfoForm v-model:editingData="editingData" />
+          </TabsContent>
 
-        <ModelBaseInfoForm
-          v-model:editingData="editingData"
-        />
+          <TabsContent value="sources" class="pt-2">
+            <ModelSourceConfigEditor
+              v-model="sourceConfigDraft"
+              :sources="providerSources"
+              :summary="sourceConfigSummary"
+              :explain="sourceConfigExplain"
+              :dirty="isSourceConfigDirty"
+              :saving="isSourceConfigSaving"
+              :error="sourceConfigError"
+              @save="handleSaveSourceConfig"
+              @explain="handleExplainSourceConfig"
+            />
+          </TabsContent>
 
-        <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div class="min-w-0">
-              <h2 class="text-base font-semibold text-gray-900">
-                {{ t("modelBilling.readinessTitle") }}
-              </h2>
-              <p class="mt-1 text-xs leading-5 text-gray-500">
-                {{ t("modelBilling.serverOwnedHelp") }}
-              </p>
-              <ModelBillingStatus
-                class="mt-3"
-                :billing-mode="modelDetail.model.billing_mode"
-                :readiness="modelDetail.billing_readiness"
-                show-description
-              />
+          <TabsContent value="billing" class="flex flex-col gap-4 pt-2">
+            <div class="flex items-center justify-between gap-3 border-b border-border pb-3">
+              <ModelBillingStatus :billing-mode="modelDetail.model.billing_mode" :readiness="modelDetail.billing_readiness" />
+              <Button variant="outline" @click="adjustmentOpen = true">{{ t("modelEditPage.buttonViewPricingAdjustments") }}</Button>
             </div>
-            <Button
-              v-if="billingReadinessView?.needsRateCardAction"
-              variant="outline"
-              class="w-full sm:w-auto"
-              @click="openRateCardSetup"
-            >
-              {{ t("modelBilling.openRateCard") }}
-            </Button>
-          </div>
-        </section>
+            <ModelRateCardPanel
+              :model-id="editingData.id"
+              :model-revision="editingData.revision"
+              :model-kind="editingData.model_kind"
+              :billing-mode="editingData.billing_mode"
+              :rate-card="modelDetail.rate_card"
+              @refresh="refreshRateCard"
+            />
+          </TabsContent>
 
-        <ModelSourceConfigEditor
-          v-model="sourceConfigDraft"
-          :sources="providerSources"
-          :summary="sourceConfigSummary"
-          :explain="sourceConfigExplain"
-          :dirty="isSourceConfigDirty"
-          :saving="isSourceConfigSaving"
-          :error="sourceConfigError"
-          @save="handleSaveSourceConfig"
-          @explain="handleExplainSourceConfig"
-        />
-
-        <ModelRateCardPanel
-          id="model-rate-card-panel"
-          :model-id="editingData.id"
-          :model-revision="editingData.revision"
-          :model-kind="editingData.model_kind"
-          :billing-mode="editingData.billing_mode"
-          :rate-card="modelDetail.rate_card"
-          @refresh="refreshRateCard"
-        />
-
-        <ModelRequestPatchPanel
-          :model-id="editingData.id"
-          :provider-id="editingData.provider_id"
-          :provider-name="currentProvider?.name"
-          :provider-key="currentProvider?.provider_key"
-          :sources="providerSources"
-          :source-config="sourceConfigSummary"
-        />
-
-        <div class="flex flex-col gap-2 border-t border-gray-100 pt-4 mt-2 sm:flex-row sm:justify-end">
-          <Button
-            variant="ghost"
-            class="w-full text-gray-600 sm:w-auto"
-            @click="handleNavigateToModels"
-            >{{ t("modelEditPage.buttonBackToModels") }}</Button
-          >
-          <Button variant="default" class="w-full sm:w-auto" @click="handleSaveModel">{{
-            t("common.save")
-          }}</Button>
-        </div>
+          <TabsContent value="patch" class="pt-2">
+            <ModelRequestPatchPanel
+              :model-id="editingData.id"
+              :provider-id="editingData.provider_id"
+              :provider-name="currentProvider?.name"
+              :provider-key="currentProvider?.provider_key"
+              :sources="providerSources"
+              :source-config="sourceConfigSummary"
+            />
+          </TabsContent>
+        </Tabs>
       </div>
 
       <PublicNameImpactDialog
@@ -222,6 +155,13 @@ const openRateCardSetup = () => {
         @cancel="sourceConfigMutation.close"
         @confirm="sourceConfigMutation.confirm"
         @repreview="sourceConfigMutation.repreview"
+      />
+      <ModelPricingAdjustmentDrawer
+        v-if="editingData"
+        v-model:open="adjustmentOpen"
+        :model-id="editingData.id"
+        :model-name="editingData.public_name"
+        :provider-name="currentProvider?.name"
       />
     </div>
   </div>

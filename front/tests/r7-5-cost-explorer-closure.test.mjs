@@ -56,7 +56,7 @@ test("Source anchors and Request Record drawer links preserve exact historical c
   });
 });
 
-test("all context entry components expose Cost actions and exact detail deep links", async () => {
+test("resource pages remove Cost actions while Request detail owns request pricing", async () => {
   const [
     apiKeyPage,
     apiKeyDrawer,
@@ -91,17 +91,9 @@ test("all context entry components expose Cost actions and exact detail deep lin
     readSource("src/pages/provider-edit/ProviderEditPage.vue"),
   ]);
 
-  assert.match(apiKeyPage, /buildCostContextLocation\(\{ api_key_id: id \}\)/);
-  assert.match(apiKeyDrawer, /apiKeyPage\.actions\.viewCosts/);
-  assert.match(modelPage, /buildCostContextLocation\(\{ model_id: id \}\)/);
-  assert.match(modelTable, /\$emit\('cost', model\.id\)/);
-  assert.match(modelCards, /\$emit\('cost', model\.id\)/);
-  assert.match(providerPage, /buildCostContextLocation\(\{ provider_id: provider\.id \}\)/);
-  assert.match(providerTable, /\$emit\('cost', provider\)/);
-  assert.match(providerCards, /\$emit\('cost', provider\)/);
-  assert.match(rateCardPage, /buildRateCardCostLocation\(card\.model_kind, card\.currency_code\)/);
-  assert.match(rateCardTable, /emit\('cost', card\)/);
-  assert.match(rateCardCards, /emit\('cost', card\)/);
+  for (const source of [apiKeyPage, apiKeyDrawer, modelPage, modelTable, modelCards, providerPage, providerTable, providerCards, rateCardPage, rateCardTable, rateCardCards]) {
+    assert.doesNotMatch(source, /buildCostContextLocation|buildRateCardCostLocation|viewCosts|emit\('cost'|@cost=/);
+  }
 
   assert.match(costDrawer, /name: 'RateCardEdit'/);
   assert.match(costDrawer, /buildProviderSourceLocation\(request\.provider_id, request\.source_id\)/);
@@ -109,7 +101,7 @@ test("all context entry components expose Cost actions and exact detail deep lin
   assert.match(sourceList, /:id="costSourceAnchor\(source\.id\)"/);
   assert.match(sourceList, /:data-cost-source-id="source\.id"/);
   assert.match(providerEdit, /scrollIntoView\(\{ block: "center" \}\)/);
-  assert.match(recordPage, /historyState\[COST_RECORD_RETURN_STATE\] === true[\s\S]*router\.back\(\)/);
+  assert.match(recordPage, /costRequest = cost\.load\(parsed\.selectedRequestId\)/);
 });
 
 test("deleted resources remain snapshot-only and URL scopes survive share and reload", async () => {

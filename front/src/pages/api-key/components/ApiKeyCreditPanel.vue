@@ -1,16 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RouterLink } from "vue-router";
 import { useI18n } from "vue-i18n";
 import {
   AlertTriangle,
-  ArrowDownCircle,
   CalendarClock,
   Coins,
-  ExternalLink,
   Loader2,
   Pencil,
-  RefreshCcw,
 } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
@@ -23,7 +19,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { buildRecordCostLocation } from "@/pages/cost/composables/costContextLinks";
 import { toastController } from "@/services/uiFeedback";
 import type {
   AccountCurrency,
@@ -63,6 +58,9 @@ const lastAdjustment = ref<CreditAdjustmentResult | null>(null);
 
 const account = computed(() => state.account.value);
 const plan = computed(() => account.value?.replenishment_plan ?? null);
+const adjustmentTransactions = computed(() =>
+  state.transactions.value.filter((transaction) => transaction.kind !== "COST_DEBIT"),
+);
 const expectedPlanRevision = computed(
   () => account.value?.replenishment_plan_revision ?? 0,
 );
@@ -200,20 +198,7 @@ async function handleDisablePlan() {
               {{ t("creditAccount.negative") }}
             </Badge>
           </div>
-          <p class="mt-1 text-xs leading-5 text-gray-500">
-            {{ t("creditAccount.description") }}
-          </p>
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          :disabled="state.accountLoading.value"
-          @click="state.load(props.summary.id)"
-        >
-          <RefreshCcw class="mr-1.5 h-3.5 w-3.5" />
-          {{ t("common.refresh") }}
-        </Button>
       </div>
     </div>
 
@@ -234,20 +219,20 @@ async function handleDisablePlan() {
     </div>
 
     <div v-else-if="account" class="space-y-5 p-4">
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div class="rounded-lg border border-gray-100 bg-gray-50/70 p-3">
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div>
           <p class="text-xs text-gray-500">{{ t("creditAccount.available") }}</p>
           <p class="mt-1 break-all font-mono text-base font-semibold" :class="account.is_negative ? 'text-red-700' : 'text-gray-900'">
             {{ formatCreditAmount(account.available_amount_micros, account.currency_code, account.available_sub_micro_nonzero) }}
           </p>
         </div>
-        <div class="rounded-lg border border-gray-100 bg-gray-50/70 p-3">
+        <div>
           <p class="text-xs text-gray-500">{{ t("creditAccount.lifetimeConsumed") }}</p>
           <p class="mt-1 break-all font-mono text-base font-semibold text-gray-900">
             {{ formatCreditAmount(account.consumed_amount_micros, account.currency_code, account.consumed_sub_micro_nonzero) }}
           </p>
         </div>
-        <div class="rounded-lg border border-gray-100 bg-gray-50/70 p-3">
+        <div>
           <p class="text-xs text-gray-500">{{ t("creditAccount.currency") }}</p>
           <p class="mt-1 text-base font-semibold text-gray-900">{{ account.currency_code }}</p>
         </div>
@@ -261,7 +246,7 @@ async function handleDisablePlan() {
         <span>{{ account.is_negative ? t("creditAccount.negativeWarning") : t("creditAccount.zeroBalanceWarning") }}</span>
       </div>
 
-      <dl class="grid grid-cols-2 gap-x-4 gap-y-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+      <dl class="grid grid-cols-2 gap-x-4 gap-y-3 text-xs sm:grid-cols-4">
         <div>
           <dt class="text-gray-400">{{ t("creditAccount.unknownExposure") }}</dt>
           <dd class="mt-1 font-medium" :class="account.unknown_exposure_count ? 'text-amber-700' : 'text-gray-700'">{{ account.unknown_exposure_count }}</dd>
@@ -277,14 +262,6 @@ async function handleDisablePlan() {
         <div>
           <dt class="text-gray-400">{{ t("creditAccount.sourceTimestamp") }}</dt>
           <dd class="mt-1 font-medium text-gray-700">{{ formatDate(account.updated_at) }}</dd>
-        </div>
-        <div>
-          <dt class="text-gray-400">{{ t("creditAccount.accountRevision") }}</dt>
-          <dd class="mt-1 font-mono text-gray-700">{{ account.revision }}</dd>
-        </div>
-        <div>
-          <dt class="text-gray-400">{{ t("creditAccount.balanceRevision") }}</dt>
-          <dd class="mt-1 font-mono text-gray-700">{{ account.balance_revision }}</dd>
         </div>
       </dl>
 
@@ -365,22 +342,13 @@ async function handleDisablePlan() {
             <dt class="text-gray-400">{{ t("creditAccount.adjust.resultingBalance") }}</dt>
             <dd class="mt-1 font-mono text-gray-800">{{ formatCreditAmount(lastAdjustment.receipt.resulting_available_amount_micros, account.currency_code, lastAdjustment.receipt.resulting_available_sub_micro_nonzero) }}</dd>
           </div>
-          <div>
-            <dt class="text-gray-400">{{ t("creditAccount.adjust.balanceRevision") }}</dt>
-            <dd class="mt-1 font-mono text-gray-800">{{ lastAdjustment.receipt.balance_revision }}</dd>
-          </div>
         </dl>
         <p class="mt-3 text-xs text-gray-600">{{ lastAdjustment.receipt.reason }}</p>
-        <p class="mt-1 break-all font-mono text-[11px] text-gray-400">{{ lastAdjustment.receipt.operation_id }}</p>
       </div>
 
       <div class="border-t border-gray-100 pt-5">
         <div class="flex items-center justify-between gap-3">
-          <div>
-            <h4 class="text-sm font-semibold text-gray-900">{{ t("creditAccount.transactions.title") }}</h4>
-            <p class="mt-1 text-xs text-gray-500">{{ t("creditAccount.transactions.description") }}</p>
-          </div>
-          <ArrowDownCircle class="h-5 w-5 text-gray-300" />
+          <h4 class="text-sm font-semibold text-gray-900">{{ t("creditAccount.transactions.title") }}</h4>
         </div>
 
         <div v-if="state.transactionsLoading.value && !state.transactions.value.length" class="mt-3 space-y-2" aria-busy="true">
@@ -390,28 +358,23 @@ async function handleDisablePlan() {
           <p>{{ t("creditAccount.transactions.loadFailed", { error: state.transactionsError.value }) }}</p>
           <Button variant="outline" size="sm" class="mt-2" @click="state.loadTransactions(props.summary.id)">{{ t("common.retry") }}</Button>
         </div>
-        <div v-else-if="!state.transactions.value.length" class="mt-3 rounded-lg border border-dashed border-gray-200 px-4 py-8 text-center text-sm text-gray-500">
+        <div v-else-if="!adjustmentTransactions.length" class="mt-3 py-8 text-center text-sm text-gray-500">
           {{ t("creditAccount.transactions.empty") }}
         </div>
-        <div v-else class="mt-3 divide-y divide-gray-100 rounded-lg border border-gray-200">
-          <article v-for="transaction in state.transactions.value" :key="transaction.id" class="p-3">
+        <div v-else class="mt-3 max-h-72 divide-y divide-gray-100 overflow-y-auto border-y border-gray-200">
+          <article v-for="transaction in adjustmentTransactions" :key="transaction.id" class="py-3">
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <p class="text-xs font-medium text-gray-900">{{ transactionKindLabel(transaction.kind) }}</p>
                 <p v-if="transaction.reason" class="mt-1 truncate text-xs text-gray-500" :title="transaction.reason">{{ transaction.reason }}</p>
                 <p v-else class="mt-1 text-xs text-gray-400">{{ t("creditAccount.transactions.noReason") }}</p>
-                <p v-if="transaction.replenishment_cycle_id" class="mt-1 text-xs text-gray-500">{{ t("creditAccount.transactions.cycle", { id: transaction.replenishment_cycle_id }) }}</p>
               </div>
               <p class="shrink-0 font-mono text-xs font-semibold" :class="transaction.amount_micros < 0 ? 'text-red-700' : 'text-gray-900'">
                 {{ formatCreditAmount(transaction.amount_micros, account.currency_code, transaction.amount_sub_micro_nonzero) }}
               </p>
             </div>
-            <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400">
+            <div class="mt-2 text-[11px] text-gray-400">
               <span>{{ formatDate(transaction.created_at) }}</span>
-              <RouterLink v-if="transaction.request_id" :to="buildRecordCostLocation(transaction.request_id)" class="inline-flex items-center font-medium text-gray-700 underline-offset-2 hover:underline">
-                {{ t("creditAccount.transactions.viewRecordCost") }}
-                <ExternalLink class="ml-1 h-3 w-3" />
-              </RouterLink>
             </div>
           </article>
         </div>

@@ -701,11 +701,42 @@ impl RequestRecordRepository {
         input: RequestRecordListQuery,
     ) -> DbResult<RequestRecordListPage> {
         validate_filters(&input.filters)?;
-        let limit = input.limit.unwrap_or(DEFAULT_LIST_LIMIT);
+        let numbered =
+            input.page.is_some() || input.page_size.is_some() || input.snapshot_at.is_some();
+        if numbered && (input.cursor.is_some() || input.limit.is_some()) {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "page pagination cannot be combined with cursor pagination".into(),
+            )));
+        }
+        let page_number = input.page.unwrap_or(1);
+        let limit = if numbered {
+            input.page_size.unwrap_or(DEFAULT_LIST_LIMIT)
+        } else {
+            input.limit.unwrap_or(DEFAULT_LIST_LIMIT)
+        };
         if !(1..=MAX_LIST_LIMIT).contains(&limit) {
             return Err(PersistenceError::ParamInvalid(Some(format!(
-                "limit must be between 1 and {MAX_LIST_LIMIT}"
+                "page size must be between 1 and {MAX_LIST_LIMIT}"
             ))));
+        }
+        if page_number <= 0 {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "page must be positive".into(),
+            )));
+        }
+        let page_offset = page_number
+            .checked_sub(1)
+            .and_then(|value| value.checked_mul(limit))
+            .ok_or_else(|| PersistenceError::ParamInvalid(Some("page is too large".into())))?;
+        let snapshot_at = numbered.then(|| {
+            input
+                .snapshot_at
+                .unwrap_or_else(|| chrono::Utc::now().timestamp_millis().max(0))
+        });
+        if snapshot_at.is_some_and(|value| value < 0) {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "snapshot_at must not be negative".into(),
+            )));
         }
         let fingerprint = filters_fingerprint(&input.filters)?;
         let cursor = input
@@ -716,7 +747,7 @@ impl RequestRecordRepository {
             .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
         let filters = input.filters;
         let query_fingerprint = fingerprint.clone();
-        let (projections, next_cursor) = database
+        let (projections, next_cursor, total) = database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
@@ -889,6 +920,43 @@ impl RequestRecordRepository {
                                     &predicate,
                                 ));
                             }
+                            if let Some(snapshot_at) = snapshot_at {
+                                query =
+                                    query.filter(request_record::dsl::persisted_at.le(snapshot_at));
+                            }
+                            if numbered {
+                                let rows = diesel_async::RunQueryDsl::load::<(
+                                    RequestRecordListProjectionRowDb,
+                                    i64,
+                                )>(
+                                    query
+                                        .order((
+                                            request_record::dsl::received_at.desc(),
+                                            request_record::dsl::record_id.desc(),
+                                        ))
+                                        .offset(page_offset)
+                                        .limit(limit)
+                                        .select((
+                                            RequestRecordListProjectionRowDb::as_select(),
+                                            diesel::dsl::sql::<diesel::sql_types::BigInt>(
+                                                "COUNT(*) OVER()",
+                                            ),
+                                        )),
+                                    &mut **conn,
+                                )
+                                .await
+                                .map_err(|error| {
+                                    PersistenceError::DatabaseFatal(Some(format!(
+                                        "Failed to list numbered RequestRecord projections: {error}"
+                                    )))
+                                })?;
+                                let total = rows.first().map_or(0, |(_, total)| *total);
+                                let rows = rows
+                                    .into_iter()
+                                    .map(|(row, _)| RequestRecordListProjectionRowDb::from_db(row))
+                                    .collect::<Vec<_>>();
+                                return Ok((rows, None, Some(total)));
+                            }
                             if let Some(cursor) = cursor {
                                 query = query.filter(
                                     request_record::dsl::received_at.lt(cursor.received_at).or(
@@ -948,7 +1016,7 @@ impl RequestRecordRepository {
                             } else {
                                 None
                             };
-                            Ok((rows, next_cursor))
+                            Ok((rows, next_cursor, None))
                         }
                     )
                 })
@@ -967,6 +1035,10 @@ impl RequestRecordRepository {
         let mut histories = Self::load_histories(database, references).await?;
         let usage_facts =
             UsageFactRepository::load_for_request_records(database, &record_ids).await?;
+        let cost_summaries =
+            crate::cost_fact::CostFactRepository::load_request_summaries(database, &record_ids)
+                .await
+                .map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
         let items = projections
             .into_iter()
             .map(|row| {
@@ -982,7 +1054,12 @@ impl RequestRecordRepository {
         Ok(RequestRecordListPage {
             items,
             usage_facts,
+            cost_summaries,
             next_cursor,
+            page: numbered.then_some(page_number),
+            page_size: numbered.then_some(limit),
+            total,
+            snapshot_at,
         })
     }
 }

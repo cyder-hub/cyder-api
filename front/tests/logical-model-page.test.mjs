@@ -201,7 +201,7 @@ test("Logical Model page is routed, responsive, localized, and omits later-stage
     readSource("src/i18n/locales/zh/messages.json").then(JSON.parse),
   ]);
 
-  assert.equal(navItems.find((item) => item.path === "/logical-model")?.section, "resources");
+  assert.equal(navItems.find((item) => item.path === "/logical-model"), undefined);
   assert.match(router, /path:\s*"logical-model"[\s\S]*name:\s*"LogicalModel"/);
   assert.match(service, /\/ai\/manager\/api\/logical_model/);
   assert.match(service, /buildFilteredQueryString/);
@@ -212,11 +212,13 @@ test("Logical Model page is routed, responsive, localized, and omits later-stage
   assert.equal(/availabilityExplain/.test(service), false);
   assert.match(page, /class="md:hidden"/);
   assert.match(page, /class="hidden md:block"/);
+  assert.match(page, /CatalogViewTabs/);
   assert.match(page, /committedRuntimeFailure/);
   assert.match(page, /handleRevisionConflict/);
   assert.match(drawer, /isDesktop \? 'right' : 'bottom'/);
   assert.match(drawer, /targetReadonly/);
-  assert.match(drawer, /<Checkbox/);
+  assert.match(drawer, /<Switch/);
+  assert.doesNotMatch(drawer, /#\$\{model\.id\}|logical_model\.revision/);
   assert.equal(/delete|suffix|switch target/i.test(drawer), false);
 
   for (const messages of [en, zh]) {

@@ -58,4 +58,5 @@ export interface RecordFilters {
 export interface FilterOption {
   value: string;
   label: string;
+  providerId?: string;
 }

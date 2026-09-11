@@ -118,7 +118,7 @@ export type RequestPatchMutationPreviewPayload =
       expected_revision: number;
       input: RequestPatchVariantInput;
     }
-  | { operation: "DELETE"; variant_id: number; expected_revision: number };
+  | { operation: "DELETE"; variant_id: number };
 
 export type RequestPatchMutationApplyPayload =
   | {

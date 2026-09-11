@@ -199,11 +199,14 @@ test("Rate Card list/new/edit pages are route-lazy, responsive, and use one list
   assert.match(page, /RateCardTable class="hidden md:block"/);
   assert.match(page, /buildRateCardRouteQuery/);
   assert.match(page, /createDebouncedRateCardSearch/);
-  assert.match(page, /versionFeatures/);
+  assert.match(page, /currencyInput/);
+  assert.match(page, /cardState/);
+  assert.doesNotMatch(page, /versionFeatures|bindingState|modelId/);
   assert.match(cards, /MobileCrudCard/);
   assert.match(table, /RateCardStatusBadges/);
   assert.match(createPage, /CREATE_RATE_CARD_CURRENCIES/);
-  assert.match(createPage, /createRateCardCreateController/);
+  assert.match(createPage, /createRateCardWithVersion/);
+  assert.match(createPage, /previewRateCard/);
   assert.equal((service.match(/\/list/g) ?? []).length, 2);
   assert.equal(service.includes("selector"), false);
 });

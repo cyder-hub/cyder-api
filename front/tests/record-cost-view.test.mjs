@@ -94,7 +94,7 @@ test("all five CostFact statuses and global runtime attention have explicit sema
   assert.equal(evidenceRuntimeNeedsAttention(runtime({ accepting: false })), true);
 });
 
-test("terminal CostFact DTO exposes stable profile-band-item references without legacy rules", async () => {
+test("terminal CostFact DTO keeps stable rating references while the UI shows concise line math", async () => {
   const [types, panel] = await Promise.all([
     readSource("src/services/types/costFacts.ts"),
     readSource("src/pages/record/components/RecordCostPanel.vue"),
@@ -104,9 +104,11 @@ test("terminal CostFact DTO exposes stable profile-band-item references without 
   assert.match(types, /price_item_ordinal: number/);
   assert.match(types, /engine_version: 2/);
   assert.doesNotMatch(types, /band_is_tier|rule_id|promotion/);
-  assert.match(panel, /selected_band\.band\.min_total_input_tokens/);
-  assert.match(panel, /adjustment_math\.unadjusted_subtotal_picos/);
-  assert.match(panel, /line\.price_profile.*line\.band_ordinal.*line\.price_item_ordinal/s);
+  assert.match(panel, /line\.usage_quantity/);
+  assert.match(panel, /line\.quoted_amount_picos/);
+  assert.match(panel, /line\.adjustment_factor_ppm/);
+  assert.match(panel, /line\.amount_picos/);
+  assert.doesNotMatch(panel, /rate_card_id|version_id/);
 });
 
 test("CostFact failures retain server diagnostics", () => {
@@ -164,35 +166,24 @@ test("CostFact loading distinguishes empty, error, retry, and reset", async () =
   assert.equal(state.view.value, null);
 });
 
-test("Record Cost panel is lazy, responsive, server-authoritative, and single-fact", async () => {
-  const [page, drawer, panel, state] = await Promise.all([
+test("Record overview loads one server CostFact and merges it with positive usage", async () => {
+  const [page, drawer, overview, state] = await Promise.all([
     readSource("src/pages/record/RecordPage.vue"),
     readSource("src/pages/record/components/RecordDetailDrawer.vue"),
-    readSource("src/pages/record/components/RecordCostPanel.vue"),
+    readSource("src/pages/record/components/RecordOverviewPanel.vue"),
     readSource("src/pages/record/composables/useRecordCost.ts"),
   ]);
 
-  assert.match(page, /parsed\.recordTab === "cost"[\s\S]*cost\.load/);
-  assert.match(page, /previousTab === "cost"[\s\S]*cost\.reset/);
-  assert.match(drawer, /TabsTrigger value="cost"/);
-  assert.match(drawer, /RecordCostPanel/);
-  assert.match(panel, /view\.local\.fact\.billing_mode/);
-  assert.match(panel, /view\.local\.fact\.non_billable_reason/);
-  assert.match(panel, /view\.local\.fact\.lines/);
-  assert.match(panel, /view\.local\.fact\.issues/);
-  assert.match(panel, /comparison\.difference_picos/);
-  assert.match(panel, /comparison\.difference_ratio/);
-  assert.match(panel, /comparison\.reason/);
-  assert.match(panel, /runtime\.globalHelp/);
-  assert.match(panel, /settlementAccountAmount/);
-  assert.match(panel, /name: 'ApiKey'/);
-  assert.match(panel, /name: 'FxRate'/);
-  assert.match(panel, /v-if="!view\.settlement"/);
-  assert.doesNotMatch(panel, /unknown_exposure_delta|settlementSourceAmount/);
-  assert.match(panel, /grid-cols-1/);
-  assert.doesNotMatch(panel, /rerate|revision|history|\.reduce\(|calculated\s*[+\-*/]/i);
+  assert.match(page, /costRequest = cost\.load\(parsed\.selectedRequestId\)/);
+  assert.doesNotMatch(drawer, /TabsTrigger value="cost"|RecordCostPanel/);
+  assert.match(overview, /view\.settlement\?\.converted_amount_picos/);
+  assert.match(overview, /view\.local\?\.fact\.calculated/);
+  assert.match(overview, /costView\?\.local\?\.fact\.lines/);
+  assert.match(overview, /billingRows/);
+  assert.match(overview, /<Table>/);
+  assert.doesNotMatch(overview, /comparison\.difference_picos|comparison\.difference_ratio|rate_card_id|version_id/);
   assert.match(state, /AbortController/);
-  assert.doesNotMatch(state, /post\(|rerate|revision|history/i);
+  assert.doesNotMatch(state, /getRequestEvidenceRuntime|rerate|revision|history/i);
 });
 
 test("every active CostFact enum is localized in both languages", async () => {

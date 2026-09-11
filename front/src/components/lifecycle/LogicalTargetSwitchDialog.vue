@@ -78,9 +78,8 @@ function submit(): void {
         <div class="rounded-lg border border-gray-200 px-3 py-3 text-sm">
           <p class="text-xs text-gray-500">{{ $t("lifecycle.currentTarget") }}</p>
           <p class="mt-1 font-mono text-gray-900">
-            {{ detail?.target.provider.provider_key }}/{{ detail?.target.public_name }}
+            {{ detail?.target.provider.name }} · {{ detail?.target.public_name }}
           </p>
-          <p class="mt-1 text-xs text-gray-500">#{{ detail?.target.id }}</p>
         </div>
 
         <Select v-model="selectedId">
@@ -89,7 +88,7 @@ function submit(): void {
           </SelectTrigger>
           <SelectContent>
             <SelectItem v-for="model in candidates" :key="model.id" :value="String(model.id)">
-              {{ model.provider_key }}/{{ model.public_name }} · #{{ model.id }}
+              {{ model.provider_name }} · {{ model.public_name }}
             </SelectItem>
           </SelectContent>
         </Select>

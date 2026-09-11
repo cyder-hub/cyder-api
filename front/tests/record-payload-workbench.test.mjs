@@ -226,10 +226,12 @@ test("Record Payload UI is a responsive single workbench with local Drawer sizin
   assert.match(drawer, /h-\[calc\(100dvh-0\.5rem\)\]/);
   assert.doesNotMatch(sharedDrawer, /92vw|96rem/);
   assert.match(panel, /PayloadStageMatrix[\s\S]*PayloadAnalysisWorkbench/);
-  assert.match(panel, /captureAxis[\s\S]*readAxis[\s\S]*analysisAxis/);
-  assert.match(matrix, /grid-cols-1[\s\S]*lg:grid-cols-2[\s\S]*xl:grid-cols-4/);
-  assert.match(matrix, /aria-pressed/);
-  assert.match(workbench, /focus-visible:ring-2/);
+  assert.doesNotMatch(panel, /captureAxis|readAxis|analysisAxis/);
+  assert.match(matrix, /<Select[\s\S]*<SelectItem/);
+  assert.match(matrix, /selectedStage/);
+  assert.match(workbench, /<DropdownMenu[\s\S]*<DropdownMenuItem/);
+  assert.match(workbench, /<Select[\s\S]*<SelectItem/);
+  assert.doesNotMatch(workbench, /<button|<select/);
   assert.match(workbench, /aria-live="polite"/);
   assert.match(workbench, /grid w-full shrink-0 grid-cols-1 gap-2 sm:flex sm:w-auto/);
   assert.match(result, /lg:grid-cols-2/);

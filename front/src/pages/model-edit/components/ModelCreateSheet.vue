@@ -12,7 +12,7 @@ import type {
   UpstreamSource,
 } from "@/services/types";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { Drawer, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -223,7 +223,7 @@ const handleSave = async () => {
             <Label for="create-model-enabled" class="cursor-pointer text-gray-700">
               {{ t("modelEditPage.labelEnabled") }}
             </Label>
-            <Checkbox id="create-model-enabled" v-model="isEnabled" />
+            <Switch id="create-model-enabled" v-model="isEnabled" />
           </div>
         </section>
 

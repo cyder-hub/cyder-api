@@ -16,6 +16,19 @@ export const providerProfileTypes: readonly UpstreamProfileType[] = [
   "RESPONSES",
 ];
 
+const SOURCE_PROFILE_LABELS: Record<UpstreamProfileType, string> = {
+  OPENAI: "OpenAI",
+  OPENAI_COMPATIBLE: "OpenAI Compatible",
+  GEMINI_OPENAI: "Gemini OpenAI",
+  GEMINI: "Gemini",
+  VERTEX: "Vertex AI",
+  ANTHROPIC: "Anthropic",
+  RESPONSES: "OpenAI Responses",
+};
+
+export const sourceProfileLabel = (profile: string): string =>
+  SOURCE_PROFILE_LABELS[profile as UpstreamProfileType] ?? profile.replaceAll("_", " ");
+
 export const reportedCostProfiles: readonly ReportedCostProfile[] = [
   "NONE",
   "OPENROUTER_USAGE_COST_USD",

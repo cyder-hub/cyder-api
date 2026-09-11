@@ -19,24 +19,20 @@ test("record timing preserves zero durations and rejects reversed stages", () =>
   assert.equal(formatMilliseconds(null), emptyValue);
 });
 
-test("Overview panel uses offset timing fields and stage-aware missing values", async () => {
-  const source = await readFile(
-    new URL("src/pages/record/components/RecordOverviewPanel.vue", ROOT),
-    "utf8",
-  );
-  for (const field of [
-    "upstream_request_sent_after_ms",
-    "upstream_response_headers_after_ms",
-    "upstream_first_body_chunk_after_ms",
-    "first_response_body_after_ms",
-    "first_token_after_ms",
-    "max_upstream_response_idle_ms",
-  ]) {
-    assert.match(source, new RegExp(field));
+test("Overview panel prioritizes TTFT, TPS, and total duration without empty timing rows", async () => {
+  const [overview, table] = await Promise.all([
+    readFile(new URL("src/pages/record/components/RecordOverviewPanel.vue", ROOT), "utf8"),
+    readFile(new URL("src/pages/record/components/RecordTable.vue", ROOT), "utf8"),
+  ]);
+  for (const source of [overview, table]) {
+    assert.match(source, /first_token_after_ms/);
+    assert.match(source, /total_duration_ms/);
+    assert.match(source, /const tps/);
   }
-  assert.match(source, /missingReason/);
-  assert.match(source, /notFormedAtStage/);
-  assert.doesNotMatch(source, /timeline|firstByte/i);
+  assert.match(table, /output \/ \(generationMs \/ 1000\)/);
+  assert.doesNotMatch(overview, /upstream_response_headers_after_ms|max_upstream_response_idle_ms/);
+  assert.doesNotMatch(overview, /missingReason|notFormedAtStage/);
+  assert.doesNotMatch(overview, /timeline|firstByte/i);
 });
 
 test("timing and null-state labels stay aligned in both locales", async () => {

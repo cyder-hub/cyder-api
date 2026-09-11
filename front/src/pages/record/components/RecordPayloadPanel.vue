@@ -3,9 +3,6 @@
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div class="min-w-0">
         <h2 class="text-base font-semibold text-gray-900">{{ t("recordPage.payload.title") }}</h2>
-        <p class="mt-1 max-w-3xl text-sm leading-6 text-gray-500">
-          {{ t("recordPage.payload.workbench.description") }}
-        </p>
       </div>
       <div v-if="actualMode" class="flex shrink-0 flex-wrap items-center gap-2">
         <Badge variant="outline" class="font-mono text-[10px]">
@@ -49,21 +46,6 @@
       <div v-if="metadataError" class="flex flex-col gap-2 border-y border-red-100 bg-red-50/40 py-3 sm:flex-row sm:items-center sm:justify-between" role="alert">
         <p class="text-xs text-red-600">{{ metadataError }}</p>
         <Button variant="ghost" size="sm" @click="$emit('retry-metadata')">{{ t("common.retry") }}</Button>
-      </div>
-
-      <div class="grid grid-cols-1 gap-2 sm:grid-cols-3" :aria-label="t('recordPage.payload.workbench.evidenceAxes')">
-        <div class="rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
-          <p class="text-[10px] text-gray-400 uppercase">{{ t("recordPage.payload.workbench.captureAxis") }}</p>
-          <p class="mt-1 text-xs text-gray-600">{{ t("recordPage.payload.workbench.captureAxisDescription") }}</p>
-        </div>
-        <div class="rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
-          <p class="text-[10px] text-gray-400 uppercase">{{ t("recordPage.payload.workbench.readAxis") }}</p>
-          <p class="mt-1 text-xs text-gray-600">{{ t("recordPage.payload.workbench.readAxisDescription") }}</p>
-        </div>
-        <div class="rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
-          <p class="text-[10px] text-gray-400 uppercase">{{ t("recordPage.payload.workbench.analysisAxis") }}</p>
-          <p class="mt-1 text-xs text-gray-600">{{ t("recordPage.payload.workbench.analysisAxisDescription") }}</p>
-        </div>
       </div>
 
       <PayloadStageMatrix

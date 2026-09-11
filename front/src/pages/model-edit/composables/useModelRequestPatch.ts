@@ -120,27 +120,31 @@ export function useModelRequestPatch(
     sourceId: number,
     intent: RequestPatchMutationPreviewPayload,
     preview: RequestPatchMutationPreview,
+    expectedRevision?: number,
   ): Promise<void> => {
-      const common = {
-        contract_version: preview.impact.contract_version,
-        state_fingerprint: preview.state_fingerprint,
-      } as const;
-      const payload: RequestPatchMutationApplyPayload =
-        intent.operation === "DELETE"
-          ? { ...intent, ...common }
-          : {
-              ...intent,
-              variant_id:
-                intent.operation === "CREATE"
-                  ? preview.impact.root.id
-                  : intent.variant_id,
-              ...common,
-            };
-      await requestPatchService.applyModelSourceRequestPatchMutation(
-        modelId.value!,
-        sourceId,
-        payload,
-      );
+    const common = {
+      contract_version: preview.impact.contract_version,
+      state_fingerprint: preview.state_fingerprint,
+    } as const;
+    let payload: RequestPatchMutationApplyPayload;
+    if (intent.operation === "DELETE") {
+      if (expectedRevision === undefined) throw new Error("DELETE apply requires expected_revision");
+      payload = { ...intent, expected_revision: expectedRevision, ...common };
+    } else {
+      payload = {
+        ...intent,
+        variant_id:
+          intent.operation === "CREATE"
+            ? preview.impact.root.id
+            : intent.variant_id,
+        ...common,
+      };
+    }
+    await requestPatchService.applyModelSourceRequestPatchMutation(
+      modelId.value!,
+      sourceId,
+      payload,
+    );
     await refresh();
   };
 

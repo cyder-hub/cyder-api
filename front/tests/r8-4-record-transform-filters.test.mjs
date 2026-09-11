@@ -76,22 +76,21 @@ test("filter application and chip removal reset paging without disturbing the dr
 test("RecordFilters renders separate localized outcome sets, chips, and mobile-safe controls", async () => {
   const source = await readSource("src/pages/record/components/RecordFilters.vue");
   for (const key of TRANSFORM_FILTER_KEYS) {
-    assert.match(source, new RegExp(`update\\('${key}'`));
+    assert.match(source, new RegExp(`select\\('${key}'`));
     assert.match(source, new RegExp(`filters\\.${key}`));
   }
   assert.match(source, /transformOutcomeOptions/);
   assert.match(source, /transformIssueOutcomeOptions/);
   assert.match(source, /TRANSFORM_DIAGNOSTIC_OUTCOMES/);
   assert.match(source, /TRANSFORM_ISSUE_OUTCOMES/);
-  assert.match(source, /transformFilterChips/);
-  assert.match(source, /appliedTransformFilters/);
+  assert.match(source, /appliedChips/);
   assert.match(source, /allFailureOrigins/);
   assert.match(source, /recordPage\.diagnostics\.enum\./);
   assert.match(source, /grid-cols-1/);
   assert.match(source, /md:grid-cols-2/);
   assert.match(source, /truncate/);
   assert.match(source, /formatRecordDatetimeLocalValue/);
-  assert.match(source, /datetime-local" \? "0\.001"/);
+  assert.match(source, /childProps\.type === "datetime-local" \? "0\.001"/);
   assert.match(source, /noUpstreamProtocol/);
   assert.match(source, /noFailureOrigin/);
   assert.doesNotMatch(source, /Combobox|CommandInput|fuse\.js/i);

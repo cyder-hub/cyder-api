@@ -176,6 +176,74 @@ async fn keyset_list_and_terminal_identity_filters_are_exact() {
     assert_eq!(snapshot.version_no, 7);
 }
 
+#[tokio::test]
+async fn numbered_list_keeps_a_stable_snapshot_across_pages() {
+    let database = TestDatabase::new_sqlite_default("request-record-numbered-list.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
+    let runtime = database.runtime();
+    for suffix in 1..=5 {
+        let request_id = format!("95040000-0000-4000-8000-{suffix:012}");
+        RequestRecordRepository::persist_envelope(
+            runtime.as_ref(),
+            &envelope_v12(success_record(&request_id, 1_700_950_000_000 + suffix)),
+        )
+        .await
+        .expect("numbered pagination fixture should persist");
+    }
+
+    let first = RequestRecordRepository::list(
+        runtime.as_ref(),
+        RequestRecordListQuery {
+            page: Some(1),
+            page_size: Some(2),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.page, Some(1));
+    assert_eq!(first.page_size, Some(2));
+    assert_eq!(first.total, Some(5));
+    assert_eq!(first.items.len(), 2);
+    assert!(first.next_cursor.is_none());
+    let snapshot_at = first
+        .snapshot_at
+        .expect("first page should establish a snapshot");
+
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    RequestRecordRepository::persist_envelope(
+        runtime.as_ref(),
+        &envelope_v12(success_record(
+            "95040000-0000-4000-8000-000000000006",
+            1_700_950_000_100,
+        )),
+    )
+    .await
+    .expect("newer fixture should persist after the snapshot");
+
+    let second = RequestRecordRepository::list(
+        runtime.as_ref(),
+        RequestRecordListQuery {
+            page: Some(2),
+            page_size: Some(2),
+            snapshot_at: Some(snapshot_at),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.page, Some(2));
+    assert_eq!(second.total, Some(5));
+    assert_eq!(second.snapshot_at, Some(snapshot_at));
+    assert_eq!(second.items.len(), 2);
+    assert!(first.items.iter().all(|left| {
+        second
+            .items
+            .iter()
+            .all(|right| left.record_id() != right.record_id())
+    }));
+}
+
 fn transform_summary(outcome: TransformOutcomeKind) -> TransformSegmentSummaryDetailV3 {
     let mut counts = [0_u64; 7];
     counts[match outcome {

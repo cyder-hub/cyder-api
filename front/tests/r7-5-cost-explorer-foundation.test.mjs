@@ -149,7 +149,7 @@ test("Cost URL codec round-trips every single-value filter and keeps cursor deta
   assert.equal(ranged.cursor, undefined);
 });
 
-test("Cost route, operations nav, and bilingual title keys are wired", async () => {
+test("legacy Cost route redirects to Dashboard and has no navigation entry", async () => {
   const [router, en, zh] = await Promise.all([
     readSource("src/router/index.ts"),
     readSource("src/i18n/locales/en/messages.json").then(JSON.parse),
@@ -157,12 +157,10 @@ test("Cost route, operations nav, and bilingual title keys are wired", async () 
   ]);
 
   assert.match(router, /path: "cost"[\s\S]*name: "Cost"/);
-  assert.match(router, /titleKey: "costPage\.title"[\s\S]*navGroup: "operations"/);
-  assert.equal(navItems.find((item) => item.path === "/cost")?.section, "operations");
+  assert.match(router, /name: "Cost"[\s\S]*redirect: \{ name: "Dashboard", hash: "#cost" \}/);
+  assert.equal(navItems.some((item) => item.path === "/cost"), false);
   for (const messages of [en, zh]) {
-    assert.ok(messages.sidebar.cost);
-    assert.ok(messages.costPage.title);
-    assert.ok(messages.costPage.description);
+    assert.ok(messages.dashboard.period.cost);
   }
 });
 

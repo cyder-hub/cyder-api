@@ -1,7 +1,7 @@
 <template>
   <div class="app-page">
-    <div class="app-page-shell app-page-shell--narrow">
-      <PageHeader :title="pageTitle" actions-class="sm:flex-col">
+    <div class="app-page-shell">
+      <PageHeader :title="pageTitle">
         <template #actions>
           <Button variant="outline" @click="router.push('/provider')">
             <ArrowLeft class="h-4 w-4 mr-1.5" />
@@ -27,24 +27,13 @@
 
       <template v-else-if="editingData">
         <div class="space-y-5 sm:space-y-6">
-          <div class="border-b border-gray-200 app-scroll-x mb-4">
-            <div class="flex min-w-max gap-1">
-              <button
-                v-for="tab in providerEditTabs"
-                :key="tab.id"
-                type="button"
-                class="border-b-2 px-4 py-2.5 text-sm font-medium transition-colors"
-                :class="
-                  activeTab === tab.id
-                    ? 'border-gray-900 text-gray-900'
-                    : 'border-transparent text-gray-500 hover:text-gray-900 hover:border-gray-300'
-                "
-                @click="activeTab = tab.id"
-              >
+          <Tabs v-model="activeTab">
+            <TabsList class="w-full justify-start overflow-x-auto">
+              <TabsTrigger v-for="tab in providerEditTabs" :key="tab.id" :value="tab.id">
                 {{ $t(tab.labelKey) }}
-              </button>
-            </div>
-          </div>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
 
           <template v-if="activeTab === 'base'">
             <ProviderBaseInfoForm v-model:editingData="editingData" />
@@ -54,7 +43,6 @@
             <ProviderSourceList
               v-model:editingData="editingData"
               @check-source="handleSourceCheck"
-              @request-patch="openRequestPatch"
             />
           </template>
 
@@ -72,19 +60,6 @@
             />
           </template>
 
-          <template v-else-if="activeTab === 'advanced'">
-            <div class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
-              <p class="text-sm leading-6 text-gray-600">
-                {{ $t("providerEditPage.sections.advanced.description") }}
-              </p>
-            </div>
-          </template>
-
-          <div class="flex flex-col gap-2 border-t border-gray-100 pt-4 sm:flex-row sm:justify-end">
-            <Button variant="secondary" class="w-full sm:w-auto" @click="router.push('/provider')">{{
-              $t("providerEditPage.buttonBackToList")
-            }}</Button>
-          </div>
         </div>
 
         <ProviderCheckDialog
@@ -103,24 +78,18 @@
           @confirm="handleConfirmCheck"
         />
 
-        <ProviderRequestPatchPanel
-          v-if="editingData.id && selectedSource"
-          v-model:open="isRequestPatchOpen"
-          :provider-id="editingData.id"
-          :source-id="selectedSource.id"
-          :source-title="`${selectedSource.profile_type} · #${selectedSource.id}`"
-        />
       </template>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   ArrowLeft,
   Loader2,
@@ -134,7 +103,6 @@ import ProviderSourceList from "./components/ProviderSourceList.vue";
 import ProviderModelList from "./components/ProviderModelList.vue";
 import ProviderCredentialList from "./components/ProviderCredentialList.vue";
 import ProviderCheckDialog from "./components/ProviderCheckDialog.vue";
-import ProviderRequestPatchPanel from "./components/ProviderRequestPatchPanel.vue";
 
 const { t: $t } = useI18n();
 const router = useRouter();
@@ -146,23 +114,12 @@ const {
   pageTitle,
 } = useProviderEdit();
 
-const selectedSourceId = ref<number | null>(null);
-const isRequestPatchOpen = ref(false);
-const selectedSource = computed(() =>
-  editingData.value?.upstream_sources.find((source) => source.id === selectedSourceId.value) ?? null,
-);
-const openRequestPatch = (sourceId: number) => {
-  selectedSourceId.value = sourceId;
-  isRequestPatchOpen.value = true;
-};
-
-type ProviderEditTab = "base" | "sources" | "models" | "credentials" | "advanced";
+type ProviderEditTab = "base" | "sources" | "models" | "credentials";
 const routeTab = route.query.tab;
 const activeTab = ref<ProviderEditTab>(
   routeTab === "sources" ||
     routeTab === "models" ||
-    routeTab === "credentials" ||
-    routeTab === "advanced"
+    routeTab === "credentials"
     ? routeTab
     : "base",
 );
@@ -171,7 +128,6 @@ const providerEditTabs = [
   { id: "sources", labelKey: "providerEditPage.tabs.sources" },
   { id: "models", labelKey: "providerEditPage.tabs.models" },
   { id: "credentials", labelKey: "providerEditPage.tabs.credentials" },
-  { id: "advanced", labelKey: "providerEditPage.tabs.advanced" },
 ] as const;
 
 watch(
@@ -181,7 +137,6 @@ watch(
       tab === "sources" ||
       tab === "models" ||
       tab === "credentials" ||
-      tab === "advanced" ||
       tab === "base"
     ) {
       activeTab.value = tab;

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { BadgeDollarSign, FilterX, Loader2, Plus, RefreshCcw, Search } from "lucide-vue-next";
+import { BadgeDollarSign, FilterX, Loader2, Plus, Search } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
+import PricingTabs from "@/components/pricing/PricingTabs.vue";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -17,9 +17,7 @@ import {
 } from "@/components/ui/select";
 import type {
   ModelKind,
-  RateCardBindingState,
   RateCardListQuery,
-  RateCardVersionFeature,
   CardState,
 } from "@/services/types";
 import { useRateCardStore } from "@/store/rateCardStore";
@@ -31,27 +29,15 @@ import {
   parseRateCardRouteQuery,
   type RateCardRouteQuery,
 } from "./composables/rateCardListState";
-import { buildRateCardCostLocation } from "@/pages/cost/composables/costContextLinks";
-import type { RateCardSummary } from "@/services/types";
 
 const route = useRoute();
 const router = useRouter();
 const store = useRateCardStore();
 
 const nameInput = ref("");
-const currencyInput = ref("");
-const modelIdInput = ref("");
+const currencyInput = ref("ALL");
 const modelKind = ref<ModelKind | "ALL">("ALL");
 const cardState = ref<CardState | "ALL">("ALL");
-const bindingState = ref<RateCardBindingState | "ALL">("ALL");
-const versionFeatures = ref<RateCardVersionFeature[]>([]);
-
-const featureOptions: RateCardVersionFeature[] = [
-  "HAS_CURRENT",
-  "HAS_FUTURE",
-  "HAS_HISTORY",
-  "NO_VERSION",
-];
 
 const page = computed(() => store.filters.page ?? 1);
 const pageSize = computed(() => store.filters.page_size ?? 20);
@@ -62,12 +48,9 @@ const isEmpty = computed(() => !store.items.length);
 
 function hydrateControls(filters: RateCardListQuery): void {
   nameInput.value = filters.name ?? "";
-  currencyInput.value = filters.currency ?? "";
-  modelIdInput.value = filters.model_id ? String(filters.model_id) : "";
+  currencyInput.value = filters.currency ?? "ALL";
   modelKind.value = filters.model_kind ?? "ALL";
   cardState.value = filters.state ?? "ALL";
-  bindingState.value = filters.binding_state ?? "ALL";
-  versionFeatures.value = [...(filters.version_feature ?? [])];
 }
 
 async function loadRouteQuery(): Promise<void> {
@@ -99,31 +82,12 @@ function onSearchInput(value: string | number): void {
 }
 
 function applyStructuredFilters(): void {
-  const normalizedCurrency = currencyInput.value.trim().toUpperCase();
-  const modelId = /^\d+$/.test(modelIdInput.value.trim())
-    ? Number(modelIdInput.value.trim())
-    : undefined;
   replaceFilters({
     model_kind: modelKind.value === "ALL" ? undefined : modelKind.value,
-    currency:
-      normalizedCurrency && /^[A-Z]{3}$/.test(normalizedCurrency)
-        ? normalizedCurrency
-        : undefined,
+    currency: currencyInput.value === "ALL" ? undefined : currencyInput.value,
     state: cardState.value === "ALL" ? undefined : cardState.value,
-    binding_state:
-      bindingState.value === "ALL" ? undefined : bindingState.value,
-    model_id:
-      modelId && Number.isSafeInteger(modelId) && modelId > 0 ? modelId : undefined,
-    version_feature: [...versionFeatures.value],
     page: 1,
   });
-}
-
-function toggleFeature(feature: RateCardVersionFeature, enabled: boolean): void {
-  versionFeatures.value = enabled
-    ? [...new Set([...versionFeatures.value, feature])]
-    : versionFeatures.value.filter((value) => value !== feature);
-  applyStructuredFilters();
 }
 
 function resetFilters(): void {
@@ -138,13 +102,6 @@ function changePage(nextPage: number): void {
   replaceFilters({ page: Math.min(Math.max(1, nextPage), pageCount.value) });
 }
 
-function changePageSize(value: unknown): void {
-  const next = Number(value);
-  replaceFilters({
-    page: 1,
-    page_size: [20, 50, 100].includes(next) ? next : 20,
-  });
-}
 
 function openCard(id: number): void {
   void router.push({
@@ -152,12 +109,6 @@ function openCard(id: number): void {
     params: { id },
     query: { returnTo: route.fullPath },
   });
-}
-
-function openCardCosts(card: RateCardSummary): void {
-  void router.push(
-    buildRateCardCostLocation(card.model_kind, card.currency_code),
-  );
 }
 
 watch(
@@ -181,11 +132,8 @@ onBeforeUnmount(() => {
     :empty="isEmpty"
     content-class="space-y-4"
   >
+    <template #navigation><PricingTabs model-value="rate-cards" /></template>
     <template #actions>
-      <Button variant="outline" class="w-full sm:w-auto" @click="loadRouteQuery">
-        <RefreshCcw class="h-4 w-4" />
-        {{ $t("common.refresh") }}
-      </Button>
       <Button class="w-full sm:w-auto" @click="router.push({ name: 'RateCardNew' })">
         <Plus class="h-4 w-4" />
         {{ $t("rateCardPage.actions.create") }}
@@ -227,7 +175,7 @@ onBeforeUnmount(() => {
     </template>
 
     <section class="rounded-xl border border-gray-200 bg-white p-4" :aria-label="$t('rateCardPage.filters.title')">
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-6">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <div class="sm:col-span-2">
           <Label for="rate-card-search">{{ $t("rateCardPage.filters.name") }}</Label>
           <div class="relative mt-1.5">
@@ -247,23 +195,15 @@ onBeforeUnmount(() => {
             <SelectTrigger id="rate-card-model-kind-filter" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="ALL">{{ $t("rateCardPage.filters.all") }}</SelectItem>
-              <SelectItem value="CHAT">CHAT</SelectItem>
-              <SelectItem value="EMBEDDING">EMBEDDING</SelectItem>
-              <SelectItem value="RERANK">RERANK</SelectItem>
+              <SelectItem value="CHAT">{{ $t("modelKinds.CHAT") }}</SelectItem>
+              <SelectItem value="EMBEDDING">{{ $t("modelKinds.EMBEDDING") }}</SelectItem>
+              <SelectItem value="RERANK">{{ $t("modelKinds.RERANK") }}</SelectItem>
             </SelectContent>
           </Select>
         </div>
         <div>
           <Label for="rate-card-currency">{{ $t("rateCardPage.filters.currency") }}</Label>
-          <Input
-            id="rate-card-currency"
-            v-model="currencyInput"
-            class="mt-1.5 uppercase"
-            maxlength="3"
-            placeholder="USD / XAU"
-            @blur="applyStructuredFilters"
-            @keyup.enter="applyStructuredFilters"
-          />
+          <Select v-model="currencyInput" @update:model-value="applyStructuredFilters"><SelectTrigger id="rate-card-currency" class="mt-1.5 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ $t("rateCardPage.filters.all") }}</SelectItem><SelectItem value="USD">USD</SelectItem><SelectItem value="CNY">CNY</SelectItem></SelectContent></Select>
         </div>
         <div>
           <Label for="rate-card-state-filter">{{ $t("rateCardPage.filters.state") }}</Label>
@@ -276,51 +216,6 @@ onBeforeUnmount(() => {
             </SelectContent>
           </Select>
         </div>
-        <div>
-          <Label for="rate-card-binding-filter">{{ $t("rateCardPage.filters.binding") }}</Label>
-          <Select v-model="bindingState" @update:model-value="applyStructuredFilters">
-            <SelectTrigger id="rate-card-binding-filter" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">{{ $t("rateCardPage.filters.all") }}</SelectItem>
-              <SelectItem value="BOUND">{{ $t("rateCardPage.filters.bound") }}</SelectItem>
-              <SelectItem value="UNBOUND">{{ $t("rateCardPage.filters.unbound") }}</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div>
-          <Label for="rate-card-model-id">{{ $t("rateCardPage.filters.modelId") }}</Label>
-          <Input
-            id="rate-card-model-id"
-            v-model="modelIdInput"
-            class="mt-1.5"
-            inputmode="numeric"
-            @blur="applyStructuredFilters"
-            @keyup.enter="applyStructuredFilters"
-          />
-        </div>
-        <div>
-          <Label for="rate-card-page-size">{{ $t("rateCardPage.filters.pageSize") }}</Label>
-          <Select :model-value="String(pageSize)" @update:model-value="changePageSize">
-            <SelectTrigger id="rate-card-page-size" class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="20">20</SelectItem>
-              <SelectItem value="50">50</SelectItem>
-              <SelectItem value="100">100</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div class="sm:col-span-2 xl:col-span-4">
-          <p class="text-sm font-medium text-gray-700">{{ $t("rateCardPage.filters.versionFeatures") }}</p>
-          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-2">
-            <label v-for="feature in featureOptions" :key="feature" class="inline-flex items-center gap-2 text-sm text-gray-600">
-              <Checkbox
-                :model-value="versionFeatures.includes(feature)"
-                @update:model-value="toggleFeature(feature, $event === true)"
-              />
-              <span>{{ $t(`rateCardPage.feature.${feature}`) }}</span>
-            </label>
-          </div>
-        </div>
         <div class="flex items-end sm:col-span-2 xl:col-span-1">
           <Button variant="outline" class="w-full" @click="resetFilters">
             <FilterX class="h-4 w-4" />
@@ -330,8 +225,8 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <RateCardCards class="md:hidden" :cards="store.items" @open="openCard" @cost="openCardCosts" />
-    <RateCardTable class="hidden md:block" :cards="store.items" @open="openCard" @cost="openCardCosts" />
+    <RateCardCards class="md:hidden" :cards="store.items" @open="openCard" />
+    <RateCardTable class="hidden md:block" :cards="store.items" @open="openCard" />
 
     <footer class="flex flex-col gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
       <p class="text-sm text-gray-500">

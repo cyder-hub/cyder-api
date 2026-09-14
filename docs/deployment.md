@@ -37,10 +37,16 @@ The checked Compose defaults are:
 | Component | Default image |
 | --- | --- |
 | Cyder | `cyderhub/cyder-api:latest` |
-| PostgreSQL | `postgres:17.10@sha256:7958605b474b3d264a969cb3a123d6aa00ad1e1fe9da8a69984dabb704d93317` |
-| Redis | `redis:7.4.8-alpine3.21@sha256:7aec734b2bb298a1d769fd8729f13b8514a41bf90fcdd1f38ec52267fbaa8ee6` |
-| MinIO | `minio/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2` |
-| MinIO client | `minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727` |
+| PostgreSQL | `postgres:17.11-alpine3.23@sha256:9ae4e8f8d0284836a505f0b2e825144e32e20499856e7dc5f7b99e19d10eedd6` |
+| Redis | `redis:7.4.11-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf` |
+| MinIO | `quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e` |
+| MinIO client | `quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727` |
+
+The pinned MinIO OSS image has applicable High/Critical scanner findings that
+were explicitly accepted for the R9.7 delivery; they are not suppressed or
+claimed fixed. Review the current risk record and local verification procedure
+in [Security hardening and acceptance](security-hardening.md) before exposing
+the full layout or changing its storage image.
 
 ## Prepare a deployment directory
 
@@ -196,7 +202,7 @@ change the corresponding value here. Do not persist `mc` configuration.
 
 ```bash
 COMPOSE_NETWORK=cyder-api-full_default
-MC_IMAGE_REF=minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+MC_IMAGE_REF=quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
 MINIO_ROOT_USER_VALUE=cyder-api
 MINIO_ROOT_PASSWORD_VALUE='copy the replacement value from .env'
 MINIO_BUCKET_VALUE=cyder-api
@@ -418,3 +424,7 @@ ledger, or FX.
 Cyder does not guarantee a point-in-time-consistent backup across database,
 Redis, and Artifact media. It adds no retention policy, cleanup command,
 automatic object migration, or application-level restore utility.
+
+For the consolidated Manager, Secret, outbound, Artifact, scan, and real
+browser acceptance checklist, see
+[Security hardening and acceptance](security-hardening.md).

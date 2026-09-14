@@ -156,6 +156,16 @@ async fn response_json(response: axum::response::Response) -> Value {
     serde_json::from_slice(&body).expect("response should be json")
 }
 
+fn assert_no_store(response: &axum::response::Response) {
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+}
+
 fn access_token(body: &Value) -> String {
     assert!(
         body["data"].get("refresh_token").is_none(),

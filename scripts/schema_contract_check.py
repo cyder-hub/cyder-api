@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute the R9.9 clean-baseline schema contract against SQLite or PostgreSQL 17."""
+"""Execute the current baseline-plus-increments schema contract on SQLite or PostgreSQL 17."""
 
 from __future__ import annotations
 
@@ -1946,13 +1946,18 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def schema_sql_path(backend: str) -> pathlib.Path:
-    return (
-        MIGRATION_ROOT
-        / f"{backend}_clean"
-        / "2026-09-07-090000_r99_terminal_baseline"
-        / "up.sql"
-    )
+def schema_sql(backend: str) -> str:
+    root = MIGRATION_ROOT / f"{backend}_clean"
+    paths = sorted(root.glob("*/up.sql"))
+    expected_names = [
+        "2026-09-07-090000_r99_terminal_baseline",
+        "2026-09-11-090000_r97_portable_resource_v2_only",
+    ]
+    if [path.parent.name for path in paths] != expected_names:
+        raise AssertionError(
+            f"unexpected {backend} migration sequence: {[path.parent.name for path in paths]}"
+        )
+    return "\n".join(path.read_text(encoding="utf-8") for path in paths)
 
 
 def expected_layout() -> dict[str, list[str]]:
@@ -2385,7 +2390,7 @@ def assert_sqlite_foreign_key_parents(connection: sqlite3.Connection) -> None:
 def sqlite_connection() -> sqlite3.Connection:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
-    connection.executescript(schema_sql_path("sqlite").read_text(encoding="utf-8"))
+    connection.executescript(schema_sql("sqlite"))
     return connection
 
 
@@ -2747,7 +2752,7 @@ class PostgresRunner:
             f'DROP SCHEMA IF EXISTS "{SCHEMA_NAME}" CASCADE; CREATE SCHEMA "{SCHEMA_NAME}";',
             search_path=False,
         )
-        self.checked(schema_sql_path("postgres").read_text(encoding="utf-8"))
+        self.checked(schema_sql("postgres"))
 
     def close(self) -> None:
         self.checked(f'DROP SCHEMA IF EXISTS "{SCHEMA_NAME}" CASCADE;', search_path=False)

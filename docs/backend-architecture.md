@@ -4,6 +4,8 @@ This document is the living ownership map for the Rust backend. Cyder is a
 single-administrator LLM gateway: downstream callers use issued API keys, while
 one operator manages providers, models, governance, evidence, cost controls,
 and runtime health. The backend is not a tenant, workspace, or end-user portal.
+The cross-owner security and local acceptance summary is maintained in
+[Security hardening and acceptance](security-hardening.md).
 
 ## Dependency direction
 
@@ -27,13 +29,10 @@ main composes DatabaseRuntime, AppState, routers, the owned HTTP runtime, and bo
   generation, and immutable evidence contracts. It has no default features and
   must not depend on Diesel, database schema, Tokio, application configuration,
   service, controller, proxy, or transform code.
-- `cyder-domain::portable_config::v1` owns the frozen, database-independent
-  Portable Resource V1 wire/semantic contract, strict validation, reference
-  graph, and compatibility dispositions. It is the temporary reader bridge for
-  this upgrade and must not depend on database rows/schema, Manager DTOs, or
-  current writer shapes. Removing that reader after the administrator's real
-  V1 recovery is a separate change; Container V1 remains because Resource V2
-  packages still use it.
+- `cyder-domain::portable_config::container` owns the database-independent
+  Container V1 envelope limits, module ordering, and deterministic metadata
+  encoding shared by the Resource V2 contract. Container V1 remains because
+  Resource V2 packages use it; Resource V1 has no production reader.
 - `cyder-database` maps domain contracts to SQLite/PostgreSQL and owns Diesel
   adapters/schema, transactions, repositories, migrations, database runtime,
   and startup DB access. Its optional `test-support` feature is never enabled
@@ -77,9 +76,9 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | Path | Owner and responsibility |
 | --- | --- |
 | `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
-| `crates/domain/src/portable_config/v1`, `crates/domain/src/portable_config/v2` | Frozen Resource V1 recovery reader plus current Resource V2 writer/reader contracts, validation, import plans, references/counts and golden fixtures; no database/schema/Manager dependency |
+| `crates/domain/src/portable_config/container.rs`, `crates/domain/src/portable_config/v2` | Shared Container V1 envelope plus the only supported Resource V2 writer/reader contracts, validation, import plans, references/counts and golden fixtures; no database/schema/Manager dependency |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, Portable Config snapshot/eligibility/apply adapters, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
-| `crates/database/migrations` | One terminal baseline for each of SQLite and PostgreSQL; archived migration versions have no executable SQL and exist only for startup recognition/rejection |
+| `crates/database/migrations` | One R9.9 terminal development baseline plus the ordered, paired R9.7 Resource V2-only increment for each of SQLite and PostgreSQL; startup accepts only the exact known prefix and rejects unknown/partial histories before writes |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, reported-cost wire observation, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -88,7 +87,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/cli.rs`, `server/src/main.rs` | Fixed single-binary command grammar and synchronous offline dispatch before logging/Tokio/global config; `main.rs` alone continues into serve composition |
 | `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
 | `server/src/service/admin` | Manager use cases, including Logical Model CRUD/rename/report, quick publish, target switch, public-name/lifecycle Preview/Apply, and Provider/Model/Source/Patch/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
-| `server/src/service/admin/portable_config` | Portable Config codec/crypto, Export/Inspect/Preview/Apply/Status orchestration, explicit V1 translator/planner, safe projections, target ID/Secret remapping and restart-required response semantics; it does not own generic CRUD or runtime hot reload |
+| `server/src/service/admin/portable_config` | Resource V2-only Portable Config codec/crypto, Export/Inspect/Preview/Apply/Status orchestration, safe projections, target ID/Secret remapping and restart-required response semantics; it does not own generic CRUD or runtime hot reload |
 | `server/src/service/portable_config_runtime.rs` | Process-local restart-required latch and activation projection owned by `AppState`; it is cleared by a fresh process and never persisted as configuration |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Fixed 12-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |

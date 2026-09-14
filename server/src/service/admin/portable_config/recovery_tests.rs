@@ -25,15 +25,8 @@ const SOURCE_ENCRYPTION_KEY: &str =
 const TARGET_ENCRYPTION_KEY: &str =
     "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
 
-#[derive(Clone, Copy)]
-enum FixtureKind {
-    V1,
-    V2,
-}
-
 struct RecoveryResult {
     state: Arc<AppState>,
-    preview: PreviewResponse,
     receipt: SafeLastImport,
     snapshot: PortableConfigSnapshot,
 }
@@ -49,10 +42,6 @@ fn decode_hex_fixture(encoded: &str) -> Vec<u8> {
                 .expect("Portable fixture must contain lowercase hex")
         })
         .collect()
-}
-
-fn fixed_v1_package() -> Vec<u8> {
-    decode_hex_fixture(include_str!("fixtures/r9_4_v1_package.hex"))
 }
 
 fn fixed_v2_package() -> Vec<u8> {
@@ -151,13 +140,12 @@ async fn recover_and_restart(
             .expect("restarted process should load the imported terminal graph");
     RecoveryResult {
         state: restarted,
-        preview,
         receipt: applied.last_import,
         snapshot,
     }
 }
 
-async fn assert_common_recovery(result: &RecoveryResult, kind: FixtureKind) {
+async fn assert_common_recovery(result: &RecoveryResult) {
     let snapshot = &result.snapshot;
     let counts = snapshot.counts();
     assert_eq!(counts.providers, 1);
@@ -200,11 +188,7 @@ async fn assert_common_recovery(result: &RecoveryResult, kind: FixtureKind) {
         .secret_encryption()
         .decrypt_current(SecretDomain::ProviderApiKey(credential.id), &encrypted)
         .expect("provider credential must decrypt with its fresh target identity");
-    let expected_plaintext = match kind {
-        FixtureKind::V1 => "provider-secret",
-        FixtureKind::V2 => "fixture-provider-secret",
-    };
-    assert_eq!(plaintext.expose(), expected_plaintext);
+    assert_eq!(plaintext.expose(), "fixture-provider-secret");
     assert!(
         result
             .state
@@ -247,14 +231,10 @@ async fn assert_common_recovery(result: &RecoveryResult, kind: FixtureKind) {
         1
     );
 
-    let (model_name, logical_name) = match kind {
-        FixtureKind::V1 => ("gpt-fixture", "fixture-model"),
-        FixtureKind::V2 => ("fixture-physical", "fixture-logical"),
-    };
     let model_from_catalog = result
         .state
         .catalog()
-        .get_model_by_name("fixture", model_name)
+        .get_model_by_name("fixture", "fixture-physical")
         .await
         .expect("Model catalog lookup should succeed")
         .expect("Physical Model must activate after restart");
@@ -264,7 +244,7 @@ async fn assert_common_recovery(result: &RecoveryResult, kind: FixtureKind) {
     let logical_from_catalog = result
         .state
         .catalog()
-        .get_logical_model_by_name(logical_name)
+        .get_logical_model_by_name("fixture-logical")
         .await
         .expect("Logical Model catalog lookup should succeed")
         .expect("Logical Model must activate after restart");
@@ -291,42 +271,22 @@ async fn assert_common_recovery(result: &RecoveryResult, kind: FixtureKind) {
     assert_eq!(key.credit_account.unknown_exposure_count, 0);
     assert_eq!(key.credit_account.in_flight_count, 0);
 
-    match kind {
-        FixtureKind::V1 => {
-            assert!(
-                result
-                    .state
-                    .catalog()
-                    .get_api_key("cyder-plain-fixture")
-                    .await
-                    .expect("plaintext API Key lookup should succeed")
-                    .is_some(),
-                "the original plaintext API Key must authenticate after restart"
-            );
-            assert!(matches!(
-                snapshot.downstream_api_keys[0].secret,
-                StoredSecretEnvelopeState::Complete(_)
-            ));
-        }
-        FixtureKind::V2 => {
-            let verifier = "a".repeat(64);
-            assert!(
-                result
-                    .state
-                    .catalog()
-                    .get_api_key_by_hash(&verifier)
-                    .await
-                    .expect("verifier-only API Key lookup should succeed")
-                    .is_some(),
-                "the original verifier must authenticate after restart"
-            );
-            assert!(matches!(
-                snapshot.downstream_api_keys[0].secret,
-                StoredSecretEnvelopeState::Absent
-            ));
-            assert!(!key.can_reveal);
-        }
-    }
+    let verifier = "a".repeat(64);
+    assert!(
+        result
+            .state
+            .catalog()
+            .get_api_key_by_hash(&verifier)
+            .await
+            .expect("verifier-only API Key lookup should succeed")
+            .is_some(),
+        "the original verifier must authenticate after restart"
+    );
+    assert!(matches!(
+        snapshot.downstream_api_keys[0].secret,
+        StoredSecretEnvelopeState::Absent
+    ));
+    assert!(!key.can_reveal);
 }
 
 fn ids(snapshot: &PortableConfigSnapshot) -> BTreeSet<i64> {
@@ -351,23 +311,6 @@ fn assert_fresh_ids(source: &PortableConfigSnapshot, target: &PortableConfigSnap
         ids(source).is_disjoint(&ids(target)),
         "V2 re-import must allocate fresh target identities"
     );
-}
-
-fn assert_v1_dispositions(result: &RecoveryResult) {
-    assert_eq!(result.receipt.resource_schema_version, 1);
-    assert_eq!(result.snapshot.counts().rate_cards, 0);
-    assert_eq!(result.snapshot.counts().model_rate_card_bindings, 0);
-    assert_eq!(result.snapshot.counts().pricing_adjustments, 0);
-    let cost = result
-        .preview
-        .dispositions
-        .iter()
-        .find(|item| item.field_category == "v1.cost_configuration")
-        .expect("V1 Preview must report the retired cost disposition");
-    assert!(cost.message.contains("1 rate cards"));
-    assert!(cost.message.contains("1 model bindings"));
-    assert!(cost.message.contains("1 promotions"));
-    assert_eq!(result.receipt.inserted.skipped_expired, 1);
 }
 
 async fn assert_v2_pricing(result: &RecoveryResult) {
@@ -423,23 +366,14 @@ async fn export_and_recover(source: &RecoveryResult, target: TestDatabase) -> Re
 }
 
 #[tokio::test]
-async fn r99_portable_recovery_sqlite_v1_v2_export_restart_and_authentication() {
-    let v1 = recover_and_restart(
-        TestDatabase::new_sqlite_default("r99-portable-recovery-v1.sqlite").await,
-        TARGET_ENCRYPTION_KEY,
-        &fixed_v1_package(),
-    )
-    .await;
-    assert_common_recovery(&v1, FixtureKind::V1).await;
-    assert_v1_dispositions(&v1);
-
+async fn r97_portable_recovery_sqlite_v2_export_restart_and_authentication() {
     let v2 = recover_and_restart(
         TestDatabase::new_sqlite_default("r99-portable-recovery-v2.sqlite").await,
         SOURCE_ENCRYPTION_KEY,
         &fixed_v2_package(),
     )
     .await;
-    assert_common_recovery(&v2, FixtureKind::V2).await;
+    assert_common_recovery(&v2).await;
     assert_v2_pricing(&v2).await;
 
     let replayed = export_and_recover(
@@ -447,7 +381,7 @@ async fn r99_portable_recovery_sqlite_v1_v2_export_restart_and_authentication() 
         TestDatabase::new_sqlite_default("r99-portable-recovery-v2-reexport.sqlite").await,
     )
     .await;
-    assert_common_recovery(&replayed, FixtureKind::V2).await;
+    assert_common_recovery(&replayed).await;
     assert_v2_pricing(&replayed).await;
     assert_fresh_ids(&v2.snapshot, &replayed.snapshot);
 }
@@ -476,7 +410,7 @@ async fn r99_portable_recovery_archived_binding_natural_expiry_and_target_change
         &package,
     )
     .await;
-    assert_common_recovery(&archived, FixtureKind::V2).await;
+    assert_common_recovery(&archived).await;
     assert!(archived.snapshot.rate_cards[0].archived_at.is_some());
     assert_eq!(
         archived.snapshot.physical_models[0].current_rate_card_id,
@@ -539,20 +473,9 @@ async fn r99_portable_recovery_archived_binding_natural_expiry_and_target_change
 
 #[tokio::test]
 #[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
-async fn r99_portable_recovery_postgres17_v1_v2_export_restart_and_authentication() {
+async fn r97_portable_recovery_postgres17_v2_export_restart_and_authentication() {
     let database_url = std::env::var("CYDER_TEST_POSTGRES_URL")
         .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PG17 database");
-
-    TestDatabase::reset_dedicated_postgres17_schema(&database_url, "cyder_schema_test", "postgres");
-    let v1 = recover_and_restart(
-        TestDatabase::new_postgres(&database_url).await,
-        TARGET_ENCRYPTION_KEY,
-        &fixed_v1_package(),
-    )
-    .await;
-    assert_common_recovery(&v1, FixtureKind::V1).await;
-    assert_v1_dispositions(&v1);
-    drop(v1);
 
     TestDatabase::reset_dedicated_postgres17_schema(&database_url, "cyder_schema_test", "postgres");
     let v2 = recover_and_restart(
@@ -561,7 +484,7 @@ async fn r99_portable_recovery_postgres17_v1_v2_export_restart_and_authenticatio
         &fixed_v2_package(),
     )
     .await;
-    assert_common_recovery(&v2, FixtureKind::V2).await;
+    assert_common_recovery(&v2).await;
     assert_v2_pricing(&v2).await;
     let exported = v2
         .state
@@ -581,7 +504,7 @@ async fn r99_portable_recovery_postgres17_v1_v2_export_restart_and_authenticatio
         &exported,
     )
     .await;
-    assert_common_recovery(&replayed, FixtureKind::V2).await;
+    assert_common_recovery(&replayed).await;
     assert_v2_pricing(&replayed).await;
     assert!(source_ids.is_disjoint(&ids(&replayed.snapshot)));
 }

@@ -101,6 +101,7 @@ async fn secret_governance_grant_protects_api_key_commands_before_business_side_
         )
         .await;
         assert_eq!(created.status(), StatusCode::OK);
+        assert_no_store(&created);
         let created = response_json(created).await;
         let api_key_id = created["data"]["detail"]["id"]
             .as_i64()
@@ -133,6 +134,12 @@ async fn secret_governance_grant_protects_api_key_commands_before_business_side_
             StatusCode::OK,
             "API key metadata update must not require TOTP"
         );
+        assert_no_store(&metadata_update);
+        let metadata_update = response_json(metadata_update).await;
+        assert!(
+            !metadata_update.to_string().contains(&original_secret),
+            "ordinary API key metadata output must not contain secret material"
+        );
 
         let reveal_path = format!("/manager/api/api_key/{api_key_id}/reveal");
         let missing_target = send_manager(
@@ -147,6 +154,7 @@ async fn secret_governance_grant_protects_api_key_commands_before_business_side_
         )
         .await;
         assert_eq!(missing_target.status(), StatusCode::NOT_FOUND);
+        assert_no_store(&missing_target);
         let revealed = send_manager(
             &app_state,
             manager_command_request(
@@ -159,6 +167,7 @@ async fn secret_governance_grant_protects_api_key_commands_before_business_side_
         )
         .await;
         assert_eq!(revealed.status(), StatusCode::OK);
+        assert_no_store(&revealed);
         assert_eq!(
             response_json(revealed).await["data"]["api_key"],
             original_secret
@@ -177,6 +186,7 @@ async fn secret_governance_grant_protects_api_key_commands_before_business_side_
         )
         .await;
         assert_eq!(rotated.status(), StatusCode::OK);
+        assert_no_store(&rotated);
         let rotated_secret = response_json(rotated).await["data"]["api_key"]
             .as_str()
             .expect("rotated API key should exist")
@@ -266,7 +276,13 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             StatusCode::OK,
             "provider key creation must not require TOTP"
         );
-        let original_key_id = response_json(created_key).await["data"]["id"]
+        assert_no_store(&created_key);
+        let created_key = response_json(created_key).await;
+        assert!(
+            !created_key.to_string().contains("sk-provider-original"),
+            "ordinary Provider Credential output must not contain secret material"
+        );
+        let original_key_id = created_key["data"]["id"]
             .as_i64()
             .expect("provider key id should exist");
 
@@ -303,7 +319,13 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             StatusCode::OK,
             "provider credential rotation by creation must not require TOTP"
         );
-        let key_id = response_json(rotated).await["data"]["id"]
+        assert_no_store(&rotated);
+        let rotated = response_json(rotated).await;
+        assert!(
+            !rotated.to_string().contains("sk-provider-replaced"),
+            "ordinary Provider Credential output must not contain secret material"
+        );
+        let key_id = rotated["data"]["id"]
             .as_i64()
             .expect("rotated provider credential id should exist");
 
@@ -360,6 +382,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
         )
         .await;
         assert_eq!(missing_target.status(), StatusCode::NOT_FOUND);
+        assert_no_store(&missing_target);
         let revealed = send_manager(
             &app_state,
             manager_command_request(
@@ -372,6 +395,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
         )
         .await;
         assert_eq!(revealed.status(), StatusCode::OK);
+        assert_no_store(&revealed);
         assert_eq!(
             response_json(revealed).await["data"]["api_key"],
             "sk-provider-replaced"
@@ -394,6 +418,12 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
             StatusCode::OK,
             "provider metadata update must not require TOTP"
         );
+        assert_no_store(&updated);
+        let updated = response_json(updated).await;
+        assert!(
+            !updated.to_string().contains("sk-provider-replaced"),
+            "ordinary Provider Credential metadata output must not contain secret material"
+        );
 
         let second_key = send_manager(
             &app_state,
@@ -410,7 +440,13 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
         )
         .await;
         assert_eq!(second_key.status(), StatusCode::OK);
-        let second_key_id = response_json(second_key).await["data"]["id"]
+        assert_no_store(&second_key);
+        let second_key = response_json(second_key).await;
+        assert!(
+            !second_key.to_string().contains("sk-provider-delete"),
+            "ordinary Provider Credential output must not contain secret material"
+        );
+        let second_key_id = second_key["data"]["id"]
             .as_i64()
             .expect("second provider key id should exist");
         let deleted_key = send_manager(

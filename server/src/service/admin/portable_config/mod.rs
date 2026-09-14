@@ -22,11 +22,11 @@ pub use apply::{
 pub use codec::{
     MAGIC, PortableConfigAeadMetadata, PortableConfigKdfMetadata, PortableConfigMetadata,
     PortableConfigModuleMetadata, PortableConfigOuter, UntrustedMetadata,
-    encode_metadata_for_manifest, encode_metadata_for_v2_manifest, inspect_outer, parse_outer,
+    encode_metadata_for_v2_manifest, inspect_outer, parse_outer,
 };
 pub use crypto::{
-    CryptoError, PortableConfigCrypto, PortableConfigDecoded, PortableConfigManifest,
-    decrypt_manifest, encrypt_manifest, normalize_passphrase,
+    CryptoError, PortableConfigCrypto, PortableConfigDecoded, decrypt_manifest, encrypt_manifest,
+    normalize_passphrase,
 };
 pub use export::{PortableConfigExport, PortableConfigExportError, PortableConfigExportService};
 pub use planner::{

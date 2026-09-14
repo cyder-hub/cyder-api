@@ -12,7 +12,7 @@ Resource V2；版本关系如下：
 | Container V1 | 包装 Resource V2，包含固定 Magic、受限明文 metadata、transport digest、Argon2id 参数和 XChaCha20-Poly1305 密文 | 继续保留；它不是待删除的 Resource V1 |
 | Resource V2 | 当前唯一导出格式，也是受支持的当前恢复格式 | 持续写入和读取 |
 
-代码中的临时 Resource V1 Reader 尚待 R9.7 删除，但它不是当前运维入口或兼容承诺，不应再用来执行部署切换。删除 Resource V1 Reader 不等于删除 Container V1。未知 Container、Resource Schema 或模块版本始终拒绝，不能通过猜测字段或忽略未知模块继续处理。
+Resource V1 Reader 已移除，Resource V1 包会在密码学派生与数据库访问前以不支持版本拒绝。这个退出不影响 Container V1；Container 与 Resource 是独立版本层。未知 Container、Resource Schema 或模块版本始终拒绝，不能通过猜测字段或忽略未知模块继续处理。
 
 上传包上限为 32 MiB，明文 metadata 上限为 64 KiB。metadata 只用于有界的未信任概览，解密后的 Manifest 才是权威内容。口令按 NFC 规范化并要求 15—128 个 Unicode code points。解析先完成长度、结构、版本和尾部 digest 检查，再允许执行 KDF 或解密。
 
@@ -46,7 +46,7 @@ Physical Model 的 public name 在所属 Provider 内唯一，直接请求始终
 
 ## Inspect、Preview、Apply 与 Export
 
-所有入口都位于 Manager 的 Portable Config 页面；产品没有额外的 Portable CLI。HTTP 合同见 [Manager Portable Config OpenAPI](openapi/manager-portable-config.openapi.yaml)。
+所有入口都位于头像菜单进入的 Manager `Settings` 页面中“Export and import”区段；旧 `/portable-config` 只重定向到 `/settings#portable-config`，产品没有额外的 Portable CLI。HTTP 合同见 [Manager Portable Config OpenAPI](openapi/manager-portable-config.openapi.yaml)。
 
 1. Inspect 只解析 Container V1 的受限 metadata 和 transport digest，不接受口令、不解密、不查询配置域，结果标记 `UNTRUSTED_METADATA`。
 2. Preview 需要当前 Manager Session 的 `secret_governance` 再验证。它解密并严格校验 Resource V2、重建引用图、检查空目标资格，并返回无状态低敏计划、处置原因和 plan fingerprint。服务端不保存文件、口令、解密结果或 Preview Session。
@@ -95,7 +95,10 @@ Inspect/Preview/Apply/Export 响应使用 `Cache-Control: no-store`。前端不�
 - 已删除或覆盖旧数据库：不能声称可恢复旧运行历史、余额、FX、Manager 身份或 Artifact。只能修复新版环境，再从外部 Portable 包重建白名单核心配置，并由其他备份分别恢复其拥有的数据。
 - 新版验收失败且要退回：先停止新版并完成 drain，再切回保留的旧二进制+旧数据库组合。不要让两个版本同时写任一数据库或 Artifact namespace。
 
-Portable Config 不提供数据库 rollback、Merge、Replace、Delete、Sync、热加载、自动退出或应用级备份恢复语义。当前操作只使用 Resource V2；R9.7 删除临时 Resource V1 Reader 时必须保留仍承载 Resource V2 的 Container V1。
+Portable Config 不提供数据库 rollback、Merge、Replace、Delete、Sync、热加载、自动退出或应用级备份恢复语义。当前操作只使用 Resource V2；承载 Resource V2 的 Container V1 继续保留。
+
+本格式的再验证、Secret、扫描和真实部署验收边界汇总在
+[Security hardening and acceptance](security-hardening.md)。
 
 ## 备份责任
 

@@ -8,6 +8,7 @@ import {
   toPortableConfigRequestError,
   type PortableConfigService,
 } from "../services/portableConfig.ts";
+import { isManagerReauthCancelled } from "../services/managerReauth.ts";
 import type {
   PortableConfigApplyExpected,
   PortableConfigApplyResponse,
@@ -175,6 +176,17 @@ export function createPortableConfigState(
 
   async function recordFailure(error: unknown, sequence: number): Promise<void> {
     if (!isCurrent(sequence) || isAbortError(error)) return;
+    if (isManagerReauthCancelled(error)) {
+      lastError.value = null;
+      if (phase.value === "previewing" || phase.value === "applying") {
+        passphrase.value = "";
+        clearPreviewState();
+        phase.value = phaseAfterPreviewInvalidation();
+      } else {
+        phase.value = phaseFromCurrentInput();
+      }
+      return;
+    }
     const normalized = await toPortableConfigRequestError(error);
     const safeError = safeErrorState(normalized ?? error);
     lastError.value = safeError;
@@ -212,8 +224,15 @@ export function createPortableConfigState(
 
   function setPassphrase(nextPassphrase: string): void {
     if (passphrase.value === nextPassphrase) return;
+    const previewWasPending = phase.value === "previewing";
+    if (previewWasPending) cancelActiveRequest();
     passphrase.value = nextPassphrase;
-    if (preview.value || expected.value || applyAcknowledged.value) {
+    if (
+      previewWasPending ||
+      preview.value ||
+      expected.value ||
+      applyAcknowledged.value
+    ) {
       clearPreviewState();
       phase.value = phaseAfterPreviewInvalidation();
     }
@@ -299,7 +318,8 @@ export function createPortableConfigState(
 
   async function previewImport(): Promise<PortableConfigPreviewResponse> {
     const selectedFile = file.value;
-    if (!selectedFile || !inspection.value || !passphrase.value) {
+    const selectedPassphrase = passphrase.value;
+    if (!selectedFile || !inspection.value || !selectedPassphrase) {
       throw new PortableConfigStateTransitionError(
         "Inspect and a passphrase are required before Preview",
       );
@@ -313,10 +333,14 @@ export function createPortableConfigState(
     try {
       const result = await service.preview(
         selectedFile,
-        passphrase.value,
+        selectedPassphrase,
         operation.controller.signal,
       );
-      if (isCurrent(operation.sequence) && file.value === selectedFile) {
+      if (
+        isCurrent(operation.sequence) &&
+        file.value === selectedFile &&
+        passphrase.value === selectedPassphrase
+      ) {
         preview.value = result;
         expected.value = {
           preview_contract_version: result.preview_contract_version,

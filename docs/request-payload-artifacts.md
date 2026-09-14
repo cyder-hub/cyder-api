@@ -21,6 +21,7 @@ Captured bodies can contain prompts, tool arguments, embedded media, application
 - Authentication headers, cookies, query parameters, original URLs, downstream API keys, Provider credentials, and upstream response headers are outside all four capture points.
 - Ordinary logs may retain backend, operation, low-cardinality error class, status, attempt, and retryability. They must not contain Body bytes or hashes, Artifact hashes, request IDs from the Artifact runtime, object locators, credentials, or full SDK errors.
 - Manager content always passes through the authenticated gateway. There is no presigned URL, static object route, arbitrary object-key/path access, or direct S3 download.
+- Artifact metadata and content require the current Manager Session, but never a `secret_governance` reauthentication grant. Anonymous or revoked sessions fail with `no-store`; adding a Secret-governance prompt is not an Artifact security feature.
 
 ## Startup configuration
 
@@ -204,3 +205,6 @@ Local and S3 are intentionally indistinguishable to the workbench: the same appl
 - `DEGRADED`: fix permissions, policy, capacity, network, TLS, service health, or unknown namespace contents. Historical reads remain allowed when safe; new capture stays closed until recovery succeeds.
 
 The Artifact service has no multi-member gzip, index, Range API, presigned URL, cross-backend copy, dual write, automatic fallback, cleanup command, retention/deletion product, response sanitizer, server-side diff/search/export, bundle, replay, or native MinIO runtime path. R4.9 browser analysis does not change that storage/API boundary.
+
+The surrounding Manager, outbound, deployment, and R9.7 acceptance boundaries
+are summarized in [Security hardening and acceptance](security-hardening.md).

@@ -170,6 +170,7 @@ async fn artifact_case(fixture: FixedMinioFixture) {
         health.unknown_objects as usize,
     ));
     let database = TestDatabase::new_sqlite_default("artifact-fixed-minio-e2e.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
     let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config()).await);
     let reader = ArtifactReader::new(
         database.runtime(),

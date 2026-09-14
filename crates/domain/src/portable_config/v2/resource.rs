@@ -2,6 +2,9 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub use crate::portable_config::container::{
+    CONTAINER_VERSION, MAX_MANIFEST_COUNT as MAX_RESOURCE_ITEMS, MAX_RESOURCE_BYTES,
+};
 use crate::{
     canonical::{BoundedJsonValue, CanonicalJsonError},
     payload::{MAX_REQUEST_PATCH_JSON_DEPTH, MAX_REQUEST_PATCH_VALUE_BYTES},
@@ -9,12 +12,9 @@ use crate::{
 
 use super::{V2DownstreamCredential, V2Secret};
 
-pub const CONTAINER_VERSION: u16 = 1;
 pub const RESOURCE_SCHEMA_VERSION: u16 = 2;
 pub const MODULE_SCHEMA_VERSION: u16 = 1;
 pub const RECEIPT_PAYLOAD_SCHEMA_VERSION: u16 = 1;
-pub const MAX_RESOURCE_BYTES: usize = 32 * 1024 * 1024;
-pub const MAX_RESOURCE_ITEMS: usize = 100_000;
 
 macro_rules! closed_enum {
     ($name:ident { $($variant:ident),+ $(,)? }) => {

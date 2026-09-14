@@ -638,3 +638,138 @@ fn model_kind_name(kind: cyder_domain::enums::ModelKind) -> &'static str {
         cyder_domain::enums::ModelKind::Rerank => "RERANK",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TestDatabase;
+    use cyder_domain::{
+        cost::rate_card::{
+            CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
+            ValidatedPricingPayloadV1,
+        },
+        enums::ModelKind,
+        usage::UsageMeter,
+    };
+
+    fn root_and_plan(
+        root_id: i64,
+        version_id: i64,
+        name: &str,
+    ) -> (RateCardRootV1, RateCardVersionPlanV1) {
+        let root = RateCardRootV1 {
+            id: root_id,
+            name_key: name.to_lowercase(),
+            name: name.to_string(),
+            description: None,
+            model_kind: ModelKind::Chat,
+            currency_code: CurrencyCode::parse("USD").unwrap(),
+            archived_at: None,
+            revision: 0,
+            created_at: 100,
+            updated_at: 100,
+        };
+        let pricing = ValidatedPricingPayloadV1::try_new(
+            ModelKind::Chat,
+            PricingPayloadV1 {
+                standard: Some(PriceProfileV1 {
+                    base: PriceBandV1 {
+                        min_total_input_tokens: 0,
+                        items: vec![PriceItemV1 {
+                            meter: UsageMeter::TokenUncachedInput,
+                            amount_picos: 100,
+                            pricing_quantity: 1,
+                            charge_trigger: None,
+                        }],
+                    },
+                    tiers: Vec::new(),
+                }),
+                scheduled: None,
+            },
+        )
+        .unwrap();
+        let plan = RateCardAggregateV1 {
+            root: root.clone(),
+            versions: Vec::new(),
+        }
+        .plan_version(0, version_id, 100, pricing, 100)
+        .unwrap();
+        (root, plan)
+    }
+
+    async fn assert_atomic_create_contract(database: &TestDatabase) {
+        let (first_root, first_plan) = root_and_plan(97_801, 97_802, "R97 Atomic First");
+        assert_eq!(
+            RateCardV1Writer::create_root_with_version(
+                database.runtime().as_ref(),
+                first_root.clone(),
+                first_plan,
+            )
+            .await
+            .unwrap(),
+            97_802
+        );
+        let persisted =
+            super::super::RateCardV1Repository::get(database.runtime().as_ref(), 97_801)
+                .await
+                .unwrap();
+        assert_eq!(persisted.root.revision, 1);
+        assert_eq!(persisted.versions.len(), 1);
+        assert_eq!(persisted.versions[0].rate_card_id, persisted.root.id);
+
+        let (wrong_root, mut wrong_plan) = root_and_plan(97_803, 97_804, "R97 Wrong Association");
+        let RateCardVersionPlanV1::Create { version, .. } = &mut wrong_plan;
+        version.rate_card_id = 97_805;
+        assert!(matches!(
+            RateCardV1Writer::create_root_with_version(
+                database.runtime().as_ref(),
+                wrong_root,
+                wrong_plan,
+            )
+            .await,
+            Err(RateCardV1WriteError::InvalidPayload)
+        ));
+
+        let (rollback_root, duplicate_version_plan) =
+            root_and_plan(97_806, 97_802, "R97 Atomic Rollback");
+        assert!(matches!(
+            RateCardV1Writer::create_root_with_version(
+                database.runtime().as_ref(),
+                rollback_root,
+                duplicate_version_plan,
+            )
+            .await,
+            Err(RateCardV1WriteError::Persistence(_))
+        ));
+        let cards = super::super::RateCardV1Repository::list(database.runtime().as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            cards.len(),
+            1,
+            "failed Version insert must roll back its Root"
+        );
+        assert_eq!(cards[0].root.id, first_root.id);
+    }
+
+    #[tokio::test]
+    async fn r97_sqlite_rate_card_root_and_first_version_are_atomic_and_owner_bound() {
+        let database = TestDatabase::new_sqlite_default("r97-rate-card-atomic.sqlite").await;
+        assert_atomic_create_contract(&database).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the dedicated PostgreSQL 17 database"]
+    async fn r97_postgres_rate_card_root_and_first_version_are_atomic_and_owner_bound() {
+        const URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
+        const DATABASE: &str = "cyder_r1_migration_smoke";
+        let database_url = std::env::var(URL_ENV).unwrap_or_else(|_| {
+            panic!("{URL_ENV} must point to the dedicated PostgreSQL database")
+        });
+        TestDatabase::reset_dedicated_postgres_schema(&database_url, DATABASE);
+        let database = TestDatabase::new_postgres(&database_url).await;
+        assert_atomic_create_contract(&database).await;
+        drop(database);
+        TestDatabase::reset_dedicated_postgres_schema(&database_url, DATABASE);
+    }
+}

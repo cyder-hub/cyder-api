@@ -2,9 +2,8 @@ use std::{convert::TryFrom, fmt::Write as _};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cyder_domain::portable_config::{
-    MAX_MANIFEST_COUNT, MAX_METADATA_BYTES, MAX_PACKAGE_BYTES, MAX_RESOURCE_BYTES, MODULE_ORDER,
-    V1Manifest, V1ModuleKind, canonical_json_bytes,
-    v1::{CONTAINER_VERSION, RESOURCE_SCHEMA_VERSION as V1_RESOURCE_SCHEMA_VERSION},
+    CONTAINER_VERSION, MAX_MANIFEST_COUNT, MAX_METADATA_BYTES, MAX_PACKAGE_BYTES,
+    MAX_RESOURCE_BYTES, MODULE_ORDER, PortableModuleKind, canonical_json_bytes,
     v2::{
         MODULE_SCHEMA_VERSION, RESOURCE_SCHEMA_VERSION as V2_RESOURCE_SCHEMA_VERSION, V2Manifest,
         ValidatedV2Manifest,
@@ -51,10 +50,7 @@ pub enum PortableConfigModuleMetadata {
     PhysicalModel {
         schema_version: u16,
         physical_models: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source_selections: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source_bindings: Option<u64>,
+        source_bindings: u64,
     },
     LogicalModel {
         schema_version: u16,
@@ -72,14 +68,8 @@ pub enum PortableConfigModuleMetadata {
         price_bands: u64,
         price_items: u64,
         time_windows: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model_bindings: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model_rate_card_bindings: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        promotions: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pricing_adjustments: Option<u64>,
+        model_rate_card_bindings: u64,
+        pricing_adjustments: u64,
     },
     DownstreamApiKey {
         schema_version: u16,
@@ -88,14 +78,14 @@ pub enum PortableConfigModuleMetadata {
 }
 
 impl PortableConfigModuleMetadata {
-    pub fn kind(&self) -> V1ModuleKind {
+    pub fn kind(&self) -> PortableModuleKind {
         match self {
-            Self::ProviderConnectivity { .. } => V1ModuleKind::ProviderConnectivity,
-            Self::PhysicalModel { .. } => V1ModuleKind::PhysicalModel,
-            Self::LogicalModel { .. } => V1ModuleKind::LogicalModel,
-            Self::RequestPatch { .. } => V1ModuleKind::RequestPatch,
-            Self::CostConfiguration { .. } => V1ModuleKind::CostConfiguration,
-            Self::DownstreamApiKey { .. } => V1ModuleKind::DownstreamApiKey,
+            Self::ProviderConnectivity { .. } => PortableModuleKind::ProviderConnectivity,
+            Self::PhysicalModel { .. } => PortableModuleKind::PhysicalModel,
+            Self::LogicalModel { .. } => PortableModuleKind::LogicalModel,
+            Self::RequestPatch { .. } => PortableModuleKind::RequestPatch,
+            Self::CostConfiguration { .. } => PortableModuleKind::CostConfiguration,
+            Self::DownstreamApiKey { .. } => PortableModuleKind::DownstreamApiKey,
         }
     }
 
@@ -121,6 +111,12 @@ pub struct PortableConfigMetadata {
     pub kdf: PortableConfigKdfMetadata,
     pub aead: PortableConfigAeadMetadata,
     pub ciphertext_len: u64,
+}
+
+#[derive(Deserialize)]
+struct PortableConfigVersionProbe {
+    container_version: u16,
+    resource_schema_version: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +194,13 @@ pub fn parse_outer(bytes: &[u8]) -> Result<PortableConfigOuter<'_>, CodecError> 
     let metadata_bytes = bytes
         .get(metadata_start..metadata_end)
         .ok_or(CodecError::InvalidLength)?;
+    let version: PortableConfigVersionProbe =
+        serde_json::from_slice(metadata_bytes).map_err(|_| CodecError::InvalidMetadata)?;
+    if version.container_version != CONTAINER_VERSION
+        || version.resource_schema_version != V2_RESOURCE_SCHEMA_VERSION
+    {
+        return Err(CodecError::UnsupportedVersion);
+    }
     let metadata: PortableConfigMetadata =
         serde_json::from_slice(metadata_bytes).map_err(|_| CodecError::InvalidMetadata)?;
     let canonical_metadata =
@@ -256,42 +259,6 @@ pub fn inspect_outer(bytes: &[u8]) -> Result<UntrustedMetadata, CodecError> {
     })
 }
 
-pub fn encode_metadata_for_manifest(
-    manifest: &V1Manifest,
-    salt: &[u8; 16],
-    nonce: &[u8; 24],
-    ciphertext_len: usize,
-) -> Result<Vec<u8>, CodecError> {
-    cyder_domain::portable_config::v1::validate_manifest(manifest)
-        .map_err(|_| CodecError::ManifestInvalid)?;
-    let metadata = PortableConfigMetadata {
-        container_version: CONTAINER_VERSION,
-        resource_schema_version: V1_RESOURCE_SCHEMA_VERSION,
-        exported_at: manifest.exported_at,
-        modules: module_metadata(manifest)?,
-        kdf: PortableConfigKdfMetadata {
-            algorithm: "ARGON2ID".to_string(),
-            version: 19,
-            memory_kib: 65_536,
-            iterations: 3,
-            parallelism: 4,
-            output_len: 32,
-            salt_b64url: URL_SAFE_NO_PAD.encode(salt),
-        },
-        aead: PortableConfigAeadMetadata {
-            algorithm: "XCHACHA20_POLY1305".to_string(),
-            nonce_b64url: URL_SAFE_NO_PAD.encode(nonce),
-        },
-        ciphertext_len: u64::try_from(ciphertext_len).map_err(|_| CodecError::InvalidLength)?,
-    };
-    let bytes = canonical_json_bytes(&metadata).map_err(|_| CodecError::InvalidMetadata)?;
-    if bytes.len() > MAX_METADATA_BYTES {
-        Err(CodecError::TooLarge)
-    } else {
-        Ok(bytes)
-    }
-}
-
 pub fn encode_metadata_for_v2_manifest(
     manifest: &V2Manifest,
     salt: &[u8; 16],
@@ -340,10 +307,7 @@ pub fn format_package_digest(bytes: &[u8]) -> String {
 
 pub fn validate_metadata(metadata: &PortableConfigMetadata) -> Result<(), CodecError> {
     if metadata.container_version != CONTAINER_VERSION
-        || !matches!(
-            metadata.resource_schema_version,
-            V1_RESOURCE_SCHEMA_VERSION | V2_RESOURCE_SCHEMA_VERSION
-        )
+        || metadata.resource_schema_version != V2_RESOURCE_SCHEMA_VERSION
     {
         return Err(CodecError::UnsupportedVersion);
     }
@@ -362,7 +326,7 @@ pub fn validate_metadata(metadata: &PortableConfigMetadata) -> Result<(), CodecE
         if actual.schema_version() != MODULE_SCHEMA_VERSION {
             return Err(CodecError::UnsupportedVersion);
         }
-        validate_module_counts(actual, metadata.resource_schema_version)?;
+        validate_module_counts(actual)?;
     }
     if metadata.kdf.algorithm != "ARGON2ID"
         || metadata.kdf.version != 19
@@ -393,10 +357,7 @@ fn decode_exact(value: &str, len: usize) -> Result<Vec<u8>, CodecError> {
     }
 }
 
-fn validate_module_counts(
-    module: &PortableConfigModuleMetadata,
-    resource_schema_version: u16,
-) -> Result<(), CodecError> {
+fn validate_module_counts(module: &PortableConfigModuleMetadata) -> Result<(), CodecError> {
     let values: Vec<u64> = match module {
         PortableConfigModuleMetadata::ProviderConnectivity {
             providers,
@@ -406,17 +367,9 @@ fn validate_module_counts(
         } => vec![*providers, *sources, *provider_credentials],
         PortableConfigModuleMetadata::PhysicalModel {
             physical_models,
-            source_selections,
             source_bindings,
             ..
-        } => {
-            let count = versioned_count(
-                resource_schema_version,
-                *source_selections,
-                *source_bindings,
-            )?;
-            vec![*physical_models, count]
-        }
+        } => vec![*physical_models, *source_bindings],
         PortableConfigModuleMetadata::LogicalModel { logical_models, .. } => vec![*logical_models],
         PortableConfigModuleMetadata::RequestPatch {
             patch_variants,
@@ -429,29 +382,18 @@ fn validate_module_counts(
             price_bands,
             price_items,
             time_windows,
-            model_bindings,
             model_rate_card_bindings,
-            promotions,
             pricing_adjustments,
             ..
-        } => {
-            let bindings = versioned_count(
-                resource_schema_version,
-                *model_bindings,
-                *model_rate_card_bindings,
-            )?;
-            let adjustments =
-                versioned_count(resource_schema_version, *promotions, *pricing_adjustments)?;
-            vec![
-                *rate_cards,
-                *rate_versions,
-                *price_bands,
-                *price_items,
-                *time_windows,
-                bindings,
-                adjustments,
-            ]
-        }
+        } => vec![
+            *rate_cards,
+            *rate_versions,
+            *price_bands,
+            *price_items,
+            *time_windows,
+            *model_rate_card_bindings,
+            *pricing_adjustments,
+        ],
         PortableConfigModuleMetadata::DownstreamApiKey { api_keys, .. } => vec![*api_keys],
     };
     if values
@@ -462,33 +404,6 @@ fn validate_module_counts(
     } else {
         Ok(())
     }
-}
-
-fn versioned_count(
-    resource_schema_version: u16,
-    v1: Option<u64>,
-    v2: Option<u64>,
-) -> Result<u64, CodecError> {
-    match (resource_schema_version, v1, v2) {
-        (V1_RESOURCE_SCHEMA_VERSION, Some(value), None)
-        | (V2_RESOURCE_SCHEMA_VERSION, None, Some(value)) => Ok(value),
-        _ => Err(CodecError::InvalidMetadata),
-    }
-}
-
-pub(crate) fn validate_metadata_against_manifest(
-    metadata: &PortableConfigMetadata,
-    manifest: &V1Manifest,
-) -> Result<(), CodecError> {
-    let expected_modules = module_metadata(manifest)?;
-    if metadata.container_version != manifest.container_version
-        || metadata.resource_schema_version != manifest.resource_schema_version
-        || metadata.exported_at != manifest.exported_at
-        || metadata.modules != expected_modules
-    {
-        return Err(CodecError::ManifestInvalid);
-    }
-    Ok(())
 }
 
 pub(crate) fn validate_metadata_against_v2_manifest(
@@ -504,110 +419,6 @@ pub(crate) fn validate_metadata_against_v2_manifest(
         return Err(CodecError::ManifestInvalid);
     }
     Ok(())
-}
-
-fn module_metadata(manifest: &V1Manifest) -> Result<Vec<PortableConfigModuleMetadata>, CodecError> {
-    let providers = &manifest.modules.provider_connectivity.providers;
-    let physical_models = &manifest.modules.physical_model.physical_models;
-    let logical_models = &manifest.modules.logical_model.logical_models;
-    let patch_variants = &manifest.modules.request_patch.variants;
-    let rate_cards = &manifest.modules.cost_configuration.rate_cards;
-    let bindings = &manifest.modules.cost_configuration.model_bindings;
-    let promotions = &manifest.modules.cost_configuration.promotions;
-    let api_keys = &manifest.modules.downstream_api_key.api_keys;
-    let sources = providers.iter().try_fold(0_u64, |count, provider| {
-        checked_add_len(count, provider.sources.len())
-    })?;
-    let credentials = providers.iter().try_fold(0_u64, |count, provider| {
-        checked_add_len(count, provider.credentials.len())
-    })?;
-    let selections = physical_models.iter().try_fold(0_u64, |count, model| {
-        checked_add_len(count, model.source_selections.len())
-    })?;
-    let patch_rules = patch_variants.iter().try_fold(0_u64, |count, variant| {
-        checked_add_len(count, variant.rules.len())
-    })?;
-    let mut rate_versions = 0_u64;
-    let mut price_bands = 0_u64;
-    let mut price_items = 0_u64;
-    let mut time_windows = 0_u64;
-    for card in rate_cards {
-        rate_versions = rate_versions
-            .checked_add(u64::try_from(card.versions.len()).map_err(|_| CodecError::InvalidLength)?)
-            .ok_or(CodecError::InvalidLength)?;
-        for version in &card.versions {
-            price_bands = price_bands
-                .checked_add(u64::from(version.base.is_some()))
-                .and_then(|value| value.checked_add(u64::try_from(version.tiers.len()).ok()?))
-                .ok_or(CodecError::InvalidLength)?;
-            if let Some(base) = &version.base {
-                price_items = price_items
-                    .checked_add(
-                        u64::try_from(base.items.len()).map_err(|_| CodecError::InvalidLength)?,
-                    )
-                    .ok_or(CodecError::InvalidLength)?;
-            }
-            for band in &version.tiers {
-                price_items = price_items
-                    .checked_add(
-                        u64::try_from(band.items.len()).map_err(|_| CodecError::InvalidLength)?,
-                    )
-                    .ok_or(CodecError::InvalidLength)?;
-            }
-            time_windows = time_windows
-                .checked_add(
-                    u64::try_from(version.time_windows.len())
-                        .map_err(|_| CodecError::InvalidLength)?,
-                )
-                .ok_or(CodecError::InvalidLength)?;
-        }
-    }
-    Ok(vec![
-        PortableConfigModuleMetadata::ProviderConnectivity {
-            schema_version: MODULE_SCHEMA_VERSION,
-            providers: u64::try_from(providers.len()).map_err(|_| CodecError::InvalidLength)?,
-            sources,
-            provider_credentials: credentials,
-        },
-        PortableConfigModuleMetadata::PhysicalModel {
-            schema_version: MODULE_SCHEMA_VERSION,
-            physical_models: u64::try_from(physical_models.len())
-                .map_err(|_| CodecError::InvalidLength)?,
-            source_selections: Some(selections),
-            source_bindings: None,
-        },
-        PortableConfigModuleMetadata::LogicalModel {
-            schema_version: MODULE_SCHEMA_VERSION,
-            logical_models: u64::try_from(logical_models.len())
-                .map_err(|_| CodecError::InvalidLength)?,
-        },
-        PortableConfigModuleMetadata::RequestPatch {
-            schema_version: MODULE_SCHEMA_VERSION,
-            patch_variants: u64::try_from(patch_variants.len())
-                .map_err(|_| CodecError::InvalidLength)?,
-            patch_rules,
-        },
-        PortableConfigModuleMetadata::CostConfiguration {
-            schema_version: MODULE_SCHEMA_VERSION,
-            rate_cards: u64::try_from(rate_cards.len()).map_err(|_| CodecError::InvalidLength)?,
-            rate_versions,
-            price_bands,
-            price_items,
-            time_windows,
-            model_bindings: Some(
-                u64::try_from(bindings.len()).map_err(|_| CodecError::InvalidLength)?,
-            ),
-            model_rate_card_bindings: None,
-            promotions: Some(
-                u64::try_from(promotions.len()).map_err(|_| CodecError::InvalidLength)?,
-            ),
-            pricing_adjustments: None,
-        },
-        PortableConfigModuleMetadata::DownstreamApiKey {
-            schema_version: MODULE_SCHEMA_VERSION,
-            api_keys: u64::try_from(api_keys.len()).map_err(|_| CodecError::InvalidLength)?,
-        },
-    ])
 }
 
 fn module_metadata_v2(
@@ -674,8 +485,7 @@ fn module_metadata_v2(
             schema_version: MODULE_SCHEMA_VERSION,
             physical_models: u64::try_from(physical_models.len())
                 .map_err(|_| CodecError::InvalidLength)?,
-            source_selections: None,
-            source_bindings: Some(bindings),
+            source_bindings: bindings,
         },
         PortableConfigModuleMetadata::LogicalModel {
             schema_version: MODULE_SCHEMA_VERSION,
@@ -695,14 +505,10 @@ fn module_metadata_v2(
             price_bands,
             price_items,
             time_windows,
-            model_bindings: None,
-            model_rate_card_bindings: Some(
-                u64::try_from(model_rate_card_bindings).map_err(|_| CodecError::InvalidLength)?,
-            ),
-            promotions: None,
-            pricing_adjustments: Some(
-                u64::try_from(adjustments.len()).map_err(|_| CodecError::InvalidLength)?,
-            ),
+            model_rate_card_bindings: u64::try_from(model_rate_card_bindings)
+                .map_err(|_| CodecError::InvalidLength)?,
+            pricing_adjustments: u64::try_from(adjustments.len())
+                .map_err(|_| CodecError::InvalidLength)?,
         },
         PortableConfigModuleMetadata::DownstreamApiKey {
             schema_version: MODULE_SCHEMA_VERSION,
@@ -721,8 +527,8 @@ fn checked_add_len(current: u64, value: usize) -> Result<u64, CodecError> {
 mod tests {
     use super::*;
 
-    fn golden_package() -> Vec<u8> {
-        let encoded = include_str!("fixtures/r9_4_v1_package.hex").trim();
+    fn golden_v2_package() -> Vec<u8> {
+        let encoded = include_str!("fixtures/r9_9_v2_package.hex").trim();
         encoded
             .as_bytes()
             .chunks_exact(2)
@@ -735,7 +541,7 @@ mod tests {
 
     #[test]
     fn golden_outer_parser_checks_fixed_module_order_and_transport_digest() {
-        let package = golden_package();
+        let package = golden_v2_package();
         let outer = parse_outer(&package).unwrap();
         assert_eq!(outer.metadata.modules.len(), MODULE_ORDER.len());
         assert_eq!(
@@ -760,7 +566,7 @@ mod tests {
 
     #[test]
     fn r99_portable_recovery_metadata_rejects_unknown_versions_fields_and_parameters() {
-        let package = golden_package();
+        let package = golden_v2_package();
         let outer = parse_outer(&package).unwrap();
         let mut value: serde_json::Value = serde_json::from_slice(outer.metadata_bytes).unwrap();
         value
@@ -787,10 +593,20 @@ mod tests {
             validate_metadata(&invalid),
             Err(CodecError::UnsupportedVersion)
         );
+        let encoded = canonical_json_bytes(&invalid).unwrap();
+        assert_eq!(
+            rebuild_package(&package, &encoded),
+            Err(CodecError::UnsupportedVersion)
+        );
         invalid = outer.metadata.clone();
         invalid.resource_schema_version = 3;
         assert_eq!(
             validate_metadata(&invalid),
+            Err(CodecError::UnsupportedVersion)
+        );
+        let encoded = canonical_json_bytes(&invalid).unwrap();
+        assert_eq!(
+            rebuild_package(&package, &encoded),
             Err(CodecError::UnsupportedVersion)
         );
         invalid = outer.metadata.clone();
@@ -803,7 +619,7 @@ mod tests {
 
     #[test]
     fn parser_rejects_duplicate_and_noncanonical_metadata_json() {
-        let package = golden_package();
+        let package = golden_v2_package();
         let outer = parse_outer(&package).unwrap();
         let duplicate_field = b"\"container_version\":1,";
         let position = outer
@@ -828,10 +644,10 @@ mod tests {
 
     #[test]
     fn metadata_counts_must_match_the_decrypted_manifest() {
-        let package = golden_package();
+        let package = golden_v2_package();
         let outer = parse_outer(&package).unwrap();
-        let manifest: V1Manifest = serde_json::from_slice(include_bytes!(
-            "../../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
+        let manifest: V2Manifest = serde_json::from_slice(include_bytes!(
+            "../../../../../crates/domain/src/portable_config/v2/fixtures/r9_9_v2_manifest.json"
         ))
         .unwrap();
         let mut metadata = outer.metadata;
@@ -843,9 +659,21 @@ mod tests {
             panic!("first metadata module must be provider connectivity");
         }
         assert_eq!(
-            validate_metadata_against_manifest(&metadata, &manifest),
+            validate_metadata_against_v2_manifest(&metadata, &manifest),
             Err(CodecError::ManifestInvalid)
         );
+    }
+
+    #[test]
+    fn resource_v1_package_is_rejected_by_the_version_probe() {
+        let encoded = include_str!("fixtures/r9_4_v1_package.hex").trim();
+        let package = encoded
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(parse_outer(&package), Err(CodecError::UnsupportedVersion));
+        assert_eq!(inspect_outer(&package), Err(CodecError::UnsupportedVersion));
     }
 
     #[test]
@@ -854,6 +682,97 @@ mod tests {
         assert_eq!(parse_outer(&too_large), Err(CodecError::TooLarge));
         assert_eq!(parse_outer(&[]), Err(CodecError::InvalidLength));
         assert_eq!(parse_outer(b"CYDERPC0"), Err(CodecError::InvalidLength));
+    }
+
+    #[test]
+    fn r97_parser_rejects_length_count_and_crypto_parameter_boundaries() {
+        let package = golden_v2_package();
+        for (metadata_len, expected) in [
+            (0_u32, CodecError::InvalidMetadata),
+            (
+                u32::try_from(MAX_METADATA_BYTES + 1).unwrap(),
+                CodecError::TooLarge,
+            ),
+            (u32::MAX, CodecError::TooLarge),
+        ] {
+            let mut malformed = package.clone();
+            malformed[MAGIC.len()..MAGIC.len() + 4].copy_from_slice(&metadata_len.to_be_bytes());
+            assert_eq!(parse_outer(&malformed), Err(expected));
+        }
+
+        let outer = parse_outer(&package).unwrap();
+        let mut invalid_length = outer.metadata.clone();
+        invalid_length.ciphertext_len = u64::MAX;
+        assert_eq!(
+            rebuild_package(&package, &canonical_json_bytes(&invalid_length).unwrap()),
+            Err(CodecError::TooLarge)
+        );
+
+        let mut invalid_count = outer.metadata.clone();
+        let PortableConfigModuleMetadata::ProviderConnectivity { providers, .. } =
+            &mut invalid_count.modules[0]
+        else {
+            panic!("first metadata module must be provider connectivity");
+        };
+        *providers = u64::MAX;
+        assert_eq!(
+            validate_metadata(&invalid_count),
+            Err(CodecError::InvalidMetadata)
+        );
+
+        let invalid_crypto = [
+            {
+                let mut value = outer.metadata.clone();
+                value.kdf.algorithm = "ARGON2I".to_string();
+                value
+            },
+            {
+                let mut value = outer.metadata.clone();
+                value.kdf.version = 20;
+                value
+            },
+            {
+                let mut value = outer.metadata.clone();
+                value.kdf.memory_kib = 65_535;
+                value
+            },
+            {
+                let mut value = outer.metadata.clone();
+                value.kdf.iterations = 4;
+                value
+            },
+            {
+                let mut value = outer.metadata.clone();
+                value.kdf.parallelism = 3;
+                value
+            },
+            {
+                let mut value = outer.metadata.clone();
+                value.kdf.output_len = 31;
+                value
+            },
+            {
+                let mut value = outer.metadata.clone();
+                value.kdf.salt_b64url = "AA".to_string();
+                value
+            },
+            {
+                let mut value = outer.metadata.clone();
+                value.aead.algorithm = "AES_256_GCM".to_string();
+                value
+            },
+            {
+                let mut value = outer.metadata.clone();
+                value.aead.nonce_b64url = "AA".to_string();
+                value
+            },
+        ];
+        for invalid in invalid_crypto {
+            assert_eq!(
+                validate_metadata(&invalid),
+                Err(CodecError::UnsupportedCryptoParameters)
+            );
+        }
     }
 
     fn rebuild_package(original: &[u8], metadata: &[u8]) -> Result<(), CodecError> {

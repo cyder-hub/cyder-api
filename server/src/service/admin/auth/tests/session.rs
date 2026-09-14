@@ -222,6 +222,47 @@ async fn manager_access_context_rejects_wrong_version_and_revoked_session() {
 }
 
 #[tokio::test]
+async fn r97_manager_access_context_rejects_wrong_epoch_and_expired_session() {
+    let test_db_context =
+        TestDatabase::new_sqlite_default("r97-manager-auth-access-expiry.sqlite").await;
+    let now = Arc::new(AtomicI64::new(1_800_000_000));
+
+    ({
+        let now = Arc::clone(&now);
+        async move {
+            let service_now = Arc::clone(&now);
+            let service = ManagerAuthService::new_for_test(
+                test_db_context.runtime(),
+                Arc::new(move || service_now.load(Ordering::SeqCst)),
+            )
+            .await;
+            let initial = service
+                .bootstrap(INITIAL_PASSWORD)
+                .await
+                .expect("bootstrap should succeed");
+            let access =
+                decode_access_token(&initial.access_token).expect("initial access should decode");
+
+            let mut wrong_epoch = access.clone();
+            wrong_epoch.credential_epoch = uuid::Uuid::new_v4();
+            assert_eq!(
+                service.validate_access_context(&wrong_epoch),
+                Err(AccessCredentialError::EpochMismatchOrUninitialized)
+            );
+            assert_eq!(service.validate_access_context(&access), Ok(()));
+
+            now.fetch_add(REFRESH_FAMILY_IDLE_SEC + 1, Ordering::SeqCst);
+            assert_eq!(
+                service.validate_access_context(&access),
+                Err(AccessCredentialError::SessionInvalid)
+            );
+            assert_eq!(service.session_count(), Ok(0));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn manager_auth_refresh_rotation_has_one_winner_and_detects_replay() {
     let test_db_context =
         TestDatabase::new_sqlite_default("manager-auth-refresh-replay.sqlite").await;

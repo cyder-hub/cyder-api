@@ -299,7 +299,7 @@ macro_rules! insert_graph {
 }
 
 fn validate_graph(graph: &PortableConfigApplyGraph) -> Result<(), PortableConfigApplyError> {
-    if !matches!(graph.source_resource_schema_version, 1 | 2)
+    if graph.source_resource_schema_version != 2
         || graph.exported_at < 0
         || graph.apply_now < graph.exported_at
         || parse_digest(&graph.package_digest).is_err()

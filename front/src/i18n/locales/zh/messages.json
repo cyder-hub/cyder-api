@@ -523,7 +523,7 @@
     },
     "import": {
       "title": "导入软件包",
-      "description": "先检查外层 metadata，再审阅服务端 V1/V2 Preview，最后确认完整 Apply。目标配置领域必须为空。",
+      "description": "先检查外层 metadata，再审阅服务端 Resource V2 Preview，最后确认完整 Apply。目标配置领域必须为空。",
       "chooseFile": "选择 .cyderpc 软件包",
       "chooseFileHint": "文件只保留在当前标签页内存中；文件变更、取消或 Apply 后都会清除。",
       "noFile": "尚未选择软件包",
@@ -677,7 +677,7 @@
       "packageTooLarge": "软件包超过允许大小。",
       "invalidMagic": "所选文件不是 Portable Config 软件包。",
       "invalidMetadata": "软件包 metadata 无效。",
-      "unsupportedVersion": "不支持该 Portable Config 版本。",
+      "unsupportedVersion": "不支持该软件包版本；只能导入 Container V1 / Resource V2 软件包。",
       "unsupportedCrypto": "不支持该软件包密码学参数。",
       "invalidLength": "软件包长度无效。",
       "digestMismatch": "软件包传输 digest 不匹配。",

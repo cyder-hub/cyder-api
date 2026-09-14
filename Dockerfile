@@ -42,9 +42,12 @@ COPY front ./front
 RUN npm --prefix front run build
 
 # Final runtime image.
-FROM alpine:3.21.3
+FROM alpine:3.23.5@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
 
-RUN apk add --no-cache ca-certificates && \
+RUN apk add --no-cache --upgrade \
+        ca-certificates=20260611-r0 \
+        libcrypto3=3.5.8-r0 \
+        libssl3=3.5.8-r0 && \
     mkdir -p /data && \
     chmod 1777 /data
 

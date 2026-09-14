@@ -523,7 +523,7 @@
     },
     "import": {
       "title": "Import a package",
-      "description": "Inspect the outer metadata, review the server-owned V1/V2 Preview, then confirm the complete Apply. The target configuration domain must be clean.",
+      "description": "Inspect the outer metadata, review the server-owned Resource V2 Preview, then confirm the complete Apply. The target configuration domain must be clean.",
       "chooseFile": "Choose a .cyderpc package",
       "chooseFileHint": "The file stays in this tab's memory and is cleared when it changes, when you cancel, or after Apply.",
       "noFile": "No package selected",
@@ -677,7 +677,7 @@
       "packageTooLarge": "The package is larger than the allowed limit.",
       "invalidMagic": "The selected file is not a Portable Config package.",
       "invalidMetadata": "The package metadata is invalid.",
-      "unsupportedVersion": "This Portable Config version is not supported.",
+      "unsupportedVersion": "This package version is not supported. Only Container V1 / Resource V2 packages can be imported.",
       "unsupportedCrypto": "The package cryptography parameters are not supported.",
       "invalidLength": "The package length is invalid.",
       "digestMismatch": "The package transport digest does not match.",

@@ -1,4 +1,4 @@
-//! Fresh-ID terminal apply graph produced after V1/V2 planning.
+//! Fresh-ID terminal apply graph produced after V2 planning.
 
 use std::collections::BTreeSet;
 

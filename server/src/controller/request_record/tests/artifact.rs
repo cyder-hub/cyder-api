@@ -1,5 +1,35 @@
 use super::*;
 
+async fn send_full_manager_artifact(
+    app_state: &Arc<AppState>,
+    uri: &str,
+    access_token: Option<&str>,
+) -> axum::response::Response {
+    let mut builder = Request::builder().method(Method::GET).uri(uri);
+    if let Some(access_token) = access_token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {access_token}"));
+    }
+    let mut request = builder.body(Body::empty()).expect("request should build");
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            31_213,
+        ))));
+    crate::controller::create_manager_router(
+        Arc::clone(app_state),
+        Arc::new(
+            crate::ingress::client_identity::ClientIdentityResolver::new(
+                &crate::config::ClientIdentityConfig::default(),
+            ),
+        ),
+    )
+    .with_state(Arc::clone(app_state))
+    .oneshot(request)
+    .await
+    .expect("full Manager Artifact router should respond")
+}
+
 #[test]
 fn artifact_accept_encoding_negotiation_is_explicit_and_bounded() {
     fn negotiate(value: Option<&str>) -> Result<ArtifactReadEncoding, RequestArtifactApiError> {
@@ -452,6 +482,177 @@ async fn artifact_content_always_streams_stored_gzip_with_safe_headers() {
         refreshed_metadata["data"]["artifacts"][0]["last_verified_at"],
         artifact.last_verified_at.unwrap()
     );
+}
+
+#[tokio::test]
+async fn r97_artifact_content_requires_only_current_session_across_totp_and_grant_states() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use crate::{
+        config::SecretEncryptionConfig,
+        service::{
+            admin::{AdminServices, auth::ManagerAuthService},
+            secret_encryption::{SecretEncryptionService, SensitiveSecret},
+        },
+        utils::auth::{decode_access_token, get_current_timestamp},
+    };
+    use cyder_domain::auth::SECRET_GOVERNANCE_REAUTH_TTL_SEC;
+
+    const PASSWORD: &str = "R9.7 Artifact session authorization password";
+    const ENCRYPTION_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+    let database = TestDatabase::new_sqlite_default("r97-artifact-session-auth.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
+    let mut state = AppState::new_for_test(database.clone()).await;
+    let now = Arc::new(AtomicI64::new(get_current_timestamp()));
+    let config: SecretEncryptionConfig = serde_yaml::from_str(&format!(
+        "downstream_mode: recoverable\nencryption_key: '{ENCRYPTION_KEY}'\n"
+    ))
+    .expect("test Secret config should parse");
+    let secret_encryption = Arc::new(SecretEncryptionService::from_config(&config));
+    *state.admin_mut_for_test() = Arc::new(
+        AdminServices::new(
+            Arc::clone(&state.catalog()),
+            Arc::clone(&secret_encryption),
+            Arc::clone(&state.fx_rate()),
+            state.cost_analysis_timezone(),
+        )
+        .await,
+    );
+    let service_now = Arc::clone(&now);
+    Arc::get_mut(state.admin_mut_for_test())
+        .expect("fresh AdminServices should be uniquely owned")
+        .auth = Arc::new(
+        ManagerAuthService::new_for_test_with_secret_encryption(
+            Arc::clone(&state.database()),
+            Arc::new(move || service_now.load(Ordering::SeqCst)),
+            Arc::clone(&secret_encryption),
+        )
+        .await,
+    );
+    *state.secret_encryption_mut_for_test() = secret_encryption;
+    let app_state = Arc::new(state);
+    app_state.catalog().clear_cache().await;
+    app_state.catalog().reload().await;
+
+    let request_id = "2c1cc9e5-12f7-45eb-a020-71a0b742fef2";
+    let plaintext = Bytes::from_static(b"r97-artifact-session-only-content");
+    persist_artifact_record(
+        &app_state,
+        request_id,
+        vec![(
+            ArtifactKindV4::DownstreamRequest,
+            ArtifactContentTypeV4::Json,
+            ArtifactContentEncodingV4::Identity,
+            plaintext.clone(),
+        )],
+    )
+    .await;
+    let uri =
+        format!("/manager/api/request-records/{request_id}/artifacts/downstream-request/content");
+
+    let anonymous = send_full_manager_artifact(&app_state, &uri, None).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(anonymous.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+
+    let disabled = app_state
+        .admin()
+        .auth
+        .bootstrap(PASSWORD)
+        .await
+        .expect("Manager bootstrap should succeed");
+    let disabled_context =
+        decode_access_token(&disabled.access_token).expect("bootstrap access should decode");
+    now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
+    assert_eq!(
+        app_state
+            .admin()
+            .auth
+            .authorize_secret_governance(&disabled_context),
+        Err(crate::service::admin::auth::ManagerTotpVerificationError::ReauthRequired)
+    );
+    let disabled_read =
+        send_full_manager_artifact(&app_state, &uri, Some(&disabled.access_token)).await;
+    assert_eq!(disabled_read.status(), StatusCode::OK);
+    assert_eq!(
+        disabled_read.headers().get(CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert_eq!(
+        decode_gzip(
+            &to_bytes(disabled_read.into_body(), usize::MAX)
+                .await
+                .unwrap()
+        ),
+        plaintext
+    );
+
+    let source = "127.0.0.1".parse().unwrap();
+    let setup = app_state
+        .admin()
+        .auth
+        .start_totp_enrollment(&disabled_context, source, PASSWORD)
+        .await
+        .expect("TOTP enrollment should start");
+    let code = crate::service::admin::auth::totp::generate_manager_totp_code(
+        &SensitiveSecret::new(setup.manual_secret.expose().to_string()),
+        now.load(Ordering::SeqCst),
+    )
+    .expect("TOTP code should generate");
+    let enabled = app_state
+        .admin()
+        .auth
+        .confirm_totp_enrollment(&disabled_context, source, setup.challenge, code.as_str())
+        .await
+        .expect("TOTP enrollment should confirm");
+    let enabled_access = enabled.tokens.access_token;
+    let enabled_context =
+        decode_access_token(&enabled_access).expect("enabled access should decode");
+
+    let enabled_read = send_full_manager_artifact(&app_state, &uri, Some(&enabled_access)).await;
+    assert_eq!(enabled_read.status(), StatusCode::OK);
+    assert_eq!(
+        decode_gzip(
+            &to_bytes(enabled_read.into_body(), usize::MAX)
+                .await
+                .unwrap()
+        ),
+        plaintext
+    );
+
+    now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
+    assert_eq!(
+        app_state
+            .admin()
+            .auth
+            .authorize_secret_governance(&enabled_context),
+        Err(crate::service::admin::auth::ManagerTotpVerificationError::ReauthRequired),
+        "the Artifact positive control must run after the TOTP grant expires"
+    );
+    let expired_grant_read =
+        send_full_manager_artifact(&app_state, &uri, Some(&enabled_access)).await;
+    assert_eq!(expired_grant_read.status(), StatusCode::OK);
+    assert_eq!(
+        decode_gzip(
+            &to_bytes(expired_grant_read.into_body(), usize::MAX)
+                .await
+                .unwrap()
+        ),
+        plaintext
+    );
+
+    app_state
+        .admin()
+        .auth
+        .logout_session(
+            enabled_context.login_instance_id,
+            enabled_context.credential_epoch,
+        )
+        .await
+        .expect("enabled Manager session should revoke");
+    let revoked = send_full_manager_artifact(&app_state, &uri, Some(&enabled_access)).await;
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(revoked.headers().get(CACHE_CONTROL).unwrap(), "no-store");
 }
 #[tokio::test]
 async fn artifact_content_keeps_source_encoding_opaque_and_never_replays_it() {

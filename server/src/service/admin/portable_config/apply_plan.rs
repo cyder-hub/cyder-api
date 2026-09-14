@@ -20,10 +20,10 @@ use cyder_domain::{
     enums::{ModelKind, RequestPatchOperation, RequestPatchPlacement},
     id::IdGenerator,
     portable_config::{
-        CurrentImportPlanSource, SafeInsertSummary, V2AccountCurrency, V2ChargeTrigger,
-        V2DaySelector, V2DownstreamCredential, V2Manifest, V2ModelKind, V2PriceBand, V2PriceItem,
-        V2PriceProfile, V2PricingPayload, V2RequestPatchOperation, V2RequestPatchPlacement,
-        V2ScheduleWindow, V2ScheduledPricing, V2UsageMeter,
+        SafeInsertSummary, V2AccountCurrency, V2ChargeTrigger, V2DaySelector,
+        V2DownstreamCredential, V2Manifest, V2ModelKind, V2PriceBand, V2PriceItem, V2PriceProfile,
+        V2PricingPayload, V2RequestPatchOperation, V2RequestPatchPlacement, V2ScheduleWindow,
+        V2ScheduledPricing, V2UsageMeter,
     },
     request_patch::{RequestPatchRuleInput, RequestPatchRulesPayload},
     usage::UsageMeter,
@@ -74,10 +74,7 @@ pub(crate) fn build_apply_graph(
     }
 
     let package_digest = plan.package_digest().to_string();
-    let source_resource_schema_version = match plan.source() {
-        CurrentImportPlanSource::V1 => 1,
-        CurrentImportPlanSource::V2 => 2,
-    };
+    let source_resource_schema_version = 2;
     let source_module_summary = plan.safe_projection().modules.clone();
     let skipped_expired = plan.safe_projection().key_plan.skipped_expired;
     let manifest = plan.into_manifest();
@@ -585,7 +582,7 @@ fn build_api_keys(
 fn validate_graph(graph: &PortableConfigApplyGraph) -> Result<(), PortableConfigApplyPlanError> {
     if !valid_timestamp(graph.exported_at)
         || graph.apply_now < graph.exported_at
-        || !matches!(graph.source_resource_schema_version, 1 | 2)
+        || graph.source_resource_schema_version != 2
         || !is_lower_hex_64(&graph.package_digest)
         || graph.target_configuration_tables.len() != CONFIGURATION_REGISTRY_TABLES.len()
         || graph
@@ -836,20 +833,18 @@ mod tests {
     };
     use cyder_domain::{
         id::IdGenerator,
-        portable_config::{CurrentImportPlanSource, V2DownstreamCredential, V2Manifest},
+        portable_config::{V2DownstreamCredential, V2Manifest},
     };
 
     use crate::{
         config::SecretEncryptionConfig,
         service::{
-            admin::portable_config::{
-                PortableConfigDecoded, PortableConfigManifest, PortableConfigPlanner,
-            },
+            admin::portable_config::{PortableConfigDecoded, PortableConfigPlanner},
             secret_encryption::{EncryptedSecret, SecretDomain, SecretEncryptionService},
         },
     };
 
-    use super::build_apply_graph;
+    use super::{PortableConfigApplyPlanError, build_apply_graph, validate_graph};
 
     const NOW: i64 = 1_700_000_000_000;
 
@@ -884,7 +879,7 @@ mod tests {
         .unwrap();
         let plan = PortableConfigPlanner::plan_at(
             PortableConfigDecoded {
-                manifest: PortableConfigManifest::V2(manifest.clone()),
+                manifest: manifest.clone(),
                 package_digest: "11".repeat(32),
                 transport_digest: [0x22; 32],
             },
@@ -897,10 +892,18 @@ mod tests {
     #[test]
     fn v2_graph_allocates_fresh_owned_ids_and_rebinds_secret_aad_and_hmac() {
         let (plan, manifest) = v2_plan();
-        assert_eq!(plan.source(), CurrentImportPlanSource::V2);
         let encryption = encryption();
         let graph = build_apply_graph(plan, &eligibility(), &encryption, &IdGenerator::new(1), NOW)
             .unwrap();
+        assert_eq!(graph.source_resource_schema_version, 2);
+
+        let mut resource_v1_graph = graph.clone();
+        resource_v1_graph.source_resource_schema_version = 1;
+        assert_eq!(
+            validate_graph(&resource_v1_graph),
+            Err(PortableConfigApplyPlanError::GraphInvalid),
+            "the service apply graph must not retain a Resource V1 defense-in-depth path"
+        );
 
         let provider = &graph.providers[0];
         let provider_credential = &graph.provider_credentials[0];
@@ -966,39 +969,6 @@ mod tests {
             graph.pricing_adjustments[0].ends_at,
             manifest.modules.cost_configuration.pricing_adjustments[0].ends_at
         );
-    }
-
-    #[test]
-    fn frozen_v1_reader_uses_the_same_terminal_graph_and_discards_old_cost() {
-        let manifest = serde_json::from_str(include_str!(
-            "../../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
-        ))
-        .unwrap();
-        let plan = PortableConfigPlanner::plan_at(
-            PortableConfigDecoded {
-                manifest: PortableConfigManifest::V1(manifest),
-                package_digest: "33".repeat(32),
-                transport_digest: [0x44; 32],
-            },
-            NOW,
-        )
-        .unwrap();
-        assert_eq!(plan.source(), CurrentImportPlanSource::V1);
-        let graph = build_apply_graph(
-            plan,
-            &eligibility(),
-            &encryption(),
-            &IdGenerator::new(2),
-            NOW,
-        )
-        .unwrap();
-
-        assert_eq!(graph.source_resource_schema_version, 1);
-        assert!(graph.rate_cards.is_empty());
-        assert!(graph.rate_versions.is_empty());
-        assert!(graph.pricing_adjustments.is_empty());
-        assert_eq!(graph.physical_models[0].current_rate_card_id, None);
-        assert_eq!(graph.patch_variants.len(), 1);
     }
 }
 

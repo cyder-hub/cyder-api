@@ -2,15 +2,15 @@
 
 use cyder_domain::portable_config::{
     CompatibilityDisposition, CurrentImportPlan, CurrentImportPlanDisposition,
-    CurrentImportPlanError, CurrentImportPlanSource, ImportKeyPlan, SafeModuleSummary, V2Manifest,
-    V2SecretCredentialKind, ValidatedV2Manifest,
+    CurrentImportPlanError, ImportKeyPlan, SafeModuleSummary, V2Manifest, V2SecretCredentialKind,
+    ValidatedV2Manifest,
 };
 use cyder_tools::log::warn;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::{CryptoError, PortableConfigCrypto, PortableConfigDecoded, PortableConfigManifest};
+use super::{CryptoError, PortableConfigCrypto, PortableConfigDecoded};
 
 const PLANNER_RESET_WARNINGS: [&str; 5] = [
     "new downstream API keys are enabled with default action ALLOW",
@@ -35,10 +35,6 @@ pub enum PortableConfigPlannerError {
 impl From<CurrentImportPlanError> for PortableConfigPlannerError {
     fn from(error: CurrentImportPlanError) -> Self {
         match error {
-            CurrentImportPlanError::InvalidV1(_)
-            | CurrentImportPlanError::InvalidV2(_)
-            | CurrentImportPlanError::InvalidMappedV1Model(_) => Self::ManifestInvalid,
-            CurrentImportPlanError::CoreRelationshipUnsupported => Self::SemanticUnsupported,
             CurrentImportPlanError::InvalidEvaluationTimestamp => Self::DomainInvalid,
         }
     }
@@ -63,10 +59,6 @@ pub struct PortableConfigPlan {
 }
 
 impl PortableConfigPlan {
-    pub fn source(&self) -> CurrentImportPlanSource {
-        self.current.source()
-    }
-
     pub fn manifest(&self) -> &V2Manifest {
         self.current.manifest()
     }
@@ -92,7 +84,7 @@ impl PortableConfigPlan {
     }
 
     pub fn into_manifest(self) -> V2Manifest {
-        self.current.into_parts().1
+        self.current.into_parts().0
     }
 }
 
@@ -157,25 +149,15 @@ impl PortableConfigPlanner {
             package_digest,
             transport_digest,
         } = decoded;
-        let (current, stable) = match manifest {
-            PortableConfigManifest::V1(manifest) => (
-                plan_v1(manifest.clone(), evaluated_at, "evaluated")?,
-                plan_v1(manifest, 0, "stable")?,
-            ),
-            PortableConfigManifest::V2(manifest) => {
-                let validated = ValidatedV2Manifest::try_new(manifest).map_err(|error| {
-                    warn!(
-                        "portable_config.v2_plan_rejected stage=input_validation reason={}",
-                        error
-                    );
-                    PortableConfigPlannerError::ManifestInvalid
-                })?;
-                (
-                    plan_v2(validated.clone(), evaluated_at, "evaluated")?,
-                    plan_v2(validated, 0, "stable")?,
-                )
-            }
-        };
+        let validated = ValidatedV2Manifest::try_new(manifest).map_err(|error| {
+            warn!(
+                "portable_config.v2_plan_rejected stage=input_validation reason={}",
+                error
+            );
+            PortableConfigPlannerError::ManifestInvalid
+        })?;
+        let current = plan_v2(validated.clone(), evaluated_at, "evaluated")?;
+        let stable = plan_v2(validated, 0, "stable")?;
         let stable_safe_projection = safe_projection(&stable);
         let mut current_safe_projection = safe_projection(&current);
         // The key module count describes the submitted resource while expiry
@@ -191,33 +173,6 @@ impl PortableConfigPlanner {
             stable_safe_projection,
         })
     }
-}
-
-fn plan_v1(
-    manifest: cyder_domain::portable_config::V1Manifest,
-    evaluated_at: i64,
-    phase: &'static str,
-) -> Result<CurrentImportPlan, PortableConfigPlannerError> {
-    CurrentImportPlan::from_v1(manifest, evaluated_at).map_err(|error| {
-        let reason = match &error {
-            CurrentImportPlanError::InvalidV1(inner) => inner.to_string(),
-            CurrentImportPlanError::InvalidV2(inner) => inner.to_string(),
-            CurrentImportPlanError::InvalidMappedV1Model(reason) => {
-                format!("mapped_model_{reason}")
-            }
-            CurrentImportPlanError::CoreRelationshipUnsupported => {
-                "core_relationship_unsupported".to_string()
-            }
-            CurrentImportPlanError::InvalidEvaluationTimestamp => {
-                "invalid_evaluation_timestamp".to_string()
-            }
-        };
-        warn!(
-            "portable_config.v1_plan_rejected phase={} reason={}",
-            phase, reason
-        );
-        error.into()
-    })
 }
 
 fn plan_v2(
@@ -262,7 +217,7 @@ fn safe_projection(plan: &CurrentImportPlan) -> PortableConfigSafeProjection {
     PortableConfigSafeProjection {
         modules: module_summary(manifest),
         key_plan,
-        dispositions: safe_dispositions(plan),
+        dispositions: safe_dispositions(),
         reset_warnings: PLANNER_RESET_WARNINGS
             .iter()
             .map(|warning| (*warning).to_string())
@@ -277,7 +232,7 @@ fn disposition_count(
     plan.dispositions().iter().filter_map(extract).sum()
 }
 
-fn safe_dispositions(plan: &CurrentImportPlan) -> Vec<CompatibilityDisposition> {
+fn safe_dispositions() -> Vec<CompatibilityDisposition> {
     let mut values = vec![
         CompatibilityDisposition::preserved(
             "core_configuration",
@@ -292,43 +247,10 @@ fn safe_dispositions(plan: &CurrentImportPlan) -> Vec<CompatibilityDisposition> 
             "new keys use enabled ALLOW policy with empty ACL and unlimited request/token limits",
         ),
     ];
-    if plan.source() == CurrentImportPlanSource::V1 {
-        let (rate_cards, model_bindings, promotions) = plan
-            .dispositions()
-            .iter()
-            .find_map(|item| match item {
-                CurrentImportPlanDisposition::V1CostConfigurationDiscarded {
-                    rate_cards,
-                    model_bindings,
-                    promotions,
-                } => Some((*rate_cards, *model_bindings, *promotions)),
-                _ => None,
-            })
-            .unwrap_or_default();
-        values.push(CompatibilityDisposition::reset(
-            "v1.cost_configuration",
-            format!(
-                "the retired V1 cost configuration is validated and discarded: {rate_cards} rate cards, {model_bindings} model bindings, {promotions} promotions"
-            ),
-        ));
-    } else {
-        values.push(CompatibilityDisposition::preserved(
-            "v2.cost_configuration",
-            "rate-card timelines, model bindings, and pricing-adjustment intervals are preserved",
-        ));
-    }
-    let discarded_patches = disposition_count(plan, |item| match item {
-        CurrentImportPlanDisposition::V1PatchVariantDiscarded { .. } => Some(1),
-        _ => None,
-    });
-    if discarded_patches > 0 {
-        values.push(CompatibilityDisposition::reset(
-            "v1.request_patch",
-            format!(
-                "{discarded_patches} unsupported V1 patch variants are discarded as whole variants"
-            ),
-        ));
-    }
+    values.push(CompatibilityDisposition::preserved(
+        "v2.cost_configuration",
+        "rate-card timelines, model bindings, and pricing-adjustment intervals are preserved",
+    ));
     values
 }
 
@@ -413,9 +335,9 @@ pub fn plan_fingerprint(projection: &PortableConfigSafeProjection) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cyder_domain::portable_config::{V1Manifest, V2Manifest};
+    use cyder_domain::portable_config::V2Manifest;
 
-    fn decoded(manifest: PortableConfigManifest) -> PortableConfigDecoded {
+    fn decoded(manifest: V2Manifest) -> PortableConfigDecoded {
         PortableConfigDecoded {
             manifest,
             package_digest: "a".repeat(64),
@@ -424,40 +346,20 @@ mod tests {
     }
 
     #[test]
-    fn both_resource_versions_converge_on_a_v2_current_plan() {
-        let v1: V1Manifest = serde_json::from_str(include_str!(
-            "../../../../../crates/domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json"
-        ))
-        .unwrap();
+    fn v2_resource_builds_the_current_plan_without_a_compatibility_reader() {
         let v2: V2Manifest = serde_json::from_str(include_str!(
             "../../../../../crates/domain/src/portable_config/v2/fixtures/r9_9_v2_manifest.json"
         ))
         .unwrap();
-        let v1 = PortableConfigPlanner::plan_at(
-            decoded(PortableConfigManifest::V1(v1)),
-            1_700_000_000_001,
-        )
-        .unwrap();
-        let v2 = PortableConfigPlanner::plan_at(
-            decoded(PortableConfigManifest::V2(v2)),
-            1_700_000_000_001,
-        )
-        .unwrap();
-        assert_eq!(v1.source(), CurrentImportPlanSource::V1);
-        assert_eq!(v2.source(), CurrentImportPlanSource::V2);
-        assert_eq!(v1.manifest().resource_schema_version, 2);
+        let v2 = PortableConfigPlanner::plan_at(decoded(v2), 1_700_000_000_001).unwrap();
         assert_eq!(v2.manifest().resource_schema_version, 2);
-        assert_eq!(v1.safe_projection().modules.pricing_adjustments, 0);
         assert_eq!(v2.safe_projection().modules.pricing_adjustments, 1);
-        let discarded_cost = v1
-            .safe_projection()
-            .dispositions
-            .iter()
-            .find(|item| item.field_category == "v1.cost_configuration")
-            .expect("V1 cost reset must be visible");
-        assert!(discarded_cost.message.contains("1 rate cards"));
-        assert!(discarded_cost.message.contains("1 model bindings"));
-        assert!(discarded_cost.message.contains("1 promotions"));
+        assert!(
+            v2.safe_projection()
+                .dispositions
+                .iter()
+                .any(|item| item.field_category == "v2.cost_configuration")
+        );
     }
 
     #[test]
@@ -466,11 +368,7 @@ mod tests {
             "../../../../../crates/domain/src/portable_config/v2/fixtures/r9_9_v2_manifest.json"
         ))
         .unwrap();
-        let plan = PortableConfigPlanner::plan_at(
-            decoded(PortableConfigManifest::V2(manifest)),
-            1_700_000_000_001,
-        )
-        .unwrap();
+        let plan = PortableConfigPlanner::plan_at(decoded(manifest), 1_700_000_000_001).unwrap();
         assert_eq!(plan_fingerprint(plan.safe_projection()).len(), 64);
         assert_eq!(
             plan_fingerprint(plan.safe_projection()),

@@ -1,0 +1,86 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createPinia, setActivePinia } from "pinia";
+
+import {
+  ensureSecretGovernanceReauth,
+  ManagerReauthCancelledError,
+  ManagerReauthUnavailableError,
+  registerManagerReauthPresenter,
+} from "../src/services/managerReauth.ts";
+import { useAuthStore } from "../src/store/authStore.ts";
+
+const ROOT = new URL("../", import.meta.url);
+
+async function source(path) {
+  return readFile(new URL(path, ROOT), "utf8");
+}
+
+test("R9.7 Settings and legacy deep links stay guarded and cancel route-bound reauthentication", async () => {
+  const [router, page, dialog, defaultLayout, settingsLayout] = await Promise.all([
+    source("src/router/index.ts"),
+    source("src/pages/settings/SettingsPage.vue"),
+    source("src/components/manager/ManagerReauthDialog.vue"),
+    source("src/layouts/DefaultLayout.vue"),
+    source("src/layouts/SettingsLayout.vue"),
+  ]);
+
+  assert.match(
+    router,
+    /path:\s*"\/settings"[\s\S]*component:\s*SettingsLayout[\s\S]*meta:\s*\{ requiresAuth:\s*true \}/,
+  );
+  for (const [name, hash] of [
+    ["Security", "security"],
+    ["PortableConfig", "portable-config"],
+    ["FxRate", "fx-rate"],
+  ]) {
+    assert.match(
+      router,
+      new RegExp(`name:\\s*"${name}"[\\s\\S]*redirect:\\s*\\{ name:\\s*"Settings", hash:\\s*"#${hash}" \\}`),
+    );
+  }
+  assert.match(page, /\["#security", "#fx-rate", "#portable-config"\]\.includes\(route\.hash\)/);
+  assert.match(page, /watch\(\(\) => route\.hash, revealSection\)/);
+  assert.match(dialog, /\(\) => route\.fullPath,[\s\S]*if \(resolvePrompt\) finish\(false\)/);
+  assert.match(dialog, /onBeforeUnmount\([\s\S]*unregisterPresenter\?\.\(\)[\s\S]*finish\(false\)/);
+  assert.match(defaultLayout, /<ManagerReauthDialog/);
+  assert.match(settingsLayout, /<ManagerReauthDialog/);
+});
+
+test("R9.7 layout presenter replacement settles the old prompt and serves the next request", async () => {
+  setActivePinia(createPinia());
+  const store = useAuthStore();
+  store.setAuthenticated("test-only-access", "disabled", null);
+
+  let settleOld;
+  let oldCalls = 0;
+  const unregisterOld = registerManagerReauthPresenter(() => {
+    oldCalls += 1;
+    return new Promise((resolve) => {
+      settleOld = resolve;
+    });
+  });
+  const pendingFromOldLayout = ensureSecretGovernanceReauth();
+  assert.equal(oldCalls, 1);
+
+  let newCalls = 0;
+  const unregisterNew = registerManagerReauthPresenter(async () => {
+    newCalls += 1;
+    store.setReauth({
+      scope: "secret_governance",
+      method: "password",
+      verified_until: Math.ceil(Date.now() / 1000) + 60,
+    });
+    return true;
+  });
+  unregisterOld();
+  settleOld(false);
+  await assert.rejects(pendingFromOldLayout, ManagerReauthCancelledError);
+
+  await ensureSecretGovernanceReauth();
+  assert.equal(newCalls, 1);
+  unregisterNew();
+  store.clearReauth();
+  await assert.rejects(ensureSecretGovernanceReauth(), ManagerReauthUnavailableError);
+});

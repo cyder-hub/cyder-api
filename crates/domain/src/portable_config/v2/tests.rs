@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::*;
 use crate::{
     canonical::ContentDigest,
-    portable_config::v1::{self, V1BillingMode, V1Manifest, V1Secret, V1SecretCredentialResource},
+    portable_config::{MAX_MANIFEST_COUNT, MODULE_COUNT},
 };
 
 const FIXTURE_BYTES: &[u8] = include_bytes!("fixtures/r9_9_v2_manifest.json");
@@ -11,11 +11,6 @@ const EVALUATED_AT: i64 = 1_700_000_000_000;
 
 fn fixture() -> ValidatedV2Manifest {
     ValidatedV2Manifest::decode(FIXTURE_BYTES).expect("Portable V2 fixture should validate")
-}
-
-fn v1_fixture() -> V1Manifest {
-    serde_json::from_str(include_str!("../v1/fixtures/r9_4_v1_manifest.json"))
-        .expect("frozen Portable V1 fixture should parse")
 }
 
 #[test]
@@ -279,121 +274,6 @@ fn v2_wire_fields_exclude_database_and_encryption_storage_fields() {
 }
 
 #[test]
-fn v1_conversion_discards_entire_cost_module_before_current_pricing_validation() {
-    let baseline = CurrentImportPlan::from_v1(v1_fixture(), EVALUATED_AT).unwrap();
-    let mut v1 = v1_fixture();
-    v1.modules.cost_configuration.rate_cards[0].currency_code = "AUD".to_string();
-    v1::validate_manifest(&v1).expect("AUD is valid under the frozen V1 closed-shape contract");
-
-    let plan = CurrentImportPlan::from_v1(v1, EVALUATED_AT)
-        .expect("retired V1 pricing should be discarded");
-    assert!(baseline.manifest() == plan.manifest());
-    assert_eq!(plan.source(), CurrentImportPlanSource::V1);
-    assert!(
-        plan.manifest()
-            .modules
-            .cost_configuration
-            .rate_cards
-            .is_empty()
-    );
-    assert!(
-        plan.manifest()
-            .modules
-            .cost_configuration
-            .pricing_adjustments
-            .is_empty()
-    );
-    assert_eq!(
-        plan.manifest().modules.physical_model.physical_models[0].billing_mode,
-        V2BillingMode::Free
-    );
-    assert_eq!(
-        plan.dispositions()[0],
-        CurrentImportPlanDisposition::V1CostConfigurationDiscarded {
-            rate_cards: 1,
-            model_bindings: 1,
-            promotions: 1,
-        }
-    );
-}
-
-#[test]
-fn frozen_v1_fixture_has_a_golden_current_import_plan() {
-    let plan = CurrentImportPlan::from_v1(v1_fixture(), EVALUATED_AT).unwrap();
-    let manifest = ValidatedV2Manifest::try_new(plan.manifest().clone()).unwrap();
-    let canonical = manifest.canonical_bytes().unwrap();
-    let digest = ContentDigest::compute(
-        "portable_config.import_plan",
-        u32::from(RESOURCE_SCHEMA_VERSION),
-        &canonical,
-    )
-    .unwrap();
-
-    assert_eq!(plan.source(), CurrentImportPlanSource::V1);
-    assert_eq!(
-        plan.manifest().modules.provider_connectivity.providers[0]
-            .default_source_ref
-            .as_deref(),
-        Some("source:00000001")
-    );
-    assert_eq!(
-        plan.manifest().modules.downstream_api_key.api_keys[0].api_key_ref,
-        "api_key:00000001"
-    );
-    assert_eq!(
-        digest.to_hex(),
-        "1c023fd5d62bb99dd165224e247543ecd25c8073f69e0737e958867ddce2ad65"
-    );
-}
-
-#[test]
-fn v1_conversion_preserves_metered_mode_without_recreating_old_binding() {
-    let mut v1 = v1_fixture();
-    v1.modules.physical_model.physical_models[0].billing_mode = V1BillingMode::Metered;
-    let plan = CurrentImportPlan::from_v1(v1, EVALUATED_AT).unwrap();
-    let model = &plan.manifest().modules.physical_model.physical_models[0];
-    assert_eq!(model.billing_mode, V2BillingMode::Metered);
-    assert_eq!(model.current_rate_card_ref, None);
-}
-
-#[test]
-fn v1_conversion_discards_an_entire_patch_variant_when_current_limits_reject_it() {
-    let mut v1 = v1_fixture();
-    v1.modules.request_patch.variants[0].rules[0].description = Some("x".repeat(501));
-    v1::validate_manifest(&v1).expect("the frozen V1 description limit is 1000 characters");
-
-    let plan = CurrentImportPlan::from_v1(v1, EVALUATED_AT).unwrap();
-    assert!(plan.manifest().modules.request_patch.variants.is_empty());
-    assert!(plan.dispositions().iter().any(|disposition| {
-        matches!(
-            disposition,
-            CurrentImportPlanDisposition::V1PatchVariantDiscarded { variant_ref }
-                if variant_ref == "patch_variant:00000001"
-        )
-    }));
-}
-
-#[test]
-fn v1_conversion_hard_fails_an_ambiguous_source_credential_relationship() {
-    let mut v1 = v1_fixture();
-    v1.modules.provider_connectivity.providers[0]
-        .credentials
-        .push(V1SecretCredentialResource {
-            credential_ref: "provider_credential:00000002".to_string(),
-            description: Some("second credential".to_string()),
-            key_prefix: "sk-second".to_string(),
-            key_last4: "2222".to_string(),
-            secret: V1Secret::new("second-provider-secret"),
-            is_enabled: true,
-        });
-    v1::validate_manifest(&v1).expect("the V1 graph allows two enabled Provider credentials");
-    assert!(matches!(
-        CurrentImportPlan::from_v1(v1, EVALUATED_AT),
-        Err(CurrentImportPlanError::CoreRelationshipUnsupported)
-    ));
-}
-
-#[test]
 fn current_import_plan_skips_resources_that_expired_after_export() {
     let v2_plan = CurrentImportPlan::from_v2(fixture(), 1_800_000_000_000).unwrap();
     assert!(
@@ -419,16 +299,6 @@ fn current_import_plan_skips_resources_that_expired_after_export() {
     assert!(v2_plan.dispositions().iter().any(|disposition| matches!(
         disposition,
         CurrentImportPlanDisposition::ExpiredPricingAdjustmentDiscarded { count: 1 }
-    )));
-
-    let v1_plan = CurrentImportPlan::from_v1(v1_fixture(), 1_700_000_100_000).unwrap();
-    assert_eq!(
-        v1_plan.manifest().modules.downstream_api_key.api_keys.len(),
-        1
-    );
-    assert!(v1_plan.dispositions().iter().any(|disposition| matches!(
-        disposition,
-        CurrentImportPlanDisposition::ExpiredApiKeyDiscarded { count: 1 }
     )));
 }
 
@@ -470,9 +340,10 @@ fn current_v2_plan_preserves_pricing_and_adjustment_timestamps_without_shifting(
 
 #[test]
 fn resource_container_and_receipt_schema_versions_are_separate_contracts() {
-    assert_eq!(v1::CONTAINER_VERSION, CONTAINER_VERSION);
-    assert_ne!(v1::RESOURCE_SCHEMA_VERSION, RESOURCE_SCHEMA_VERSION);
     assert_eq!(CONTAINER_VERSION, 1);
+    assert_eq!(RESOURCE_SCHEMA_VERSION, 2);
+    assert_eq!(MODULE_COUNT, 6);
+    assert_eq!(MAX_RESOURCE_ITEMS, MAX_MANIFEST_COUNT);
     assert_eq!(RECEIPT_PAYLOAD_SCHEMA_VERSION, 1);
 }
 

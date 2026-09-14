@@ -1,4 +1,4 @@
-//! Terminal-schema persistence boundary for Portable Config V1/V2 recovery.
+//! Terminal-schema persistence boundary for Portable Config V2 recovery.
 
 mod apply;
 mod models;
@@ -113,8 +113,7 @@ impl PortableConfigImportReceipt {
         summary: PortableConfigReceiptSummaryV1,
     ) -> Result<Self, PortableConfigRepositoryError> {
         validate_manifest_id(&manifest_id)?;
-        if !matches!(resource_schema_version, 1 | 2) || exported_at < 0 || applied_at < exported_at
-        {
+        if resource_schema_version != 2 || exported_at < 0 || applied_at < exported_at {
             return Err(PortableConfigRepositoryError::InvalidReceipt);
         }
         let summary_payload = serde_json::to_string(&summary)
@@ -150,7 +149,7 @@ impl PortableConfigImportReceipt {
             Sha256::digest(self.summary_payload.as_bytes()).into();
         if self.container_version != PORTABLE_CONFIG_RECEIPT_CONTAINER_VERSION
             || self.payload_schema_version != PORTABLE_CONFIG_RECEIPT_PAYLOAD_SCHEMA_VERSION
-            || !matches!(self.resource_schema_version, 1 | 2)
+            || self.resource_schema_version != 2
             || self.summary_sha256 != actual_summary_sha256
         {
             return None;

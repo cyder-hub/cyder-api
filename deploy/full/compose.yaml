@@ -1,7 +1,7 @@
 name: "${COMPOSE_PROJECT_NAME:-cyder-api-full}"
 
 x-cyder-operator:
-  mc_image: "${MC_IMAGE:-minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727}"
+  mc_image: "${MC_IMAGE:-quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727}"
   minio_bucket: "${MINIO_BUCKET:-cyder-api}"
 
 services:
@@ -34,7 +34,7 @@ services:
       start_period: 30s
 
   postgres:
-    image: "${POSTGRES_IMAGE:-postgres:17.10@sha256:7958605b474b3d264a969cb3a123d6aa00ad1e1fe9da8a69984dabb704d93317}"
+    image: "${POSTGRES_IMAGE:-postgres:17.11-alpine3.23@sha256:9ae4e8f8d0284836a505f0b2e825144e32e20499856e7dc5f7b99e19d10eedd6}"
     environment:
       POSTGRES_DB: "${POSTGRES_DB:-cyder-api}"
       POSTGRES_USER: "${POSTGRES_USER:-cyder-api}"
@@ -50,7 +50,7 @@ services:
       start_period: 10s
 
   redis:
-    image: "${REDIS_IMAGE:-redis:7.4.8-alpine3.21@sha256:7aec734b2bb298a1d769fd8729f13b8514a41bf90fcdd1f38ec52267fbaa8ee6}"
+    image: "${REDIS_IMAGE:-redis:7.4.11-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf}"
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
     command:
@@ -69,7 +69,7 @@ services:
       start_period: 5s
 
   minio:
-    image: "${MINIO_IMAGE:-minio/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2}"
+    image: "${MINIO_IMAGE:-quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e}"
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: "${MINIO_ROOT_USER:-cyder-api}"

@@ -348,6 +348,7 @@ fn configured_http_client_builder(
 
     let mut builder = Client::builder()
         .connect_timeout(connect_timeout)
+        .no_proxy()
         .no_gzip()
         .no_brotli()
         .no_deflate()
@@ -416,6 +417,7 @@ fn build_http_client_with_resolver(
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    use std::process::Command;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -580,6 +582,11 @@ mod tests {
         StatusCode::NO_CONTENT
     }
 
+    async fn proxy_capture_response(State(hits): State<Arc<AtomicUsize>>) -> StatusCode {
+        hits.fetch_add(1, Ordering::SeqCst);
+        StatusCode::IM_A_TEAPOT
+    }
+
     async fn gzip_response(State(encoded): State<Vec<u8>>) -> Response<Body> {
         Response::builder()
             .status(StatusCode::OK)
@@ -729,6 +736,156 @@ mod tests {
 
         assert!(error.is_connect());
         assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+        target_task.abort();
+    }
+
+    #[tokio::test]
+    async fn r97_http_client_environment_proxy_child() {
+        let Ok(target_url) = std::env::var("CYDER_R97_PROXY_CHILD_TARGET") else {
+            return;
+        };
+        let explicit_proxy = std::env::var("CYDER_R97_PROXY_CHILD_EXPLICIT").ok();
+        let bundle = HttpClientBundle::build(
+            OutboundHttpConfig::default(),
+            ProxyRequestConfig::default(),
+            explicit_proxy.clone(),
+        )
+        .expect("child HTTP client bundle should build");
+        let response = bundle
+            .provider_client(explicit_proxy.is_some())
+            .expect("child transport selection should resolve")
+            .get(target_url)
+            .send()
+            .await
+            .expect("child request should reach the configured transport");
+        let expected = if explicit_proxy.is_some() {
+            StatusCode::IM_A_TEAPOT
+        } else {
+            StatusCode::NO_CONTENT
+        };
+        assert_eq!(response.status(), expected);
+    }
+
+    async fn run_environment_proxy_child(
+        target_url: String,
+        environment_proxy_url: String,
+        explicit_proxy_url: Option<String>,
+    ) {
+        let output = tokio::task::spawn_blocking(move || {
+            let executable = std::env::current_exe().expect("test executable should resolve");
+            let mut command = Command::new(executable);
+            command
+                .arg("service::infra::tests::r97_http_client_environment_proxy_child")
+                .arg("--exact")
+                .arg("--nocapture")
+                .env("CYDER_R97_PROXY_CHILD_TARGET", target_url)
+                .env_remove("CYDER_R97_PROXY_CHILD_EXPLICIT");
+            for name in [
+                "HTTP_PROXY",
+                "http_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+            ] {
+                command.env(name, &environment_proxy_url);
+            }
+            command.env("NO_PROXY", "").env("no_proxy", "");
+            if let Some(explicit_proxy_url) = explicit_proxy_url {
+                command.env("CYDER_R97_PROXY_CHILD_EXPLICIT", explicit_proxy_url);
+            }
+            command.output().expect("proxy child process should run")
+        })
+        .await
+        .expect("proxy child process task should join");
+
+        assert!(
+            output.status.success(),
+            "proxy child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "proxy child must execute exactly one test"
+        );
+    }
+
+    #[tokio::test]
+    async fn r97_environment_proxy_variables_cannot_bypass_yaml_transport_selection() {
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("direct target listener should bind");
+        let target_address = target_listener.local_addr().expect("direct target address");
+        let target_hits_server = Arc::clone(&target_hits);
+        let target_task = tokio::spawn(async move {
+            axum::serve(
+                target_listener,
+                Router::new()
+                    .fallback(any(target_response))
+                    .with_state(target_hits_server),
+            )
+            .await
+            .expect("direct target should run");
+        });
+
+        let environment_proxy_hits = Arc::new(AtomicUsize::new(0));
+        let environment_proxy_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("environment proxy listener should bind");
+        let environment_proxy_address = environment_proxy_listener
+            .local_addr()
+            .expect("environment proxy address");
+        let environment_proxy_hits_server = Arc::clone(&environment_proxy_hits);
+        let environment_proxy_task = tokio::spawn(async move {
+            axum::serve(
+                environment_proxy_listener,
+                Router::new()
+                    .fallback(any(proxy_capture_response))
+                    .with_state(environment_proxy_hits_server),
+            )
+            .await
+            .expect("environment proxy should run");
+        });
+
+        let explicit_proxy_hits = Arc::new(AtomicUsize::new(0));
+        let explicit_proxy_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("explicit proxy listener should bind");
+        let explicit_proxy_address = explicit_proxy_listener
+            .local_addr()
+            .expect("explicit proxy address");
+        let explicit_proxy_hits_server = Arc::clone(&explicit_proxy_hits);
+        let explicit_proxy_task = tokio::spawn(async move {
+            axum::serve(
+                explicit_proxy_listener,
+                Router::new()
+                    .fallback(any(proxy_capture_response))
+                    .with_state(explicit_proxy_hits_server),
+            )
+            .await
+            .expect("explicit proxy should run");
+        });
+
+        let target_url = format!("http://{target_address}/provider-request");
+        let environment_proxy_url = format!("http://{environment_proxy_address}");
+        run_environment_proxy_child(target_url.clone(), environment_proxy_url.clone(), None).await;
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(environment_proxy_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(explicit_proxy_hits.load(Ordering::SeqCst), 0);
+
+        run_environment_proxy_child(
+            target_url,
+            environment_proxy_url,
+            Some(format!("http://{explicit_proxy_address}")),
+        )
+        .await;
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(environment_proxy_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(explicit_proxy_hits.load(Ordering::SeqCst), 1);
+
+        explicit_proxy_task.abort();
+        environment_proxy_task.abort();
         target_task.abort();
     }
 }

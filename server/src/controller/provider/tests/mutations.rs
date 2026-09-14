@@ -341,6 +341,10 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
                 .await
                 .expect("updated key should persist");
         assert!(!updated_key.is_enabled);
+        assert!(
+            !vertex_token_is_cached_for_test(key_id),
+            "disabling a Provider Credential must invalidate its cached Vertex token"
+        );
 
         let provider_keys_after_update = app_state
             .catalog()
@@ -360,6 +364,9 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
         .await;
         assert_eq!(legacy_response.status(), StatusCode::NOT_FOUND);
 
+        cache_vertex_token_for_test(key_id, "stale-token-before-delete");
+        assert!(vertex_token_is_cached_for_test(key_id));
+
         let delete_key_response = send(
             &app_state,
             empty_request(
@@ -373,6 +380,10 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
             ProviderApiKeyRepository::get_summary_by_id(&test_db_context, provider_id, key_id)
                 .await
                 .is_err()
+        );
+        assert!(
+            !vertex_token_is_cached_for_test(key_id),
+            "deleting a Provider Credential must invalidate its cached Vertex token"
         );
 
         let retired_delete = send(

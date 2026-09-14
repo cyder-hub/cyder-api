@@ -89,6 +89,21 @@ async fn create_reauth_expiry_test_app_state(
 }
 
 fn fixture_package() -> Vec<u8> {
+    include_str!("../../service/admin/portable_config/fixtures/r9_9_v2_package.hex")
+        .trim()
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            u8::from_str_radix(
+                std::str::from_utf8(pair).expect("fixture hex should be UTF-8"),
+                16,
+            )
+            .expect("fixture hex should be valid")
+        })
+        .collect()
+}
+
+fn legacy_v1_package() -> Vec<u8> {
     include_str!("../../service/admin/portable_config/fixtures/r9_4_v1_package.hex")
         .trim()
         .as_bytes()
@@ -268,7 +283,7 @@ async fn inspect_is_decrypt_free_and_returns_only_untrusted_metadata() {
     assert_eq!(body["code"], 0);
     assert_eq!(body["data"]["structure"], "UNTRUSTED_METADATA");
     assert_eq!(body["data"]["versions"]["container"], 1);
-    assert_eq!(body["data"]["versions"]["resource_schema"], 1);
+    assert_eq!(body["data"]["versions"]["resource_schema"], 2);
     assert_eq!(body["data"]["modules"].as_array().unwrap().len(), 6);
     assert_eq!(body["data"]["checks"]["structure"], "VALID");
     assert_eq!(body["data"]["checks"]["digest"], "VALID");
@@ -279,6 +294,65 @@ async fn inspect_is_decrypt_free_and_returns_only_untrusted_metadata() {
     assert!(!serialized.contains("key_fingerprint"));
     assert!(!serialized.contains("nonce_b64url"));
     assert!(!serialized.contains("salt_b64url"));
+}
+
+#[tokio::test]
+async fn r97_resource_v1_is_rejected_after_authentication_at_all_import_entries() {
+    let database = TestDatabase::new_sqlite_default("controller-r97-v1-rejection.sqlite").await;
+    let app_state = create_test_app_state(database).await;
+    let package = legacy_v1_package();
+    let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
+    let inspect_body = || multipart_body(&[("file", Some("legacy.cyderpc"), &package)]);
+    let preview_body = || {
+        multipart_body(&[
+            ("file", Some("legacy.cyderpc"), package.as_slice()),
+            ("passphrase", None, b"correct horse battery staple"),
+        ])
+    };
+    let legacy_apply_body = || {
+        apply_body(
+            &package,
+            b"correct horse battery staple",
+            "2",
+            "123e4567-e89b-42d3-a456-426614174001",
+            &"1".repeat(64),
+            &"2".repeat(64),
+        )
+    };
+
+    for request in [
+        inspect_request(None, inspect_body(), &content_type),
+        preview_request(None, preview_body(), &content_type),
+        apply_request(None, legacy_apply_body(), &content_type),
+    ] {
+        let response = send_manager(&app_state, request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let tokens = app_state
+        .admin()
+        .auth
+        .bootstrap("r97 resource v1 rejection password")
+        .await
+        .expect("manager bootstrap should succeed");
+    for request in [
+        inspect_request(Some(&tokens.access_token), inspect_body(), &content_type),
+        preview_request(Some(&tokens.access_token), preview_body(), &content_type),
+        apply_request(
+            Some(&tokens.access_token),
+            legacy_apply_body(),
+            &content_type,
+        ),
+    ] {
+        let response = send_manager(&app_state, request).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(response_json(response).await["code"], 1544);
+    }
+
+    let status = send_manager(&app_state, status_request(Some(&tokens.access_token))).await;
+    let status = response_json(status).await;
+    assert_eq!(status["data"]["activation_state"], "NO_IMPORT");
+    assert!(status["data"]["last_import"].is_null());
 }
 
 #[tokio::test]
@@ -593,15 +667,15 @@ async fn preview_is_replayable_and_returns_only_safe_plan_fields() {
         "CLEAN"
     );
     assert_eq!(first_body["data"]["key_plan"]["will_import"], 1);
-    assert_eq!(first_body["data"]["key_plan"]["skipped_expired"], 1);
+    assert_eq!(first_body["data"]["key_plan"]["skipped_expired"], 0);
     assert_eq!(first_body["data"]["key_plan"]["skipped_existing"], 0);
-    assert_eq!(first_body["data"]["key_plan"]["plaintext_credentials"], 1);
+    assert_eq!(first_body["data"]["key_plan"]["plaintext_credentials"], 0);
     assert_eq!(
         first_body["data"]["key_plan"]["verifier_only_credentials"],
-        0
+        1
     );
     assert_eq!(first_body["data"]["modules"]["providers"], 1);
-    assert_eq!(first_body["data"]["modules"]["api_keys"], 2);
+    assert_eq!(first_body["data"]["modules"]["api_keys"], 1);
 
     let second = send_manager(
         &app_state,
@@ -616,6 +690,7 @@ async fn preview_is_replayable_and_returns_only_safe_plan_fields() {
     assert!(!serialized.contains("https://example.test"));
     assert!(!serialized.contains("temperature"));
     assert!(!serialized.contains("provider-secret"));
+    assert!(!serialized.contains("fixture-provider-secret"));
     assert!(!serialized.contains("cyder-plain-fixture"));
     assert!(
         !serialized.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -830,7 +905,7 @@ async fn r99_portable_recovery_status_and_apply_preserve_receipt_on_response_los
     assert_eq!(first["data"]["last_import"]["inserted"]["api_keys"], 1);
     assert_eq!(
         first["data"]["last_import"]["inserted"]["skipped_expired"],
-        1
+        0
     );
     assert!(!first.to_string().contains("provider-secret"));
     assert!(!first.to_string().contains("correct horse battery staple"));
@@ -1123,7 +1198,17 @@ fn portable_config_openapi_is_independent_and_registers_all_http_contracts() {
     ))
     .expect("portable config OpenAPI should parse");
     assert_eq!(document["openapi"], "3.1.0");
-    assert_eq!(document["info"]["version"], "1.0.0-pre.2");
+    assert_eq!(document["info"]["version"], "1.0.0-pre.3");
+    assert_eq!(
+        document["components"]["schemas"]["PortableConfigSafeLastImport"]["properties"]["resource_schema_version"]
+            ["const"],
+        2
+    );
+    assert_eq!(
+        document["components"]["schemas"]["PortableConfigInspect"]["properties"]["versions"]["properties"]
+            ["resource_schema"]["const"],
+        2
+    );
     assert!(document["paths"]["/ai/manager/api/portable-config/inspect"]["post"].is_mapping());
     assert!(document["paths"]["/ai/manager/api/portable-config/export"]["post"].is_mapping());
     assert!(

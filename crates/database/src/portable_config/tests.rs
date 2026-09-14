@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
-use cyder_domain::portable_config::{SafeInsertSummary, SafeModuleSummary};
+use cyder_domain::portable_config::{ActivationState, SafeInsertSummary, SafeModuleSummary};
 use diesel::{QueryableByName, sql_types::BigInt};
 
 use super::{
-    CONFIGURATION_REGISTRY_TABLES, PortableConfigApplyError, PortableConfigApplyGraph,
-    PortableConfigApplyOutcome, PortableConfigApplyProvider, PortableConfigImportReceipt,
-    PortableConfigReceiptSummaryV1, PortableConfigRepository, apply, clear_apply_failpoint,
-    set_apply_failpoint,
+    CONFIGURATION_REGISTRY_TABLES, ConfigurationEligibilitySnapshot, ConfigurationTableCount,
+    PortableConfigApplyError, PortableConfigApplyGraph, PortableConfigApplyOutcome,
+    PortableConfigApplyProvider, PortableConfigImportReceipt, PortableConfigReceiptSummaryV1,
+    PortableConfigRepository, apply, clear_apply_failpoint, set_apply_failpoint,
 };
 use crate::{
     TestDatabase,
@@ -97,9 +97,45 @@ fn receipt_is_typed_canonical_bounded_and_hash_verified() {
     assert_eq!(safe.resource_schema_version, 2);
     assert_eq!(safe.modules.providers, 1);
 
+    let (modules, inserted) = summaries(1);
+    assert!(
+        PortableConfigImportReceipt::try_new(
+            "123e4567-e89b-42d3-a456-426614174002".to_string(),
+            [0x22; 32],
+            1,
+            50,
+            100,
+            PortableConfigReceiptSummaryV1 { modules, inserted },
+        )
+        .is_err(),
+        "the repository must reject new Resource V1 receipts"
+    );
+
     let mut tampered = receipt;
     tampered.summary_payload.push(' ');
     assert!(tampered.safe_last_import().is_none());
+}
+
+#[test]
+fn r97_no_receipt_status_does_not_treat_nonempty_configuration_as_importable() {
+    let eligibility = ConfigurationEligibilitySnapshot {
+        tables: CONFIGURATION_REGISTRY_TABLES
+            .iter()
+            .map(|table| ConfigurationTableCount {
+                table: (*table).to_string(),
+                count: u64::from(*table == "provider"),
+            })
+            .collect(),
+        key_verifiers: BTreeSet::new(),
+    };
+    let status =
+        PortableConfigRepository::status_projection(&eligibility, None, ActivationState::NoImport);
+    assert_eq!(status.activation_state, ActivationState::NoImport);
+    assert_eq!(
+        status.configuration_target_eligibility,
+        cyder_domain::portable_config::ConfigurationTargetEligibility::NonEmpty
+    );
+    assert!(status.last_import.is_none());
 }
 
 #[derive(QueryableByName)]

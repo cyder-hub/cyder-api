@@ -280,6 +280,53 @@ async fn api_key_aggregate_create_rotate_disable_and_delete_preserve_one_account
 }
 
 #[tokio::test]
+async fn r97_api_key_stale_revision_cannot_append_or_replace_current_version() {
+    let database = TestDatabase::new_sqlite_default("r97-api-key-stale-revision.sqlite").await;
+    let created = ApiKeyRepository::create_test_aggregate(
+        database.runtime().as_ref(),
+        &aggregate_payload("r97-before", 0, None),
+    )
+    .await
+    .unwrap();
+    let id = created.detail.id;
+    let updated = ApiKeyRepository::update_metadata(
+        database.runtime().as_ref(),
+        id,
+        &UpdateApiKeyMetadataPayload {
+            expected_revision: 0,
+            name: Some("r97-current".to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.revision, 1);
+    assert_eq!(updated.name, "r97-current");
+    let current_version_id = updated.current_version_id;
+
+    assert!(matches!(
+        ApiKeyRepository::update_metadata(
+            database.runtime().as_ref(),
+            id,
+            &UpdateApiKeyMetadataPayload {
+                expected_revision: 0,
+                name: Some("r97-stale-overwrite".to_string()),
+                ..Default::default()
+            },
+        )
+        .await,
+        Err(PersistenceError::DatabaseFatal(Some(message)))
+            if message == "API key revision conflict"
+    ));
+    let after = ApiKeyRepository::get_detail(database.runtime().as_ref(), id)
+        .await
+        .unwrap();
+    assert_eq!(after.revision, 1);
+    assert_eq!(after.current_version_id, current_version_id);
+    assert_eq!(after.name, "r97-current");
+}
+
+#[tokio::test]
 async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
     let database = TestDatabase::new_sqlite_default("r51-api-key-logical-acl.sqlite").await;
     database

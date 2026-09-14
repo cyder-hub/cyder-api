@@ -1,9 +1,93 @@
 use super::*;
 
+use cyder_database::rate_card::RateCardV1Writer;
 use cyder_domain::request_evidence::{
     DiagnosticDetailV3, TransformIssueDetailV3, TransformPhase, TransformSegmentSummaryDetailV3,
     TransformSemanticUnit,
 };
+use cyder_domain::{
+    cost::{
+        rate_card::{
+            CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
+            RateCardAggregateV1, RateCardRootV1, ValidatedPricingPayloadV1,
+        },
+        rating::{
+            CostFactDraft, RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
+            RatingContextState, RatingEngineInput, RatingRequestOutcome, rate_cost_fact,
+        },
+    },
+    enums::ModelKind,
+};
+
+fn r97_request_cost_pricing() -> ValidatedPricingPayloadV1 {
+    ValidatedPricingPayloadV1::try_new(
+        ModelKind::Chat,
+        PricingPayloadV1 {
+            standard: Some(PriceProfileV1 {
+                base: PriceBandV1 {
+                    min_total_input_tokens: 0,
+                    items: vec![PriceItemV1 {
+                        meter: UsageMeter::TokenUncachedInput,
+                        amount_picos: 100,
+                        pricing_quantity: 1,
+                        charge_trigger: None,
+                    }],
+                },
+                tiers: Vec::new(),
+            }),
+            scheduled: None,
+        },
+    )
+    .unwrap()
+}
+
+fn r97_request_cost_evidence(
+    pricing_at: i64,
+    quantity: i64,
+) -> (UsageFact, RatingContextSnapshot, CostFactDraft) {
+    let currency = CurrencyCode::parse("USD").unwrap();
+    let pricing = r97_request_cost_pricing();
+    let context = RatingContextSnapshot::try_new(
+        pricing_at,
+        201,
+        301,
+        401,
+        Some(RateCardBindingSnapshot::try_new(301, 0, 97_901).unwrap()),
+        Some(
+            RateCardVersionSnapshot::try_new(
+                97_901,
+                97_902,
+                1,
+                ModelKind::Chat,
+                currency.clone(),
+                100,
+                pricing,
+            )
+            .unwrap(),
+        ),
+        None,
+        RatingContextState::Resolved,
+    )
+    .unwrap();
+    let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
+    observation
+        .observe_meter(
+            UsageMeter::TokenUncachedInput,
+            quantity,
+            UsageEvidenceSource::ProviderReported,
+        )
+        .unwrap();
+    let usage = UsageFact::freeze(observation, UsageFinality::Final)
+        .unwrap()
+        .fact;
+    let cost = rate_cost_fact(RatingEngineInput {
+        request_outcome: RatingRequestOutcome::Succeeded,
+        usage: &usage,
+        context: Some(&context),
+    })
+    .unwrap();
+    (usage, context, cost)
+}
 
 async fn insert_fatal_transform_record(
     app_state: &Arc<AppState>,
@@ -324,6 +408,143 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
         assert_eq!(
             send(&app_state, uri).await.status(),
             StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[tokio::test]
+async fn r97_numbered_list_binds_each_cost_summary_and_preserves_cursor_mode() {
+    let database = TestDatabase::new_sqlite_default("r97-request-record-cost-page.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
+    let root = RateCardRootV1 {
+        id: 97_901,
+        name_key: "r97-request-cost".to_string(),
+        name: "R97 Request Cost".to_string(),
+        description: None,
+        model_kind: ModelKind::Chat,
+        currency_code: CurrencyCode::parse("USD").unwrap(),
+        archived_at: None,
+        revision: 0,
+        created_at: 100,
+        updated_at: 100,
+    };
+    let plan = RateCardAggregateV1 {
+        root: root.clone(),
+        versions: Vec::new(),
+    }
+    .plan_version(0, 97_902, 100, r97_request_cost_pricing(), 100)
+    .unwrap();
+    RateCardV1Writer::create_root_with_version(&database, root, plan)
+        .await
+        .expect("Rate Card fixture should persist atomically");
+
+    let fixtures = [
+        (
+            "97000000-0000-4000-8000-000000000001",
+            1_700_970_000_001,
+            Some(1),
+        ),
+        (
+            "97000000-0000-4000-8000-000000000002",
+            1_700_970_000_002,
+            Some(2),
+        ),
+        (
+            "97000000-0000-4000-8000-000000000003",
+            1_700_970_000_003,
+            None,
+        ),
+    ];
+    for (request_id, received_at, cost) in fixtures {
+        let record = if cost.is_some() {
+            success_record_fixture(request_id, received_at)
+        } else {
+            models_list_record_fixture(request_id, received_at)
+        };
+        let envelope = if let Some(quantity) = cost {
+            let (usage, context, cost) = r97_request_cost_evidence(received_at + 10, quantity);
+            EvidenceEnvelopeV11::try_new_with_cost_evidence(
+                record.request_id.clone(),
+                record,
+                Some(usage),
+                Some(context),
+                Some(cost),
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+        } else {
+            EvidenceEnvelopeV11::try_new_with_cost_evidence(
+                record.request_id.clone(),
+                record,
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+        }
+        .expect("RequestRecord cost envelope should be valid");
+        RequestRecordRepository::persist_envelope(&database, &envelope)
+            .await
+            .expect("RequestRecord and matching CostFact should persist atomically");
+    }
+
+    let app_state = create_test_app_state(database.clone()).await;
+
+    let numbered = send(&app_state, "/request-records?page=1&page_size=10").await;
+    assert_eq!(numbered.status(), StatusCode::OK);
+    let numbered = json_body(numbered).await;
+    assert_eq!(numbered["data"]["page"], 1);
+    assert_eq!(numbered["data"]["page_size"], 10);
+    assert_eq!(numbered["data"]["total"], 3);
+    assert!(numbered["data"]["snapshot_at"].as_i64().is_some());
+    let items = numbered["data"]["items"].as_array().unwrap();
+    for (request_id, expected_amount) in [
+        ("97000000-0000-4000-8000-000000000001", Some(100)),
+        ("97000000-0000-4000-8000-000000000002", Some(200)),
+        ("97000000-0000-4000-8000-000000000003", None),
+    ] {
+        let item = items
+            .iter()
+            .find(|item| item["identity"]["request_id"] == request_id)
+            .expect("each RequestRecord should appear exactly once");
+        if let Some(amount_picos) = expected_amount {
+            assert_eq!(
+                item["cost"],
+                json!({
+                    "status": "PARTIALLY_RATED",
+                    "currency": "USD",
+                    "amount_picos": amount_picos,
+                    "settled": false
+                }),
+                "cost summary must remain bound by request_record_id"
+            );
+        } else {
+            assert!(item["cost"].is_null());
+        }
+    }
+
+    let cursor = send(&app_state, "/request-records?limit=2").await;
+    assert_eq!(cursor.status(), StatusCode::OK);
+    assert!(
+        json_body(cursor).await["data"]["next_cursor"]
+            .as_str()
+            .is_some()
+    );
+    for uri in [
+        "/request-records?page=1&cursor=opaque",
+        "/request-records?page=0&page_size=20",
+        "/request-records?page=1&page_size=0",
+        "/request-records?page=1&page_size=201",
+        "/request-records?page=1&page_size=20&snapshot_at=-1",
+        "/request-records?page=9223372036854775807&page_size=200",
+    ] {
+        assert_eq!(
+            send(&app_state, uri).await.status(),
+            StatusCode::BAD_REQUEST,
+            "{uri}"
         );
     }
 }

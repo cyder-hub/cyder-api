@@ -15,10 +15,19 @@ Manager remains same-origin and now enforces the R2.11 browser Auth boundary des
 
 ## Manager Auth browser boundary
 
-The six state-changing or Cookie-consuming Manager Auth commands are:
+Every state-changing or Cookie-consuming Manager Auth command is covered:
 
 - `POST /ai/manager/api/auth/bootstrap`
-- `POST /ai/manager/api/auth/login`
+- `POST /ai/manager/api/auth/login/password`
+- `POST /ai/manager/api/auth/login/totp`
+- `POST /ai/manager/api/auth/reauth`
+- `POST /ai/manager/api/auth/recovery/start`
+- `POST /ai/manager/api/auth/recovery/confirm`
+- `POST /ai/manager/api/auth/totp/enroll/start`
+- `POST /ai/manager/api/auth/totp/enroll/confirm`
+- `POST /ai/manager/api/auth/totp/replace/start`
+- `POST /ai/manager/api/auth/totp/replace/confirm`
+- `POST /ai/manager/api/auth/totp/disable`
 - `POST /ai/manager/api/auth/access`
 - `POST /ai/manager/api/auth/password/rotate`
 - `POST /ai/manager/api/auth/logout`
@@ -198,4 +207,10 @@ For multiple trusted hops, each controlled proxy must append only after its inbo
 - A Manager Auth `403/1461` means Origin, Fetch Metadata, JSON Content-Type, or `X-Cyder-Manager-Auth` failed before authentication. Compare the browser-visible origin with the exact startup configuration; do not relax CORS or trust forwarded host/proto.
 - A production response setting `cyder_manager_session_dev`, omitting `Secure`, or using a Cookie Path outside `<base_path>/manager/api/auth` is a security defect.
 
-Automated Router and parser matrices are the acceptance mechanism; no real Nginx/Caddy or browser E2E dependency is required for this contract.
+Router/parser matrices remain the deterministic regression mechanism. R9.7
+also provides a local, non-CI Chrome/CDP acceptance against both real Compose
+layouts, an exact-SPKI test TLS terminator, and a distinct Origin. Run and
+clean that environment only as documented in
+[Security hardening and acceptance](security-hardening.md); it is release
+evidence, not a shipped reverse-proxy template or a dependency of ordinary
+unit tests.

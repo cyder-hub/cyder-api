@@ -193,8 +193,10 @@ mod tests {
         config::ClientIdentityConfig,
         ingress::client_identity::ClientIdentityResolver,
         ingress::web_security::{MANAGER_CONTENT_SECURITY_POLICY, MANAGER_PERMISSIONS_POLICY},
+        service::admin::auth::ManagerTotpVerificationError,
+        utils::auth::decode_access_token,
     };
-    use cyder_database::TestDatabase;
+    use cyder_database::{TestDatabase, rate_card::RateCardV1Repository};
 
     use super::{
         create_manager_router, create_manager_router_with_public_dir, create_system_router,
@@ -445,6 +447,43 @@ mod tests {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
         builder.body(body).expect("manager request should build")
+    }
+
+    fn r97_rate_card_with_version_body(name: &str) -> Body {
+        Body::from(
+            serde_json::to_vec(&json!({
+                "name": name,
+                "description": null,
+                "model_kind": "CHAT",
+                "currency_code": "USD",
+                "effective_from": chrono::Utc::now().timestamp_millis() + 60_000,
+                "pricing_schema_version": 1,
+                "pricing": {
+                    "standard": {
+                        "base": {
+                            "min_total_input_tokens": 0,
+                            "items": [
+                                {
+                                    "meter": "token.uncached_input",
+                                    "amount_picos": 1000,
+                                    "pricing_quantity": 1000,
+                                    "charge_trigger": null
+                                },
+                                {
+                                    "meter": "request.count",
+                                    "amount_picos": 5,
+                                    "pricing_quantity": 1,
+                                    "charge_trigger": "UPSTREAM_DISPATCHED"
+                                }
+                            ]
+                        },
+                        "tiers": []
+                    },
+                    "scheduled": null
+                }
+            }))
+            .expect("R9.7 Rate Card payload should serialize"),
+        )
     }
 
     fn assert_no_store(response: &axum::response::Response) {
@@ -1097,6 +1136,157 @@ mod tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn r97_manager_new_entries_require_current_session_without_secret_governance_grant() {
+        let database = TestDatabase::new_sqlite_default("r97-manager-new-entry-auth.sqlite").await;
+        let initial_state = create_test_app_state(database.clone()).await;
+        let initial = initial_state
+            .admin()
+            .auth
+            .bootstrap("R9.7 manager entry authorization password")
+            .await
+            .expect("manager bootstrap should succeed");
+
+        let unauthorized_create = send(
+            &initial_state,
+            request(
+                Method::POST,
+                "/manager/api/rate-card/with-version",
+                None,
+                r97_rate_card_with_version_body("unauthorized card"),
+            ),
+        )
+        .await;
+        assert_eq!(unauthorized_create.status(), StatusCode::UNAUTHORIZED);
+        assert_no_store(&unauthorized_create);
+        assert_manager_security(&unauthorized_create);
+        assert!(
+            RateCardV1Repository::list(&database)
+                .await
+                .expect("Rate Cards should list after unauthorized create")
+                .is_empty(),
+            "the full Manager middleware must reject before either atomic write"
+        );
+
+        let unauthorized_list = send(
+            &initial_state,
+            request(
+                Method::GET,
+                "/manager/api/request-records?page=1&page_size=20",
+                None,
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_eq!(unauthorized_list.status(), StatusCode::UNAUTHORIZED);
+        assert_no_store(&unauthorized_list);
+        assert_manager_security(&unauthorized_list);
+
+        let initial_context = decode_access_token(&initial.access_token)
+            .expect("bootstrap access token should decode");
+        let restarted_state = create_test_app_state(database.clone()).await;
+        let current_access = restarted_state
+            .admin()
+            .auth
+            .access_for_session(
+                initial_context.login_instance_id,
+                initial_context.credential_epoch,
+            )
+            .await
+            .expect("restart should rebuild access for the persisted session");
+        let current_context =
+            decode_access_token(&current_access).expect("rebuilt access token should decode");
+        assert_eq!(
+            restarted_state
+                .admin()
+                .auth
+                .authorize_secret_governance(&current_context),
+            Err(ManagerTotpVerificationError::ReauthRequired),
+            "the successful calls below must not rely on a secret-governance grant"
+        );
+
+        let authorized_create = send(
+            &restarted_state,
+            request(
+                Method::POST,
+                "/manager/api/rate-card/with-version",
+                Some(&current_access),
+                r97_rate_card_with_version_body("authorized card"),
+            ),
+        )
+        .await;
+        assert_eq!(authorized_create.status(), StatusCode::OK);
+        assert_no_store(&authorized_create);
+        assert_manager_security(&authorized_create);
+        assert_eq!(
+            RateCardV1Repository::list(&database)
+                .await
+                .expect("authorized Rate Card should list")
+                .len(),
+            1
+        );
+
+        let authorized_list = send(
+            &restarted_state,
+            request(
+                Method::GET,
+                "/manager/api/request-records?page=1&page_size=20",
+                Some(&current_access),
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_eq!(authorized_list.status(), StatusCode::OK);
+        assert_no_store(&authorized_list);
+        assert_manager_security(&authorized_list);
+
+        restarted_state
+            .admin()
+            .auth
+            .logout_session(
+                current_context.login_instance_id,
+                current_context.credential_epoch,
+            )
+            .await
+            .expect("current session should revoke");
+
+        let revoked_create = send(
+            &restarted_state,
+            request(
+                Method::POST,
+                "/manager/api/rate-card/with-version",
+                Some(&current_access),
+                r97_rate_card_with_version_body("revoked card"),
+            ),
+        )
+        .await;
+        assert_eq!(revoked_create.status(), StatusCode::UNAUTHORIZED);
+        assert_no_store(&revoked_create);
+        assert_manager_security(&revoked_create);
+        assert_eq!(
+            RateCardV1Repository::list(&database)
+                .await
+                .expect("Rate Cards should list after revoked create")
+                .len(),
+            1,
+            "a revoked session must not execute either atomic write"
+        );
+
+        let revoked_list = send(
+            &restarted_state,
+            request(
+                Method::GET,
+                "/manager/api/request-records?page=1&page_size=20",
+                Some(&current_access),
+                Body::empty(),
+            ),
+        )
+        .await;
+        assert_eq!(revoked_list.status(), StatusCode::UNAUTHORIZED);
+        assert_no_store(&revoked_list);
+        assert_manager_security(&revoked_list);
     }
 
     #[tokio::test]

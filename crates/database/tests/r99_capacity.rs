@@ -1,5 +1,5 @@
 //! R9.9 reproducible old/new schema comparison. Only isolated test databases.
-//! Frozen inputs belong to e6e5c84; never regenerate them with the V2 exporter.
+//! The retained rejection package belongs to e6e5c84; never regenerate it with the V2 exporter.
 
 use cyder_database::TestDatabase;
 use cyder_database::{
@@ -15,28 +15,15 @@ use std::time::Instant;
 #[path = "r99_capacity/workload.rs"]
 mod workload;
 
-const MANIFEST_SHA256: &str = "187734f43c71f82828faf2a49910fcb26ff35957320fd15d785601870a102004";
 const PACKAGE_HEX_SHA256: &str = "c3464b2477317ad6bdb551dac9b9d2d7f5df78792f8db1b87d4c4e2e31e829d2";
 const WRITE_BATCH_ROWS: u64 = 100;
 
 #[test]
-fn r99_frozen_v1_inputs_have_original_byte_identity() {
-    for (bytes, expected) in [
-        (
-            include_bytes!("../../domain/src/portable_config/v1/fixtures/r9_4_v1_manifest.json")
-                .as_slice(),
-            MANIFEST_SHA256,
-        ),
-        (
-            include_bytes!(
-                "../../../server/src/service/admin/portable_config/fixtures/r9_4_v1_package.hex"
-            )
-            .as_slice(),
-            PACKAGE_HEX_SHA256,
-        ),
-    ] {
-        assert_eq!(format!("{:x}", Sha256::digest(bytes)), expected);
-    }
+fn r99_frozen_resource_v1_rejection_package_has_original_byte_identity() {
+    let bytes = include_bytes!(
+        "../../../server/src/service/admin/portable_config/fixtures/r9_4_v1_package.hex"
+    );
+    assert_eq!(format!("{:x}", Sha256::digest(bytes)), PACKAGE_HEX_SHA256);
 }
 
 #[derive(QueryableByName)]

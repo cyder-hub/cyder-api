@@ -252,14 +252,15 @@ macro_rules! db_object_no_default {
 
 pub(crate) use db_object_no_default;
 
-// R9.9 is a deliberate clean-database boundary.  Historical upgrade chains
-// are not embedded and are never executed by the product binary.
+// R9.9 is the deliberate clean-database boundary. Only that baseline and the
+// explicitly known post-baseline increments are embedded by the product.
 const SQLITE_CLEAN_BASELINE_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_clean");
 const POSTGRES_CLEAN_BASELINE_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/postgres_clean");
 
 const TERMINAL_BASELINE_VERSION: &str = "20260907090000";
+const R97_PORTABLE_V2_ONLY_VERSION: &str = "20260911090000";
 const TERMINAL_TABLE_NAMES: &[&str] = &[
     "api_key",
     "api_key_credential",
@@ -331,7 +332,7 @@ struct DbTextRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SchemaState {
     Empty,
-    Current,
+    Known,
 }
 
 #[derive(Debug)]
@@ -343,7 +344,7 @@ impl fmt::Display for UnsupportedSchemaError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{} database contains an old, unknown, or partial schema; R9.9 requires a new empty target or the exact current baseline",
+            "{} database contains an old, unknown, or partial schema; R9.7 requires an empty target or an exact known baseline/increment sequence",
             self.backend
         )
     }
@@ -431,29 +432,27 @@ fn classify_schema(
         return Ok(SchemaState::Empty);
     }
     let expected = expected_terminal_tables();
-    if tables
+    let exact_tables = tables
         .iter()
         .map(String::as_str)
-        .eq(expected.iter().copied())
-        && versions.len() == 1
-        && versions[0] == TERMINAL_BASELINE_VERSION
-    {
-        return Ok(SchemaState::Current);
+        .eq(expected.iter().copied());
+    let known_versions = versions == [TERMINAL_BASELINE_VERSION]
+        || versions == [TERMINAL_BASELINE_VERSION, R97_PORTABLE_V2_ONLY_VERSION];
+    if exact_tables && known_versions {
+        return Ok(SchemaState::Known);
     }
     Err(Box::new(UnsupportedSchemaError { backend }))
 }
 
 pub(crate) fn run_sqlite_migrations(connection: &mut SqliteConnection) -> MigrationBootstrapResult {
-    if sqlite_schema_state(connection)? == SchemaState::Empty {
-        connection.run_pending_migrations(SQLITE_CLEAN_BASELINE_MIGRATIONS)?;
-    }
+    let _known_state = sqlite_schema_state(connection)?;
+    connection.run_pending_migrations(SQLITE_CLEAN_BASELINE_MIGRATIONS)?;
     Ok(())
 }
 
 pub(crate) fn run_postgres_migrations(connection: &mut PgConnection) -> MigrationBootstrapResult {
-    if postgres_schema_state(connection)? == SchemaState::Empty {
-        connection.run_pending_migrations(POSTGRES_CLEAN_BASELINE_MIGRATIONS)?;
-    }
+    let _known_state = postgres_schema_state(connection)?;
+    connection.run_pending_migrations(POSTGRES_CLEAN_BASELINE_MIGRATIONS)?;
     Ok(())
 }
 

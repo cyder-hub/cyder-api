@@ -974,6 +974,8 @@ impl ManagerAuthService {
         )
         .await
         .map_err(map_rotate_repository_error)?;
+        #[cfg(test)]
+        let publication_gate = self.wait_before_publication_for_test().await;
         let installed = self
             .install_ready_snapshot(mutation.credential)
             .map_err(|_| RotatePasswordError::Unavailable)?;
@@ -1007,6 +1009,10 @@ impl ManagerAuthService {
                 ],
             )
         );
+        #[cfg(test)]
+        if let Some(gate) = publication_gate {
+            gate.completed.notify_one();
+        }
         Ok(pair)
     }
 }

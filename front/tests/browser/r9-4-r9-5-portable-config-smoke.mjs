@@ -71,6 +71,7 @@ const receipt = {
 
 const state = {
   requests: [],
+  inspectCalls: 0,
   previewCalls: 0,
   applyCalls: 0,
   applied: false,
@@ -246,6 +247,10 @@ const server = createServer(async (req, res) => {
     });
   }
   if (url.pathname === "/ai/manager/api/portable-config/inspect") {
+    state.inspectCalls += 1;
+    if (state.inspectCalls === 1) {
+      return json(res, 422, { code: 1544, msg: "resource version 1 is unsupported" });
+    }
     return json(res, 200, inspectResponse());
   }
   if (url.pathname === "/ai/manager/api/portable-config/export") {
@@ -534,7 +539,21 @@ try {
   }
 
   async function assertNoHorizontalOverflow(label) {
-    const geometry = await evaluate("({ innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth })");
+    const geometry = await evaluate(`(() => ({
+      innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      bodyWidth: document.body.scrollWidth,
+      offenders: [...document.querySelectorAll('body *')]
+        .map((element) => ({
+          tag: element.tagName,
+          className: typeof element.className === 'string' ? element.className.slice(0, 120) : '',
+          left: Math.round(element.getBoundingClientRect().left),
+          right: Math.round(element.getBoundingClientRect().right),
+          width: Math.round(element.getBoundingClientRect().width),
+        }))
+        .filter((item) => item.right > innerWidth + 1 || item.left < -1)
+        .slice(0, 8),
+    }))()`);
     assert.ok(
       geometry.documentWidth <= geometry.innerWidth + 1 && geometry.bodyWidth <= geometry.innerWidth + 1,
       `${label} should not overflow horizontally: ${JSON.stringify(geometry)}`,
@@ -559,16 +578,28 @@ try {
   }
 
   await setViewport(1440, 900, false);
-  await navigate("/portable-config", "Portable Config status");
+  await navigate("/settings#portable-config", "No import recorded");
   await waitFor("document.body?.innerText.includes('No import recorded')", "initial no-import status");
-  assert.match(await evaluate("document.body.innerText"), /Governance/i);
+  assert.match(await evaluate("document.body.innerText"), /not a backup/i);
   await assertNoHorizontalOverflow("desktop Portable Config");
 
   const exportPassphrase = "correct horse battery staple";
+  await clickButton("Export");
   await setInput("#portable-config-export-passphrase", exportPassphrase);
   await setInput("#portable-config-export-confirm", exportPassphrase);
   await clickButton("Create encrypted package");
-  await waitFor("document.querySelector('[role=dialog]')?.textContent.includes('Verify sensitive access')", "global ManagerReauthDialog");
+  await waitFor("[...document.querySelectorAll('[role=dialog]')].some((dialog) => dialog.textContent.includes('Verify sensitive access'))", "global ManagerReauthDialog");
+  await clickButton("Cancel", "Verify sensitive access");
+  await waitFor(`![...document.querySelectorAll('[role=dialog]')].some((dialog) => dialog.textContent.includes('Verify sensitive access'))`, "cancelled global ManagerReauthDialog");
+  assert.match(
+    await evaluate("document.activeElement?.id ?? ''"),
+    /^portable-config-export-(passphrase|confirm)$/,
+    "focus should return to the underlying export operation after re-auth cancellation",
+  );
+  await setInput("#portable-config-export-passphrase", exportPassphrase);
+  await setInput("#portable-config-export-confirm", exportPassphrase);
+  await clickButton("Create encrypted package");
+  await waitFor("[...document.querySelectorAll('[role=dialog]')].some((dialog) => dialog.textContent.includes('Verify sensitive access'))", "reopened global ManagerReauthDialog");
   await setVisibleDialogPassword("manager-password-for-smoke");
   await clickButton("Verify and continue", "Verify sensitive access");
   await waitFor("document.body?.innerText.includes('Package created and downloaded.')", "package export success");
@@ -578,10 +609,12 @@ try {
   assert.equal(state.requests.filter((request) => request.path.endsWith("/export")).length, 1);
 
   await setFile("#portable-config-file", packagePath);
+  await clickButton("Inspect metadata");
+  await waitFor("document.body?.innerText.includes('Only Container V1 / Resource V2 packages can be imported.')", "Resource V1 unsupported error");
+  await clickButton("Inspect metadata");
+  await waitFor("document.body?.innerText.includes('Container V1 / Resource V2')", "outer-only Inspect result");
   await setInput("#portable-config-import-passphrase", exportPassphrase);
   await setInput("#portable-config-import-confirm", exportPassphrase);
-  await clickButton("Inspect metadata");
-  await waitFor("document.body?.innerText.includes('UNTRUSTED_METADATA')", "outer-only Inspect warning");
   const inspectedBody = await evaluate("document.body.innerText");
   assert.match(inspectedBody, /Provider connectivity/);
   assert.doesNotMatch(inspectedBody, /123e4567-e89b-42d3-a456-426614174000|a{64}|server-secret|https:\/\//);
@@ -601,9 +634,13 @@ try {
   assert.match(previewBody, /Expired at Preview time/);
   assert.match(previewBody, /ALLOW/);
   assert.match(previewBody, /METERED/);
-  assert.match(previewBody, /verifier-only/);
+  assert.match(previewBody, /verifier-only/i);
   assert.doesNotMatch(previewBody, /server-only compatibility message|server-only identity message|server-only reset detail/);
   assert.doesNotMatch(previewBody, /123e4567-e89b-42d3-a456-426614174000|a{64}|https:\/\//);
+  assert.equal(await evaluate(`(() => {
+    const button = [...document.querySelectorAll('button')].find((candidate) => candidate.textContent.includes('Apply after restart review'));
+    return Boolean(button?.disabled);
+  })()`), true, "Apply must remain disabled until the current Preview is explicitly confirmed");
 
   await clickCheckbox("portable-config-apply-confirmation");
   await clickButton("Apply after restart review");
@@ -615,6 +652,7 @@ try {
   await clickCheckbox("portable-config-apply-confirmation");
   await clickButton("Apply after restart review");
   await waitFor("document.body?.innerText.includes('Restart required before activation')", "restart-required blocking state");
+  await waitFor("!document.querySelector('[data-testid=portable-import-dialog]')", "closed import dialog after Apply");
   const restartBody = await evaluate("document.body.innerText");
   assert.match(restartBody, /No automatic restart is available/);
   assert.match(restartBody, /Inserted API Keys: 1/);
@@ -623,7 +661,7 @@ try {
   assert.equal(restartBody.includes("Inspect metadata"), false);
 
   await navigate("/route-leave-check", "Page Not Found");
-  await navigate("/portable-config", "Restart required before activation");
+  await navigate("/settings#portable-config", "Restart required before activation");
   await setViewport(375, 812, true);
   await assertNoHorizontalOverflow("mobile Portable Config");
   await screenshot(screenshotPath);
@@ -631,7 +669,7 @@ try {
   await cdp.send("Page.reload", { ignoreCache: true });
   await waitFor("document.body?.innerText.includes('生效前需要重启')", "Chinese restart blocking copy");
   const mobileChineseBody = await evaluate("document.body.innerText");
-  assert.match(mobileChineseBody, /Portable Config 状态/);
+  assert.match(mobileChineseBody, /配置目标为空/);
   assert.match(mobileChineseBody, /不提供自动重启/);
   await assertNoHorizontalOverflow("mobile Chinese Portable Config");
 
@@ -646,10 +684,12 @@ try {
     viewports: ["1440x900", "375x812"],
     interactions: {
       export: 1,
-      inspect: 1,
+      inspect: state.inspectCalls,
       preview: state.previewCalls,
       apply: state.applyCalls,
       reauth: 1,
+      reauthCancelled: 1,
+      unsupportedResourceV1: 1,
       stalePreview: 1,
       restartRequired: true,
       bilingual: true,

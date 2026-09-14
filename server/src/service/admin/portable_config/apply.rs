@@ -333,7 +333,7 @@ mod tests {
     use cyder_database::{
         TestDatabase, api_key::ApiKeyRepository, portable_config::PortableConfigSnapshot,
     };
-    use cyder_domain::{api_key::hash_api_key, enums::Action, portable_config::ApplyOutcome};
+    use cyder_domain::{enums::Action, portable_config::ApplyOutcome};
 
     use crate::service::{
         admin::portable_config::PortableConfigApplyExpected,
@@ -350,7 +350,7 @@ mod tests {
     const LIVE_EXPORT_NOW: i64 = 1_750_000_000_000;
 
     fn fixture_package() -> Vec<u8> {
-        include_str!("fixtures/r9_4_v1_package.hex")
+        include_str!("fixtures/r9_9_v2_package.hex")
             .trim()
             .as_bytes()
             .chunks_exact(2)
@@ -381,7 +381,7 @@ mod tests {
             .portable_config_preview
             .preview_at(PASSPHRASE, &fixture, FIXTURE_PREVIEW_NOW)
             .await
-            .expect("fixed V1 fixture should preview on the source backend");
+            .expect("fixed V2 fixture should preview on the source backend");
         let expected = expected_from_preview(&preview);
         app_state
             .admin()
@@ -393,7 +393,7 @@ mod tests {
                 &expected,
             )
             .await
-            .expect("fixed V1 fixture should seed the source backend");
+            .expect("fixed V2 fixture should seed the source backend");
 
         let source_key_fingerprint = app_state
             .secret_encryption()
@@ -469,21 +469,19 @@ mod tests {
         assert_eq!(counts.logical_models, 1);
         assert_eq!(counts.patch_variants, 1);
         assert_eq!(counts.patch_rules, 1);
-        assert_eq!(counts.rate_cards, 0);
-        assert_eq!(counts.rate_versions, 0);
-        assert_eq!(counts.price_items, 0);
-        assert_eq!(counts.time_windows, 0);
-        assert_eq!(counts.model_rate_card_bindings, 0);
-        assert_eq!(counts.pricing_adjustments, 0);
+        assert_eq!(counts.rate_cards, 1);
+        assert_eq!(counts.rate_versions, 2);
+        assert_eq!(counts.price_items, 9);
+        assert_eq!(counts.time_windows, 2);
+        assert_eq!(counts.model_rate_card_bindings, 1);
+        assert_eq!(counts.pricing_adjustments, 1);
         assert_eq!(counts.api_keys, 1);
 
-        let imported = ApiKeyRepository::get_active_by_hash(
-            app_state.database().as_ref(),
-            &hash_api_key("cyder-plain-fixture"),
-        )
-        .await
-        .expect("the source key lookup should succeed")
-        .expect("the source key should authenticate after live cross-backend Apply");
+        let imported =
+            ApiKeyRepository::get_active_by_hash(app_state.database().as_ref(), &"a".repeat(64))
+                .await
+                .expect("the source key lookup should succeed")
+                .expect("the source key should authenticate after live cross-backend Apply");
         assert!(imported.is_enabled);
         assert_eq!(imported.default_action, Action::Allow);
         assert_eq!(imported.rate_limit_rpm, None);
@@ -496,13 +494,9 @@ mod tests {
             ApiKeyRepository::secret_tuple_for_test(app_state.database().as_ref(), imported.id)
                 .await
                 .expect("target API key envelope should load");
-        assert!(secret_tuple.0.is_some());
-        assert!(secret_tuple.1.is_some());
-        assert_eq!(
-            secret_tuple.3.as_deref(),
-            Some(target_key_fingerprint.as_str())
-        );
-        assert_ne!(secret_tuple.3.as_deref(), Some(source_key_fingerprint));
+        assert!(secret_tuple.0.is_none());
+        assert!(secret_tuple.1.is_none());
+        assert!(secret_tuple.3.is_none());
     }
 
     #[tokio::test]
@@ -655,7 +649,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
-    async fn postgres17_v1_fixture_apply_reloads_full_graph_and_preserves_key_authentication() {
+    async fn postgres17_v2_fixture_apply_reloads_full_graph_and_preserves_key_authentication() {
         let database_url = std::env::var("CYDER_TEST_POSTGRES_URL")
             .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PG17 database");
         TestDatabase::reset_dedicated_postgres17_schema(
@@ -671,7 +665,7 @@ mod tests {
             .portable_config_preview
             .preview_at(PASSPHRASE, &package, 1_700_000_000_000)
             .await
-            .expect("fixed V1 fixture should preview on PostgreSQL");
+            .expect("fixed V2 fixture should preview on PostgreSQL");
         let expected = PortableConfigApplyExpected {
             preview_contract_version: preview.preview_contract_version,
             manifest_id: preview.manifest_id,
@@ -689,11 +683,11 @@ mod tests {
                 &expected,
             )
             .await
-            .expect("fixed V1 fixture should apply on PostgreSQL");
+            .expect("fixed V2 fixture should apply on PostgreSQL");
         assert_eq!(applied.outcome, ApplyOutcome::AppliedRestartRequired);
         assert!(app_state.portable_config_runtime().restart_required());
 
-        let snapshot = PortableConfigSnapshot::load(&database.runtime(), 1_800_000_000_000)
+        let snapshot = PortableConfigSnapshot::load(&database.runtime(), LIVE_EXPORT_NOW)
             .await
             .expect("applied PostgreSQL graph should reload through the snapshot adapter");
         let counts = snapshot.counts();
@@ -705,34 +699,32 @@ mod tests {
         assert_eq!(counts.logical_models, 1);
         assert_eq!(counts.patch_variants, 1);
         assert_eq!(counts.patch_rules, 1);
-        assert_eq!(counts.rate_cards, 0);
-        assert_eq!(counts.rate_versions, 0);
-        assert_eq!(counts.price_items, 0);
-        assert_eq!(counts.time_windows, 0);
-        assert_eq!(counts.model_rate_card_bindings, 0);
-        assert_eq!(counts.pricing_adjustments, 0);
+        assert_eq!(counts.rate_cards, 1);
+        assert_eq!(counts.rate_versions, 2);
+        assert_eq!(counts.price_items, 9);
+        assert_eq!(counts.time_windows, 2);
+        assert_eq!(counts.model_rate_card_bindings, 1);
+        assert_eq!(counts.pricing_adjustments, 1);
         assert_eq!(counts.api_keys, 1);
         assert_eq!(applied.last_import.inserted.api_keys, 1);
-        assert_eq!(applied.last_import.inserted.skipped_expired, 1);
+        assert_eq!(applied.last_import.inserted.skipped_expired, 0);
 
-        let plain = ApiKeyRepository::get_active_by_hash(
-            &database.runtime(),
-            &hash_api_key("cyder-plain-fixture"),
-        )
-        .await
-        .expect("plaintext fixture key lookup should succeed")
-        .expect("plaintext fixture key should authenticate by its original string hash");
-        assert_eq!(plain.default_action, Action::Allow);
-        assert!(plain.is_enabled);
-        assert_eq!(plain.rate_limit_rpm, None);
-        assert_eq!(plain.max_concurrent_requests, None);
-        assert_eq!(plain.quota_daily_requests, None);
-        assert_eq!(plain.quota_daily_tokens, None);
-        assert_eq!(plain.quota_monthly_tokens, None);
-        let plain_secret = ApiKeyRepository::secret_tuple_for_test(&database.runtime(), plain.id)
+        let verifier = ApiKeyRepository::get_active_by_hash(&database.runtime(), &"a".repeat(64))
             .await
-            .expect("plaintext fixture key secret tuple should load");
-        assert!(plain_secret.0.is_some());
-        assert!(plain_secret.1.is_some());
+            .expect("verifier fixture key lookup should succeed")
+            .expect("verifier fixture key should authenticate by its imported digest");
+        assert_eq!(verifier.default_action, Action::Allow);
+        assert!(verifier.is_enabled);
+        assert_eq!(verifier.rate_limit_rpm, None);
+        assert_eq!(verifier.max_concurrent_requests, None);
+        assert_eq!(verifier.quota_daily_requests, None);
+        assert_eq!(verifier.quota_daily_tokens, None);
+        assert_eq!(verifier.quota_monthly_tokens, None);
+        let verifier_secret =
+            ApiKeyRepository::secret_tuple_for_test(&database.runtime(), verifier.id)
+                .await
+                .expect("verifier fixture key secret tuple should load");
+        assert!(verifier_secret.0.is_none());
+        assert!(verifier_secret.1.is_none());
     }
 }

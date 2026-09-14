@@ -111,6 +111,73 @@ async fn create_with_version_persists_a_ready_card_in_one_request() {
 }
 
 #[tokio::test]
+async fn r97_create_with_version_rejects_schema_pricing_and_time_before_writes() {
+    let database = TestDatabase::new_sqlite_default("r97-rate-card-create-invalid.sqlite").await;
+    let state = create_test_app_state(database.clone()).await;
+    let invalid_pricing = json!({
+        "standard": {
+            "base": {
+                "min_total_input_tokens": 0,
+                "items": []
+            },
+            "tiers": []
+        },
+        "scheduled": null
+    });
+    for (name, schema_version, effective_from, pricing) in [
+        (
+            "invalid-schema",
+            2,
+            chrono::Utc::now().timestamp_millis() + 60_000,
+            pricing(),
+        ),
+        (
+            "invalid-pricing",
+            1,
+            chrono::Utc::now().timestamp_millis() + 60_000,
+            invalid_pricing,
+        ),
+        ("invalid-time", 1, -1, pricing()),
+    ] {
+        let response = create_rate_card_router()
+            .with_state(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/rate-card/with-version")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "name": name,
+                            "description": null,
+                            "model_kind": "CHAT",
+                            "currency_code": "USD",
+                            "effective_from": effective_from,
+                            "pricing_schema_version": schema_version,
+                            "pricing": pricing
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+        assert_eq!(body["code"], 1001, "{name}: {body}");
+    }
+    assert!(
+        RateCardV1Repository::list(&database)
+            .await
+            .unwrap()
+            .is_empty(),
+        "invalid atomic create inputs must leave no Root or Version"
+    );
+}
+
+#[tokio::test]
 async fn inline_preview_uses_the_runtime_rating_contract_without_writes() {
     let database = TestDatabase::new_sqlite_default("rate-card-inline-preview.sqlite").await;
     let state = create_test_app_state(database.clone()).await;

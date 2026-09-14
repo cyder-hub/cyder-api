@@ -47,6 +47,82 @@ async fn cancelled_bootstrap_still_publishes_the_committed_auth_state() {
 }
 
 #[tokio::test]
+async fn r97_cancelled_password_rotation_still_publishes_committed_epoch_and_revocation() {
+    let test_db_context =
+        TestDatabase::new_sqlite_default("r97-manager-auth-cancelled-rotation.sqlite").await;
+    let service = Arc::new(test_auth_service(&test_db_context).await);
+    let initial = service
+        .bootstrap(INITIAL_PASSWORD)
+        .await
+        .expect("bootstrap should succeed");
+    let initial_access =
+        decode_access_token(&initial.access_token).expect("initial access should decode");
+    let gate = service.pause_before_publication_for_test();
+    let rotating_service = Arc::clone(&service);
+    let rotating_access = initial_access.clone();
+    let caller = tokio::spawn(async move {
+        rotating_service
+            .rotate_password(
+                &rotating_access,
+                test_source(61),
+                None,
+                INITIAL_PASSWORD,
+                ROTATED_PASSWORD,
+            )
+            .await
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_reached())
+        .await
+        .expect("password rotation should commit before publication is released");
+    let committed = ManagerCredential::load(&test_db_context)
+        .await
+        .expect("committed credential should load")
+        .expect("committed credential should exist");
+    assert_ne!(
+        committed.credential_epoch,
+        initial_access.credential_epoch.to_string()
+    );
+    let active = ManagerAuthInstance::list_active_instances(
+        &test_db_context,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .expect("committed replacement session should load");
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].credential_epoch, committed.credential_epoch);
+    assert_eq!(
+        service.validate_access_context(&initial_access),
+        Ok(()),
+        "the test gate should expose the post-commit publication window"
+    );
+
+    caller.abort();
+    let _ = caller.await;
+    gate.resume();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        gate.wait_until_completed(),
+    )
+    .await
+    .expect("detached rotation owner should publish auth state");
+
+    assert_eq!(
+        service.validate_access_context(&initial_access),
+        Err(AccessCredentialError::EpochMismatchOrUninitialized)
+    );
+    assert_eq!(service.session_count(), Ok(1));
+    service
+        .login(test_source(62), ROTATED_PASSWORD)
+        .await
+        .expect("published rotated credential should authenticate");
+    assert!(matches!(
+        service.login(test_source(62), INITIAL_PASSWORD).await,
+        Err(LoginError::InvalidPassword)
+    ));
+}
+
+#[tokio::test]
 async fn manager_auth_service_bootstrap_login_rotate_and_epoch_invalidation() {
     let test_db_context =
         TestDatabase::new_sqlite_default("manager-auth-service-lifecycle.sqlite").await;

@@ -9,11 +9,13 @@ use cyder_database::TestDatabase;
 use cyder_domain::enums::{ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType};
 
 fn service(catalog: Arc<CatalogService>) -> ProviderAdminService {
+    let secret_config: SecretEncryptionConfig = serde_yaml::from_str(
+        "downstream_mode: one_time\nencryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
+    )
+    .expect("test Secret encryption config should parse");
     ProviderAdminService::new(
         Arc::new(AdminMutationRunner::new(catalog)),
-        Arc::new(SecretEncryptionService::from_config(
-            &SecretEncryptionConfig::default(),
-        )),
+        Arc::new(SecretEncryptionService::from_config(&secret_config)),
     )
 }
 
@@ -157,4 +159,85 @@ async fn source_creation_requires_explicit_provider_default_cas() {
         .expect("Provider CAS should select the default Source");
     assert_eq!(updated.provider.revision, 1);
     assert!(updated.upstream_sources[0].is_default);
+}
+
+#[tokio::test]
+async fn r97_provider_credential_commands_reject_a_different_provider_owner() {
+    let database = TestDatabase::new_sqlite_default("r97-provider-credential-owner.sqlite").await;
+    let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
+    let service = service(catalog);
+    let first = service
+        .create_provider(ProviderUpsertInput {
+            name: "R97 Credential Owner".to_string(),
+            key: "r97-credential-owner".to_string(),
+            is_enabled: Some(true),
+            initial_source: None,
+            provider_api_key_mode: Some(ProviderApiKeyMode::Queue),
+        })
+        .await
+        .unwrap();
+    let second = service
+        .create_provider(ProviderUpsertInput {
+            name: "R97 Credential Stranger".to_string(),
+            key: "r97-credential-stranger".to_string(),
+            is_enabled: Some(true),
+            initial_source: None,
+            provider_api_key_mode: Some(ProviderApiKeyMode::Queue),
+        })
+        .await
+        .unwrap();
+    let credential = service
+        .create_provider_credential(
+            first.provider.id,
+            CreateProviderCredentialInput {
+                api_key: "r97-provider-private-secret".to_string(),
+                description: Some("owned by first provider".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        service
+            .update_provider_credential(
+                second.provider.id,
+                credential.id,
+                UpdateProviderCredentialInput {
+                    description: Some("cross-owner mutation".to_string()),
+                    is_enabled: false,
+                },
+            )
+            .await,
+        Err(ProviderAdminError::NotFound(_))
+            | Err(ProviderAdminError::Persistence(
+                cyder_database::error::PersistenceError::NotFound(_)
+            ))
+    ));
+    assert!(matches!(
+        service
+            .reveal_provider_credential(second.provider.id, credential.id)
+            .await,
+        Err(ProviderAdminError::NotFound(_))
+            | Err(ProviderAdminError::Persistence(
+                cyder_database::error::PersistenceError::NotFound(_)
+            ))
+    ));
+    assert!(matches!(
+        service
+            .delete_provider_credential(second.provider.id, credential.id)
+            .await,
+        Err(ProviderAdminError::NotFound(_))
+            | Err(ProviderAdminError::Persistence(
+                cyder_database::error::PersistenceError::NotFound(_)
+            ))
+    ));
+    let unchanged = service
+        .get_provider_credential(first.provider.id, credential.id)
+        .await
+        .expect("the actual owner must retain its Credential");
+    assert!(unchanged.is_enabled);
+    assert_eq!(
+        unchanged.description.as_deref(),
+        Some("owned by first provider")
+    );
 }

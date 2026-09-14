@@ -62,8 +62,7 @@ export type PortableConfigInspectModule =
       module: "PHYSICAL_MODEL";
       schema_version: number;
       physical_models: number;
-      source_selections?: number;
-      source_bindings?: number;
+      source_bindings: number;
     }
   | {
       module: "LOGICAL_MODEL";
@@ -84,10 +83,8 @@ export type PortableConfigInspectModule =
       price_bands: number;
       price_items: number;
       time_windows: number;
-      model_bindings?: number;
-      model_rate_card_bindings?: number;
-      promotions?: number;
-      pricing_adjustments?: number;
+      model_rate_card_bindings: number;
+      pricing_adjustments: number;
     }
   | {
       module: "DOWNSTREAM_API_KEY";

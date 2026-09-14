@@ -1,6 +1,47 @@
 use serde::{Deserialize, Serialize};
 
-use super::{CompatibilityDisposition, CompatibilityDispositionKind};
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CompatibilityDispositionKind {
+    Preserved,
+    Mapped,
+    ResetWithWarning,
+    Blocked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompatibilityDisposition {
+    pub field_category: String,
+    pub disposition: CompatibilityDispositionKind,
+    pub message: String,
+}
+
+impl CompatibilityDisposition {
+    pub fn preserved(field_category: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field_category: field_category.into(),
+            disposition: CompatibilityDispositionKind::Preserved,
+            message: message.into(),
+        }
+    }
+
+    pub fn reset(field_category: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field_category: field_category.into(),
+            disposition: CompatibilityDispositionKind::ResetWithWarning,
+            message: message.into(),
+        }
+    }
+
+    pub fn mapped(field_category: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field_category: field_category.into(),
+            disposition: CompatibilityDispositionKind::Mapped,
+            message: message.into(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -64,7 +105,7 @@ pub struct SafeModuleSummary {
 
 /// A manager-readable description of the resources in a valid import plan.
 ///
-/// This is deliberately a projection rather than a view of the V1 manifest:
+/// This is deliberately a projection rather than a view of the V2 manifest:
 /// package references, URLs, patch targets/values, Secret material, verifier
 /// digests, and persistence identities have no representation here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

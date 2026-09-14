@@ -17,6 +17,7 @@ import {
   parsePortableConfigExportFilename,
   savePortableConfigPackage,
 } from "../src/services/portableConfigDownload.ts";
+import { ManagerReauthCancelledError } from "../src/services/managerReauth.ts";
 import { createPortableConfigState } from "../src/store/portableConfigStore.ts";
 
 const PASSPHRASE = "correct horse battery staple";
@@ -413,6 +414,48 @@ test("Portable Config state clears the Preview contract for target conflicts and
   assert.equal(state.passphrase.value, "");
 });
 
+test("Portable Config passphrase changes cancel an in-flight Preview and ignore its late response", async () => {
+  const selected = file();
+  let resolvePreview;
+  let previewSignal;
+  const state = createPortableConfigState({
+    service: {
+      inspect: async () => ({ structure: "UNTRUSTED_METADATA" }),
+      exportConfig: async () => { throw new Error("unused"); },
+      getStatus: async () => ({
+        activation_state: "NO_IMPORT",
+        configuration_target_eligibility: "CLEAN",
+        last_import: null,
+      }),
+      preview: (_selected, _passphrase, signal) => {
+        previewSignal = signal;
+        return new Promise((resolve) => { resolvePreview = resolve; });
+      },
+      apply: async () => applyResponse(),
+    },
+  });
+
+  state.setFile(selected);
+  state.setPassphrase(PASSPHRASE);
+  await state.inspectFile();
+  const pendingPreview = state.previewImport();
+  assert.equal(state.phase.value, "previewing");
+
+  state.setPassphrase(`${PASSPHRASE} changed`);
+  assert.equal(previewSignal.aborted, true);
+  assert.equal(state.phase.value, "inspected");
+  assert.equal(state.preview.value, null);
+  assert.equal(state.expected.value, null);
+  assert.equal(state.applyAcknowledged.value, false);
+
+  resolvePreview(previewResponse());
+  await pendingPreview;
+  assert.equal(state.phase.value, "inspected");
+  assert.equal(state.preview.value, null);
+  assert.equal(state.expected.value, null);
+  assert.equal(state.canApply.value, false);
+});
+
 test("Portable Config status refresh derives a fresh phase after the backend restarts", async () => {
   let activationState = "NO_IMPORT";
   const state = createPortableConfigState({
@@ -444,6 +487,92 @@ test("Portable Config status refresh derives a fresh phase after the backend res
   assert.equal(state.phase.value, "empty");
   assert.equal(state.restartRequired.value, false);
   assert.equal(state.status.value.activation_state, "ACTIVE");
+});
+
+test("Portable Config cancellation prevents late Inspect and Status responses from restoring cleared state", async () => {
+  let resolveInspect;
+  let resolveStatus;
+  const state = createPortableConfigState({
+    service: {
+      inspect: () => new Promise((resolve) => { resolveInspect = resolve; }),
+      exportConfig: async () => { throw new Error("unused"); },
+      getStatus: () => new Promise((resolve) => { resolveStatus = resolve; }),
+      preview: async () => previewResponse(),
+      apply: async () => applyResponse(),
+    },
+  });
+
+  state.setFile(file());
+  const pendingInspect = state.inspectFile();
+  state.cancel();
+  resolveInspect({ structure: "UNTRUSTED_METADATA" });
+  await pendingInspect;
+  assert.equal(state.phase.value, "empty");
+  assert.equal(state.file.value, null);
+  assert.equal(state.inspection.value, null);
+
+  const pendingStatus = state.loadStatus();
+  state.resetForAuthChange();
+  resolveStatus({
+    activation_state: "RESTART_REQUIRED",
+    configuration_target_eligibility: "NON_EMPTY",
+    last_import: applyResponse().last_import,
+  });
+  await pendingStatus;
+  assert.equal(state.status.value, null);
+  assert.equal(state.restartRequired.value, false);
+});
+
+test("Portable Config keeps committed restart status outside the dialog and safely classifies 1544", async () => {
+  const successful = createPortableConfigState({
+    service: {
+      inspect: async () => ({ structure: "UNTRUSTED_METADATA" }),
+      exportConfig: async () => { throw new Error("unused"); },
+      getStatus: async () => ({
+        activation_state: "NO_IMPORT",
+        configuration_target_eligibility: "CLEAN",
+        last_import: null,
+      }),
+      preview: async () => previewResponse(),
+      apply: async () => applyResponse(),
+    },
+  });
+  successful.setFile(file());
+  successful.setPassphrase(PASSPHRASE);
+  await successful.inspectFile();
+  await successful.previewImport();
+  assert.equal(successful.applyAcknowledged.value, false);
+  successful.setApplyAcknowledged(true);
+  await successful.applyImport();
+  successful.cancel();
+  assert.equal(successful.lastApply.value, null);
+  assert.equal(successful.status.value.activation_state, "RESTART_REQUIRED");
+  assert.equal(successful.status.value.last_import.resource_schema_version, 2);
+  assert.equal(successful.restartRequired.value, true);
+
+  const unsupported = createPortableConfigState({
+    service: {
+      inspect: async () => {
+        throw new PortableConfigRequestError(
+          { code: PORTABLE_CONFIG_ERROR_CODES.UNSUPPORTED_VERSION, msg: "raw text is not rendered" },
+          422,
+        );
+      },
+      exportConfig: async () => { throw new Error("unused"); },
+      getStatus: async () => { throw new Error("unused"); },
+      preview: async () => previewResponse(),
+      apply: async () => applyResponse(),
+    },
+  });
+  unsupported.setFile(file());
+  await assert.rejects(unsupported.inspectFile());
+  assert.deepEqual(unsupported.lastError.value, {
+    code: PORTABLE_CONFIG_ERROR_CODES.UNSUPPORTED_VERSION,
+    status: 422,
+    message: "raw text is not rendered",
+    details: undefined,
+  });
+  assert.equal(unsupported.phase.value, "error");
 });
 
 test("Portable Config Export preserves restart and generic failure terminal phases", async () => {
@@ -478,4 +607,34 @@ test("Portable Config Export preserves restart and generic failure terminal phas
   errorCode = PORTABLE_CONFIG_ERROR_CODES.OPERATION_UNAVAILABLE;
   await assert.rejects(state.exportConfig(PASSPHRASE));
   assert.equal(state.phase.value, "error");
+});
+
+test("Portable Config treats re-auth cancellation as a secret-clearing return, not an operation error", async () => {
+  const selected = file();
+  const state = createPortableConfigState({
+    service: {
+      inspect: async () => ({ structure: "UNTRUSTED_METADATA" }),
+      exportConfig: async () => { throw new ManagerReauthCancelledError(); },
+      getStatus: async () => ({
+        activation_state: "NO_IMPORT",
+        configuration_target_eligibility: "CLEAN",
+        last_import: null,
+      }),
+      preview: async () => { throw new ManagerReauthCancelledError(); },
+      apply: async () => applyResponse(),
+    },
+  });
+
+  await assert.rejects(state.exportConfig(PASSPHRASE), ManagerReauthCancelledError);
+  assert.equal(state.phase.value, "empty");
+  assert.equal(state.lastError.value, null);
+
+  state.setFile(selected);
+  state.setPassphrase(PASSPHRASE);
+  await state.inspectFile();
+  await assert.rejects(state.previewImport(), ManagerReauthCancelledError);
+  assert.equal(state.phase.value, "inspected");
+  assert.equal(state.passphrase.value, "");
+  assert.equal(state.preview.value, null);
+  assert.equal(state.lastError.value, null);
 });

@@ -119,9 +119,20 @@ export interface PortableConfigServiceDependencies {
 }
 
 const defaultClient: PortableConfigHttpClient = {
-  get: (url, config) => request.get(url, config),
-  post: (url, data, config) => request.post(url, data, config),
-  postRaw: (url, data, config) => postRawManagerResponse(url, data, config),
+  get<T>(url: string, config?: PortableConfigHttpConfig): Promise<T> {
+    // The shared response interceptor unwraps Manager envelopes to their data.
+    return request.get<T, unknown>(url, config) as Promise<T>;
+  },
+  post<T>(url: string, data?: unknown, config?: PortableConfigHttpConfig): Promise<T> {
+    return request.post<T, unknown>(url, data, config) as Promise<T>;
+  },
+  postRaw<T>(
+    url: string,
+    data?: unknown,
+    config?: PortableConfigHttpConfig,
+  ): Promise<RawManagerHttpResponse<T>> {
+    return postRawManagerResponse(url, data, config);
+  },
 };
 
 const defaultDependencies: Required<PortableConfigServiceDependencies> = {

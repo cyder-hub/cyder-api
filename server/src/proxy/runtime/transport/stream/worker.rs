@@ -248,7 +248,7 @@ async fn run_guarded_stream_worker_body(
                         );
                         parser.finish_abnormally();
                         upstream_capture
-                            .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                            .finish_partial(partial_reason_for_proxy_error(&proxy_error));
                         snapshot_and_record_stream_transform_summary_once(
                             &evidence_context,
                             &transformer,
@@ -334,17 +334,42 @@ async fn run_guarded_stream_worker_body(
                 }
             };
 
-            let frame = match item {
-                SseNormalFinishItem::Record(SseRawRecord { raw, frame }) => {
-                    upstream_capture.try_append(raw);
-                    frame
-                }
+            let (raw, frame) = match item {
+                SseNormalFinishItem::Record(SseRawRecord { raw, frame }) => (raw, Some(frame)),
                 SseNormalFinishItem::Tail(tail) => {
                     debug_assert!(at_eof, "SSE tail is only available at normal EOF");
-                    upstream_capture.try_append(tail);
-                    next_item = parser.finish_raw();
-                    continue;
+                    (tail, None)
                 }
+            };
+            if let Err(proxy_error) = upstream_capture
+                .append_when_available(raw, &cancellation, &response_visibility)
+                .await
+            {
+                parser.finish_abnormally();
+                downstream_capture.finish_partial(partial_reason_for_proxy_error(&proxy_error));
+                sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, false)
+                    .await;
+                snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                    .await;
+                finalize_guarded_stream_failure(
+                    &app_state,
+                    &cancellation,
+                    &coordinator,
+                    &sender,
+                    &mut downstream_capture,
+                    &evidence_context,
+                    &url,
+                    status_code,
+                    &response_visibility,
+                    api_key_request_lease,
+                    &proxy_error,
+                )
+                .await;
+                return;
+            }
+            let Some(frame) = frame else {
+                next_item = parser.finish_raw();
+                continue;
             };
 
             if let SseFrame::Event(event) = frame {
@@ -458,15 +483,18 @@ async fn run_guarded_stream_worker_body(
                     let chunk_is_nonempty = !transformed_chunk.is_empty();
                     let downstream_terminal = produced_terminal_event_index == Some(event_index)
                         || downstream_done_sentinel;
-                    if !downstream_capture.try_append_event(&transformed_chunk, downstream_terminal)
+                    if let Err(proxy_error) = downstream_capture
+                        .append_event_when_available(
+                            &transformed_chunk,
+                            downstream_terminal,
+                            &cancellation,
+                            &response_visibility,
+                        )
+                        .await
                     {
                         parser.finish_abnormally();
                         upstream_capture
-                            .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
-                        let proxy_error = downstream_body_limit_error(
-                            &response_visibility,
-                            sse_response_limits.downstream_body_limit_bytes,
-                        );
+                            .finish_partial(partial_reason_for_proxy_error(&proxy_error));
                         snapshot_and_record_stream_transform_summary_once(
                             &evidence_context,
                             &transformer,
@@ -762,11 +790,15 @@ async fn run_guarded_stream_worker_body(
         downstream_terminal_observed |= is_downstream_terminal_event(downstream_protocol, &event);
         let downstream_terminal = is_sse_done_sentinel(&event);
         let event_bytes = event.to_bytes().freeze();
-        if !downstream_capture.try_append_event(&event_bytes, downstream_terminal) {
-            let proxy_error = downstream_body_limit_error(
+        if let Err(proxy_error) = downstream_capture
+            .append_event_when_available(
+                &event_bytes,
+                downstream_terminal,
+                &cancellation,
                 &response_visibility,
-                sse_response_limits.downstream_body_limit_bytes,
-            );
+            )
+            .await
+        {
             snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
                 .await;
             finalize_guarded_stream_failure(
@@ -844,11 +876,10 @@ async fn run_guarded_stream_worker_body(
         );
         let done = Bytes::from_static(b"data: [DONE]\n\n");
         downstream_terminal_observed = true;
-        if !downstream_capture.try_append_event(&done, true) {
-            let proxy_error = downstream_body_limit_error(
-                &response_visibility,
-                sse_response_limits.downstream_body_limit_bytes,
-            );
+        if let Err(proxy_error) = downstream_capture
+            .append_event_when_available(&done, true, &cancellation, &response_visibility)
+            .await
+        {
             snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
                 .await;
             finalize_guarded_stream_failure(

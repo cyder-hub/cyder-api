@@ -1,6 +1,120 @@
 use super::*;
 
 #[test]
+fn saturated_artifact_admission_does_not_delay_stream_cancellation_or_lease_release() {
+    for (name, fixture) in fixtures() {
+        run_case(
+            &format!("saturated-artifact-cancel-{name}"),
+            move |context| async move {
+                let dropped = Arc::new(DropSignal::default());
+                let gate = Arc::new(UpstreamReplyGate::default());
+                let upstream = TestUpstream::spawn(ScriptedReply::GatedHangingSse {
+                    first_event: fixture.cancellation.first_upstream_event.clone(),
+                    gate: Arc::clone(&gate),
+                    dropped: Arc::clone(&dropped),
+                })
+                .await;
+                let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+                let response = router
+                    .send(&fixture, true, &fixture.cancellation.downstream_request)
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let request_id = assert_downstream_request_identity(&response);
+                let mut body = response.into_body().into_data_stream();
+                let first = timeout(WAIT_TIMEOUT, body.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert!(!first.is_empty());
+                let capacity = router
+                    .app_state
+                    .artifact_writer()
+                    .hold_queue_capacity_for_test()
+                    .await;
+                gate.release();
+                // Drive the next event into admission with every item permit held.
+                while let Ok(frame) = timeout(Duration::from_millis(50), body.next()).await {
+                    assert!(!frame.expect("stream must remain open").unwrap().is_empty());
+                }
+                drop(body);
+                dropped.wait().await;
+                router.wait_for_api_key_lease_release().await;
+                // Persistence still owns the accepted prefix until capacity returns.
+                drop(capacity);
+                let record = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+                assert_eq!(record.request_id, request_id);
+                assert_stream_response_facts_with_registered_response_artifacts(
+                    &router.app_state,
+                    &request_id,
+                    200,
+                    ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
+                    ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
+                )
+                .await;
+                assert_artifact_runtime_released(&router.app_state, &request_id).await;
+                upstream.shutdown().await;
+            },
+        );
+    }
+}
+
+#[test]
+fn r98_three_client_cancel_cycles_per_public_protocol_release_all_owners() {
+    for (name, fixture) in fixtures() {
+        for cycle in 0..3 {
+            let fixture = fixture.clone();
+            let case_name = format!("r98-{name}-client-cancel-cycle-{cycle}");
+            let runtime_name = case_name.clone();
+            run_case(&case_name, move |context| async move {
+                let dropped = Arc::new(DropSignal::default());
+                let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+                    first_event: fixture.cancellation.first_upstream_event.clone(),
+                    dropped: Arc::clone(&dropped),
+                })
+                .await;
+                let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+                let response = router
+                    .send(&fixture, true, &fixture.cancellation.downstream_request)
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK, "{runtime_name}");
+                let request_id = assert_downstream_request_identity(&response);
+                let mut body = response.into_body().into_data_stream();
+                let first = timeout(WAIT_TIMEOUT, body.next())
+                    .await
+                    .expect("first cancellation frame deadline")
+                    .expect("first cancellation frame")
+                    .expect("first cancellation frame should be readable");
+                assert!(!first.is_empty(), "{runtime_name}");
+                drop(body);
+                dropped.wait().await;
+
+                let record = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+                assert_eq!(record.request_id, request_id, "{runtime_name}");
+                assert_eq!(
+                    record.error_code.as_deref(),
+                    Some("client_cancelled_error"),
+                    "{runtime_name}"
+                );
+                assert_stream_failure_retains_usage_fact(&router, &record, &runtime_name).await;
+                assert_stream_response_facts_with_registered_response_artifacts(
+                    &router.app_state,
+                    &request_id,
+                    200,
+                    ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
+                    ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
+                )
+                .await;
+                router.wait_for_api_key_lease_release().await;
+                assert_eq!(router.request_records().await.len(), 1, "{runtime_name}");
+                assert_eq!(upstream.requests().await.len(), 1, "{runtime_name}");
+                upstream.shutdown().await;
+            });
+        }
+    }
+}
+
+#[test]
 fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_resources() {
     let fixture = fixtures()
         .into_iter()

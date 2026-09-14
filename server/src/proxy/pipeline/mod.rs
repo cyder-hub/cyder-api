@@ -465,7 +465,8 @@ impl OperationAdapter {
                     route_metadata.downstream_protocol,
                     artifact_applicability,
                     &error,
-                );
+                )
+                .await;
                 let terminal_error = materialized.terminal_error.unwrap_or_else(|| error.clone());
                 finish_request_evidence_error_async(&evidence, &terminal_error).await;
                 match materialized.response {

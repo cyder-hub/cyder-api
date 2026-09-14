@@ -53,7 +53,7 @@ use {
     cyder_transform::{TransformFailure, TransformOutcomeSummary, protocols_share_wire_format},
 };
 
-fn capture_upstream_request_artifact(
+async fn capture_upstream_request_artifact(
     artifact_store: &dyn ArtifactStore,
     request_id: cyder_domain::request_evidence::RequestRecordId,
     final_body: &Bytes,
@@ -72,7 +72,7 @@ fn capture_upstream_request_artifact(
             return None;
         }
     };
-    Some(artifact_store.capture(capture_request))
+    Some(artifact_store.capture_when_available(capture_request).await)
 }
 
 #[derive(Debug, Clone)]
@@ -109,7 +109,8 @@ async fn fail_before_send(
         context.downstream_protocol,
         DownstreamArtifactApplicability::Applicable,
         &error,
-    );
+    )
+    .await;
     let terminal_error = materialized.terminal_error.unwrap_or_else(|| error.clone());
     finalize_request_failure_context(&mut context, &terminal_error);
     record_completion(app_state, context).await;
@@ -501,9 +502,11 @@ pub(in crate::proxy) async fn execute_request(
         app_state.artifact_writer().as_ref(),
         evidence_context.evidence.request_record_id(),
         &materialized.final_body,
-    ) && !evidence_context
-        .evidence
-        .record_artifact_capture(ArtifactKindV4::UpstreamRequest, artifact_capture)
+    )
+    .await
+        && !evidence_context
+            .evidence
+            .record_artifact_capture(ArtifactKindV4::UpstreamRequest, artifact_capture)
     {
         crate::error_event!(
             "artifact.capture_slot_rejected",

@@ -1,5 +1,5 @@
 use cyder_domain::request_evidence::{RequestRecordId, RequestRecordValidationError};
-use std::fmt;
+use std::{fmt, future::Future, pin::Pin};
 
 use bytes::Bytes;
 use thiserror::Error;
@@ -185,6 +185,14 @@ impl ArtifactStreamAppendErrorV4 {
 
 pub(super) trait ArtifactStreamSessionBackend: Send {
     fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendErrorV4>;
+
+    fn append_when_available(
+        &mut self,
+        batch: Bytes,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ArtifactStreamAppendErrorV4>> + Send + '_>> {
+        Box::pin(async move { self.try_append(batch) })
+    }
+
     fn finish(self: Box<Self>, outcome: ArtifactStreamFinalOutcomeV4);
     fn abort(self: Box<Self>);
 }
@@ -208,9 +216,20 @@ impl ArtifactStreamSession {
         self.backend.is_some()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendErrorV4> {
         match self.backend.as_mut() {
             Some(backend) => backend.try_append(batch),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) async fn append_when_available(
+        &mut self,
+        batch: Bytes,
+    ) -> Result<(), ArtifactStreamAppendErrorV4> {
+        match self.backend.as_mut() {
+            Some(backend) => backend.append_when_available(batch).await,
             None => Ok(()),
         }
     }
@@ -297,12 +316,27 @@ pub(crate) trait ArtifactStore: Send + Sync {
 
     fn capture(&self, request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle;
 
+    fn capture_when_available(
+        &self,
+        request: ArtifactCaptureRequestV4,
+    ) -> Pin<Box<dyn Future<Output = ArtifactCaptureHandle> + Send + '_>> {
+        Box::pin(async move { self.capture(request) })
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     fn capture_with_plaintext_reservation(
         &self,
         request: ArtifactCaptureRequestV4,
         reservation: ArtifactPlaintextReservation,
     ) -> ArtifactCaptureHandle;
+
+    fn capture_with_plaintext_reservation_when_available(
+        &self,
+        request: ArtifactCaptureRequestV4,
+        reservation: ArtifactPlaintextReservation,
+    ) -> Pin<Box<dyn Future<Output = ArtifactCaptureHandle> + Send + '_>> {
+        Box::pin(async move { self.capture_with_plaintext_reservation(request, reservation) })
+    }
 
     fn start_stream(&self, request: ArtifactStreamCaptureRequestV4) -> ArtifactStreamCapture {
         let parts = request.into_parts();
@@ -317,6 +351,13 @@ pub(crate) trait ArtifactStore: Send + Sync {
         })
         .expect("validated stream capture metadata must create a failed manifest");
         ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle)
+    }
+
+    fn start_stream_when_available(
+        &self,
+        request: ArtifactStreamCaptureRequestV4,
+    ) -> Pin<Box<dyn Future<Output = ArtifactStreamCapture> + Send + '_>> {
+        Box::pin(async move { self.start_stream(request) })
     }
 }
 

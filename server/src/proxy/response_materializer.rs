@@ -63,7 +63,7 @@ pub(crate) struct FinalResponseMaterialization {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ResponseBuildFailure;
 
-pub(crate) fn materialize_ready_response(
+pub(crate) async fn materialize_ready_response(
     artifact_store: &dyn ArtifactStore,
     evidence: &RequestEvidenceHandle,
     request_id: &RequestId,
@@ -87,9 +87,10 @@ pub(crate) fn materialize_ready_response(
                 .map_err(|_| ResponseBuildFailure)
         },
     )
+    .await
 }
 
-pub(crate) fn materialize_error_response(
+pub(crate) async fn materialize_error_response(
     artifact_store: &dyn ArtifactStore,
     evidence: &RequestEvidenceHandle,
     request_id: &RequestId,
@@ -115,9 +116,10 @@ pub(crate) fn materialize_error_response(
                 .map_err(|_| ResponseBuildFailure)
         },
     )
+    .await
 }
 
-fn commit_primary_or_fallback<F>(
+async fn commit_primary_or_fallback<F>(
     artifact_store: &dyn ArtifactStore,
     evidence: &RequestEvidenceHandle,
     request_id: &RequestId,
@@ -138,7 +140,8 @@ where
                 request_id,
                 artifact_applicability,
                 &response,
-            );
+            )
+            .await;
             FinalResponseMaterialization {
                 response: Some(response.into_response()),
                 terminal_error: primary_terminal_error,
@@ -152,7 +155,8 @@ where
                     request_id,
                     artifact_applicability,
                     &response,
-                );
+                )
+                .await;
                 FinalResponseMaterialization {
                     response: Some(response.into_response()),
                     terminal_error: Some(fallback_error),
@@ -169,7 +173,7 @@ where
     }
 }
 
-fn record_formed_response(
+async fn record_formed_response(
     artifact_store: &dyn ArtifactStore,
     evidence: &RequestEvidenceHandle,
     request_id: &RequestId,
@@ -179,7 +183,7 @@ fn record_formed_response(
     if artifact_applicability == DownstreamArtifactApplicability::Applicable {
         record_downstream_capture(
             evidence,
-            complete_downstream_capture(artifact_store, request_id, response),
+            complete_downstream_capture(artifact_store, request_id, response).await,
         );
     }
     if !evidence.record_actual_response(
@@ -211,7 +215,7 @@ fn record_not_formed_response(
     }
 }
 
-fn complete_downstream_capture(
+async fn complete_downstream_capture(
     artifact_store: &dyn ArtifactStore,
     request_id: &RequestId,
     response: &MaterializedHttpResponse,
@@ -228,7 +232,7 @@ fn complete_downstream_capture(
         Utc::now().timestamp_millis().max(0),
     );
     match request {
-        Ok(request) => artifact_store.capture(request),
+        Ok(request) => artifact_store.capture_when_available(request).await,
         Err(_error) => {
             crate::error_event!("artifact.downstream_response_capture_contract_invalid",);
             ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
@@ -448,7 +452,8 @@ mod tests {
             ResponseVisibility::NotVisible,
             DownstreamArtifactApplicability::Applicable,
             MaterializedHttpResponse::new(StatusCode::OK, headers, body),
-        );
+        )
+        .await;
         assert!(outcome.terminal_error.is_none());
         let captured = store.bodies.lock().unwrap()[0].clone();
         assert_eq!(captured.as_ptr(), retained.as_ptr());
@@ -508,7 +513,8 @@ mod tests {
                     Bytes::from_static(b"fallback"),
                 ))
             },
-        );
+        )
+        .await;
         assert_eq!(
             outcome.terminal_error.as_ref().unwrap().code(),
             ProxyErrorCode::DownstreamSendError
@@ -565,7 +571,8 @@ mod tests {
             None,
             fallback_error.clone(),
             |_| Err(ResponseBuildFailure),
-        );
+        )
+        .await;
         assert!(outcome.response.is_none());
         assert_eq!(
             outcome.terminal_error.as_ref().unwrap().code(),

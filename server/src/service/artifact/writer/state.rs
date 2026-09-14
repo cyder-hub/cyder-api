@@ -816,9 +816,10 @@ impl ArtifactS3MemoryAccount for ArtifactWriterShared {
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
-        if !state.accepting {
-            return false;
-        }
+        // This account is handed only to an already-admitted S3 write.  Drain
+        // closes capture admission, but admitted compression/multipart work
+        // must retain bounded access to its shared memory budget until it
+        // completes or is force-cancelled.
         let Some(compressed) = state.buffered_s3_compressed_bytes.checked_add(bytes) else {
             return false;
         };

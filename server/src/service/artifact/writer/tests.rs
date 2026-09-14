@@ -559,6 +559,49 @@ async fn stream_queue_capacity_failure_preserves_prior_prefix_as_partial() {
 }
 
 #[tokio::test]
+async fn proxy_stream_admission_waits_for_capacity_and_preserves_complete_body() {
+    let (_temp, root) = root_fixture();
+    let mut test_config = config();
+    test_config.queue_capacity = 1;
+    let hook = Arc::new(BlockingHook::new());
+    let writer = ArtifactWriter::start_inner(root, test_config, None, hook.clone()).await;
+    let (mut session, handle) = writer.start_stream(stream_request(0)).into_parts();
+    hook.wait_started().await;
+    session
+        .try_append(Bytes::from_static(b"data: first\n\n"))
+        .unwrap();
+    wait_until(|| writer.runtime_snapshot().queue_depth == 1).await;
+
+    let completion = tokio::spawn(async move {
+        session
+            .append_when_available(Bytes::from_static(b"data: second\n\n"))
+            .await
+            .unwrap();
+        session.finish(ArtifactStreamFinalOutcomeV4::Complete);
+        handle.resolve().await.unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(!completion.is_finished());
+    assert_eq!(writer.runtime_snapshot().queue_depth, 1);
+
+    hook.release();
+    let manifest = completion.await.unwrap();
+    assert_eq!(
+        manifest.capture_outcome(),
+        ArtifactCaptureOutcomeV4::Complete
+    );
+    assert_eq!(manifest.original_size_bytes(), Some(27));
+    wait_until(|| {
+        let snapshot = writer.runtime_snapshot();
+        snapshot.active_stream_sessions == 0
+            && snapshot.queue_depth == 0
+            && snapshot.buffered_plaintext_bytes == 0
+    })
+    .await;
+    writer.close_and_drain().await;
+}
+
+#[tokio::test]
 async fn stream_plaintext_failure_is_immediate_and_injected_write_failure_is_typed() {
     let (_temp, root) = root_fixture();
     let mut test_config = config();
@@ -1014,6 +1057,108 @@ async fn item_and_plaintext_admission_are_immediate_bounded_and_raii_released() 
     hook.release();
     let _ = first.resolve().await.unwrap();
     wait_until(|| writer.runtime_snapshot().buffered_plaintext_bytes == 0).await;
+    writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn waiting_finite_captures_account_bytes_bound_waiters_and_release_on_cancel() {
+    let (_temp, root) = root_fixture();
+    let mut writer_config = config();
+    writer_config.queue_capacity = 2;
+    writer_config.max_buffered_plaintext_bytes = 8;
+    let writer = ArtifactWriter::start(root, writer_config).await;
+    let capacity = writer.hold_queue_capacity_for_test().await;
+
+    let mut waiting = Box::pin(
+        writer.capture_when_available_inner(request(0, Bytes::from_static(b"12345678")), None),
+    );
+    assert!(futures::poll!(&mut waiting).is_pending());
+    assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 8);
+    let rejected = writer
+        .capture_when_available_inner(request(1, Bytes::from_static(b"x")), None)
+        .await
+        .resolve()
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected.failure_code(),
+        Some(ArtifactFailureCodeV4::ByteCapacityExhausted)
+    );
+
+    let mut empty = Box::pin(writer.capture_when_available_inner(request(2, Bytes::new()), None));
+    assert!(futures::poll!(&mut empty).is_pending());
+    let rejected = writer
+        .capture_when_available_inner(request(3, Bytes::new()), None)
+        .await
+        .resolve()
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected.failure_code(),
+        Some(ArtifactFailureCodeV4::ItemCapacityExhausted)
+    );
+    drop(waiting);
+    drop(empty);
+    assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 0);
+
+    // A supplied reservation is neither duplicated nor released while waiting.
+    let reservation = writer.try_reserve_plaintext(8).unwrap();
+    let mut reserved = Box::pin(writer.capture_when_available_inner(
+        request(4, Bytes::from_static(b"12345678")),
+        Some(reservation),
+    ));
+    assert!(futures::poll!(&mut reserved).is_pending());
+    assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 8);
+    drop(capacity);
+    assert_eq!(
+        reserved.await.resolve().await.unwrap().capture_outcome(),
+        ArtifactCaptureOutcomeV4::Complete
+    );
+    assert!(writer.close_and_drain().await.completed);
+    assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 0);
+}
+
+#[tokio::test]
+async fn proxy_admission_waits_for_bounded_queue_capacity_without_expanding_it() {
+    let (_temp, root) = root_fixture();
+    let hook = Arc::new(BlockingHook::new());
+    let mut writer_config = config();
+    writer_config.queue_capacity = 1;
+    let writer =
+        Arc::new(ArtifactWriter::start_inner(root, writer_config, None, hook.clone()).await);
+
+    let first = writer.capture(request(0, Bytes::from_static(b"first")));
+    hook.wait_started().await;
+    let second = writer.capture(request(1, Bytes::from_static(b"second")));
+    wait_until(|| writer.runtime_snapshot().queue_depth == 1).await;
+
+    let waiting_writer = Arc::clone(&writer);
+    let third = tokio::spawn(async move {
+        waiting_writer
+            .capture_when_available_inner(request(2, Bytes::from_static(b"third")), None)
+            .await
+            .resolve()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(!third.is_finished());
+    assert_eq!(writer.runtime_snapshot().queue_depth, 1);
+
+    hook.release();
+    assert_eq!(
+        first.resolve().await.unwrap().capture_outcome(),
+        ArtifactCaptureOutcomeV4::Complete
+    );
+    assert_eq!(
+        second.resolve().await.unwrap().capture_outcome(),
+        ArtifactCaptureOutcomeV4::Complete
+    );
+    assert_eq!(
+        third.await.unwrap().capture_outcome(),
+        ArtifactCaptureOutcomeV4::Complete
+    );
+    wait_until(|| writer.runtime_snapshot().queue_depth == 0).await;
     writer.close_and_drain().await;
 }
 
@@ -1492,5 +1637,26 @@ async fn s3_stream_errors_and_compressed_bytes_share_common_writer_health_and_me
         1
     );
     assert!(!snapshot.accepting);
+    writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn r98_admitted_s3_compression_retains_bounded_memory_during_drain() {
+    let (_temp, root) = root_fixture();
+    let mut writer_config = config();
+    writer_config.max_buffered_plaintext_bytes = 1024;
+    let writer = ArtifactWriter::start(root, writer_config).await;
+
+    writer.shared.begin_draining();
+    assert!(!writer.runtime_snapshot().accepting);
+    assert!(matches!(
+        writer.shared.try_reserve_plaintext(1),
+        Err(ArtifactFailureCodeV4::WriterUnavailable)
+    ));
+    assert!(ArtifactS3MemoryAccount::try_reserve(&*writer.shared, 1024));
+    assert!(!ArtifactS3MemoryAccount::try_reserve(&*writer.shared, 1));
+    ArtifactS3MemoryAccount::release(&*writer.shared, 1024);
+    assert_eq!(writer.runtime_snapshot().buffered_s3_compressed_bytes, 0);
+
     writer.close_and_drain().await;
 }

@@ -94,7 +94,8 @@ async fn streaming_facts_are_committed_before_the_worker_is_released() {
     .expect("stream evidence should construct");
     let visibility = ResponseVisibilityTracker::new();
     let conflicting_release_write = Cell::new(None);
-    let pending = start_streaming_response_captures(&DefaultStreamArtifactStore, &request_id, 1);
+    let pending =
+        start_streaming_response_captures(&DefaultStreamArtifactStore, &request_id, 1).await;
 
     assert!(commit_streaming_response_headers(
         &evidence,
@@ -174,7 +175,9 @@ async fn builder_and_atomic_commit_failures_abort_unregistered_stream_sessions()
     );
 
     let builder_failure_id = RequestId::new();
-    start_streaming_response_captures(artifact_writer.as_ref(), &builder_failure_id, 1).abort();
+    start_streaming_response_captures(artifact_writer.as_ref(), &builder_failure_id, 1)
+        .await
+        .abort();
 
     let database =
         TestDatabase::new_sqlite_default("stream-response-commit-reject-cleanup.sqlite").await;
@@ -212,7 +215,7 @@ async fn builder_and_atomic_commit_failures_abort_unregistered_stream_sessions()
     let visibility = ResponseVisibilityTracker::new();
     let released = Cell::new(false);
     let pending =
-        start_streaming_response_captures(artifact_writer.as_ref(), &commit_failure_id, 2);
+        start_streaming_response_captures(artifact_writer.as_ref(), &commit_failure_id, 2).await;
     assert!(!commit_streaming_response_headers(
         &evidence,
         StatusCode::OK,

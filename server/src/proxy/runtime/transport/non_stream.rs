@@ -88,7 +88,7 @@ fn ready_failed_upstream_response_capture(
     .expect("typed upstream response failure must form an Artifact manifest")
 }
 
-fn complete_upstream_response_capture(
+async fn complete_upstream_response_capture(
     artifact_store: &dyn ArtifactStore,
     request_id: &str,
     content_type: ArtifactContentTypeV4,
@@ -118,9 +118,11 @@ fn complete_upstream_response_capture(
     };
     match plaintext_reservation {
         Some(reservation) => {
-            artifact_store.capture_with_plaintext_reservation(request, reservation)
+            artifact_store
+                .capture_with_plaintext_reservation_when_available(request, reservation)
+                .await
         }
-        None => artifact_store.capture(request),
+        None => artifact_store.capture_when_available(request).await,
     }
 }
 
@@ -415,18 +417,17 @@ pub(super) async fn handle_non_streaming_response(
                 }),
             ProxyResponseMode::Utility { .. } => None,
         };
+        let upstream_response_capture = complete_upstream_response_capture(
+            artifact_store,
+            request_id.as_str(),
+            artifact_content_type,
+            decompressed_body.clone(),
+            None,
+        )
+        .await;
         {
             let context = evidence_context.lock().await;
-            record_upstream_response_capture(
-                &context.evidence,
-                complete_upstream_response_capture(
-                    artifact_store,
-                    request_id.as_str(),
-                    artifact_content_type,
-                    decompressed_body.clone(),
-                    None,
-                ),
-            );
+            record_upstream_response_capture(&context.evidence, upstream_response_capture);
             observe_wire_usage(&context.evidence, response_mode, &decompressed_body, true);
             observe_reported_cost(
                 &context.evidence,
@@ -601,7 +602,8 @@ pub(super) async fn handle_non_streaming_response(
             response_visibility.current(),
             DownstreamArtifactApplicability::Applicable,
             MaterializedHttpResponse::new(status_code, downstream_response_headers, final_body),
-        );
+        )
+        .await;
         let response = match materialized.response {
             Some(response) => response,
             None => {
@@ -648,13 +650,16 @@ pub(super) async fn handle_non_streaming_response(
             UpstreamResponseArtifactBody::Complete {
                 bytes,
                 plaintext_reservation,
-            } => complete_upstream_response_capture(
-                artifact_store,
-                request_id.as_str(),
-                artifact_content_type,
-                bytes,
-                Some(plaintext_reservation),
-            ),
+            } => {
+                complete_upstream_response_capture(
+                    artifact_store,
+                    request_id.as_str(),
+                    artifact_content_type,
+                    bytes,
+                    Some(plaintext_reservation),
+                )
+                .await
+            }
             UpstreamResponseArtifactBody::Failed {
                 failure_code,
                 original_size_bytes,

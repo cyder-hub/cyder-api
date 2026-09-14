@@ -177,8 +177,17 @@ pub(super) async fn finalize_guarded_stream_failure_delivery(
         return;
     }
 
-    let terminal_bytes =
-        terminal_bytes.filter(|bytes| downstream_capture.try_append_event(bytes, true));
+    let terminal_bytes = match terminal_bytes {
+        Some(bytes)
+            if downstream_capture
+                .append_event_when_available(&bytes, true, cancellation, response_visibility)
+                .await
+                .is_ok() =>
+        {
+            Some(bytes)
+        }
+        _ => None,
+    };
     if terminal_bytes.is_none() {
         downstream_capture.finish_partial(partial_reason_for_proxy_error(proxy_error));
     }

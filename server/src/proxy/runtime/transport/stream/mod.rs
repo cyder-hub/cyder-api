@@ -130,7 +130,8 @@ pub(super) async fn handle_streaming_response_guarded(
         app_state.artifact_writer().as_ref(),
         &request_id,
         Utc::now().timestamp_millis().max(0),
-    );
+    )
+    .await;
 
     let coordinator = cancellation.coordinator();
     let (sender, receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);

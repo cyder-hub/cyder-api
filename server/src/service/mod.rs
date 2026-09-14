@@ -30,4 +30,6 @@ pub(crate) mod upstream_response;
 pub mod vertex;
 
 #[cfg(test)]
+mod r98_acceptance;
+#[cfg(test)]
 mod r99_capacity;

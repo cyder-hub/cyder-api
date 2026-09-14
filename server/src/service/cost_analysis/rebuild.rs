@@ -53,20 +53,18 @@ impl CostAnalysisService {
         self: &Arc<Self>,
     ) -> Result<CostAnalysisRebuildResult, CostAnalysisError> {
         self.acquire_rebuild()?;
+        let guard = RebuildActiveGuard(Arc::clone(self));
+        let projection_operation = Arc::clone(&self.projection_operation_gate)
+            .lock_owned()
+            .await;
         let rebuilding_state = match self.begin_rebuild_epoch().await {
             Ok(state) => state,
-            Err(error) => {
-                self.rebuild_active.store(false, Ordering::Release);
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         };
         let projection_epoch = rebuilding_state.active_epoch;
         let owner = match rebuild_owner(&rebuilding_state) {
             Ok(owner) => owner,
-            Err(error) => {
-                self.rebuild_active.store(false, Ordering::Release);
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         };
         let mut rebuild_tasks = self
             .rebuild_tasks
@@ -76,12 +74,11 @@ impl CostAnalysisService {
             drop(rebuild_tasks);
             self.fail_rebuild(owner, &rebuilding_state, "REBUILD_SHUTDOWN")
                 .await;
-            self.rebuild_active.store(false, Ordering::Release);
             return Err(CostAnalysisError::Storage);
         }
         let service = Arc::clone(self);
         let handle = tokio::spawn(async move {
-            let guard = RebuildActiveGuard(Arc::clone(&service));
+            let _projection_operation = projection_operation;
             let result = service.execute_rebuild(owner).await;
             match result {
                 Ok(validation) => {
@@ -440,7 +437,17 @@ impl CostAnalysisService {
     ) -> Result<i64, CostAnalysisError> {
         self.acquire_rebuild()?;
         let guard = RebuildActiveGuard(Arc::clone(self));
+        let _projection_operation = self.projection_operation_gate.lock().await;
         let state = self.begin_rebuild_epoch().await?;
+        let rebuild_epoch_test_barrier = self
+            .rebuild_epoch_test_barrier
+            .lock()
+            .expect("cost analysis rebuild test barrier mutex should not be poisoned")
+            .take();
+        if let Some(barrier) = rebuild_epoch_test_barrier {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
         let owner = rebuild_owner(&state)?;
         let result = self.execute_rebuild(owner).await;
         match result {

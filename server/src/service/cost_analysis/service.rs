@@ -65,10 +65,13 @@ pub(crate) struct CostAnalysisService {
     pub(super) rebuild_active: AtomicBool,
     pub(super) rebuild_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub(super) reconciliation_retry_ids: Mutex<BTreeSet<i64>>,
+    pub(super) projection_operation_gate: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     pub(super) rebuild_fail_after_batches: std::sync::atomic::AtomicI64,
     #[cfg(test)]
     refresh_epoch_test_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    #[cfg(test)]
+    pub(super) rebuild_epoch_test_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl CostAnalysisService {
@@ -80,10 +83,13 @@ impl CostAnalysisService {
             rebuild_active: AtomicBool::new(false),
             rebuild_tasks: Mutex::new(Vec::new()),
             reconciliation_retry_ids: Mutex::new(BTreeSet::new()),
+            projection_operation_gate: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             rebuild_fail_after_batches: std::sync::atomic::AtomicI64::new(-1),
             #[cfg(test)]
             refresh_epoch_test_barrier: Mutex::new(None),
+            #[cfg(test)]
+            rebuild_epoch_test_barrier: Mutex::new(None),
         }
     }
 
@@ -96,7 +102,27 @@ impl CostAnalysisService {
             Some(barrier);
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_next_rebuild_after_epoch_start(&self, barrier: Arc<tokio::sync::Barrier>) {
+        *self
+            .rebuild_epoch_test_barrier
+            .lock()
+            .expect("cost analysis rebuild test barrier mutex should not be poisoned") =
+            Some(barrier);
+    }
+
+    #[cfg(test)]
     pub(crate) async fn refresh_request(
+        &self,
+        request_record_id: i64,
+    ) -> Result<ProjectionRefreshResult, CostAnalysisRefreshError> {
+        // Explicit refresh callers may wait for the epoch owner. The shared
+        // post-commit sink uses try_lock below so bulk work cannot park fanout.
+        let _projection_operation = self.projection_operation_gate.lock().await;
+        self.refresh_request_under_gate(request_record_id).await
+    }
+
+    async fn refresh_request_under_gate(
         &self,
         request_record_id: i64,
     ) -> Result<ProjectionRefreshResult, CostAnalysisRefreshError> {
@@ -170,7 +196,21 @@ impl RequestRecordPersistedSink for CostAnalysisService {
         &self,
         context: RequestRecordPersistedContext,
     ) -> Result<(), RequestRecordPersistedSinkError> {
-        match self.refresh_request(context.request_record_id).await {
+        // The committed RequestRecord is the durable reconciliation source.
+        // Let the rebuild/rolling reconciliation pick it up without blocking
+        // credit, governance, and Metrics on the shared notification worker.
+        let Ok(_projection_operation) = self.projection_operation_gate.try_lock() else {
+            crate::debug_event!(
+                "cost_analysis.projection_refresh_deferred",
+                request_record_id = context.request_record_id,
+                reason = "projection_operation_active",
+            );
+            return Ok(());
+        };
+        match self
+            .refresh_request_under_gate(context.request_record_id)
+            .await
+        {
             Ok(result) => {
                 crate::debug_event!(
                     "cost_analysis.projection_refresh_completed",
@@ -295,7 +335,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_retries_when_rebuild_advances_the_projection_epoch() {
+    async fn rebuild_does_not_block_post_commit_notifications_and_reconciles_deferred_records() {
+        let database =
+            TestDatabase::new_sqlite_default("cost-analysis-deferred-fanout.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
+        let state = AppState::new_for_test(database.clone()).await;
+        let service = state.cost_analysis();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        service.pause_next_rebuild_after_epoch_start(Arc::clone(&barrier));
+        let rebuilding = Arc::clone(service);
+        let rebuild =
+            tokio::spawn(async move { rebuilding.rebuild_to_completion_for_test().await });
+        tokio::time::timeout(Duration::from_secs(5), barrier.wait())
+            .await
+            .unwrap();
+
+        let mut request_ids = Vec::new();
+        for suffix in 1..=3 {
+            let request_id = format!("75a50000-0000-4000-8000-{suffix:012}");
+            let record = success_record_fixture(&request_id, Utc::now().timestamp_millis() - 1_000);
+            let envelope = EvidenceEnvelopeV11::try_new(
+                record.request_id.clone(),
+                record,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            assert!(
+                state
+                    .evidence_writer()
+                    .admit_envelope(envelope)
+                    .await
+                    .accepted()
+            );
+            request_ids.push(request_id);
+        }
+        let flushed =
+            tokio::time::timeout(Duration::from_secs(2), state.evidence_writer().flush()).await;
+        // Always release the paused rebuild, including on regression failure.
+        barrier.wait().await;
+        let rebuilt = rebuild.await.unwrap();
+        assert!(
+            rebuilt.is_ok(),
+            "rebuild failed: {rebuilt:?}; status: {:?}",
+            service.status().await
+        );
+        let flushed = flushed
+            .expect("shared notifications must finish while rebuild is paused")
+            .unwrap();
+        assert_eq!(flushed.notification_completed, 3);
+        assert_eq!(state.evidence_writer().snapshot().notification_pending, 0);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while service.status().await.unwrap().mode != CostAnalysisProjectionMode::Ready {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        for request_id in request_ids {
+            let record = RequestRecordRepository::get_by_request_id(&database, &request_id)
+                .await
+                .unwrap();
+            assert!(
+                CostAnalysisRepository::load_projection(
+                    &database,
+                    record.record_id(),
+                    DatabaseWorkload::Foreground
+                )
+                .await
+                .unwrap()
+                .is_some()
+            );
+        }
+        state.shutdown_persistence().await;
+    }
+
+    #[tokio::test]
+    async fn refresh_and_rebuild_are_serialized_without_stale_epoch() {
         let database =
             TestDatabase::new_sqlite_default("r75-cost-analysis-epoch-retry.sqlite").await;
         database.seed_terminal_evidence_identity_fixture().await;
@@ -324,7 +440,16 @@ mod tests {
         let refresh =
             tokio::spawn(async move { refresh_service.refresh_request(request_record_id).await });
         barrier.wait().await;
-        let rebuild = service.start_rebuild().await.unwrap();
+        let rebuild_service = Arc::clone(&service);
+        let rebuild = tokio::spawn(async move { rebuild_service.start_rebuild().await });
+        tokio::task::yield_now().await;
+        assert!(
+            !rebuild.is_finished(),
+            "rebuild must wait for the in-flight projection refresh owner"
+        );
+        barrier.wait().await;
+        let refreshed = refresh.await.unwrap().unwrap();
+        let rebuild = rebuild.await.unwrap().unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if service.status().await.unwrap().mode == CostAnalysisProjectionMode::Ready {
@@ -335,10 +460,7 @@ mod tests {
         })
         .await
         .expect("rebuild should return to READY");
-        barrier.wait().await;
-
-        let refreshed = refresh.await.unwrap().unwrap();
-        assert_eq!(refreshed.projection_epoch, rebuild.projection_epoch);
+        assert!(refreshed.projection_epoch < rebuild.projection_epoch);
         assert_ne!(refreshed.outcome, ProjectionWriteOutcome::SkippedStaleEpoch);
         let stored = CostAnalysisRepository::load_projection(
             &database,

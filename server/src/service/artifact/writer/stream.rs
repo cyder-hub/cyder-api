@@ -651,6 +651,79 @@ impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
                     ArtifactFailureCodeV4::ItemCapacityExhausted,
                 )
             })?;
+        self.append_admitted(batch, item_permit)
+    }
+
+    fn append_when_available(
+        &mut self,
+        batch: Bytes,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), ArtifactStreamAppendErrorV4>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            if let Some(error) = self.degradation {
+                return Err(error);
+            }
+            if self.core.is_terminal() {
+                let error = ArtifactStreamAppendErrorV4::new(
+                    ArtifactPartialReasonV4::CaptureStorageInterrupted,
+                    ArtifactFailureCodeV4::WriterUnavailable,
+                );
+                self.degradation = Some(error);
+                return Err(error);
+            }
+            if batch.is_empty() {
+                return Ok(());
+            }
+            if self.force_shutdown.is_cancelled() {
+                return Err(self.degrade(
+                    ArtifactPartialReasonV4::ShutdownInterrupted,
+                    ArtifactFailureCodeV4::ShutdownInterrupted,
+                ));
+            }
+
+            let deadline = tokio::time::Instant::now() + self.completion_timeout;
+            let force_shutdown = self.force_shutdown.clone();
+            let item_capacity = Arc::clone(&self.core.shared.item_capacity);
+            let permit = tokio::select! {
+                biased;
+                () = force_shutdown.cancelled() => Err((
+                    ArtifactPartialReasonV4::ShutdownInterrupted,
+                    ArtifactFailureCodeV4::ShutdownInterrupted,
+                )),
+                () = tokio::time::sleep_until(deadline) => Err((
+                    ArtifactPartialReasonV4::Timeout,
+                    ArtifactFailureCodeV4::CompletionTimeout,
+                )),
+                permit = item_capacity.acquire_owned() => permit
+                    .map_err(|_| (
+                        ArtifactPartialReasonV4::CaptureStorageInterrupted,
+                        ArtifactFailureCodeV4::WriterUnavailable,
+                    )),
+            };
+            let item_permit = match permit {
+                Ok(permit) => permit,
+                Err((reason, code)) => return Err(self.degrade(reason, code)),
+            };
+            self.append_admitted(batch, item_permit)
+        })
+    }
+
+    fn finish(self: Box<Self>, outcome: ArtifactStreamFinalOutcomeV4) {
+        (*self).schedule_terminal(outcome);
+    }
+
+    fn abort(self: Box<Self>) {
+        (*self).schedule_abort();
+    }
+}
+
+impl ActiveArtifactStreamSession {
+    fn append_admitted(
+        &mut self,
+        batch: Bytes,
+        item_permit: OwnedSemaphorePermit,
+    ) -> Result<(), ArtifactStreamAppendErrorV4> {
         let mut plaintext = self
             .core
             .shared
@@ -745,14 +818,6 @@ impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
                 Err(self.degrade(reason, code))
             }
         }
-    }
-
-    fn finish(self: Box<Self>, outcome: ArtifactStreamFinalOutcomeV4) {
-        (*self).schedule_terminal(outcome);
-    }
-
-    fn abort(self: Box<Self>) {
-        (*self).schedule_abort();
     }
 }
 

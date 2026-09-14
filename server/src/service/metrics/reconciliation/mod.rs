@@ -173,6 +173,18 @@ impl MetricsService {
         }
 
         self.repair_in_progress.store(true, Ordering::Release);
+        #[cfg(test)]
+        {
+            let repair_test_barrier = self
+                .repair_test_barrier
+                .lock()
+                .expect("metrics repair test barrier mutex should not be poisoned")
+                .take();
+            if let Some(barrier) = repair_test_barrier {
+                barrier.wait().await;
+                barrier.wait().await;
+            }
+        }
         let repaired = async {
             let deleted =
                 delete_metrics_data_in_range(&self.database, bucket_start, bucket_end).await?;

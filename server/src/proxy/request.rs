@@ -97,7 +97,7 @@ pub(super) async fn parse_json_request(
         capture_time(),
     )
     .map_err(|_| artifact_capture_contract_error())?;
-    let artifact_capture = artifact_store.capture(capture_request);
+    let artifact_capture = artifact_store.capture_when_available(capture_request).await;
     let parsed = serde_json::from_slice(&body_bytes)
         .map(|data| {
             crate::debug_event!(

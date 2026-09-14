@@ -55,6 +55,7 @@ pub(crate) struct ArtifactWriter {
     terminal_guard: Option<TaskTerminalGuard>,
     blocking_executor: Arc<ArtifactBlockingExecutor>,
     worker_capacity: Arc<Semaphore>,
+    admission_waiters: Semaphore,
     force_shutdown: CancellationToken,
     backend: Arc<ArtifactObjectBackend>,
     shared: Arc<ArtifactWriterShared>,
@@ -154,6 +155,7 @@ impl ArtifactWriter {
             terminal_guard,
             blocking_executor,
             worker_capacity,
+            admission_waiters: Semaphore::new(config.queue_capacity),
             force_shutdown,
             backend,
             shared,
@@ -215,6 +217,14 @@ impl ArtifactWriter {
 
     pub(crate) fn runtime_snapshot(&self) -> ArtifactRuntimeSnapshot {
         self.shared.snapshot()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn hold_queue_capacity_for_test(&self) -> OwnedSemaphorePermit {
+        Arc::clone(&self.shared.item_capacity)
+            .acquire_many_owned(self.runtime_snapshot().queue_capacity as u32)
+            .await
+            .expect("test writer admission should remain open")
     }
 
     pub(crate) fn storage_backend(&self) -> super::ArtifactStorageBackendV4 {
@@ -388,6 +398,98 @@ impl ArtifactWriter {
                 return self.ready_failure(metadata, ArtifactFailureCodeV4::ItemCapacityExhausted);
             }
         };
+        self.capture_admitted(
+            parts,
+            metadata,
+            plaintext_reservation,
+            sender,
+            item_permit,
+            tokio::time::Instant::now() + self.completion_timeout,
+        )
+    }
+
+    async fn capture_when_available_inner(
+        &self,
+        request: ArtifactCaptureRequestV4,
+        plaintext_reservation: Option<ArtifactPlaintextReservation>,
+    ) -> ArtifactCaptureHandle {
+        let parts = request.into_parts();
+        let metadata = ArtifactManifestMetadata::from_parts(&parts);
+        let sender = self
+            .sender
+            .lock()
+            .expect("Artifact Writer sender mutex poisoned")
+            .as_ref()
+            .cloned();
+        let Some(sender) = sender else {
+            return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+        };
+        if !self.shared.is_accepting() {
+            return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+        }
+
+        // Waiting bodies count against the same plaintext budget as queued work.
+        // A separate item bound also covers empty bodies and waiter metadata.
+        let _waiter = match self.admission_waiters.try_acquire() {
+            Ok(permit) => permit,
+            Err(_) => {
+                return self.ready_failure(metadata, ArtifactFailureCodeV4::ItemCapacityExhausted);
+            }
+        };
+        let plaintext_reservation = match plaintext_reservation {
+            Some(reservation) => reservation,
+            None => match self.shared.try_reserve_plaintext(parts.body.len()) {
+                Ok(reservation) => reservation,
+                Err(code) => return self.ready_failure(metadata, code),
+            },
+        };
+        if !plaintext_reservation
+            .shared
+            .as_ref()
+            .is_some_and(|shared| Arc::ptr_eq(shared, &self.shared))
+        {
+            return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+        }
+        if plaintext_reservation.reserved_bytes() < parts.body.len() {
+            return self.ready_failure(metadata, ArtifactFailureCodeV4::ByteCapacityExhausted);
+        }
+        let deadline = tokio::time::Instant::now() + self.completion_timeout;
+        let permit = tokio::select! {
+            biased;
+            () = self.force_shutdown.cancelled() => Err(ArtifactFailureCodeV4::ShutdownInterrupted),
+            () = tokio::time::sleep_until(deadline) => Err(ArtifactFailureCodeV4::CompletionTimeout),
+            permit = Arc::clone(&self.shared.item_capacity).acquire_owned() => {
+                permit.map_err(|_| ArtifactFailureCodeV4::WriterUnavailable)
+            }
+        };
+        let item_permit = match permit {
+            Ok(permit) if self.shared.is_accepting() => permit,
+            Ok(_) => {
+                return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            }
+            Err(code) => {
+                return self.ready_failure(metadata, code);
+            }
+        };
+        self.capture_admitted(
+            parts,
+            metadata,
+            Some(plaintext_reservation),
+            sender,
+            item_permit,
+            deadline,
+        )
+    }
+
+    fn capture_admitted(
+        &self,
+        parts: super::ArtifactCaptureRequestPartsV4,
+        metadata: ArtifactManifestMetadata,
+        plaintext_reservation: Option<ArtifactPlaintextReservation>,
+        sender: mpsc::Sender<ArtifactWriterCommand>,
+        item_permit: OwnedSemaphorePermit,
+        deadline: tokio::time::Instant,
+    ) -> ArtifactCaptureHandle {
         let disk_reservation = match gzip_worst_case_reservation(parts.body.len()) {
             Some(value) => value,
             None => {
@@ -439,7 +541,7 @@ impl ArtifactWriter {
             metadata,
             body: parts.body,
             completion,
-            deadline: tokio::time::Instant::now() + self.completion_timeout,
+            deadline,
             _ownership: ownership,
             _plaintext_reservation: plaintext_reservation,
             _disk_reservation: disk_reservation,
@@ -493,6 +595,67 @@ impl ArtifactWriter {
                 return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
             }
         };
+        self.start_stream_admitted(metadata, sender, item_permit)
+    }
+
+    async fn start_stream_when_available_inner(
+        &self,
+        request: ArtifactStreamCaptureRequestV4,
+    ) -> ArtifactStreamCapture {
+        let sender = self
+            .sender
+            .lock()
+            .expect("Artifact Writer sender mutex poisoned")
+            .as_ref()
+            .cloned();
+        let Some(sender) = sender else {
+            let parts = request.into_parts();
+            let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
+            let handle = self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+        };
+        if !self.shared.is_accepting() {
+            let parts = request.into_parts();
+            let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
+            let handle = self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+        }
+
+        let deadline = tokio::time::Instant::now() + self.completion_timeout;
+        let permit = tokio::select! {
+            biased;
+            () = self.force_shutdown.cancelled() => Err(ArtifactFailureCodeV4::ShutdownInterrupted),
+            () = tokio::time::sleep_until(deadline) => Err(ArtifactFailureCodeV4::CompletionTimeout),
+            permit = Arc::clone(&self.shared.item_capacity).acquire_owned() => {
+                permit.map_err(|_| ArtifactFailureCodeV4::WriterUnavailable)
+            }
+        };
+        let item_permit = match permit {
+            Ok(permit) if self.shared.is_accepting() => permit,
+            Ok(_) => {
+                let parts = request.into_parts();
+                let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
+                let handle = self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+                return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+            }
+            Err(code) => {
+                let parts = request.into_parts();
+                let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
+                let handle = self.ready_failure(metadata, code);
+                return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+            }
+        };
+        let parts = request.into_parts();
+        let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
+        self.start_stream_admitted(metadata, sender, item_permit)
+    }
+
+    fn start_stream_admitted(
+        &self,
+        metadata: ArtifactManifestMetadata,
+        sender: mpsc::Sender<ArtifactWriterCommand>,
+        item_permit: OwnedSemaphorePermit,
+    ) -> ArtifactStreamCapture {
         let disk_bytes = match gzip_worst_case_reservation(0) {
             Some(bytes) => bytes,
             None => {
@@ -646,6 +809,14 @@ impl ArtifactStore for ArtifactWriter {
         self.capture_inner(request, None)
     }
 
+    fn capture_when_available(
+        &self,
+        request: ArtifactCaptureRequestV4,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ArtifactCaptureHandle> + Send + '_>>
+    {
+        Box::pin(self.capture_when_available_inner(request, None))
+    }
+
     fn capture_with_plaintext_reservation(
         &self,
         request: ArtifactCaptureRequestV4,
@@ -654,8 +825,25 @@ impl ArtifactStore for ArtifactWriter {
         ArtifactWriter::capture_with_plaintext_reservation(self, request, reservation)
     }
 
+    fn capture_with_plaintext_reservation_when_available(
+        &self,
+        request: ArtifactCaptureRequestV4,
+        reservation: ArtifactPlaintextReservation,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ArtifactCaptureHandle> + Send + '_>>
+    {
+        Box::pin(self.capture_when_available_inner(request, Some(reservation)))
+    }
+
     fn start_stream(&self, request: ArtifactStreamCaptureRequestV4) -> ArtifactStreamCapture {
         self.start_stream_inner(request)
+    }
+
+    fn start_stream_when_available(
+        &self,
+        request: ArtifactStreamCaptureRequestV4,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ArtifactStreamCapture> + Send + '_>>
+    {
+        Box::pin(self.start_stream_when_available_inner(request))
     }
 }
 

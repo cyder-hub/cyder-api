@@ -73,6 +73,7 @@ async fn upstream_capture_submits_the_same_reference_counted_transport_body() {
         RequestRecordId::parse(REQUEST_ID).unwrap(),
         &body,
     )
+    .await
     .expect("typed capture request should form");
     let manifest = handle.resolve().await.unwrap();
     let captured = store.capture.lock().unwrap().take().unwrap();

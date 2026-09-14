@@ -133,6 +133,11 @@ enum ScriptedReply {
         first_event: GoldenEvent,
         dropped: Arc<DropSignal>,
     },
+    GatedHangingSse {
+        first_event: GoldenEvent,
+        gate: Arc<UpstreamReplyGate>,
+        dropped: Arc<DropSignal>,
+    },
     InterruptedSse {
         first_event: GoldenEvent,
     },
@@ -314,6 +319,21 @@ impl TestUpstream {
                                 builder = builder.header("content-encoding", content_encoding);
                             }
                             builder.body(Body::from_stream(stream)).unwrap()
+                        }
+                        ScriptedReply::GatedHangingSse { first_event, gate, dropped } => {
+                            let stream = async_stream::stream! {
+                                let _guard = ResponseBodyDropGuard(dropped);
+                                yield Ok::<Bytes, std::io::Error>(Bytes::from(events_to_sse_bytes(&[first_event.clone()])));
+                                gate.mark_arrived();
+                                gate.wait_released().await;
+                                yield Ok::<Bytes, std::io::Error>(Bytes::from(events_to_sse_bytes(&[first_event])));
+                                std::future::pending::<()>().await;
+                            };
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, "text/event-stream")
+                                .body(Body::from_stream(stream))
+                                .unwrap()
                         }
                         ScriptedReply::HangingSse { first_event, dropped } => {
                             let stream = async_stream::stream! {

@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+fn r98_eight_mib_non_stream_response_keeps_complete_artifacts_and_releases_budgets() {
+    const CONTENT_BYTES: usize = 8 * 1024 * 1024;
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("OpenAI fixture");
+    run_case(name, move |context| async move {
+        let mut upstream_body = fixture.non_stream.upstream_response.clone();
+        upstream_body["choices"][0]["message"]["content"] = json!("x".repeat(CONTENT_BYTES));
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: upstream_body,
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("8 MiB response should remain readable");
+        let body: Value = serde_json::from_slice(&body).expect("large response should remain JSON");
+        assert_eq!(
+            body["choices"][0]["message"]["content"]
+                .as_str()
+                .map(str::len),
+            Some(CONTENT_BYTES)
+        );
+
+        let record = router.wait_for_record(RequestRecordStatus::Success).await;
+        wait_for_artifact_success(&router.app_state, 4).await;
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database(),
+            &request_id,
+        )
+        .await
+        .expect("large response Artifact metadata should query");
+        assert_eq!(artifacts.len(), 4);
+        assert!(artifacts.iter().all(|artifact| {
+            artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV4::Complete
+        }));
+        assert!(artifacts.iter().any(|artifact| {
+            artifact.initial_manifest.artifact_kind() == ArtifactKindV4::UpstreamResponse
+                && artifact
+                    .initial_manifest
+                    .original_size_bytes()
+                    .is_some_and(|bytes| bytes >= CONTENT_BYTES as i64)
+        }));
+        assert_eq!(record.request_id, request_id);
+        assert_artifact_runtime_released(&router.app_state, &request_id).await;
+        router.wait_for_api_key_lease_release().await;
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
 fn upstream_stream_body_limit_allows_an_exact_complete_terminal() {
     const LIMIT: usize = 1_048_576;
     let (name, fixture) = fixtures()

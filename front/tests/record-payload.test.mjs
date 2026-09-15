@@ -713,13 +713,14 @@ test("any non-abort content stream failure refreshes lifecycle metadata", async 
 });
 
 test("Payload UI uses the shared raw auth path, route-lazy loading, and no persistent body owner", async () => {
-  const [http, refresh, records, page, panel, composable, store] =
+  const [http, refresh, records, page, panel, workbench, composable, store] =
     await Promise.all([
       readSource("src/services/http.ts"),
       readSource("src/services/httpAuthRefresh.ts"),
       readSource("src/services/records.ts"),
       readSource("src/pages/record/RecordPage.vue"),
       readSource("src/pages/record/components/RecordPayloadPanel.vue"),
+      readSource("src/pages/record/components/payload/PayloadAnalysisWorkbench.vue"),
       readSource("src/pages/record/composables/useRecordPayload.ts"),
       readSource("src/store/requestRecordStore.ts"),
     ]);
@@ -742,7 +743,8 @@ test("Payload UI uses the shared raw auth path, route-lazy loading, and no persi
     page,
     /onBeforeUnmount\(\(\) => \{[\s\S]*payload\.reset\(\);[\s\S]*payloadAnalysis\.dispose\(\);[\s\S]*\}\);/,
   );
-  assert.match(panel, /PayloadStageMatrix/);
+  assert.doesNotMatch(panel, /PayloadStageMatrix/);
+  assert.match(workbench, /PayloadStageMatrix/);
   assert.match(panel, /PayloadAnalysisWorkbench/);
   assert.match(page, /:payload-analysis-active="payloadAnalysis\.active\.value"/);
   assert.match(page, /@cancel-payload-analysis="payloadAnalysis\.cancel\('user'\)"/);

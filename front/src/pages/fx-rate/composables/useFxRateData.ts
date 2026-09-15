@@ -2,6 +2,7 @@ import { computed, ref } from "vue";
 
 import * as fxRateService from "@/services/fxRates";
 import type {
+  FxCurrentRates,
   FxRateFact,
   FxRateStatus,
   FxRefreshResult,
@@ -15,11 +16,15 @@ export function useFxRateData() {
   const status = ref<FxRateStatus | null>(null);
   const statusLoading = ref(false);
   const statusError = ref("");
+  const currentRates = ref<FxCurrentRates | null>(null);
+  const currentLoading = ref(false);
+  const currentError = ref("");
   const facts = ref<FxRateFact[]>([]);
   const factsLoading = ref(false);
   const factsError = ref("");
   const nextCursor = ref<{ observedAt: number; id: number } | null>(null);
   let statusGeneration = 0;
+  let currentGeneration = 0;
   let factGeneration = 0;
 
   const latestFact = computed(() =>
@@ -43,6 +48,24 @@ export function useFxRateData() {
       throw error;
     } finally {
       if (generation === statusGeneration) statusLoading.value = false;
+    }
+  }
+
+  async function loadCurrent() {
+    const generation = ++currentGeneration;
+    currentLoading.value = true;
+    currentError.value = "";
+    try {
+      const result = await fxRateService.getCurrentFxRates();
+      if (generation === currentGeneration) currentRates.value = result;
+      return result;
+    } catch (error: unknown) {
+      if (generation === currentGeneration) {
+        currentError.value = normalizeError(error).message;
+      }
+      throw error;
+    } finally {
+      if (generation === currentGeneration) currentLoading.value = false;
     }
   }
 
@@ -81,7 +104,7 @@ export function useFxRateData() {
   }
 
   async function loadAll() {
-    await Promise.allSettled([loadStatus(), loadFacts()]);
+    await Promise.allSettled([loadStatus(), loadCurrent(), loadFacts()]);
   }
 
   async function ensureFactVisible(factId: number) {
@@ -96,7 +119,7 @@ export function useFxRateData() {
   }
 
   async function reconcile() {
-    await Promise.allSettled([loadStatus(), loadFacts()]);
+    await Promise.allSettled([loadStatus(), loadCurrent(), loadFacts()]);
   }
 
   async function runMutation<T extends ManualFxRateResult | FxRefreshResult>(
@@ -137,12 +160,16 @@ export function useFxRateData() {
     status,
     statusLoading,
     statusError,
+    currentRates,
+    currentLoading,
+    currentError,
     facts,
     factsLoading,
     factsError,
     nextCursor,
     latestFact,
     loadStatus,
+    loadCurrent,
     loadFacts,
     loadAll,
     ensureFactVisible,

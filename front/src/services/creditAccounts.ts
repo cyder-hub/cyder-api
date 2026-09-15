@@ -4,9 +4,20 @@ import type {
   CreditAccountDetail,
   CreditAdjustmentPayload,
   CreditAdjustmentResult,
+  CreditConsumptionQueryRequest,
+  CreditConsumptionQueryResponse,
   CreditReplenishmentPlanPayload,
   CreditTransactionPage,
 } from "./types";
+
+export function queryCreditAccountConsumption(
+  payload: CreditConsumptionQueryRequest,
+  signal?: AbortSignal,
+): Promise<CreditConsumptionQueryResponse> {
+  return request.post("/ai/manager/api/credit-accounts/consumption/query", payload, {
+    signal,
+  });
+}
 
 export function getCreditAccount(id: number): Promise<CreditAccountDetail> {
   return request.get(`/ai/manager/api/credit-accounts/${id}`);

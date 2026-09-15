@@ -1,5 +1,6 @@
 <template>
   <article
+    :data-diagnostic-event-sequence="event.sequence"
     class="rounded-lg border border-gray-200 bg-white p-4"
     :class="problem ? 'border-l-2 border-l-red-500' : ''"
   >

@@ -420,7 +420,7 @@ async function handleDisablePlan() {
     />
 
     <Dialog v-model:open="showDisablePlan">
-      <DialogContent class="sm:max-w-md">
+      <DialogContent layer="nested" class="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{{ t("creditAccount.plan.disableTitle") }}</DialogTitle>
           <DialogDescription>{{ t("creditAccount.plan.disableDescription") }}</DialogDescription>

@@ -6,6 +6,7 @@ use thiserror::Error;
 use {
     cyder_database::{
         cost_fact::{CostFactRepository, CostFactRepositoryError},
+        cost_usd::{PersistedUsdCostFact, PersistedUsdInitialPayload},
         credit_account::{
             CreditAccountRepository, CreditAccountRepositoryError, PersistedCreditSettlement,
         },
@@ -13,12 +14,15 @@ use {
         reported_cost_evidence::{
             ReportedCostEvidenceRepository, ReportedCostEvidenceRepositoryError,
         },
-        request_record::RequestRecordRepository,
+        request_record::{RequestRecordRepository, RequestUsdEvidence},
     },
     cyder_domain::cost::rating::{
         AdjustmentMathV1, CostFactContextV1, CostFactIssue, CostFactLine, MoneyPicos, RatingStatus,
         ReportedCostEvidence, ReportedCostProfile, ReportedCostState, SelectedBandV1,
         StoredCostFactV1,
+    },
+    cyder_domain::cost::{
+        UsdCaptureSource, UsdCostCoverage, UsdFxSnapshot, UsdUnavailableReason, UsdValuation,
     },
     cyder_domain::credit::CreditSettlementStatus,
     cyder_domain::enums::{BillingMode, CostNonBillableReason},
@@ -200,6 +204,194 @@ pub struct CostFactView {
     pub reported: Option<ReportedCostView>,
     pub comparison: CostComparison,
     pub settlement: Option<CreditSettlementView>,
+    pub usd: UsdCostEvidenceView,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UsdCostEvidenceStatus {
+    Available,
+    Unavailable,
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExactRatioView {
+    pub numerator: String,
+    pub denominator: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsdFxSnapshotView {
+    pub source_currency_code: String,
+    pub ratio: ExactRatioView,
+    pub fact_id: Option<i64>,
+    pub observation_id: Option<i64>,
+    pub derivation: Option<cyder_domain::enums::FxRateDerivation>,
+    pub provider: Option<cyder_domain::enums::FxRateProvider>,
+    pub published_at: Option<i64>,
+    pub observed_at: Option<i64>,
+    pub effective_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsdSourceCostView {
+    pub coverage: UsdCostCoverage,
+    pub currency_code: Option<String>,
+    pub amount_picos: Option<String>,
+    pub pricing_at: i64,
+    pub rating_fingerprint: String,
+    pub detail_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsdCostFactView {
+    pub schema_version: u16,
+    pub request_record_id: i64,
+    pub source: UsdSourceCostView,
+    pub fx: UsdFxSnapshotView,
+    pub usd_amount_picos: String,
+    pub capture_source: UsdCaptureSource,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UsdValuationView {
+    Available {
+        coverage: UsdCostCoverage,
+        source_currency_code: String,
+        source_amount_picos: String,
+        usd_amount_picos: String,
+        fx: UsdFxSnapshotView,
+    },
+    Unavailable {
+        coverage: UsdCostCoverage,
+        source_currency_code: Option<String>,
+        source_amount_picos: Option<String>,
+        reason: UsdUnavailableReason,
+        fx: Option<UsdFxSnapshotView>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsdInitialCaptureView {
+    pub source: UsdSourceCostView,
+    pub valuation: UsdValuationView,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsdCostEvidenceView {
+    pub status: UsdCostEvidenceStatus,
+    pub fact: Option<UsdCostFactView>,
+    pub initial: Option<UsdInitialCaptureView>,
+}
+
+fn exact_ratio(value: cyder_domain::fx::FxRatio) -> ExactRatioView {
+    ExactRatioView {
+        numerator: value.numerator().to_string(),
+        denominator: value.denominator().to_string(),
+    }
+}
+
+fn bytes_hex(value: &[u8; 32]) -> String {
+    value.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn usd_fx_view(value: &UsdFxSnapshot) -> UsdFxSnapshotView {
+    UsdFxSnapshotView {
+        source_currency_code: value.source_currency().as_str().to_string(),
+        ratio: exact_ratio(value.ratio()),
+        fact_id: value.fact_id(),
+        observation_id: value.observation_id(),
+        derivation: value.derivation(),
+        provider: value.provider(),
+        published_at: value.published_at(),
+        observed_at: value.observed_at(),
+        effective_at: value.effective_at(),
+    }
+}
+
+fn usd_source_view(value: &cyder_domain::cost::UsdSourceCost) -> UsdSourceCostView {
+    UsdSourceCostView {
+        coverage: value.coverage(),
+        currency_code: value
+            .currency()
+            .map(|currency| currency.as_str().to_string()),
+        amount_picos: value.amount_picos().map(|amount| amount.to_string()),
+        pricing_at: value.pricing_at(),
+        rating_fingerprint: value.rating_fingerprint().as_hex(),
+        detail_sha256: bytes_hex(&value.detail_sha256()),
+    }
+}
+
+fn usd_valuation_view(value: &UsdValuation) -> UsdValuationView {
+    match value {
+        UsdValuation::Available(value) => UsdValuationView::Available {
+            coverage: value.coverage(),
+            source_currency_code: value.source_currency().as_str().to_string(),
+            source_amount_picos: value.source_amount_picos().to_string(),
+            usd_amount_picos: value.usd_amount_picos().to_string(),
+            fx: usd_fx_view(value.fx()),
+        },
+        UsdValuation::Unavailable(value) => UsdValuationView::Unavailable {
+            coverage: value.coverage(),
+            source_currency_code: value
+                .source_currency()
+                .map(|currency| currency.as_str().to_string()),
+            source_amount_picos: value.source_amount_picos().map(|amount| amount.to_string()),
+            reason: value.reason(),
+            fx: value.fx().map(usd_fx_view),
+        },
+    }
+}
+
+impl From<&PersistedUsdCostFact> for UsdCostFactView {
+    fn from(value: &PersistedUsdCostFact) -> Self {
+        let fact = &value.fact;
+        Self {
+            schema_version: fact.schema_version(),
+            request_record_id: value.request_record_id,
+            source: usd_source_view(fact.source()),
+            fx: usd_fx_view(fact.fx()),
+            usd_amount_picos: fact.usd_amount_picos().to_string(),
+            capture_source: fact.capture_source(),
+            created_at: fact.created_at(),
+        }
+    }
+}
+
+impl From<&PersistedUsdInitialPayload> for UsdInitialCaptureView {
+    fn from(value: &PersistedUsdInitialPayload) -> Self {
+        Self {
+            source: usd_source_view(value.payload.source()),
+            valuation: usd_valuation_view(value.payload.valuation()),
+        }
+    }
+}
+
+impl From<RequestUsdEvidence> for UsdCostEvidenceView {
+    fn from(value: RequestUsdEvidence) -> Self {
+        let fact = value.fact.as_ref().map(UsdCostFactView::from);
+        let initial = value
+            .initial_payload
+            .as_ref()
+            .map(UsdInitialCaptureView::from);
+        let status = if fact.is_some() {
+            UsdCostEvidenceStatus::Available
+        } else if initial.as_ref().is_some_and(|initial| {
+            matches!(initial.valuation, UsdValuationView::Unavailable { .. })
+        }) {
+            UsdCostEvidenceStatus::Unavailable
+        } else {
+            UsdCostEvidenceStatus::Missing
+        };
+        Self {
+            status,
+            fact,
+            initial,
+        }
+    }
 }
 
 pub struct CostFactAdminService {
@@ -224,6 +416,13 @@ impl CostFactAdminService {
         .await
         .map_err(|error| map_request_read_error(error, request_id))?;
         let request_record_id = row.record_id();
+        let usd = RequestRecordRepository::get_usd_evidence_by_request_id(
+            &self.mutation_runner.database(),
+            request_id,
+        )
+        .await
+        .map_err(|error| map_request_read_error(error, request_id))?
+        .into();
         let local = CostFactRepository::load(&self.mutation_runner.database(), request_record_id)
             .await?
             .map(|persisted| LocalCostFactView {
@@ -249,6 +448,7 @@ impl CostFactAdminService {
             reported,
             comparison,
             settlement,
+            usd,
         })
     }
 }

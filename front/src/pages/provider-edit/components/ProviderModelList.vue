@@ -105,9 +105,9 @@
       </MobileCrudCard>
     </div>
 
-    <div v-if="editingData.models.length" class="hidden overflow-x-auto border border-gray-200 md:block">
-      <Table>
-        <TableHeader>
+    <div v-if="editingData.models.length" class="hidden overflow-hidden border border-gray-200 md:block">
+      <Table scroll container-class="h-auto max-h-[32rem]">
+        <TableHeader sticky>
           <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
             <TableHead>{{ $t("providerEditPage.tableHeaderModelId") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.tableHeaderMappedModelId") }}</TableHead>

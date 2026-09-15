@@ -29,6 +29,7 @@ pub mod api_key_acl_rule;
 pub mod api_key_rollup;
 pub mod cost_analysis;
 pub mod cost_fact;
+pub mod cost_usd;
 pub mod credit;
 pub mod credit_account;
 pub mod credit_replenishment;
@@ -261,6 +262,8 @@ const POSTGRES_CLEAN_BASELINE_MIGRATIONS: EmbeddedMigrations =
 
 const TERMINAL_BASELINE_VERSION: &str = "20260907090000";
 const R97_PORTABLE_V2_ONLY_VERSION: &str = "20260911090000";
+const REQUEST_USD_COST_VERSION: &str = "20260915090000";
+const COST_ANALYSIS_USD_PROJECTION_VERSION: &str = "20260915100000";
 const TERMINAL_TABLE_NAMES: &[&str] = &[
     "api_key",
     "api_key_credential",
@@ -314,6 +317,62 @@ const TERMINAL_TABLE_NAMES: &[&str] = &[
     "upstream_source_version",
     "usage_fact",
 ];
+const CURRENT_TABLE_NAMES: &[&str] = &[
+    "api_key",
+    "api_key_credential",
+    "api_key_quota_rollup",
+    "api_key_version",
+    "api_key_version_acl_rule",
+    "cost_analysis_measure_projection",
+    "cost_analysis_projection_state",
+    "cost_analysis_request_projection",
+    "cost_fact",
+    "cost_usd_backfill_run",
+    "cost_usd_fact",
+    "credit_account",
+    "credit_adjustment_receipt",
+    "credit_balance_projection",
+    "credit_replenishment_cycle",
+    "credit_replenishment_plan",
+    "credit_replenishment_plan_version",
+    "credit_settlement",
+    "credit_transaction",
+    "fx_rate_fact",
+    "fx_rate_observation",
+    "fx_rate_source_state",
+    "logical_model",
+    "logical_model_version",
+    "manager_auth_instance",
+    "manager_credential",
+    "manager_totp_recovery_code",
+    "metric_http_status_rollup_minute",
+    "metric_ingested_request_record",
+    "metric_request_rollup_minute",
+    "metric_usage_rollup_minute",
+    "model",
+    "model_version",
+    "model_version_source_binding",
+    "portable_config_import_receipt",
+    "pricing_adjustment",
+    "provider",
+    "provider_credential",
+    "provider_version",
+    "rate_card",
+    "rate_card_version",
+    "reported_cost_evidence",
+    "request_artifact",
+    "request_diagnostic",
+    "request_patch_variant",
+    "request_patch_variant_version",
+    "request_record",
+    "request_record_detail",
+    "request_record_usd_initial",
+    "request_transform_issue_projection",
+    "request_transform_segment_projection",
+    "upstream_source",
+    "upstream_source_version",
+    "usage_fact",
+];
 
 type MigrationBootstrapResult<T = ()> = Result<T, Box<dyn StdError + Send + Sync>>;
 
@@ -353,7 +412,7 @@ impl fmt::Display for UnsupportedSchemaError {
 impl StdError for UnsupportedSchemaError {}
 
 fn expected_terminal_tables() -> Vec<&'static str> {
-    let mut tables = TERMINAL_TABLE_NAMES.to_vec();
+    let mut tables = CURRENT_TABLE_NAMES.to_vec();
     tables.sort_unstable();
     tables
 }
@@ -432,13 +491,34 @@ fn classify_schema(
         return Ok(SchemaState::Empty);
     }
     let expected = expected_terminal_tables();
-    let exact_tables = tables
+    let exact_current_tables = tables
         .iter()
         .map(String::as_str)
         .eq(expected.iter().copied());
-    let known_versions = versions == [TERMINAL_BASELINE_VERSION]
+    let mut expected_baseline = TERMINAL_TABLE_NAMES.to_vec();
+    expected_baseline.sort_unstable();
+    let exact_baseline_tables = tables
+        .iter()
+        .map(String::as_str)
+        .eq(expected_baseline.iter().copied());
+    let known_baseline_versions = versions == [TERMINAL_BASELINE_VERSION]
         || versions == [TERMINAL_BASELINE_VERSION, R97_PORTABLE_V2_ONLY_VERSION];
-    if exact_tables && known_versions {
+    let known_current_versions = versions
+        == [
+            TERMINAL_BASELINE_VERSION,
+            R97_PORTABLE_V2_ONLY_VERSION,
+            REQUEST_USD_COST_VERSION,
+            COST_ANALYSIS_USD_PROJECTION_VERSION,
+        ]
+        || versions
+            == [
+                TERMINAL_BASELINE_VERSION,
+                R97_PORTABLE_V2_ONLY_VERSION,
+                REQUEST_USD_COST_VERSION,
+            ];
+    if (exact_baseline_tables && known_baseline_versions)
+        || (exact_current_tables && known_current_versions)
+    {
         return Ok(SchemaState::Known);
     }
     Err(Box::new(UnsupportedSchemaError { backend }))

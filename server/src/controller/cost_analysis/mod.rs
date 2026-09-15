@@ -15,12 +15,15 @@ use crate::{
         cost_analysis::{
             AMOUNT_OUT_OF_RANGE_CODE, CostAnalysisError, CostAnalysisExportFile,
             CostAnalysisExportPreview, CostAnalysisExportPreviewRequest, CostAnalysisExportRequest,
-            CostAnalysisFacetsRequest, CostAnalysisFacetsResponse, CostAnalysisQueryRequest,
-            CostAnalysisQueryResponse, CostAnalysisRebuildRequest, CostAnalysisRebuildResult,
-            CostAnalysisReconciliationRequest, CostAnalysisReconciliationResult,
-            CostAnalysisRequestsRequest, CostAnalysisRequestsResponse, CostAnalysisStatus,
+            CostAnalysisFacetsRequest, CostAnalysisFacetsResponse,
+            CostAnalysisPeriodSummaryRequest, CostAnalysisPeriodSummaryResponse,
+            CostAnalysisQueryRequest, CostAnalysisQueryResponse, CostAnalysisRebuildRequest,
+            CostAnalysisRebuildResult, CostAnalysisReconciliationRequest,
+            CostAnalysisReconciliationResult, CostAnalysisRequestsRequest,
+            CostAnalysisRequestsResponse, CostAnalysisStatus, CostAnalysisUsdBackfillRequest,
             EXPORT_TOO_LARGE_CODE, PROJECTION_UNAVAILABLE_CODE, QUERY_SCOPE_TOO_LARGE_CODE,
-            REBUILD_IN_PROGRESS_CODE,
+            REBUILD_IN_PROGRESS_CODE, USD_BACKFILL_ALREADY_RUNNING_CODE, USD_BACKFILL_NO_WORK_CODE,
+            USD_BACKFILL_SHUTTING_DOWN_CODE, UsdBackfillStartError,
         },
     },
     utils::HttpResult,
@@ -31,6 +34,7 @@ struct CostAnalysisHttpError {
     status: StatusCode,
     code: usize,
     message: String,
+    data: Option<serde_json::Value>,
 }
 
 impl CostAnalysisHttpError {
@@ -39,6 +43,7 @@ impl CostAnalysisHttpError {
             status: StatusCode::BAD_REQUEST,
             code: 1001,
             message: message.into(),
+            data: None,
         }
     }
 
@@ -47,6 +52,21 @@ impl CostAnalysisHttpError {
             status,
             code: usize::from(code),
             message: message.into(),
+            data: None,
+        }
+    }
+
+    fn domain_with_data(
+        status: StatusCode,
+        code: u16,
+        message: &'static str,
+        data: serde_json::Value,
+    ) -> Self {
+        Self {
+            status,
+            code: usize::from(code),
+            message: message.into(),
+            data: Some(data),
         }
     }
 
@@ -55,6 +75,7 @@ impl CostAnalysisHttpError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: 1100,
             message: message.into(),
+            data: None,
         }
     }
 }
@@ -100,16 +121,43 @@ impl From<CostAnalysisError> for CostAnalysisHttpError {
     }
 }
 
+impl From<UsdBackfillStartError> for CostAnalysisHttpError {
+    fn from(error: UsdBackfillStartError) -> Self {
+        match error {
+            UsdBackfillStartError::AlreadyRunning(run) => Self::domain_with_data(
+                StatusCode::CONFLICT,
+                USD_BACKFILL_ALREADY_RUNNING_CODE,
+                "USD_BACKFILL_ALREADY_RUNNING",
+                serde_json::to_value(run).unwrap_or_else(|_| serde_json::json!({})),
+            ),
+            UsdBackfillStartError::NoWork => Self::domain(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                USD_BACKFILL_NO_WORK_CODE,
+                "USD_BACKFILL_NO_WORK",
+            ),
+            UsdBackfillStartError::ShuttingDown => Self::domain(
+                StatusCode::SERVICE_UNAVAILABLE,
+                USD_BACKFILL_SHUTTING_DOWN_CODE,
+                "USD_BACKFILL_SHUTTING_DOWN",
+            ),
+            UsdBackfillStartError::Storage(_) => {
+                crate::error_event!("cost_analysis.usd_backfill_start_failed");
+                Self::internal("USD backfill operation failed")
+            }
+        }
+    }
+}
+
 impl IntoResponse for CostAnalysisHttpError {
     fn into_response(self) -> Response {
-        (
-            self.status,
-            Json(serde_json::json!({
-                "code": self.code,
-                "msg": self.message,
-            })),
-        )
-            .into_response()
+        let mut body = serde_json::json!({
+            "code": self.code,
+            "msg": self.message,
+        });
+        if let Some(data) = self.data {
+            body["data"] = data;
+        }
+        (self.status, Json(body)).into_response()
     }
 }
 
@@ -154,6 +202,20 @@ async fn query(
         app_state
             .cost_analysis()
             .query(request, app_state.cost_analysis_timezone())
+            .await
+            .map_err(CostAnalysisHttpError::from)?,
+    ))
+}
+
+async fn period_summary(
+    State(app_state): State<Arc<AppState>>,
+    payload: Result<Json<CostAnalysisPeriodSummaryRequest>, JsonRejection>,
+) -> Result<HttpResult<CostAnalysisPeriodSummaryResponse>, CostAnalysisHttpError> {
+    let request = json_payload(payload)?;
+    Ok(HttpResult::new(
+        app_state
+            .cost_analysis()
+            .period_summary(request, app_state.cost_analysis_timezone())
             .await
             .map_err(CostAnalysisHttpError::from)?,
     ))
@@ -281,6 +343,32 @@ async fn rebuild(
     ))
 }
 
+async fn usd_backfill_start(
+    State(app_state): State<Arc<AppState>>,
+    payload: Result<Json<CostAnalysisUsdBackfillRequest>, JsonRejection>,
+) -> Result<HttpResult<cyder_database::cost_usd::CostUsdBackfillRun>, CostAnalysisHttpError> {
+    let _request = json_payload(payload)?;
+    Ok(HttpResult::new(
+        app_state
+            .start_usd_backfill()
+            .await
+            .map_err(CostAnalysisHttpError::from)?,
+    ))
+}
+
+async fn usd_backfill_status(
+    State(app_state): State<Arc<AppState>>,
+) -> Result<HttpResult<Option<cyder_database::cost_usd::CostUsdBackfillRun>>, CostAnalysisHttpError>
+{
+    Ok(HttpResult::new(
+        app_state
+            .cost_analysis()
+            .usd_backfill_status()
+            .await
+            .map_err(|_| CostAnalysisHttpError::internal("USD backfill operation failed"))?,
+    ))
+}
+
 pub(super) fn create_cost_analysis_router() -> StateRouter {
     create_state_router().nest(
         "/cost-analysis",
@@ -288,12 +376,17 @@ pub(super) fn create_cost_analysis_router() -> StateRouter {
             .route("/status", get(status))
             .route("/facets", post(facets))
             .route("/query", post(query))
+            .route("/period-summary", post(period_summary))
             .route("/requests", post(requests))
             .route("/export/preview", post(export_preview))
             .route("/export", post(export))
             .route("/reconciliation/preview", post(reconciliation_preview))
             .route("/reconciliation/run", post(reconciliation_run))
             .route("/rebuild", post(rebuild))
+            .route(
+                "/usd-backfill",
+                post(usd_backfill_start).get(usd_backfill_status),
+            )
             .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND }),
     )
 }

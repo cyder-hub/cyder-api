@@ -203,7 +203,7 @@ async fn r54_cost_analysis_scope_endpoints_share_filters_and_export_fingerprint(
 }
 
 #[tokio::test]
-async fn nine_routes_have_strict_methods_json_and_csv_contracts() {
+async fn ten_routes_have_strict_methods_json_and_csv_contracts() {
     let database = TestDatabase::new_sqlite_default("r75-cost-analysis-controller.sqlite").await;
     let app_state = ready_app_state(database).await;
     let (status_code, status_body) =
@@ -216,6 +216,10 @@ async fn nine_routes_have_strict_methods_json_and_csv_contracts() {
         (
             "/cost-analysis/query",
             json!({"scope": scope(), "interval": "DAY", "top_n": 5}),
+        ),
+        (
+            "/cost-analysis/period-summary",
+            json!({"scope": scope(), "interval": "DAY"}),
         ),
         (
             "/cost-analysis/requests",
@@ -234,6 +238,33 @@ async fn nine_routes_have_strict_methods_json_and_csv_contracts() {
         assert_eq!(status, StatusCode::OK, "{path}: {body}");
         assert_eq!(body["code"], 0, "{path}: {body}");
     }
+
+    let (invalid_interval, invalid_interval_body) = send(
+        &app_state,
+        Method::POST,
+        "/cost-analysis/period-summary",
+        Some(json!({"scope": scope(), "interval": "MINUTE"})),
+    )
+    .await;
+    assert_eq!(invalid_interval, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid_interval_body["code"], 1001);
+
+    let (unsupported_filter, unsupported_filter_body) = send(
+        &app_state,
+        Method::POST,
+        "/cost-analysis/period-summary",
+        Some(json!({
+            "scope": {
+                "range": {"start_time": 1, "end_time": 2},
+                "timezone": "UTC",
+                "filters": {"model_id": 1}
+            },
+            "interval": "DAY"
+        })),
+    )
+    .await;
+    assert_eq!(unsupported_filter, StatusCode::BAD_REQUEST);
+    assert_eq!(unsupported_filter_body["code"], 1001);
 
     let (wrong_method, _) = send(&app_state, Method::GET, "/cost-analysis/query", None).await;
     assert_eq!(wrong_method, StatusCode::NOT_FOUND);
@@ -347,6 +378,38 @@ async fn nine_routes_have_strict_methods_json_and_csv_contracts() {
     .await;
     assert_eq!(export_unknown, StatusCode::BAD_REQUEST);
     assert_eq!(export_unknown_body["code"], 1001);
+}
+
+#[tokio::test]
+async fn usd_backfill_routes_return_empty_state_and_reject_invalid_start_requests() {
+    let database = TestDatabase::new_sqlite_default("r8-usd-backfill-controller.sqlite").await;
+    let app_state = create_test_app_state(database).await;
+
+    let (status, body) = send(&app_state, Method::GET, "/cost-analysis/usd-backfill", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["code"], 0);
+    assert_eq!(body["data"], Value::Null);
+
+    let (status, body) = send(
+        &app_state,
+        Method::POST,
+        "/cost-analysis/usd-backfill",
+        Some(json!({"unexpected": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], 1001);
+
+    let (status, body) = send(
+        &app_state,
+        Method::POST,
+        "/cost-analysis/usd-backfill",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], 1523);
+    assert_eq!(body["msg"], "USD_BACKFILL_NO_WORK");
 }
 
 #[tokio::test]
@@ -594,6 +657,11 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
             vec![1517, 1518, 1521],
         ),
         (
+            "/ai/manager/api/cost-analysis/period-summary",
+            "post",
+            vec![1517, 1518, 1521],
+        ),
+        (
             "/ai/manager/api/cost-analysis/requests",
             "post",
             vec![1518, 1521],
@@ -619,6 +687,16 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
             vec![1520],
         ),
         ("/ai/manager/api/cost-analysis/rebuild", "post", vec![1520]),
+        (
+            "/ai/manager/api/cost-analysis/usd-backfill",
+            "get",
+            Vec::<u64>::new(),
+        ),
+        (
+            "/ai/manager/api/cost-analysis/usd-backfill",
+            "post",
+            vec![1522, 1523, 1524],
+        ),
     ];
     let operation_count = document["paths"]
         .as_mapping()
@@ -633,7 +711,7 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
                 .count()
         })
         .sum::<usize>();
-    assert_eq!(operation_count, 9);
+    assert_eq!(operation_count, 12);
     for (path, method, expected_domain_codes) in expected_operations {
         let operation = &document["paths"][path][method];
         assert!(operation.is_mapping(), "missing {method} {path}");
@@ -649,7 +727,7 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
             codes
                 .iter()
                 .copied()
-                .filter(|code| (1517..=1521).contains(code))
+                .filter(|code| (1517..=1524).contains(code))
                 .collect::<Vec<_>>(),
             expected_domain_codes,
             "{method} {path}",
@@ -667,12 +745,23 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
         "CostAnalysisScopeRequest",
         "CostAnalysisFacetsRequest",
         "CostAnalysisQueryRequest",
+        "CostAnalysisPeriodSummaryRequest",
+        "CostAnalysisPeriodSummaryResponse",
+        "CostAnalysisPeriodTotals",
+        "CostAnalysisPeriodTrendPoint",
+        "CostAnalysisPeriodTop5",
+        "CostAnalysisPeriodTopRow",
+        "CostAnalysisPeriodMoney",
         "CostAnalysisRequestsRequest",
         "CostAnalysisExportPreviewRequest",
         "CostAnalysisExportRequest",
         "CostAnalysisExportPreview",
         "CostAnalysisReconciliationRequest",
         "CostAnalysisRebuildRequest",
+        "CostAnalysisUsdBackfillRequest",
+        "CostUsdBackfillRun",
+        "UsdBackfillStatusEnvelope",
+        "UsdBackfillStartEnvelope",
         "CostAnalysisStatus",
         "CostAnalysisQueryResponse",
         "CostRequestDetail",

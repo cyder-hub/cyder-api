@@ -125,10 +125,14 @@ test("API key UI and service preserve the mode-aware secret contract", async () 
   assert.match(dialog, /@click="\$emit\('acknowledge'\)"/);
   assert.match(dialog, /v-if="!secret\.can_reveal"/);
   assert.match(dialog, /secret\?\.can_reveal/);
+  assert.match(dialog, /:model-value="secret\.api_key"/);
+  assert.doesNotMatch(dialog, /:value="secret\.api_key"/);
   assert.match(dialog, /apiKeyPage\.issuedSecret\.recoverableDescription/);
   assert.doesNotMatch(dialog, /download|setTimeout|copied.*disabled/i);
 
   assert.match(drawer, /v-if="detail\.can_reveal"/);
+  assert.match(drawer, /:model-value="secretReveal\.api_key"/);
+  assert.doesNotMatch(drawer, /:value="secretReveal\.api_key"/);
   assert.match(drawer, /apiKeyPage\.secret\.unavailable/);
   assert.match(service, /api_key\/\$\{id\}\/reveal/);
   assert.doesNotMatch(service, /request\.get\([^\n]*\/reveal/);

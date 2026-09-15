@@ -547,3 +547,13 @@ impl RequestRecordRow {
 /// Temporary hot-row projection retained for metrics and Cost Analysis callers
 /// until their dedicated C4 tasks switch to their own projections.
 pub type RequestRecordParentRow = super::TerminalRequestRecordRow;
+
+/// The two USD persistence states are intentionally exposed separately:
+/// `initial_payload` is the request-time capture (which may describe an
+/// unavailable valuation), while `fact` exists only after a successful USD
+/// conversion was atomically persisted.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RequestUsdEvidence {
+    pub initial_payload: Option<crate::cost_usd::PersistedUsdInitialPayload>,
+    pub fact: Option<crate::cost_usd::PersistedUsdCostFact>,
+}

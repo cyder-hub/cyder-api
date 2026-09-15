@@ -1,12 +1,25 @@
 <template>
-  <section class="space-y-4" :aria-labelledby="headingId">
-    <div class="flex flex-col gap-3 border-b border-gray-200 pb-3 lg:flex-row lg:items-end lg:justify-between">
+  <section
+    class="flex min-h-0 flex-1 flex-col gap-4"
+    :aria-labelledby="headingId"
+    data-payload-workbench
+  >
+    <div
+      class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain pr-1 md:contents"
+      data-payload-controls-scroll
+      tabindex="0"
+    >
+    <div class="flex flex-none flex-col gap-3 border-b border-gray-200 pb-3 lg:flex-row lg:items-end lg:justify-between">
       <div>
         <h3 :id="headingId" class="text-sm font-semibold text-gray-900">
           {{ t("recordPage.payload.workbench.analysisTitle") }}
         </h3>
       </div>
-      <Tabs :model-value="activeMode" @update:model-value="$emit('update-mode', $event as PayloadAnalysisMode)">
+      <Tabs
+        data-payload-mode-tabs
+        :model-value="activeMode"
+        @update:model-value="emit('update-mode', $event as PayloadAnalysisMode)"
+      >
         <TabsList class="grid h-auto w-full grid-cols-2 sm:grid-cols-4 lg:w-auto">
           <TabsTrigger v-for="mode in modes" :key="mode" :value="mode" class="text-xs">
             {{ t(`recordPage.payload.workbench.modes.${mode}`) }}
@@ -15,7 +28,16 @@
       </Tabs>
     </div>
 
-    <div v-if="activeMode === 'search'" class="grid grid-cols-1 gap-3 md:grid-cols-[12rem_minmax(0,1fr)_12rem]">
+    <div class="flex-none">
+      <PayloadStageMatrix
+        :analysis-mode="activeMode"
+        :metadata="metadata"
+        :selected-stage="activeStage"
+        @select="emit('select-stage', $event)"
+      />
+    </div>
+
+    <div v-if="activeMode === 'search'" class="flex-none grid grid-cols-1 gap-3 md:grid-cols-[12rem_minmax(0,1fr)_12rem]">
       <Label class="flex-col items-stretch space-y-1.5 text-xs font-medium text-gray-600">
         {{ t("recordPage.payload.workbench.searchScope") }}
         <Select :model-value="inputs.searchScope" @update:model-value="update('searchScope', String($event))">
@@ -40,7 +62,7 @@
       </Label>
     </div>
 
-    <div v-if="activeMode === 'events'" class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
+    <div v-if="activeMode === 'events'" class="flex-none grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
       <Label v-for="control in eventControls" :key="control.key" class="flex-col items-stretch space-y-1.5 text-xs font-medium text-gray-600">
         {{ control.label }}
         <Select
@@ -61,7 +83,7 @@
 
     <div
       v-if="activeMode === 'compare'"
-      class="grid grid-cols-1 gap-2 rounded-md border border-gray-200 bg-gray-50 p-3 text-xs sm:grid-cols-2"
+      class="flex-none grid grid-cols-1 gap-2 rounded-md border border-gray-200 bg-gray-50 p-3 text-xs sm:grid-cols-2"
     >
       <p class="text-gray-600">
         {{ t("recordPage.payload.workbench.downstreamWire") }}:
@@ -76,7 +98,7 @@
       </p>
     </div>
 
-    <div class="flex flex-col gap-3 border-y border-gray-100 py-3 sm:flex-row sm:items-center sm:justify-between">
+    <div class="flex flex-none flex-col gap-3 border-y border-gray-100 py-3 sm:flex-row sm:items-center sm:justify-between">
       <p v-if="unavailableReason" class="text-xs leading-5 text-amber-700">
         {{ actionExplanation }}
       </p>
@@ -98,30 +120,40 @@
       </div>
     </div>
 
-    <div v-if="active" class="space-y-2" role="status" aria-live="polite">
+    <div v-if="active" class="flex-none space-y-2" role="status" aria-live="polite">
       <div class="flex flex-wrap justify-between gap-2 text-xs text-gray-600">
         <span>{{ t("recordPage.payload.workbench.scanned", { current: processedBytes, total: expectedBytes }) }}</span>
         <span>{{ t("recordPage.payload.workbench.elapsed", { seconds: elapsedSeconds }) }}</span>
       </div>
-      <div class="h-1.5 overflow-hidden rounded-full bg-gray-100">
-        <div class="h-full bg-gray-800 transition-[width]" :style="{ width: `${progressPercent}%` }" />
-      </div>
+      <Progress
+        :model-value="progressPercent"
+        :aria-label="t('recordPage.payload.workbench.scanned', { current: processedBytes, total: expectedBytes })"
+      >
+        <ProgressIndicator :style="{ transform: `translateX(-${100 - progressPercent}%)` }" />
+      </Progress>
       <p class="text-xs text-gray-500">
         {{ t("recordPage.payload.workbench.retained", { bytes: progress?.retainedInputBytes ?? 0 }) }}
       </p>
     </div>
 
-    <div v-if="errorText || outputError" class="rounded-md border border-red-100 bg-red-50/50 p-3" role="alert">
+    <div v-if="errorText || outputError" class="flex-none rounded-md border border-red-100 bg-red-50/50 p-3" role="alert">
       <p class="text-sm font-medium text-red-700">{{ t("recordPage.payload.workbench.actionFailed") }}</p>
       <p class="mt-1 break-all font-mono text-xs text-red-600">{{ errorText || outputError }}</p>
     </div>
+    </div>
 
-    <PayloadAnalysisResult
+    <div
       v-if="resultSlot"
-      :slot="resultSlot"
-      :export-error="exportError"
-      @export="$emit('export')"
-    />
+      class="min-h-0 flex-1 overflow-y-auto pr-1"
+      data-payload-result-scroll
+      tabindex="0"
+    >
+      <PayloadAnalysisResult
+        :slot="resultSlot"
+        :export-error="exportError"
+        @export="emit('export')"
+      />
+    </div>
   </section>
 </template>
 
@@ -133,6 +165,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Progress, ProgressIndicator } from "@/components/ui/progress";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { RequestArtifactList, RequestRecordDetail } from "@/services/types";
@@ -153,6 +186,7 @@ import {
   payloadModeUnavailableReason,
 } from "../../payload-analysis/workbench";
 import PayloadAnalysisResult from "./PayloadAnalysisResult.vue";
+import PayloadStageMatrix from "./PayloadStageMatrix.vue";
 
 const props = defineProps<{
   activeMode: PayloadAnalysisMode;
@@ -172,6 +206,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "update-mode": [mode: PayloadAnalysisMode];
+  "select-stage": [stage: PayloadRouteStage];
   "update-input": [key: keyof PayloadWorkbenchInputs, value: string];
   run: [];
   cancel: [];

@@ -93,6 +93,24 @@ impl CostAnalysisRepository {
                             .into_iter()
                             .map(CostFactRowDb::from_db)
                             .collect::<Vec<_>>();
+                            let usd_cost_facts =
+                                diesel_async::RunQueryDsl::load::<CostUsdFactRowDb>(
+                                    cost_usd_fact::table
+                                        .filter(
+                                            cost_usd_fact::dsl::request_record_id
+                                                .eq_any(&query_ids),
+                                        )
+                                        .order(cost_usd_fact::dsl::request_record_id.asc())
+                                        .select(CostUsdFactRowDb::as_select()),
+                                    &mut **conn,
+                                )
+                                .await
+                                .map_err(|source| {
+                                    db_error("load projection USD CostFacts", source)
+                                })?
+                                .into_iter()
+                                .map(CostUsdFactRowDb::from_db)
+                                .collect::<Vec<_>>();
                             let reported =
                                 diesel_async::RunQueryDsl::load::<ReportedCostEvidenceRowDb>(
                                     reported_cost_evidence::table
@@ -157,6 +175,7 @@ impl CostAnalysisRepository {
                                 requests,
                                 usages,
                                 cost_facts,
+                                usd_cost_facts,
                                 reported,
                                 model_kinds,
                                 logical_model_kinds,
@@ -205,6 +224,20 @@ impl CostAnalysisRepository {
             }
         }
 
+        let mut usd_cost_facts = BTreeMap::new();
+        for row in raw.usd_cost_facts {
+            let request_record_id = row.request_record_id;
+            let latest = match decode_cost_usd_fact(row) {
+                Ok(cost_fact) => LatestUsdCostFactSource::Valid(cost_fact),
+                Err(_) => LatestUsdCostFactSource::Corrupt,
+            };
+            if usd_cost_facts.insert(request_record_id, latest).is_some() {
+                return Err(integrity(
+                    "multiple USD CostFacts in projection source batch",
+                ));
+            }
+        }
+
         let mut snapshots = Vec::with_capacity(raw.requests.len());
         for (request, detail) in raw.requests {
             let request_record_id = request.record_id;
@@ -224,10 +257,17 @@ impl CostAnalysisRepository {
                 latest_cost_fact: cost_facts
                     .remove(&request_record_id)
                     .unwrap_or(LatestCostFactSource::Missing),
+                latest_usd_cost_fact: usd_cost_facts
+                    .remove(&request_record_id)
+                    .unwrap_or(LatestUsdCostFactSource::Missing),
                 reported: reported.remove(&request_record_id),
             });
         }
-        if !usages.is_empty() || !cost_facts.is_empty() || !reported.is_empty() {
+        if !usages.is_empty()
+            || !cost_facts.is_empty()
+            || !usd_cost_facts.is_empty()
+            || !reported.is_empty()
+        {
             return Err(integrity(
                 "projection facts reference a missing RequestRecord",
             ));

@@ -5,6 +5,7 @@ import { DatabaseZap, Loader2, RefreshCcw, Wrench } from "lucide-vue-next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAppI18n } from "@/i18n";
+import { COST_ANALYSIS_PROJECTION_SCHEMA_UPGRADE_REQUIRED } from "@/services/costAnalysis";
 import type { CostAnalysisStatus } from "@/services/types";
 import { formatTimestamp } from "@/utils/datetime";
 import { formatNumberValue } from "@/utils/number";
@@ -94,7 +95,7 @@ function formatLag(value: number): string {
           v-else-if="status?.mode === 'REBUILD_FAILED'"
           class="mt-2 max-w-3xl text-sm leading-6 text-red-700"
         >
-          {{ status.last_safe_error_code === 'SCHEMA_UPGRADE_REBUILD_REQUIRED' ? t("costPage.projection.upgradeRebuildRequired") : t("costPage.projection.rebuildFailedDescription") }}
+          {{ status.last_safe_error_code === COST_ANALYSIS_PROJECTION_SCHEMA_UPGRADE_REQUIRED ? t("costPage.projection.upgradeRebuildRequired") : t("costPage.projection.rebuildFailedDescription") }}
         </p>
         <p v-else class="mt-2 max-w-3xl text-sm leading-6 text-gray-500">
           {{ t("costPage.projection.description") }}

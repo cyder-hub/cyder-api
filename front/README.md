@@ -159,3 +159,21 @@ The console should stay practical and operations-focused:
 
 Do not introduce RBAC, teams, workspaces, tenant portals, or end-user billing
 screens unless explicitly requested.
+
+## Console interaction contract
+
+The shared page-height, table-scroll, modal-layer, focus, money, status, and
+i18n rules are documented in
+[`docs/frontend-console-conventions.md`](../docs/frontend-console-conventions.md).
+Run the complete local browser suite after frontend layout or interaction
+changes:
+
+```text
+rtk proxy node front/tests/browser/frontend-console-improvements-smoke.mjs
+```
+
+It starts temporary Manager fixtures and system Chrome, then runs the focused
+table, API key layer, and login TOTP paste contracts across the desktop,
+compact, and mobile cases. It uses the built `front/dist` and never requires
+production credentials. The deployment-level R9.7 security smoke remains a
+separate command because it requires its generated environment file.

@@ -52,7 +52,7 @@ test("router uses Dashboard as the default entry and defines manager route metad
   assert.match(routerSource, /path:\s*"cost"[\s\S]*name:\s*"Cost"[\s\S]*redirect:\s*\{ name:\s*"Dashboard", hash:\s*"#cost" \}/);
   assert.match(routerSource, /path:\s*"provider\/runtime"[\s\S]*redirect:\s*\{ name:\s*"Dashboard", hash:\s*"#runtime" \}/);
   assert.match(routerSource, /path:\s*"fx-rate"[\s\S]*name:\s*"FxRate"/);
-  assert.match(routerSource, /name:\s*"FxRate"[\s\S]*redirect:\s*\{ name:\s*"Settings"/);
+  assert.match(routerSource, /name:\s*"FxRate"[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*"Settings"[\s\S]*query:\s*to\.query/);
   assert.doesNotMatch(routerSource, /navKey:\s*"cost"/);
   assert.match(routerSource, /to\.name === "Login"[\s\S]*next\(\{ name: "Dashboard" \}\)/);
 

@@ -119,7 +119,11 @@ const router = createRouter({
         {
           path: "fx-rate",
           name: "FxRate",
-          redirect: { name: "Settings", hash: "#fx-rate" },
+          redirect: (to) => ({
+            name: "Settings",
+            query: to.query,
+            hash: "#fx-rate",
+          }),
         },
         {
           path: "record",

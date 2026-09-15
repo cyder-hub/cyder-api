@@ -18,6 +18,11 @@ use super::{
         _postgres_model as cost_fact_postgres_model, _sqlite_model as cost_fact_sqlite_model,
         encode_aggregate as encode_cost_fact_aggregate,
     },
+    cost_usd::{
+        _postgres_model as cost_usd_postgres_model, _sqlite_model as cost_usd_sqlite_model,
+        encode_fact_row as encode_cost_usd_fact_row,
+        encode_initial_payload_row as encode_cost_usd_initial_payload_row,
+    },
     credit::{
         _postgres_model as credit_postgres_model, _sqlite_model as credit_sqlite_model,
         CreditAccountRow, CreditBalanceProjectionRow, CreditSettlementRow, CreditTransactionRow,
@@ -58,17 +63,19 @@ use self::terminal::{
 
 mod envelope_postgres_model {
     pub(super) use super::{
-        artifact_postgres_model::*, cost_fact_postgres_model::*, credit_postgres_model::*,
-        diagnostic_postgres_model::*, fx_postgres_model::*, quota_postgres_model::*,
-        reported_cost_postgres_model::*, terminal_postgres_model::*, usage_fact_postgres_model::*,
+        artifact_postgres_model::*, cost_fact_postgres_model::*, cost_usd_postgres_model::*,
+        credit_postgres_model::*, diagnostic_postgres_model::*, fx_postgres_model::*,
+        quota_postgres_model::*, reported_cost_postgres_model::*, terminal_postgres_model::*,
+        usage_fact_postgres_model::*,
     };
 }
 
 mod envelope_sqlite_model {
     pub(super) use super::{
-        artifact_sqlite_model::*, cost_fact_sqlite_model::*, credit_sqlite_model::*,
-        diagnostic_sqlite_model::*, fx_sqlite_model::*, quota_sqlite_model::*,
-        reported_cost_sqlite_model::*, terminal_sqlite_model::*, usage_fact_sqlite_model::*,
+        artifact_sqlite_model::*, cost_fact_sqlite_model::*, cost_usd_sqlite_model::*,
+        credit_sqlite_model::*, diagnostic_sqlite_model::*, fx_sqlite_model::*,
+        quota_sqlite_model::*, reported_cost_sqlite_model::*, terminal_sqlite_model::*,
+        usage_fact_sqlite_model::*,
     };
 }
 
@@ -198,6 +205,7 @@ pub use read::{
     RequestApiKeyHistory, RequestLogicalModelHistory, RequestModelHistory,
     RequestProviderCredentialHistory, RequestProviderHistory, RequestRecordListRow,
     RequestRecordParentRow, RequestRecordRow, RequestSourceHistory, RequestTargetHistory,
+    RequestUsdEvidence,
 };
 pub use terminal::TerminalRequestRecordRow;
 pub(crate) use terminal::{

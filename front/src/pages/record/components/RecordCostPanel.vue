@@ -20,6 +20,7 @@
     </div>
 
     <template v-else-if="view">
+      <RecordMoneySummary :view="view" />
       <p v-if="!view.local && !view.reported" class="py-16 text-center text-sm text-muted-foreground">
         {{ t("recordPage.cost.empty.title") }}
       </p>
@@ -41,7 +42,7 @@
           <span class="ml-auto text-xs text-muted-foreground">{{ timestamp(view.local.created_at) }}</span>
         </div>
 
-        <div v-if="view.local.fact.lines.length" class="overflow-x-auto border border-border">
+        <div v-if="view.local.fact.lines.length" class="overflow-hidden border border-border">
           <Table>
             <TableHeader>
               <TableRow class="bg-muted/50 hover:bg-muted/50">
@@ -103,6 +104,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { CostFactView, MoneyPicos, RequestEvidenceRuntime } from "@/services/types";
 import { usageMeterLabel } from "@/utils/usageMeter";
 import { costStatusTone, formatCostInteger, formatCostUtc, formatPicoAmount } from "../composables/costPresentation";
+import RecordMoneySummary from "./RecordMoneySummary.vue";
 
 const props = defineProps<{
   loading: boolean;

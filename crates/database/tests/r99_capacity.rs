@@ -44,8 +44,8 @@ async fn r99_current_schema_inventory() {
     .unwrap();
     assert_eq!(
         tables.len(),
-        51,
-        "terminal baseline table inventory must stay explicit"
+        54,
+        "current terminal table inventory must stay explicit"
     );
     for table in tables {
         let columns = diesel::sql_query(format!("PRAGMA table_info('{}')", table.name))

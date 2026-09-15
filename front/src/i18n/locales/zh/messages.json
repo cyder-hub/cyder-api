@@ -175,8 +175,12 @@
     "title": "仪表盘",
     "period": {
       "ranges": { "today": "今天", "yesterday": "昨天", "last7": "近 7 天", "last30": "近 30 天", "month": "本月", "previousMonth": "上月" },
+      "range": "时间范围",
+      "provider": "渠道",
+      "allProviders": "全部渠道",
       "allApiKeys": "全部 API Key",
-      "cost": "消费金额",
+      "apiKey": "API KEY",
+      "cost": "消费金额（原币）",
       "requests": "请求次数",
       "tokens": "Token 用量",
       "success": "成功",
@@ -202,6 +206,14 @@
       "partial": "部分证据",
       "gaps": "Token 缺口",
       "observedCacheRate": "缓存率基于当前已观测证据",
+      "dataBasis": "趋势和排名使用当前选择的范围与筛选条件；所有金额均保留其原始币种。",
+      "top": {
+        "cost": "消费金额 TOP 5",
+        "costRanking": "仅使用 USD 等值排序，金额按原币展示。",
+        "requests": "请求次数 TOP",
+        "tokens": "Token 用量 TOP",
+        "empty": "当前范围暂无排名结果"
+      },
       "loadFailed": "周期数据暂时不可用"
     },
     "latestFx": { "title": "最新汇率" },
@@ -707,6 +719,24 @@
   "fxRatePage": {
     "title": "汇率",
     "description": "管理 METERED 结算使用的不可变汇率事实，并查看服务端判定的来源健康状态。",
+    "current": {
+      "title": "当前 USD 汇率",
+      "description": "当前值由服务端选择，只使用当前时点有效的事实。选择数值可查看无损比例和不可变事实。",
+      "asOf": "选择时间：{time}",
+      "available": "可用",
+      "missing": "缺失",
+      "noValue": "该币对没有当前有效事实。",
+      "clickForExact": "选择以查看无损比例和事实",
+      "exactRate": "{pair} 无损比例 {ratio}",
+      "exactRatio": "无损规范化比例",
+      "observedAt": "观测时间",
+      "effectiveAt": "生效时间",
+      "source": "来源",
+      "derivation": "派生方式",
+      "viewFact": "打开事实 #{id}",
+      "history": "近期有效事实（{count}）",
+      "loadFailed": "当前汇率暂时不可用，请重试加载服务端选择的值。"
+    },
     "status": {
       "title": "汇率来源状态",
       "loading": "正在加载汇率来源状态...",
@@ -792,6 +822,33 @@
       "refreshSuccess": "ECB 刷新完成，服务端状态已重新加载。",
       "refreshFailed": "ECB 刷新以安全失败结束：{error}",
       "disabledSuccess": "自动汇率来源已停用。"
+    },
+    "backfill": {
+      "title": "历史 USD 成本补齐",
+      "description": "按历史时点汇率规则为缺失的历史请求成本创建 USD 事实。服务端只运行一个任务；关闭此页面后重新打开仍可查看同一任务。",
+      "start": "运行历史补齐",
+      "runAgain": "再次运行",
+      "tracking": "正在跟踪任务",
+      "loading": "正在加载补齐状态...",
+      "updated": "更新于 {time}",
+      "finished": "完成于 {time}",
+      "scanned": "已扫描",
+      "succeeded": "已创建",
+      "skipped": "已跳过",
+      "failed": "失败",
+      "failureCode": "安全失败码：{code}",
+      "status": {
+        "RUNNING": "运行中",
+        "COMPLETED": "已完成",
+        "INTERRUPTED": "已中断",
+        "FAILED": "失败"
+      },
+      "errors": {
+        "alreadyRunning": "已有历史补齐任务运行中，当前任务状态已显示在下方。",
+        "noWork": "没有需要补齐的历史 USD 缺口。",
+        "shuttingDown": "网关正在关闭，请准备就绪后重试。",
+        "unknown": "历史补齐无法启动，当前事实未被更改。"
+      }
     },
     "facts": {
       "title": "不可变汇率事实",
@@ -1155,7 +1212,7 @@
       "deletedLogicalReadOnly": "当前 Logical Model 已删除；此历史快照保持只读且不提供变更入口。",
       "unresolvedLogicalReadOnly": "没有形成有效 Logical 快照，因此没有可打开的当前对象。",
       "openLogical": "打开当前 Logical Model",
-      "costEvent": "成本事件时间",
+      "costEvent": "请求收到时间（分析归属）",
       "protocol": "Wire 协议",
       "localCost": "本地成本证据",
       "calculated": "计算金额",
@@ -1308,6 +1365,39 @@
   "settingsPage": {
     "title": "设置",
     "back": "返回管理控制台",
+    "costAnalysis": {
+      "title": "成本分析",
+      "description": "查看并重建成本分析的派生投影。",
+      "projection": "请求投影",
+      "epoch": "世代 {epoch}",
+      "lastCompleted": "最近一次重建完成时间：{value}",
+      "loadFailed": "暂时无法获取成本分析投影状态。",
+      "upgradeRequired": "此现有系统需要手动重建一次，之后才能使用成本分析。不可变的用量与成本事实不会被修改。",
+      "rebuildingDescription": "投影正在后台重建，本页会自动刷新状态。",
+      "rebuildFailedDescription": "上一次投影重建失败。请检查服务日志并排除原因后重新启动。",
+      "readyDescription": "投影已就绪。新安装不需要执行初始重建。",
+      "rebuild": "重建投影",
+      "started": "成本分析重建已启动",
+      "startFailed": "启动成本分析重建失败。",
+      "status": {
+        "unavailable": "不可用",
+        "ready": "已就绪",
+        "degraded": "已降级",
+        "rebuilding": "重建中",
+        "rebuildFailed": "需要重建"
+      },
+      "notice": {
+        "title": "成本分析需要重建",
+        "description": "本次升级变更了成本分析的派生投影。请在方便时前往设置手动启动重建。网关请求和不可变成本证据不受影响。",
+        "later": "稍后处理",
+        "openSettings": "前往设置"
+      },
+      "confirm": {
+        "title": "重建成本分析投影？",
+        "description": "系统会依据不可变的请求、用量和成本事实在后台重建。完成前成本分析暂不可用。",
+        "action": "开始重建"
+      }
+    },
     "fx": {
       "lastObserved": "最近观测时间"
     },
@@ -1498,6 +1588,27 @@
     "cost": {
       "title": "成本事实",
       "description": "查看该请求唯一且不可变的本地 CostFact，以及独立的上游报告成本证据。下列金额全部来自服务端持久化事实。",
+      "money": {
+        "title": "金额视图",
+        "original": "原币金额",
+        "usd": "冻结 USD",
+        "account": "账户币种扣减",
+        "calculated": "完整本地 CostFact",
+        "knownSubtotal": "已知小计，不是总额",
+        "missing": "原币金额不可用",
+        "usdMissing": "没有成功的 USD 事实",
+        "settlementMissing": "没有账户扣减事实",
+        "captureSource": {
+          "REALTIME": "请求时实时持久化",
+          "HISTORICAL_BACKFILL": "历史补齐持久化"
+        },
+        "usdUnavailable": {
+          "MISSING_SOURCE_COST": "原始成本不可用",
+          "MISSING_FX": "历史 USD 汇率不可用",
+          "FX_LOOKUP_FAILED": "USD 汇率查询失败",
+          "CONVERSION_OVERFLOW": "USD 换算溢出"
+        }
+      },
       "loading": "正在加载成本事实……",
       "localFact": "本地 CostFact",
       "lines": "计价明细（{count}）",
@@ -2043,6 +2154,12 @@
           "completed": "请求完成"
         }
       },
+      "timeline": {
+        "title": "诊断时间线",
+        "description": "生命周期锚点与持久化事件保持区分；事件按耗时排序，再按 sequence 排序，并移除完全重复项。",
+        "emptyTitle": "没有记录诊断事件",
+        "emptyDescription": "该请求没有持久化受跟踪的诊断事件。"
+      },
       "decisions": {
         "title": "决策时间线",
         "description": "持久化决策严格按权威 sequence 展示；即使耗时相同也不会改变顺序。",
@@ -2136,6 +2253,7 @@
       "analysisDescription": "动作在一个同源 Worker 内运行，并受固定字节、时间、节点和结果上限约束。",
       "modeLabel": "Payload 分析模式",
       "modes": { "inspect": "查看", "compare": "比较", "search": "搜索", "events": "事件" },
+      "stageMatrixModes": { "inspect": "证据阶段", "compare": "比较链路", "search": "搜索阶段", "events": "响应阶段" },
       "searchScope": "范围",
       "currentStage": "当前阶段",
       "allStages": "全部可读阶段",
@@ -2193,7 +2311,7 @@
       "previewTruncated": "（预览已截断）",
       "showMore": "显示更多（剩余 {count}）",
       "sideBySide": { "cross-wire": "跨 Wire 证据仅并排呈现", "streaming-response": "流式响应 JSON 仅并排呈现，不生成差异" },
-      "transformHint": "请打开 Transform Tab 查看网关负责的协议转换证据。",
+      "transformHint": "请打开诊断 Tab 查看网关负责的协议转换证据。",
       "diffSummary": "返回 {count} 项结构差异",
       "searchSummary": "返回 {count} 项字面命中",
       "eventsSummary": "返回 {count} 条匹配 SSE 记录",
@@ -2203,6 +2321,15 @@
       "notDispatched": "未派发",
       "readVerified": "读取已验证",
       "readUnverified": "读取未验证",
+      "sse": {
+        "expand": "展开 SSE 事件 {order}",
+        "collapse": "收起 SSE 事件 {order}",
+        "field": { "event": "事件", "id": "ID", "data": "数据" },
+        "emptyValue": "（空）",
+        "previewOnly": "这里只显示保留的有界预览，不代表完整 JSON 值。",
+        "range": "字节 {start}–{end}",
+        "retry": "重试 {milliseconds} 毫秒"
+      },
       "analysisUnavailable": "分析结果不可用"
     },
     "output": {
@@ -2410,6 +2537,8 @@
         "source": "Source",
         "upstreamProtocol": "上游协议",
         "selectionReason": "选择原因",
+        "tokenFlow": "输入 → 输出 Token",
+        "tokenDetails": "查看 Token 明细",
         "sourceUrl": "Source 基础 URL",
         "providerCredentialId": "Provider Credential ID",
         "providerCredentialMask": "Provider Credential 掩码",
@@ -3344,7 +3473,33 @@
       "quotaDailyRequests": "每日请求配额",
       "quotaDailyTokens": "每日 Token 配额",
       "quotaMonthlyTokens": "每月 Token 配额"
-   },
+    },
+    "consumption": {
+      "title": "账户实际消费",
+      "range": "消费范围",
+      "periods": {
+        "today": "今天",
+        "yesterday": "昨天",
+        "last7": "近 7 天",
+        "last30": "近 30 天",
+        "month": "本月",
+        "previousMonth": "上月",
+        "custom": "自定义范围"
+      },
+      "start": "开始日期",
+      "end": "结束日期",
+      "amount": "实际扣款",
+      "debits": "扣款请求",
+      "currency": "账户币种",
+      "empty": "此范围内没有观察到账户扣款。",
+      "noTrend": "此范围内没有扣款分桶。",
+      "invalidRange": "请选择有效的自定义日期范围。",
+      "coverage": {
+        "PARTIALLY_SETTLED": "部分结算",
+        "UNSETTLED": "未结算",
+        "UNAVAILABLE": "不可用"
+      }
+    },
     "runtime": {
       "currentConcurrency": "当前并发",
       "currentMinuteRequests": "当前分钟请求数",
@@ -3764,6 +3919,7 @@
     "credentials": {
       "items": "个凭据",
       "keyId": "Key #{id}",
+      "status": "状态",
       "enabled": "已启用",
       "disabled": "已停用",
       "enable": "启用",
@@ -3929,6 +4085,9 @@
       "modelId": "精确模型 ID",
       "pageSize": "每页行数",
       "versionFeatures": "版本特征",
+      "advanced": "更多筛选",
+      "apply": "应用筛选",
+      "invalidModelId": "模型 ID 必须是正整数。",
       "all": "全部",
       "bound": "已绑定",
       "unbound": "未绑定",
@@ -4047,6 +4206,15 @@
     "timeline": {
       "title": "版本时间线",
       "hint": "阶段在读取时派生；价格 Payload 始终不可变，未来 Version 只可在生效前取消一次。",
+      "currentTitle": "当前 Version",
+      "currentHint": "当前价格在此展示；只有需要变更时才添加新的不可变 Version。",
+      "noCurrent": "此 Rate Card 没有当前 Version。",
+      "futureTitle": "未来 Versions",
+      "history": "历史记录",
+      "historyCount": "{count} 个历史 Version",
+      "hideEditor": "收起 Version 编辑器",
+      "showPreview": "显示价格预览",
+      "hidePreview": "收起价格预览",
       "empty": "暂无 Version。",
       "notScheduled": "无生效时间",
       "revision": "revision {revision}",

@@ -311,6 +311,20 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
   const validPayloadMode = PAYLOAD_MODE_SET.has(
     rawPayloadMode as PayloadAnalysisMode,
   );
+  const payloadMode =
+    selectedRequestId && validPayloadMode
+      ? (rawPayloadMode as PayloadAnalysisMode)
+      : DEFAULT_PAYLOAD_ROUTE_MODE;
+  const parsedPayloadStage =
+    selectedRequestId && validPayloadStage
+      ? (rawPayloadStage as PayloadRouteStage)
+      : DEFAULT_PAYLOAD_ROUTE_STAGE;
+  const payloadStage =
+    payloadMode === "events" &&
+    parsedPayloadStage !== "upstream_response" &&
+    parsedPayloadStage !== "downstream_response"
+      ? "upstream_response"
+      : parsedPayloadStage;
 
   return {
     filters: {
@@ -390,21 +404,16 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       selectedRequestId && validRecordTab ? (rawTab as RecordTab) : "overview",
     invalidRecordTab:
       rawTab !== "" && (!selectedRequestId || !validRecordTab),
-    payloadStage:
-      selectedRequestId && validPayloadStage
-        ? (rawPayloadStage as PayloadRouteStage)
-        : DEFAULT_PAYLOAD_ROUTE_STAGE,
-    payloadMode:
-      selectedRequestId && validPayloadMode
-        ? (rawPayloadMode as PayloadAnalysisMode)
-        : DEFAULT_PAYLOAD_ROUTE_MODE,
+    payloadStage,
+    payloadMode,
     invalidPayloadParams:
       Boolean(
         (!selectedRequestId &&
           (rawPayloadStage !== "" || rawPayloadMode !== "")) ||
           (selectedRequestId &&
             ((rawPayloadStage !== "" && !validPayloadStage) ||
-              (rawPayloadMode !== "" && !validPayloadMode))),
+              (rawPayloadMode !== "" && !validPayloadMode) ||
+              payloadStage !== parsedPayloadStage)),
       ),
   };
 };

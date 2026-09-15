@@ -223,13 +223,17 @@ onBeforeUnmount(() => controller.value?.abort());
     :loading="loading"
     :error="error"
     :empty="!items.length"
-    content-class="space-y-4"
+    state-mode="inline"
+    page-class="app-page--fill"
+    shell-class="app-page-shell--fill"
+    content-class="app-section--fill space-y-4"
   >
     <template #navigation><PricingTabs model-value="adjustments" /></template>
     <template #actions>
       <Button class="w-full sm:w-auto" @click="openCreate"><Plus class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.create") }}</Button>
     </template>
     <template #loading><div class="flex items-center justify-center py-16"><Loader2 class="h-5 w-5 animate-spin" /></div></template>
+    <template #error="{ error: pageError }"><div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{{ pageError }}</div></template>
     <template #empty><div class="flex flex-col items-center justify-center py-20 text-sm text-gray-500">{{ $t("pricingAdjustmentPage.empty") }}</div></template>
 
     <section class="rounded-xl border border-gray-200 bg-white p-4">
@@ -239,22 +243,24 @@ onBeforeUnmount(() => controller.value?.abort());
       </div>
     </section>
 
-    <div class="space-y-3 md:hidden">
-      <article v-for="item in items" :key="item.id" class="rounded-xl border border-gray-200 bg-white p-4">
-        <div class="flex items-start justify-between gap-3"><div class="min-w-0"><h2 class="truncate text-sm font-semibold text-gray-900">{{ item.name }}</h2><p v-if="item.model_public_name" class="mt-1 text-xs text-gray-500">{{ item.model_public_name }}</p></div><Badge variant="outline" class="text-xs">{{ phaseLabel(item.phase) }}</Badge></div>
-        <dl class="mt-4 grid grid-cols-2 gap-3 text-xs"><div><dt class="text-gray-500">{{ $t("pricingAdjustmentPage.table.factor") }}</dt><dd class="mt-1 font-mono">{{ formatFactorPpm(item.factor_ppm) }}</dd></div><div><dt class="text-gray-500">{{ $t("pricingAdjustmentPage.table.interval") }}</dt><dd class="mt-1">{{ formatTimestamp(item.starts_at) }}<br>{{ formatTimestamp(item.stopped_at ?? item.ends_at) }}</dd></div></dl>
-        <div class="mt-4 flex gap-2"><Button v-if="item.can_stop" size="sm" variant="outline" :disabled="busyId === item.id" @click="stop(item)"><Square class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.stop") }}</Button><Button v-if="item.can_delete" size="sm" variant="ghost" class="text-gray-500 hover:text-red-600" :disabled="busyId === item.id" @click="remove(item)"><Trash2 class="h-4 w-4" />{{ $t("common.delete") }}</Button></div>
-      </article>
-    </div>
+    <template v-if="!loading && !error && items.length">
+      <div class="space-y-3 md:hidden">
+        <article v-for="item in items" :key="item.id" class="rounded-xl border border-gray-200 bg-white p-4">
+          <div class="flex items-start justify-between gap-3"><div class="min-w-0"><h2 class="truncate text-sm font-semibold text-gray-900">{{ item.name }}</h2><p v-if="item.model_public_name" class="mt-1 text-xs text-gray-500">{{ item.model_public_name }}</p></div><Badge variant="outline" class="text-xs">{{ phaseLabel(item.phase) }}</Badge></div>
+          <dl class="mt-4 grid grid-cols-2 gap-3 text-xs"><div><dt class="text-gray-500">{{ $t("pricingAdjustmentPage.table.factor") }}</dt><dd class="mt-1 font-mono">{{ formatFactorPpm(item.factor_ppm) }}</dd></div><div><dt class="text-gray-500">{{ $t("pricingAdjustmentPage.table.interval") }}</dt><dd class="mt-1">{{ formatTimestamp(item.starts_at) }}<br>{{ formatTimestamp(item.stopped_at ?? item.ends_at) }}</dd></div></dl>
+          <div class="mt-4 flex gap-2"><Button v-if="item.can_stop" size="sm" variant="outline" :disabled="busyId === item.id" @click="stop(item)"><Square class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.stop") }}</Button><Button v-if="item.can_delete" size="sm" variant="ghost" class="text-gray-500 hover:text-red-600" :disabled="busyId === item.id" @click="remove(item)"><Trash2 class="h-4 w-4" />{{ $t("common.delete") }}</Button></div>
+        </article>
+      </div>
 
-    <div class="hidden overflow-hidden rounded-xl border border-gray-200 bg-white md:block">
-      <Table>
-        <TableHeader><TableRow class="bg-gray-50/80 hover:bg-gray-50/80"><TableHead>{{ $t("pricingAdjustmentPage.table.identity") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.filters.model") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.table.factor") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.table.interval") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.filters.phase") }}</TableHead><TableHead class="text-right">{{ $t("common.actions") }}</TableHead></TableRow></TableHeader>
-        <TableBody><TableRow v-for="item in items" :key="item.id"><TableCell class="font-medium">{{ item.name }}</TableCell><TableCell>{{ item.model_public_name || $t("common.notAvailable") }}</TableCell><TableCell class="font-mono">{{ formatFactorPpm(item.factor_ppm) }}</TableCell><TableCell class="text-xs">{{ formatTimestamp(item.starts_at) }}<br>{{ formatTimestamp(item.stopped_at ?? item.ends_at) }}</TableCell><TableCell><Badge variant="outline">{{ phaseLabel(item.phase) }}</Badge></TableCell><TableCell><div class="flex justify-end gap-1"><Button v-if="item.can_stop" size="sm" variant="ghost" :disabled="busyId === item.id" @click="stop(item)"><Square class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.stop") }}</Button><Button v-if="item.can_delete" size="sm" variant="ghost" class="text-red-600" :disabled="busyId === item.id" @click="remove(item)">{{ $t("common.delete") }}</Button></div></TableCell></TableRow></TableBody>
-      </Table>
-    </div>
+      <div class="app-table-region hidden overflow-hidden rounded-xl border border-gray-200 bg-white md:block">
+        <Table scroll>
+          <TableHeader sticky><TableRow class="bg-gray-50/80 hover:bg-gray-50/80"><TableHead>{{ $t("pricingAdjustmentPage.table.identity") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.filters.model") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.table.factor") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.table.interval") }}</TableHead><TableHead>{{ $t("pricingAdjustmentPage.filters.phase") }}</TableHead><TableHead class="text-right">{{ $t("common.actions") }}</TableHead></TableRow></TableHeader>
+          <TableBody><TableRow v-for="item in items" :key="item.id"><TableCell class="font-medium">{{ item.name }}</TableCell><TableCell>{{ item.model_public_name || $t("common.notAvailable") }}</TableCell><TableCell class="font-mono">{{ formatFactorPpm(item.factor_ppm) }}</TableCell><TableCell class="text-xs">{{ formatTimestamp(item.starts_at) }}<br>{{ formatTimestamp(item.stopped_at ?? item.ends_at) }}</TableCell><TableCell><Badge variant="outline">{{ phaseLabel(item.phase) }}</Badge></TableCell><TableCell><div class="flex justify-end gap-1"><Button v-if="item.can_stop" size="sm" variant="ghost" :disabled="busyId === item.id" @click="stop(item)"><Square class="h-4 w-4" />{{ $t("pricingAdjustmentPage.actions.stop") }}</Button><Button v-if="item.can_delete" size="sm" variant="ghost" class="text-red-600" :disabled="busyId === item.id" @click="remove(item)">{{ $t("common.delete") }}</Button></div></TableCell></TableRow></TableBody>
+        </Table>
+      </div>
 
-    <div v-if="pageCount > 1" class="flex items-center justify-between text-sm"><span class="text-gray-500">{{ page }} / {{ pageCount }}</span><div class="flex gap-2"><Button variant="outline" size="sm" :disabled="page <= 1" @click="page -= 1; load()">{{ $t("common.previous") }}</Button><Button variant="outline" size="sm" :disabled="page >= pageCount" @click="page += 1; load()">{{ $t("common.next") }}</Button></div></div>
+      <div v-if="pageCount > 1" data-table-pagination class="flex shrink-0 items-center justify-between text-sm"><span class="text-gray-500">{{ page }} / {{ pageCount }}</span><div class="flex gap-2"><Button variant="outline" size="sm" :disabled="page <= 1" @click="page -= 1; load()">{{ $t("common.previous") }}</Button><Button variant="outline" size="sm" :disabled="page >= pageCount" @click="page += 1; load()">{{ $t("common.next") }}</Button></div></div>
+    </template>
   </CrudPageLayout>
 
   <Drawer :open="formOpen" :direction="isDesktop ? 'right' : 'bottom'" @update:open="formOpen = $event">

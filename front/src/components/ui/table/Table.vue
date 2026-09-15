@@ -2,15 +2,31 @@
 import type { HTMLAttributes } from "vue";
 import { cn } from "@/utils/cn";
 
-const props = defineProps<{
-  class?: HTMLAttributes["class"];
-}>();
+const props = withDefaults(
+  defineProps<{
+    class?: HTMLAttributes["class"];
+    containerClass?: HTMLAttributes["class"];
+    scroll?: boolean;
+  }>(),
+  {
+    scroll: false,
+  },
+);
 </script>
 
 <template>
   <div
     data-slot="table-container"
-    class="app-scroll-x relative w-full overflow-x-auto overflow-y-hidden overscroll-x-contain"
+    :data-scroll-owner="props.scroll ? 'table' : 'horizontal-table'"
+    :class="
+      cn(
+        'relative w-full overscroll-x-contain',
+        props.scroll
+          ? 'h-full min-h-0 overflow-auto overscroll-contain'
+          : 'app-scroll-x overflow-x-auto overflow-y-hidden',
+        props.containerClass,
+      )
+    "
   >
     <table
       data-slot="table"

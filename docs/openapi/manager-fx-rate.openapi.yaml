@@ -21,6 +21,16 @@ paths:
         "401": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/fx-rates/current:
+    get:
+      operationId: getCurrentFxRates
+      description: Returns the four server-selected USD display pairs. Each pair independently excludes future effective or unobserved facts, prefers the newest valid orientation, and includes at most five facts from that same orientation.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1526]
+      responses:
+        "200": { $ref: "#/components/responses/FxCurrentRatesSuccess" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/fx-rates/facts:
     get:
       operationId: listFxRateFacts
@@ -115,6 +125,19 @@ components:
       description: Manager API responses must not be cached.
       schema: { type: string, const: no-store }
   responses:
+    FxCurrentRatesSuccess:
+      description: Current USD display pairs and bounded valid history.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/FxCurrentRates" }
     FxRateStatusSuccess:
       description: FX source status
       headers:
@@ -284,6 +307,63 @@ components:
           items: { $ref: "#/components/schemas/FxRateFact" }
         next_cursor_observed_at: { type: [integer, "null"], format: int64, minimum: 0 }
         next_cursor_id: { type: [integer, "null"], format: int64, minimum: 1 }
+    FxCurrentPairStatus:
+      type: string
+      enum: [AVAILABLE, MISSING]
+    FxCurrentRatePoint:
+      type: object
+      additionalProperties: false
+      required: [fact_id, observation_id, source, observation_kind, source_base_currency, source_quote_currency, rate_numerator, rate_denominator, inverted, derivation, parent_fact_ids, provider_date, published_at, observed_at, effective_at, manual_reason]
+      properties:
+        fact_id: { type: integer, format: int64, minimum: 1 }
+        observation_id: { type: integer, format: int64, minimum: 1 }
+        source: { type: string, enum: [ecb, manual] }
+        observation_kind: { $ref: "#/components/schemas/FxObservationKind" }
+        source_base_currency: { type: string, pattern: "^[A-Z]{3}$" }
+        source_quote_currency: { type: string, pattern: "^[A-Z]{3}$" }
+        rate_numerator: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
+        rate_denominator: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
+        inverted: { type: boolean }
+        derivation: { $ref: "#/components/schemas/FxRateDerivation" }
+        parent_fact_ids:
+          type: array
+          maxItems: 2
+          items: { type: integer, format: int64, minimum: 1 }
+        provider_date: { type: [string, "null"], format: date }
+        published_at:
+          oneOf:
+            - $ref: "#/components/schemas/UtcMillis"
+            - type: "null"
+        observed_at: { $ref: "#/components/schemas/UtcMillis" }
+        effective_at: { $ref: "#/components/schemas/UtcMillis" }
+        manual_reason: { type: [string, "null"], minLength: 1, maxLength: 500 }
+    FxCurrentPair:
+      type: object
+      additionalProperties: false
+      required: [base_currency, quote_currency, status, current, history]
+      properties:
+        base_currency: { type: string, const: USD }
+        quote_currency: { type: string, pattern: "^[A-Z]{3}$" }
+        status: { $ref: "#/components/schemas/FxCurrentPairStatus" }
+        current:
+          oneOf:
+            - $ref: "#/components/schemas/FxCurrentRatePoint"
+            - type: "null"
+        history:
+          type: array
+          maxItems: 5
+          items: { $ref: "#/components/schemas/FxCurrentRatePoint" }
+    FxCurrentRates:
+      type: object
+      additionalProperties: false
+      required: [as_of, pairs]
+      properties:
+        as_of: { $ref: "#/components/schemas/UtcMillis" }
+        pairs:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: { $ref: "#/components/schemas/FxCurrentPair" }
     ManualFxRateRequest:
       type: object
       additionalProperties: false

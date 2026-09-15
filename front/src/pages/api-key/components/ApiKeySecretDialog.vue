@@ -29,6 +29,7 @@ const { t } = useI18n();
 <template>
   <Dialog :open="secret !== null" @update:open="() => undefined">
     <DialogContent
+      layer="nested"
       :show-close-button="false"
       class="sm:max-w-xl"
       @escape-key-down.prevent
@@ -67,7 +68,7 @@ const { t } = useI18n();
           <Textarea
             readonly
             class="mt-2 min-h-24 resize-none bg-white font-mono text-sm"
-            :value="secret.api_key"
+            :model-value="secret.api_key"
           />
           <Button
             variant="outline"

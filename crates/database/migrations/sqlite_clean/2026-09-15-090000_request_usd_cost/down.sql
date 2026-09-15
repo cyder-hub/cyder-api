@@ -1,0 +1,14 @@
+DROP TRIGGER IF EXISTS trg_immutable_cost_usd_fact_delete;
+DROP TRIGGER IF EXISTS trg_immutable_cost_usd_fact_update;
+DROP TRIGGER IF EXISTS trg_immutable_request_usd_initial_delete;
+DROP TRIGGER IF EXISTS trg_immutable_request_usd_initial_update;
+DROP TRIGGER IF EXISTS trg_cost_usd_fact_fx_matches;
+DROP TRIGGER IF EXISTS trg_cost_usd_fact_source_matches;
+DROP INDEX IF EXISTS idx_cost_usd_fact_created;
+DROP INDEX IF EXISTS idx_cost_usd_fact_source_time;
+DROP INDEX IF EXISTS idx_cost_fact_created_request;
+DROP INDEX IF EXISTS idx_cost_usd_backfill_status_updated;
+DROP INDEX IF EXISTS idx_cost_usd_backfill_one_running;
+DROP TABLE IF EXISTS cost_usd_fact;
+DROP TABLE IF EXISTS cost_usd_backfill_run;
+DROP TABLE IF EXISTS request_record_usd_initial;

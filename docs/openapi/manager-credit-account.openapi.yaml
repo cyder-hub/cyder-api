@@ -11,6 +11,23 @@ x-cyder-default-cache-control: no-store
 x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
 x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
 paths:
+  /ai/manager/api/credit-accounts/consumption/query:
+    post:
+      operationId: queryCreditAccountConsumption
+      description: Returns actual COST_DEBIT consumption grouped by API key and the account currency. Buckets use RequestRecord.received_at and the half-open [start_time, end_time) range; account transactions keep their immutable created_at timestamp.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1527, 1530, 1531]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreditConsumptionQueryRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/CreditConsumptionQuerySuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/credit-accounts/{id}:
     parameters:
       - $ref: "#/components/parameters/CreditAccountId"
@@ -148,6 +165,86 @@ components:
       schema: { type: string, const: no-store }
   schemas:
     AccountCurrency: { type: string, enum: [CNY, USD] }
+    CreditConsumptionInterval: { type: string, enum: [HOUR, DAY] }
+    CreditConsumptionSettlementState:
+      type: string
+      enum: [SETTLED, ZERO_SETTLED, PARTIALLY_SETTLED, UNSETTLED, UNAVAILABLE]
+    CreditConsumptionTimeRange:
+      type: object
+      additionalProperties: false
+      required: [start_time, end_time]
+      properties:
+        start_time: { type: integer, format: int64, minimum: 0 }
+        end_time: { type: integer, format: int64, exclusiveMinimum: 0 }
+    CreditConsumptionQueryRequest:
+      type: object
+      additionalProperties: false
+      required: [range, interval, api_key_ids]
+      properties:
+        range: { $ref: "#/components/schemas/CreditConsumptionTimeRange" }
+        timezone: { type: [string, "null"] }
+        interval: { $ref: "#/components/schemas/CreditConsumptionInterval" }
+        api_key_ids:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          uniqueItems: true
+          items: { type: integer, format: int64, minimum: 1 }
+    CreditConsumptionCoverage:
+      type: object
+      additionalProperties: false
+      required: [settled_request_count, zero_settled_request_count, partially_settled_request_count, unsettled_request_count, unavailable_request_count]
+      properties:
+        settled_request_count: { type: integer, format: int64, minimum: 0 }
+        zero_settled_request_count: { type: integer, format: int64, minimum: 0 }
+        partially_settled_request_count: { type: integer, format: int64, minimum: 0 }
+        unsettled_request_count: { type: integer, format: int64, minimum: 0 }
+        unavailable_request_count: { type: integer, format: int64, minimum: 0 }
+    CreditConsumptionTrendPoint:
+      type: object
+      additionalProperties: false
+      required: [bucket, amount_picos, debit_request_count, settlement_states]
+      properties:
+        bucket:
+          type: object
+          additionalProperties: false
+          required: [bucket_start_ms, bucket_end_ms, local_start, local_end, utc_offset_seconds, partial_start, partial_end]
+          properties:
+            bucket_start_ms: { type: integer, format: int64 }
+            bucket_end_ms: { type: integer, format: int64 }
+            local_start: { type: string }
+            local_end: { type: string }
+            utc_offset_seconds: { type: integer, format: int32 }
+            partial_start: { type: boolean }
+            partial_end: { type: boolean }
+        amount_picos: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        debit_request_count: { type: integer, format: int64, minimum: 0 }
+        settlement_states: { $ref: "#/components/schemas/CreditConsumptionCoverage" }
+    CreditConsumptionAccount:
+      type: object
+      additionalProperties: false
+      required: [api_key_id, credit_account_id, currency_code, amount_picos, debit_request_count, settlement_states, trend]
+      properties:
+        api_key_id: { type: integer, format: int64, minimum: 1 }
+        credit_account_id: { type: integer, format: int64, minimum: 1 }
+        currency_code: { $ref: "#/components/schemas/AccountCurrency" }
+        amount_picos: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        debit_request_count: { type: integer, format: int64, minimum: 0 }
+        settlement_states: { $ref: "#/components/schemas/CreditConsumptionCoverage" }
+        trend:
+          type: array
+          items: { $ref: "#/components/schemas/CreditConsumptionTrendPoint" }
+    CreditConsumptionQueryResponse:
+      type: object
+      additionalProperties: false
+      required: [range, effective_timezone, interval, items]
+      properties:
+        range: { $ref: "#/components/schemas/CreditConsumptionTimeRange" }
+        effective_timezone: { type: string }
+        interval: { $ref: "#/components/schemas/CreditConsumptionInterval" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/CreditConsumptionAccount" }
     CreditAccountStatus: { type: string, enum: [OPEN, CLOSED] }
     CreditAdjustmentOperation: { type: string, enum: [ADD, DEDUCT, SET_TO] }
     CreditTransactionKind:
@@ -318,6 +415,17 @@ components:
         code: { type: integer, enum: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1527, 1528, 1529, 1530, 1531] }
         msg: { type: string }
   responses:
+    CreditConsumptionQuerySuccess:
+      description: Actual account debits grouped by API key and bucket.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - properties:
+                  data: { $ref: "#/components/schemas/CreditConsumptionQueryResponse" }
     CreditAccountSuccess:
       description: Current credit account aggregate.
       headers:

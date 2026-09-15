@@ -246,6 +246,7 @@ fn spawn_cost_analysis_reconciliation(lifecycle: &AppLifecycle, app_state: &Arc<
                 tokio::select! {
                     biased;
                     () = cancellation.cancelled() => break,
+                    _ = app_state.cost_analysis().reconciliation_notification().notified() => {}
                     _ = interval.tick() => {}
                 }
                 match app_state.cost_analysis().tick_reconciliation_worker().await {

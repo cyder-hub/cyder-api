@@ -43,7 +43,7 @@ watch(
 
 <template>
   <Dialog :open="open" @update:open="!busy && emit('update:open', $event)">
-    <DialogContent class="sm:max-w-md">
+    <DialogContent layer="nested" class="sm:max-w-md">
       <form @submit.prevent="emit('submit', selection)">
         <DialogHeader>
           <DialogTitle>{{ t("creditAccount.currencyChange.title") }}</DialogTitle>

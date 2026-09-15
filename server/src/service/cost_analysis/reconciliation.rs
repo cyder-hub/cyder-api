@@ -323,7 +323,7 @@ pub(super) fn classify_projection(
     let request_record_id = snapshot_id(&snapshot);
     let expected = match build_projection(&snapshot, active_epoch, projected_at) {
         Ok(expected) => expected,
-        Err(ProjectionBuildError::CorruptCostFact) => {
+        Err(ProjectionBuildError::CorruptCostFact | ProjectionBuildError::CorruptUsdCostFact) => {
             return Some(ClassifiedProjection {
                 request_record_id,
                 classification: ReconciliationClassification::CorruptChild,

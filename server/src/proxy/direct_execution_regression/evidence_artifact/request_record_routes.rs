@@ -530,6 +530,144 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
 }
 
 #[test]
+fn request_record_keeps_usd_initial_capture_when_best_effort_usd_fx_is_missing() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream =
+            TestUpstream::spawn_json(StatusCode::OK, fixture.non_stream.upstream_response.clone())
+                .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let credit_before =
+            configure_metered_ready_router_with_fixtures(&router, "CNY", "JPY", "CNY").await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("best-effort USD request response should be readable");
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
+                .await
+                .expect("best-effort USD request should persist one RequestRecord");
+        assert_eq!(record.status, RequestRecordStatus::Success);
+        let evidence = assert_usd_evidence_for_terminal(&router, &record).await;
+        let initial = evidence.initial_payload.unwrap();
+        assert_eq!(
+            initial.payload.valuation().unavailable().unwrap().reason(),
+            cyder_domain::cost::UsdUnavailableReason::FxLookupFailed
+        );
+        assert!(evidence.fact.is_none());
+        assert_metered_terminal_settlement_applied(&router, &record, &credit_before).await;
+        assert_eq!(upstream.requests().await.len(), 1);
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_keeps_dispatch_billing_and_usd_snapshots_during_upstream_delay() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let (upstream, reply_gate) = TestUpstream::spawn_gated_json(
+            StatusCode::OK,
+            fixture.non_stream.upstream_response.clone(),
+        )
+        .await;
+        let router = Arc::new(RouterFixture::new(context, &fixture, &upstream.base_url).await);
+        let credit_before = configure_metered_ready_router(&router).await;
+        let in_flight_router = Arc::clone(&router);
+        let in_flight_fixture = fixture.clone();
+        let in_flight = tokio::spawn(async move {
+            let response = in_flight_router
+                .send(
+                    &in_flight_fixture,
+                    false,
+                    &in_flight_fixture.request.downstream,
+                )
+                .await;
+            let request_id = canonical_request_id(&response);
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("delayed metered response should be readable");
+            (status, request_id, body)
+        });
+        reply_gate.wait_arrived().await;
+
+        router
+            .app_state
+            .admin()
+            .fx_rate
+            .record_manual(RecordManualFxRateCommand {
+                operation_id: uuid::Uuid::new_v4(),
+                base_currency: CurrencyCode::parse("USD").unwrap(),
+                quote_currency: CurrencyCode::parse("CNY").unwrap(),
+                rate_picos: 8_000_000_000_000,
+                reason: "post-dispatch rotation must not rewrite frozen billing".to_string(),
+            })
+            .await
+            .expect("post-dispatch FX rotation should succeed");
+        reply_gate.release();
+
+        let (status, request_id, body) = in_flight.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.is_empty());
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
+                .await
+                .expect("delayed metered request should persist one RequestRecord");
+        let cost =
+            CostFactRepository::load(&router.app_state.database(), record.internal_record_id())
+                .await
+                .unwrap()
+                .expect("delayed metered request should persist CostFact");
+        let source_amount = cost
+            .fact
+            .calculated()
+            .or_else(|| cost.fact.known_subtotal())
+            .expect("delayed metered request should have a source amount");
+        let settlement = CreditAccountRepository::load_settlement_by_request(
+            &router.app_state.database(),
+            record.internal_record_id(),
+        )
+        .await
+        .unwrap()
+        .expect("delayed metered request should persist CreditSettlement");
+        assert_eq!(
+            settlement.converted_amount_picos,
+            Some(
+                cyder_domain::fx::FxRatio::try_new(7, 1)
+                    .unwrap()
+                    .convert_picos(source_amount.amount_picos)
+                    .unwrap(),
+            )
+        );
+        let evidence = assert_usd_evidence_for_terminal(&router, &record).await;
+        let usd_fact = evidence.fact.expect("USD source is available immediately");
+        assert_eq!(usd_fact.fact.usd_amount_picos(), source_amount.amount_picos);
+        assert_eq!(
+            usd_fact.fact.fx().ratio(),
+            cyder_domain::fx::FxRatio::same_currency()
+        );
+        assert_metered_terminal_settlement_applied(&router, &record, &credit_before).await;
+        assert_eq!(upstream.requests().await.len(), 1);
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
 fn request_record_generation_routes_persist_typed_metadata_for_every_protocol_and_alias() {
     for (name, fixture) in fixtures() {
         run_case(name, move |context| async move {

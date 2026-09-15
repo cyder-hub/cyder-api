@@ -13,8 +13,8 @@ use uuid::Uuid;
 use {
     crate::service::{
         admin::fx_rate::{
-            ConfigureAutomaticFxSourceCommand, FxRateAdminError, FxRateFactCursor,
-            FxRateFactPageView, FxRateFactView, FxRateStatus, FxRefreshResult,
+            ConfigureAutomaticFxSourceCommand, FxCurrentRatesView, FxRateAdminError,
+            FxRateFactCursor, FxRateFactPageView, FxRateFactView, FxRateStatus, FxRefreshResult,
             MAX_FX_FACT_LIST_LIMIT, ManualFxRateResult, RecordManualFxRateCommand,
         },
         app_state::{AppState, StateRouter, create_state_router},
@@ -175,6 +175,12 @@ async fn get_fx_rate_fact(
     ))
 }
 
+async fn get_current_fx_rates(
+    State(app_state): State<Arc<AppState>>,
+) -> Result<HttpResult<FxCurrentRatesView>, FxRateHttpError> {
+    Ok(HttpResult::new(app_state.admin().fx_rate.current().await?))
+}
+
 async fn record_manual_fx_rate(
     State(app_state): State<Arc<AppState>>,
     payload: Result<Json<ManualFxRateRequest>, JsonRejection>,
@@ -314,6 +320,7 @@ pub(super) fn create_fx_rate_router() -> StateRouter {
         "/fx-rates",
         create_state_router()
             .route("/status", get(fx_rate_status))
+            .route("/current", get(get_current_fx_rates))
             .route("/facts", get(list_fx_rate_facts))
             .route("/facts/{id}", get(get_fx_rate_fact))
             .route("/manual", post(record_manual_fx_rate))

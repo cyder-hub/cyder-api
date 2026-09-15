@@ -284,7 +284,11 @@ watch(documentTitle, (title) => (document.title = title), { immediate: true });
           </SheetContent>
         </Sheet>
 
-        <main class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-mobile-scroll-root>
+        <main
+          class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain"
+          data-mobile-scroll-root
+          data-page-scroll-root
+        >
           <RouterView />
         </main>
       </div>

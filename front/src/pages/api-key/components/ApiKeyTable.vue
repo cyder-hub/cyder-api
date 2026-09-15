@@ -4,8 +4,9 @@ import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { AccountCurrency, ApiKeyItem, ApiKeyRuntimeSnapshot } from "@/services/types";
+import type { ApiKeyItem, ApiKeyRuntimeSnapshot, CreditConsumptionAccount } from "@/services/types";
 import { formatCreditAmount } from "../composables/creditAccountState";
+import { formatApiKeyConsumptionPicos } from "../composables/apiKeyConsumption";
 import {
   lifecycleLabel,
   limitLabel,
@@ -16,7 +17,7 @@ import {
 defineProps<{
   apiKeys: ApiKeyItem[];
   runtimeById: Map<number, ApiKeyRuntimeSnapshot>;
-  todayCostById: Map<number, { amountMicros: number; currency: AccountCurrency }>;
+  todayCostById: Map<number, CreditConsumptionAccount>;
   selectedKeyId: number | null;
 }>();
 
@@ -25,22 +26,18 @@ const { t } = useI18n();
 
 function todayCost(
   key: ApiKeyItem,
-  values: Map<number, { amountMicros: number; currency: AccountCurrency }>,
+  values: Map<number, CreditConsumptionAccount>,
 ) {
   const value = values.get(key.id);
   if (!value) return t("common.notAvailable");
-  return formatCreditAmount(
-    value.amountMicros,
-    value.currency,
-    false,
-  );
+  return formatApiKeyConsumptionPicos(value.amount_picos, value.currency_code) ?? t("common.notAvailable");
 }
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-lg border border-border bg-background">
-    <Table>
-      <TableHeader>
+  <div class="app-table-region overflow-hidden rounded-lg border border-border bg-background">
+    <Table scroll>
+      <TableHeader sticky>
         <TableRow class="bg-muted/50 hover:bg-muted/50">
           <TableHead>{{ t("apiKeyPage.table.name") }}</TableHead>
           <TableHead>{{ t("apiKeyPage.table.maskedKey") }}</TableHead>

@@ -110,6 +110,41 @@ export function formatFxRatio(numerator: string, denominator: string): string {
   return `${numerator} / ${denominator}`;
 }
 
+export function formatFxDecimal(
+  numerator: string,
+  denominator: string,
+  maximumFractionDigits = 12,
+): string {
+  if (
+    !/^-?\d+$/.test(numerator) ||
+    !/^-?\d+$/.test(denominator) ||
+    !Number.isSafeInteger(maximumFractionDigits) ||
+    maximumFractionDigits < 0
+  ) {
+    return "—";
+  }
+
+  const numeratorValue = BigInt(numerator);
+  const denominatorValue = BigInt(denominator);
+  if (denominatorValue === 0n) return "—";
+  const negative = (numeratorValue < 0n) !== (denominatorValue < 0n);
+  const absoluteNumerator = numeratorValue < 0n ? -numeratorValue : numeratorValue;
+  const absoluteDenominator = denominatorValue < 0n ? -denominatorValue : denominatorValue;
+  const whole = absoluteNumerator / absoluteDenominator;
+  let remainder = absoluteNumerator % absoluteDenominator;
+  let fraction = "";
+
+  for (let index = 0; index < maximumFractionDigits && remainder !== 0n; index += 1) {
+    remainder *= 10n;
+    fraction += (remainder / absoluteDenominator).toString();
+    remainder %= absoluteDenominator;
+  }
+
+  fraction = fraction.replace(/0+$/, "");
+  const truncated = remainder !== 0n;
+  return `${negative ? "-" : ""}${whole}${fraction ? `.${fraction}` : ""}${truncated ? "…" : ""}`;
+}
+
 export function derivationLabelKey(derivation: FxRateDerivation): string {
   switch (derivation) {
     case "DIRECT":

@@ -84,7 +84,10 @@ const testModel = async (model: ModelSummaryItem) => {
     :loading="modelStore.loading"
     :error="modelStore.error"
     :empty="modelPageState.isPageEmpty"
-    content-class="space-y-4"
+    state-mode="inline"
+    page-class="app-page--fill"
+    shell-class="app-page-shell--fill"
+    content-class="app-section--fill space-y-4"
   >
     <template #navigation>
       <CatalogViewTabs model-value="models" />
@@ -158,29 +161,31 @@ const testModel = async (model: ModelSummaryItem) => {
       </Select>
     </div>
 
-    <div
-      v-if="modelPageState.isSearchEmpty"
-      class="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center text-gray-500"
-    >
-      <Search class="mb-3 h-10 w-10 stroke-1 text-gray-400" />
-      <p class="text-sm font-medium">{{ $t("modelPage.noSearchResults") }}</p>
-    </div>
+    <template v-if="!modelStore.loading && !modelStore.error && !modelPageState.isPageEmpty">
+      <div
+        v-if="modelPageState.isSearchEmpty"
+        class="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center text-gray-500"
+      >
+        <Search class="mb-3 h-10 w-10 stroke-1 text-gray-400" />
+        <p class="text-sm font-medium">{{ $t("modelPage.noSearchResults") }}</p>
+      </div>
 
-    <template v-else>
-      <ModelCards
-        class="md:hidden"
-        :models="modelPageState.filteredItems"
-        :logical-names-by-model-id="logicalNamesByModelId"
-        @open="openModel"
-        @test="testModel"
-      />
-      <ModelTable
-        class="hidden md:block"
-        :models="modelPageState.filteredItems"
-        :logical-names-by-model-id="logicalNamesByModelId"
-        @open="openModel"
-        @test="testModel"
-      />
+      <template v-else>
+        <ModelCards
+          class="md:hidden"
+          :models="modelPageState.filteredItems"
+          :logical-names-by-model-id="logicalNamesByModelId"
+          @open="openModel"
+          @test="testModel"
+        />
+        <ModelTable
+          class="hidden md:block"
+          :models="modelPageState.filteredItems"
+          :logical-names-by-model-id="logicalNamesByModelId"
+          @open="openModel"
+          @test="testModel"
+        />
+      </template>
     </template>
   </CrudPageLayout>
 

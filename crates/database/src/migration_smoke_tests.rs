@@ -1,5 +1,6 @@
 use super::{
-    R97_PORTABLE_V2_ONLY_VERSION, SQLITE_CLEAN_BASELINE_MIGRATIONS, TERMINAL_BASELINE_VERSION,
+    COST_ANALYSIS_USD_PROJECTION_VERSION, CURRENT_TABLE_NAMES, R97_PORTABLE_V2_ONLY_VERSION,
+    REQUEST_USD_COST_VERSION, SQLITE_CLEAN_BASELINE_MIGRATIONS, TERMINAL_BASELINE_VERSION,
     TERMINAL_TABLE_NAMES, open_test_sqlite_connection, run_postgres_migrations,
     run_sqlite_migrations,
 };
@@ -110,7 +111,7 @@ fn empty_sqlite_target_installs_the_baseline_and_known_increment() {
              WHERE type='table' AND name NOT LIKE 'sqlite_%'
                AND name <> '__diesel_schema_migrations'",
         ),
-        i64::try_from(TERMINAL_TABLE_NAMES.len()).unwrap()
+        i64::try_from(CURRENT_TABLE_NAMES.len()).unwrap()
     );
     assert_eq!(
         count(
@@ -135,9 +136,29 @@ fn empty_sqlite_target_installs_the_baseline_and_known_increment() {
     assert_eq!(
         count(
             &mut connection,
+            &format!(
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
+                 WHERE version = '{REQUEST_USD_COST_VERSION}'"
+            ),
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            &format!(
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
+                 WHERE version = '{COST_ANALYSIS_USD_PROJECTION_VERSION}'"
+            ),
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
         ),
-        2
+        4
     );
 }
 
@@ -290,6 +311,68 @@ fn r97_sqlite_failed_increment_rolls_back_rows_schema_triggers_and_version() {
 }
 
 #[test]
+fn cost_analysis_projection_upgrade_invalidates_existing_derived_rows() {
+    let (_temp, mut connection) =
+        open_test_sqlite_connection("cost-analysis-projection-upgrade.sqlite");
+    install_sqlite_terminal_baseline(&mut connection);
+    connection
+        .batch_execute(&sqlite_valid_graph())
+        .expect("request source fixture should insert");
+    connection
+        .batch_execute(
+            "INSERT INTO cost_analysis_request_projection (
+                request_record_id, projection_epoch, source_presence_mask,
+                source_fingerprint, source_changed_at, projected_at, cost_event_at,
+                api_key_id, provider_id, model_id, source_id, logical_model_id,
+                requested_model_namespace, requested_model_variant, downstream_protocol,
+                upstream_protocol, model_kind, request_status, upstream_dispatched,
+                usage_billability, usage_completeness, usage_finality, rating_status,
+                local_currency_code
+             ) VALUES (
+                701, 1, 2, zeroblob(32), 30, 31, 20,
+                61, 1, 21, 11, NULL, 'PHYSICAL', 'BASE', 'OPENAI', 'OPENAI',
+                'CHAT', 'ERROR', 1, NULL, NULL, NULL, 'RATING_FAILED', NULL
+             );
+             INSERT INTO cost_analysis_measure_projection (
+                request_record_id, token_uncached_input_quantity, token_uncached_input_source,
+                token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity,
+                token_cache_read_source, token_output_quantity, token_output_source,
+                image_input_count_quantity, image_input_count_source, image_output_count_quantity,
+                image_output_count_source, reasoning_output_tokens_quantity,
+                reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source,
+                image_output_tokens_quantity, image_output_tokens_source, calculated_amount_picos,
+                known_subtotal_amount_picos, reported_profile, reported_state,
+                reported_currency_code, reported_amount_picos, detail_schema_version,
+                detail_sha256, detail_payload
+             ) VALUES (
+                701, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                'NONE', 'NOT_CONFIGURED', NULL, NULL, 1, zeroblob(32), '{}'
+             );",
+        )
+        .expect("old projection fixture should insert");
+
+    run_sqlite_migrations(&mut connection).expect("projection upgrade should apply");
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM cost_analysis_projection_state
+             WHERE mode = 'REBUILD_FAILED' AND health = 'DEGRADED'",
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM pragma_table_info('cost_analysis_measure_projection')
+             WHERE name IN ('usd_coverage', 'usd_amount_picos', 'usd_capture_source')",
+        ),
+        3
+    );
+    run_sqlite_migrations(&mut connection).expect("projection upgrade should restart idempotently");
+}
+
+#[test]
 fn exact_current_sqlite_schema_restarts_without_changing_business_data() {
     let (_temp, mut connection) = open_test_sqlite_connection("r99-restart.sqlite");
     run_sqlite_migrations(&mut connection).unwrap();
@@ -301,6 +384,45 @@ fn exact_current_sqlite_schema_restarts_without_changing_business_data() {
         count(
             &mut connection,
             "SELECT COUNT(*) AS count FROM portable_config_import_receipt",
+        ),
+        1
+    );
+}
+
+#[test]
+fn sqlite_restart_accepts_the_committed_usd_migration_prefix() {
+    let (_temp, mut connection) = open_test_sqlite_connection("usd-prefix-restart.sqlite");
+    run_sqlite_migrations(&mut connection).expect("current schema should initialize");
+    connection
+        .revert_last_migration(SQLITE_CLEAN_BASELINE_MIGRATIONS)
+        .expect("projection migration should revert to the committed USD prefix");
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
+        ),
+        3
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            &format!(
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
+                 WHERE version = '{REQUEST_USD_COST_VERSION}'"
+            ),
+        ),
+        1
+    );
+
+    run_sqlite_migrations(&mut connection)
+        .expect("the committed USD prefix should apply the remaining projection migration");
+    assert_eq!(
+        count(
+            &mut connection,
+            &format!(
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
+                 WHERE version = '{COST_ANALYSIS_USD_PROJECTION_VERSION}'"
+            ),
         ),
         1
     );
@@ -537,7 +659,7 @@ fn r97_postgres_migrations_cover_upgrade_restart_rejection_and_rollback() {
                 &mut connection,
                 "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
             ),
-            2
+            4
         );
         connection
             .batch_execute(

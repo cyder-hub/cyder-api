@@ -19,8 +19,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT / "crates/database/tests/fixtures/r99_schema"
 MIGRATION_ROOT = ROOT / "crates/database/migrations"
 TASK_DOCUMENT = ROOT / "task/schema-task.md"
-EXPECTED_TABLES = 51
-EXPECTED_COLUMNS = 575
+EXPECTED_TABLES = 54
+EXPECTED_COLUMNS = 617
 EXPECTED_MAX_COLUMNS = 32
 POSTGRES_DATABASE = "cyder_schema_test"
 DEFAULT_POSTGRES_CONTAINER = "cyder-r99-postgres17"
@@ -1182,6 +1182,77 @@ CASES = (
         True,
     ),
     Case(
+        "cost_usd_fact_same_currency_valid",
+        RATED_SAME_CURRENCY_COST
+        + """
+        INSERT INTO cost_usd_fact VALUES (
+            709, 1, 'COMPLETE', 'USD', 7, 22,
+            {{BLOB32}}, {{BLOB32_ALT}}, NULL, NULL, NULL, NULL,
+            1, 1, NULL, NULL, NULL, 7, 'REALTIME', 31
+        );
+        """,
+        True,
+    ),
+    Case(
+        "cost_usd_fact_source_fingerprint_rejected",
+        RATED_SAME_CURRENCY_COST
+        + """
+        INSERT INTO cost_usd_fact VALUES (
+            709, 1, 'COMPLETE', 'USD', 7, 22,
+            {{BLOB32_ALT}}, {{BLOB32_ALT}}, NULL, NULL, NULL, NULL,
+            1, 1, NULL, NULL, NULL, 7, 'REALTIME', 31
+        );
+        """,
+        False,
+    ),
+    Case(
+        "cost_usd_fact_source_amount_rejected",
+        RATED_SAME_CURRENCY_COST
+        + """
+        INSERT INTO cost_usd_fact VALUES (
+            709, 1, 'COMPLETE', 'USD', 8, 22,
+            {{BLOB32}}, {{BLOB32_ALT}}, NULL, NULL, NULL, NULL,
+            1, 1, NULL, NULL, NULL, 8, 'REALTIME', 31
+        );
+        """,
+        False,
+    ),
+    Case(
+        "cost_usd_fact_is_immutable",
+        RATED_SAME_CURRENCY_COST
+        + """
+        INSERT INTO cost_usd_fact VALUES (
+            709, 1, 'COMPLETE', 'USD', 7, 22,
+            {{BLOB32}}, {{BLOB32_ALT}}, NULL, NULL, NULL, NULL,
+            1, 1, NULL, NULL, NULL, 7, 'REALTIME', 31
+        );
+        UPDATE cost_usd_fact SET usd_amount_picos = 8 WHERE request_record_id = 709;
+        """,
+        False,
+    ),
+    Case(
+        "cost_usd_backfill_allows_one_running",
+        """
+        INSERT INTO cost_usd_backfill_run VALUES
+            ('123e4567-e89b-42d3-a456-426614174001', 'RUNNING', 30, 701,
+             NULL, NULL, 0, 0, 0, 0, 31, NULL, NULL, 31);
+        INSERT INTO cost_usd_backfill_run VALUES
+            ('123e4567-e89b-42d3-a456-426614174002', 'RUNNING', 30, 701,
+             NULL, NULL, 0, 0, 0, 0, 31, NULL, NULL, 31);
+        """,
+        False,
+    ),
+    Case(
+        "request_usd_initial_payload_is_immutable",
+        """
+        INSERT INTO request_record_usd_initial VALUES
+            (701, 1, '{}', {{BLOB32}}, 31);
+        UPDATE request_record_usd_initial SET payload = '{"changed":true}'
+        WHERE request_record_id = 701;
+        """,
+        False,
+    ),
+    Case(
         "cost_fact_rated_without_amount_rejected",
         CLONE_DISPATCHED_REQUEST
         + """
@@ -1779,11 +1850,22 @@ CASES = CASES + (
             'PHYSICAL', 'BASE', 'OPENAI', 'OPENAI', 'CHAT', 'ERROR', {{TRUE}},
             NULL, NULL, NULL, 'RATING_FAILED', NULL
         );
-        INSERT INTO cost_analysis_measure_projection VALUES (
+        INSERT INTO cost_analysis_measure_projection (
+            request_record_id, token_uncached_input_quantity, token_uncached_input_source,
+            token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity,
+            token_cache_read_source, token_output_quantity, token_output_source,
+            image_input_count_quantity, image_input_count_source, image_output_count_quantity,
+            image_output_count_source, reasoning_output_tokens_quantity,
+            reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source,
+            image_output_tokens_quantity, image_output_tokens_source, calculated_amount_picos,
+            known_subtotal_amount_picos, reported_profile, reported_state,
+            reported_currency_code, reported_amount_picos, detail_schema_version,
+            detail_sha256, detail_payload, usd_coverage, usd_amount_picos, usd_capture_source
+        ) VALUES (
             701,
             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-            NULL, NULL, 'NONE', 'NOT_CONFIGURED', NULL, NULL, 1, {{BLOB32}}, '{}'
+            NULL, NULL, 'NONE', 'NOT_CONFIGURED', NULL, NULL, 1, {{BLOB32}}, '{}', NULL, NULL, NULL
         );
         """,
         True,
@@ -1793,11 +1875,22 @@ CASES = CASES + (
     Case(
         "cost_analysis_orphan_measure_rejected",
         """
-        INSERT INTO cost_analysis_measure_projection VALUES (
+        INSERT INTO cost_analysis_measure_projection (
+            request_record_id, token_uncached_input_quantity, token_uncached_input_source,
+            token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity,
+            token_cache_read_source, token_output_quantity, token_output_source,
+            image_input_count_quantity, image_input_count_source, image_output_count_quantity,
+            image_output_count_source, reasoning_output_tokens_quantity,
+            reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source,
+            image_output_tokens_quantity, image_output_tokens_source, calculated_amount_picos,
+            known_subtotal_amount_picos, reported_profile, reported_state,
+            reported_currency_code, reported_amount_picos, detail_schema_version,
+            detail_sha256, detail_payload, usd_coverage, usd_amount_picos, usd_capture_source
+        ) VALUES (
             701,
             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-            NULL, NULL, 'NONE', 'NOT_CONFIGURED', NULL, NULL, 1, {{BLOB32}}, '{}'
+            NULL, NULL, 'NONE', 'NOT_CONFIGURED', NULL, NULL, 1, {{BLOB32}}, '{}', NULL, NULL, NULL
         );
         """,
         False,
@@ -1810,11 +1903,22 @@ CASES = CASES + (
             'PHYSICAL', 'BASE', 'OPENAI', 'OPENAI', 'CHAT', 'ERROR', {{TRUE}},
             1, 0, 1, 'RATING_FAILED', NULL
         );
-        INSERT INTO cost_analysis_measure_projection VALUES (
+        INSERT INTO cost_analysis_measure_projection (
+            request_record_id, token_uncached_input_quantity, token_uncached_input_source,
+            token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity,
+            token_cache_read_source, token_output_quantity, token_output_source,
+            image_input_count_quantity, image_input_count_source, image_output_count_quantity,
+            image_output_count_source, reasoning_output_tokens_quantity,
+            reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source,
+            image_output_tokens_quantity, image_output_tokens_source, calculated_amount_picos,
+            known_subtotal_amount_picos, reported_profile, reported_state,
+            reported_currency_code, reported_amount_picos, detail_schema_version,
+            detail_sha256, detail_payload, usd_coverage, usd_amount_picos, usd_capture_source
+        ) VALUES (
             701,
             7, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-            NULL, NULL, 'NONE', 'NOT_CONFIGURED', NULL, NULL, 1, {{BLOB32}}, '{}'
+            NULL, NULL, 'NONE', 'NOT_CONFIGURED', NULL, NULL, 1, {{BLOB32}}, '{}', NULL, NULL, NULL
         );
         """,
         False,
@@ -1952,6 +2056,8 @@ def schema_sql(backend: str) -> str:
     expected_names = [
         "2026-09-07-090000_r99_terminal_baseline",
         "2026-09-11-090000_r97_portable_resource_v2_only",
+        "2026-09-15-090000_request_usd_cost",
+        "2026-09-15-100000_cost_analysis_usd_projection",
     ]
     if [path.parent.name for path in paths] != expected_names:
         raise AssertionError(
@@ -2202,8 +2308,8 @@ def assert_cost_analysis_projection_source_contract() -> None:
         module_source,
         re.DOTALL,
     )
-    if measure_source is None or field_count("CostAnalysisMeasureProjectionRow") != 28:
-        raise AssertionError("Cost Analysis measure projection must contain 28 fields")
+    if measure_source is None or field_count("CostAnalysisMeasureProjectionRow") != 31:
+        raise AssertionError("Cost Analysis measure projection must contain 31 fields")
     if "projection_epoch" in measure_source.group("body"):
         raise AssertionError("Cost Analysis measure projection must not contain an epoch")
 
@@ -2222,8 +2328,10 @@ def assert_cost_analysis_projection_source_contract() -> None:
         raise AssertionError("ordinary Cost Analysis writer does not hold the shared gate")
     if "pg_advisory_xact_lock" not in rebuild_source:
         raise AssertionError("Cost Analysis rebuild does not hold the exclusive gate")
-    if "source_changed_at: snapshot.request.persisted_at" not in projection_source:
-        raise AssertionError("Cost Analysis source_changed_at is not Request persisted_at")
+    if "snapshot.request.persisted_at" not in projection_source or "created_at()" not in projection_source:
+        raise AssertionError("Cost Analysis source_changed_at does not include persisted USD facts")
+    if "let cost_event_at = snapshot.request.received_at" not in projection_source:
+        raise AssertionError("Cost Analysis event time is not Request received_at")
     if ".upstream_request_sent_at" not in projection_source:
         raise AssertionError("Cost Analysis pricing time does not use exact dispatch evidence")
 

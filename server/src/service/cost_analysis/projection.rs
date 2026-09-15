@@ -6,14 +6,16 @@ use {
     cyder_database::{
         cost_analysis::{
             CostAnalysisMeasureProjectionRow, CostAnalysisRequestProjectionRow,
-            CostAnalysisSourceSnapshot, LatestCostFactSource, ProjectedCostAnalysisRequest,
-            RequestProjectionSource,
+            CostAnalysisSourceSnapshot, LatestCostFactSource, LatestUsdCostFactSource,
+            ProjectedCostAnalysisRequest, RequestProjectionSource,
         },
         cost_fact::PersistedCostFact,
+        cost_usd::PersistedUsdCostFact,
         reported_cost_evidence::PersistedReportedCostEvidence,
     },
     cyder_domain::{
         cost::{
+            UsdCaptureSource, UsdCostCoverage,
             analysis::{
                 COST_ANALYSIS_MEASURE_DETAIL_SCHEMA_VERSION_V1, CostAnalysisGapCodeV1,
                 CostAnalysisGapV1, CostAnalysisLocalContextV1, CostAnalysisMeasureDetailError,
@@ -33,7 +35,7 @@ use {
     },
 };
 
-const SOURCE_FINGERPRINT_VERSION: u8 = 3;
+const SOURCE_FINGERPRINT_VERSION: u8 = 4;
 const USAGE_SOURCE_MASK: i16 = 1;
 const COST_SOURCE_MASK: i16 = 2;
 const REPORTED_SOURCE_MASK: i16 = 4;
@@ -48,10 +50,14 @@ pub(crate) enum ProjectionBuildError {
     InvalidRequestSource,
     #[error("CostFact projection source does not belong to RequestRecord")]
     CostFactReferenceMismatch,
+    #[error("USD CostFact projection source does not belong to RequestRecord")]
+    UsdCostFactReferenceMismatch,
     #[error("reported cost projection source belongs to another RequestRecord")]
     ReportedCostReferenceMismatch,
     #[error("CostFact failed integrity validation")]
     CorruptCostFact,
+    #[error("USD CostFact failed integrity validation")]
+    CorruptUsdCostFact,
     #[error("CostFact context does not match immutable RequestRecord evidence")]
     CostFactContextMismatch,
     #[error("a non-billable UsageFact cannot have a billable CostFact")]
@@ -68,6 +74,7 @@ struct SourceFingerprintMaterial<'a> {
     request: &'a RequestProjectionSource,
     usage: &'a Option<UsageFact>,
     cost_fact: Option<&'a PersistedCostFact>,
+    usd_cost_fact: Option<&'a PersistedUsdCostFact>,
     reported: Option<&'a ReportedCostEvidence>,
 }
 
@@ -92,6 +99,20 @@ pub(crate) fn build_projection(
         }
         LatestCostFactSource::Corrupt => return Err(ProjectionBuildError::CorruptCostFact),
     };
+    let usd_cost_fact = match &snapshot.latest_usd_cost_fact {
+        LatestUsdCostFactSource::Missing => None,
+        LatestUsdCostFactSource::Valid(usd_cost_fact) => {
+            if usd_cost_fact.request_record_id != snapshot.request.request_record_id
+                || usd_cost_fact.fact.request_record_id() != snapshot.request.request_record_id
+            {
+                return Err(ProjectionBuildError::UsdCostFactReferenceMismatch);
+            }
+            Some(usd_cost_fact)
+        }
+        LatestUsdCostFactSource::Corrupt => {
+            return Err(ProjectionBuildError::CorruptUsdCostFact);
+        }
+    };
     if snapshot
         .reported
         .as_ref()
@@ -103,11 +124,8 @@ pub(crate) fn build_projection(
     let source_presence_mask = i16::from(snapshot.usage.is_some()) * USAGE_SOURCE_MASK
         | i16::from(cost_fact.is_some()) * COST_SOURCE_MASK
         | i16::from(snapshot.reported.is_some()) * REPORTED_SOURCE_MASK;
-    let source_fingerprint = source_fingerprint(snapshot, cost_fact)?;
-    let cost_event_at = snapshot
-        .request
-        .upstream_request_sent_at
-        .unwrap_or(snapshot.request.received_at);
+    let source_fingerprint = source_fingerprint(snapshot, cost_fact, usd_cost_fact)?;
+    let cost_event_at = snapshot.request.received_at;
     let upstream_dispatched = snapshot.request.upstream_request_sent_at.is_some();
     let usage = snapshot.usage.as_ref();
     let fact = cost_fact.map(|value| &value.fact);
@@ -128,7 +146,12 @@ pub(crate) fn build_projection(
         projection_epoch,
         source_presence_mask,
         source_fingerprint,
-        source_changed_at: snapshot.request.persisted_at,
+        source_changed_at: usd_cost_fact
+            .map(|value| value.fact.created_at())
+            .into_iter()
+            .chain(std::iter::once(snapshot.request.persisted_at))
+            .max()
+            .expect("request persisted_at is always present"),
         projected_at,
         cost_event_at,
         api_key_id: snapshot.request.api_key_id,
@@ -217,6 +240,11 @@ pub(crate) fn build_projection(
             .expect("measure detail schema version fits SMALLINT"),
         detail_sha256: encoded_detail.digest().as_bytes().to_vec(),
         detail_payload: encoded_detail.payload().to_string(),
+        usd_coverage: usd_cost_fact
+            .map(|value| usd_coverage_name(value.fact.source().coverage()).to_string()),
+        usd_amount_picos: usd_cost_fact.map(|value| value.fact.usd_amount_picos()),
+        usd_capture_source: usd_cost_fact
+            .map(|value| usd_capture_source_name(value.fact.capture_source()).to_string()),
     };
 
     Ok(ProjectedCostAnalysisRequest { parent, measure })
@@ -305,16 +333,33 @@ fn validate_cost_fact(
 fn source_fingerprint(
     snapshot: &CostAnalysisSourceSnapshot,
     cost_fact: Option<&PersistedCostFact>,
+    usd_cost_fact: Option<&PersistedUsdCostFact>,
 ) -> Result<Vec<u8>, ProjectionBuildError> {
     let encoded = serde_json::to_vec(&SourceFingerprintMaterial {
         version: SOURCE_FINGERPRINT_VERSION,
         request: &snapshot.request,
         usage: &snapshot.usage,
         cost_fact,
+        usd_cost_fact,
         reported: snapshot.reported.as_ref().map(|value| &value.evidence),
     })
     .map_err(|_| ProjectionBuildError::FingerprintSerialization)?;
     Ok(Sha256::digest(encoded).to_vec())
+}
+
+const fn usd_coverage_name(value: UsdCostCoverage) -> &'static str {
+    match value {
+        UsdCostCoverage::Complete => "COMPLETE",
+        UsdCostCoverage::Partial => "PARTIAL",
+        UsdCostCoverage::Unknown => "UNKNOWN",
+    }
+}
+
+const fn usd_capture_source_name(value: UsdCaptureSource) -> &'static str {
+    match value {
+        UsdCaptureSource::Realtime => "REALTIME",
+        UsdCaptureSource::HistoricalBackfill => "HISTORICAL_BACKFILL",
+    }
 }
 
 fn reported_shape(
@@ -541,6 +586,11 @@ const fn map_rating_issue_code(value: RatingIssueCode) -> CostAnalysisGapCodeV1 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cyder_domain::cost::rating::RatingFingerprint;
+    use cyder_domain::cost::{
+        UsdCaptureSource, UsdCostCoverage, UsdCostFact, UsdSourceCost, UsdValuation,
+        rate_card::CurrencyCode,
+    };
     use cyder_domain::enums::{RequestOperation, RequestRecordStatus};
 
     fn source() -> CostAnalysisSourceSnapshot {
@@ -575,12 +625,41 @@ mod tests {
             },
             usage: None,
             latest_cost_fact: LatestCostFactSource::Missing,
+            latest_usd_cost_fact: LatestUsdCostFactSource::Missing,
             reported: None,
         }
     }
 
+    fn usd_fact() -> PersistedUsdCostFact {
+        let source = UsdSourceCost::try_new(
+            UsdCostCoverage::Complete,
+            Some(CurrencyCode::parse("USD").unwrap()),
+            Some(123_456),
+            105,
+            RatingFingerprint::from_bytes([4; 32]),
+            [5; 32],
+        )
+        .unwrap();
+        let valuation = UsdValuation::from_source(
+            &source,
+            Some(cyder_domain::cost::UsdFxSnapshot::same_currency(105).unwrap()),
+        )
+        .unwrap();
+        PersistedUsdCostFact {
+            request_record_id: 75,
+            fact: UsdCostFact::try_new(
+                75,
+                source,
+                valuation,
+                UsdCaptureSource::HistoricalBackfill,
+                150,
+            )
+            .unwrap(),
+        }
+    }
+
     #[test]
-    fn absent_optional_facts_have_zero_mask_stable_hash_and_exact_times() {
+    fn absent_optional_facts_have_zero_mask_stable_hash_and_received_time() {
         let first = build_projection(&source(), 2, 130).unwrap();
         let replay = build_projection(&source(), 2, 999).unwrap();
         assert_eq!(first.parent.source_presence_mask, 0);
@@ -590,9 +669,30 @@ mod tests {
         );
         assert_eq!(first.parent.source_fingerprint.len(), 32);
         assert_eq!(first.parent.source_changed_at, 120);
-        assert_eq!(first.parent.cost_event_at, 105);
+        assert_eq!(first.parent.cost_event_at, 100);
         assert_eq!(first.measure.reported_state, "NOT_CONFIGURED");
         assert_eq!(first.measure.reported_currency_code, None);
         assert!(!first.measure.detail_payload.contains("provider/model"));
+    }
+
+    #[test]
+    fn saved_usd_fact_changes_binding_and_is_projected_with_received_time() {
+        let without_usd = build_projection(&source(), 2, 200).unwrap();
+        let mut with_usd = source();
+        with_usd.latest_usd_cost_fact = LatestUsdCostFactSource::Valid(usd_fact());
+        let with_usd = build_projection(&with_usd, 2, 200).unwrap();
+
+        assert_eq!(with_usd.parent.cost_event_at, 100);
+        assert_eq!(with_usd.parent.source_changed_at, 150);
+        assert_ne!(
+            with_usd.parent.source_fingerprint,
+            without_usd.parent.source_fingerprint
+        );
+        assert_eq!(with_usd.measure.usd_coverage.as_deref(), Some("COMPLETE"));
+        assert_eq!(with_usd.measure.usd_amount_picos, Some(123_456));
+        assert_eq!(
+            with_usd.measure.usd_capture_source.as_deref(),
+            Some("HISTORICAL_BACKFILL")
+        );
     }
 }

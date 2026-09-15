@@ -9,9 +9,37 @@ use crate::{
         _postgres_model, _sqlite_model, FxRateFactRow, FxRateObservationRow, FxRateSourceStateRow,
     },
     runtime::{
-        DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
+        DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, RuntimeConnection,
+        db_execute as async_db_execute,
     },
 };
+
+macro_rules! fx_snapshot_transaction {
+    ($connection:ident as $conn:ident, $block:block) => {{
+        match $connection {
+            RuntimeConnection::Postgres($conn) => {
+                #[allow(unused_imports)]
+                use crate::_postgres_schema::*;
+                #[allow(unused_imports)]
+                use _postgres_model::*;
+                (&mut **$conn)
+                    .build_transaction()
+                    .repeatable_read()
+                    .read_only()
+                    .run(async move |$conn| $block)
+                    .await
+            }
+            RuntimeConnection::Sqlite($conn) => {
+                #[allow(unused_imports)]
+                use crate::_sqlite_schema::*;
+                #[allow(unused_imports)]
+                use _sqlite_model::*;
+                use diesel_async::AsyncConnection;
+                (&mut **$conn).transaction(async move |$conn| $block).await
+            }
+        }
+    }};
+}
 
 #[derive(QueryableByName)]
 struct FxSourceLockRow {
@@ -445,7 +473,7 @@ impl FxRateRepository {
                                     .inner_join(fx_rate_observation::table)
                                     .filter(fx_rate_fact::dsl::id.eq(cursor.id))
                                     .select(fx_rate_observation::dsl::observed_at),
-                                &mut **conn,
+                                &mut *conn,
                             )
                             .await
                             .optional()
@@ -481,7 +509,7 @@ impl FxRateRepository {
                                     FxRateFactRowDb::as_select(),
                                     FxRateObservationRowDb::as_select(),
                                 )),
-                            &mut **conn,
+                            &mut *conn,
                         )
                         .await
                         .map_err(|source| db_error("list FX facts", source))?
@@ -563,6 +591,126 @@ impl FxRateRepository {
                             }
                         });
                         Ok(FxRateFactListPage { items, next_cursor })
+                    })
+                })
+            })
+            .await
+    }
+
+    /// Load the bounded valid history for both orientations of one display pair.
+    ///
+    /// Each orientation is selected independently at one database snapshot. A
+    /// caller can therefore prefer a direct USD quote and fall back to the
+    /// inverse fact without depending on the global fact list or its cursor.
+    pub async fn load_pair_history(
+        database: &DatabaseRuntime,
+        target_currency: CurrencyCode,
+        as_of: i64,
+    ) -> Result<FxRatePairHistory, FxRateRepositoryError> {
+        if as_of < 0
+            || target_currency.as_str() == "USD"
+            || !SUPPORTED_FX_CURRENCIES.contains(&target_currency.as_str())
+        {
+            return Err(FxRateRepositoryError::InvalidObservation(
+                "FX current pair or as-of time is invalid",
+            ));
+        }
+        let target = target_currency.to_string();
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    fx_snapshot_transaction!(connection as conn, {
+                        let orientations = [
+                            (true, "USD".to_string(), target.clone()),
+                            (false, target.clone(), "USD".to_string()),
+                        ];
+                        let mut selected = Vec::new();
+                        for (direct, base, quote) in orientations {
+                            let rows = diesel_async::RunQueryDsl::load::<(
+                                FxRateFactRowDb,
+                                FxRateObservationRowDb,
+                            )>(
+                                fx_rate_fact::table
+                                    .inner_join(fx_rate_observation::table)
+                                    .filter(fx_rate_fact::dsl::base_currency.eq(base))
+                                    .filter(fx_rate_fact::dsl::quote_currency.eq(quote))
+                                    .filter(fx_rate_fact::dsl::effective_at.le(as_of))
+                                    .filter(fx_rate_observation::dsl::observed_at.le(as_of))
+                                    .order((
+                                        fx_rate_fact::dsl::effective_at.desc(),
+                                        fx_rate_observation::dsl::observed_at.desc(),
+                                        fx_rate_fact::dsl::id.desc(),
+                                    ))
+                                    .limit(FX_CURRENT_HISTORY_LIMIT)
+                                    .select((
+                                        FxRateFactRowDb::as_select(),
+                                        FxRateObservationRowDb::as_select(),
+                                    )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|source| db_error("load visible FX pair history", source))?;
+                            selected.extend(rows.into_iter().map(|(fact, observation)| {
+                                (direct, fact.from_db(), observation.from_db())
+                            }));
+                        }
+
+                        if selected.is_empty() {
+                            return Ok(FxRatePairHistory {
+                                direct: Vec::new(),
+                                inverse: Vec::new(),
+                            });
+                        }
+                        let observation_ids = selected
+                            .iter()
+                            .map(|(_, _, observation)| observation.id)
+                            .collect::<BTreeSet<_>>();
+                        let all_facts = diesel_async::RunQueryDsl::load::<FxRateFactRowDb>(
+                            fx_rate_fact::table
+                                .filter(
+                                    fx_rate_fact::dsl::observation_id
+                                        .eq_any(observation_ids.iter().copied()),
+                                )
+                                .order((
+                                    fx_rate_fact::dsl::observation_id.asc(),
+                                    fx_rate_fact::dsl::ordinal.asc(),
+                                ))
+                                .select(FxRateFactRowDb::as_select()),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|source| db_error("load visible FX pair graphs", source))?
+                        .into_iter()
+                        .map(|row| row.from_db())
+                        .fold(
+                            BTreeMap::<i64, Vec<FxRateFactRow>>::new(),
+                            |mut groups, row| {
+                                groups.entry(row.observation_id).or_default().push(row);
+                                groups
+                            },
+                        );
+                        let mut direct = Vec::new();
+                        let mut inverse = Vec::new();
+                        for (is_direct, fact, observation) in selected {
+                            let observation_id = observation.id;
+                            let observation = decode_observation(
+                                observation,
+                                all_facts.get(&observation_id).cloned().unwrap_or_default(),
+                            )?;
+                            let fact = observation
+                                .facts
+                                .iter()
+                                .find(|candidate| candidate.id == fact.id)
+                                .cloned()
+                                .ok_or_else(|| integrity("visible FX pair fact disappeared"))?;
+                            let item = FxRateFactListItem { fact, observation };
+                            if is_direct {
+                                direct.push(item);
+                            } else {
+                                inverse.push(item);
+                            }
+                        }
+                        Ok(FxRatePairHistory { direct, inverse })
                     })
                 })
             })

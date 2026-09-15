@@ -37,6 +37,80 @@ export type CostComparisonReason =
   | "REPORTED_INVALID"
   | "CURRENCY_MISMATCH";
 
+export type UsdCostEvidenceStatus = "AVAILABLE" | "UNAVAILABLE" | "MISSING";
+export type UsdCostCoverage = "COMPLETE" | "PARTIAL" | "UNKNOWN";
+export type UsdCaptureSource = "REALTIME" | "HISTORICAL_BACKFILL";
+export type UsdUnavailableReason =
+  | "MISSING_SOURCE_COST"
+  | "MISSING_FX"
+  | "FX_LOOKUP_FAILED"
+  | "CONVERSION_OVERFLOW";
+
+export interface ExactRatio {
+  numerator: string;
+  denominator: string;
+}
+
+export interface UsdFxSnapshot {
+  source_currency_code: string;
+  ratio: ExactRatio;
+  fact_id: number | null;
+  observation_id: number | null;
+  derivation: "DIRECT" | "INVERSE" | "CROSS" | null;
+  provider: "ECB" | null;
+  published_at: number | null;
+  observed_at: number | null;
+  effective_at: number | null;
+}
+
+export interface UsdSourceCost {
+  coverage: UsdCostCoverage;
+  currency_code: string | null;
+  amount_picos: string | null;
+  pricing_at: number;
+  rating_fingerprint: string;
+  detail_sha256: string;
+}
+
+export interface UsdCostFact {
+  schema_version: number;
+  request_record_id: number;
+  source: UsdSourceCost;
+  fx: UsdFxSnapshot;
+  usd_amount_picos: string;
+  capture_source: UsdCaptureSource;
+  created_at: number;
+}
+
+export type UsdValuation =
+  | {
+      state: "AVAILABLE";
+      coverage: UsdCostCoverage;
+      source_currency_code: string;
+      source_amount_picos: string;
+      usd_amount_picos: string;
+      fx: UsdFxSnapshot;
+    }
+  | {
+      state: "UNAVAILABLE";
+      coverage: UsdCostCoverage;
+      source_currency_code: string | null;
+      source_amount_picos: string | null;
+      reason: UsdUnavailableReason;
+      fx: UsdFxSnapshot | null;
+    };
+
+export interface UsdInitialCapture {
+  source: UsdSourceCost;
+  valuation: UsdValuation;
+}
+
+export interface UsdCostEvidence {
+  status: UsdCostEvidenceStatus;
+  fact: UsdCostFact | null;
+  initial: UsdInitialCapture | null;
+}
+
 export interface MoneyPicos {
   currency: string;
   amount_picos: number;
@@ -199,4 +273,5 @@ export interface CostFactView {
   reported: ReportedCostEvidence | null;
   comparison: CostComparison;
   settlement: CreditSettlementView | null;
+  usd: UsdCostEvidence;
 }

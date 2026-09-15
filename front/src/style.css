@@ -156,6 +156,19 @@
       calc(var(--app-page-y) + var(--app-safe-bottom));
   }
 
+  .app-page--fill {
+    display: flex;
+    min-height: 100%;
+    flex-direction: column;
+  }
+
+  @media (min-width: 768px) {
+    .app-page--fill {
+      height: 100%;
+      overflow: hidden;
+    }
+  }
+
   .app-page-shell {
     width: 100%;
     max-width: var(--app-content-max-width);
@@ -164,6 +177,11 @@
     display: flex;
     flex-direction: column;
     gap: var(--app-section-gap);
+  }
+
+  .app-page-shell--fill {
+    min-height: 0;
+    flex: 1 1 auto;
   }
 
   .app-page-shell--narrow {
@@ -175,6 +193,17 @@
     display: flex;
     flex-direction: column;
     gap: var(--app-section-gap);
+  }
+
+  .app-section--fill {
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+
+  .app-table-region {
+    min-width: 0;
+    min-height: 0;
+    flex: 1 1 auto;
   }
 
   .app-stack-sm {

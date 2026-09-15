@@ -113,9 +113,10 @@ test("the global dialog stays above business modals, enforces state-selected cre
 
   assert.match(layout, /<ManagerReauthDialog/);
   assert.match(dialogContent, /overlayClass\?: HTMLAttributes\["class"\]/);
-  assert.match(dialogContent, /<DialogOverlay :class="props\.overlayClass"/);
-  assert.match(dialog, /overlay-class="z-\[200\]"/);
-  assert.match(dialog, /class="z-\[201\]/);
+  assert.match(dialogContent, /DialogLayer/);
+  assert.match(dialogContent, /dialogLayerClasses\[props\.layer\]\.content/);
+  assert.match(dialogContent, /data-modal-layer/);
+  assert.match(dialog, /layer="system"/);
   assert.match(dialog, /registerManagerReauthPresenter\(present\)/);
   assert.match(dialog, /const route = useRoute\(\)/);
   assert.match(
@@ -140,6 +141,49 @@ test("the global dialog stays above business modals, enforces state-selected cre
     `${dialog}\n${layout}`,
     /localStorage|sessionStorage|console\./,
   );
+});
+
+test("API Key child modals use the nested layer above the detail Drawer", async () => {
+  const files = await Promise.all([
+    source("src/components/ui/dialog/layers.ts"),
+    source("src/components/ui/drawer/DrawerContent.vue"),
+    source("src/pages/api-key/components/ApiKeyDetailDrawer.vue"),
+    source("src/pages/api-key/components/ApiKeyEditDialog.vue"),
+    source("src/pages/api-key/components/ApiKeySensitiveActionDialog.vue"),
+    source("src/pages/api-key/components/ApiKeySecretDialog.vue"),
+    source("src/pages/api-key/components/CreditAdjustmentDialog.vue"),
+    source("src/pages/api-key/components/CreditCurrencyDialog.vue"),
+    source("src/pages/api-key/components/CreditPlanDialog.vue"),
+    source("src/pages/api-key/components/ApiKeyCreditPanel.vue"),
+  ]);
+  const [layers, drawer, detail, ...childModals] = files;
+
+  assert.match(layers, /base:[\s\S]*overlay: "z-50"[\s\S]*content: "z-\[51\]"/);
+  assert.match(layers, /nested:[\s\S]*overlay: "z-\[60\]"[\s\S]*content: "z-\[61\]"/);
+  assert.match(layers, /system:[\s\S]*overlay: "z-\[200\]"[\s\S]*content: "z-\[201\]"/);
+  assert.match(drawer, /dialogLayerClasses\[props\.layer\]\.overlay/);
+  assert.match(drawer, /dialogLayerClasses\[props\.layer\]\.content/);
+  assert.match(detail, /<DrawerContent/);
+  for (const modal of childModals) {
+    assert.match(modal, /layer="nested"/);
+  }
+});
+
+test("popup primitives use a layer above Dialog and Drawer content", async () => {
+  const [layers, select, popover, dropdown, subDropdown, content] = await Promise.all([
+    source("src/components/ui/dialog/layers.ts"),
+    source("src/components/ui/select/SelectContent.vue"),
+    source("src/components/ui/popover/PopoverContent.vue"),
+    source("src/components/ui/dropdown-menu/DropdownMenuContent.vue"),
+    source("src/components/ui/dropdown-menu/DropdownMenuSubContent.vue"),
+    source("src/components/ui/dialog/DialogContent.vue"),
+  ]);
+
+  assert.match(layers, /dialogPopupLayerClass = "z-\[70\]"/);
+  for (const primitive of [select, popover, dropdown, subDropdown]) {
+    assert.match(primitive, /dialogPopupLayerClass/);
+  }
+  assert.match(content, /hasOpenPopupLayer\(document\)/);
 });
 
 test("high-risk auth commands keep direct per-command TOTP while Logout All always carries the password", async () => {

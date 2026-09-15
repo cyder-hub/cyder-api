@@ -5,9 +5,10 @@ import { readFile } from "node:fs/promises";
 import {
   diagnosticFields,
   diagnosticKindIsProblem,
+  diagnosticTimelineEntries,
+  diagnosticTimelineEvents,
   patchDiagnosticEvents,
   patchEventsByKind,
-  timelineDecisionEvents,
   transformDiagnosticEvents,
   transformEventsForSegment,
   transformOmittedIssueFactCount,
@@ -239,12 +240,41 @@ test("all 19 v3 kinds have exhaustive typed field presentations", () => {
   );
 });
 
-test("Timeline preserves API sequence even when elapsed times are equal", () => {
-  const equalTimes = [events[1], events[0]];
-  const rendered = timelineDecisionEvents(equalTimes);
-  assert.equal(rendered, equalTimes);
-  assert.deepEqual(rendered.map((event) => event.sequence), [2, 1]);
+test("Timeline sorts elapsed time then sequence and removes only exact duplicates", () => {
+  const duplicate = { ...events[0], detail: { ...events[0].detail } };
+  const equalTimes = [events[1], events[0], duplicate];
+  const rendered = diagnosticTimelineEvents(equalTimes);
+  assert.deepEqual(rendered.map((event) => event.sequence), [1, 2]);
   assert.deepEqual(rendered.map((event) => event.occurred_after_ms), [5, 5]);
+
+  const distinctIssue = {
+    ...events[15],
+    detail: { ...events[15].detail, reason_code: "UNKNOWN_SEMANTIC_UNIT" },
+  };
+  assert.deepEqual(
+    diagnosticTimelineEvents([events[15], distinctIssue]).map(
+      (event) => event.detail.reason_code,
+    ),
+    ["UNSUPPORTED_TOOL_DEFINITIONS", "UNKNOWN_SEMANTIC_UNIT"],
+  );
+});
+
+test("Unified entries keep lifecycle anchors separate from persisted events", () => {
+  const entries = diagnosticTimelineEntries(
+    [
+      { key: "received", afterMs: 5 },
+      { key: "completed", afterMs: 20 },
+    ],
+    [events[1], events[0]],
+  );
+  assert.deepEqual(
+    entries.map((entry) =>
+      entry.type === "lifecycle"
+        ? `${entry.type}:${entry.anchor.key}`
+        : `${entry.type}:${entry.event.sequence}`,
+    ),
+    ["lifecycle:received", "event:1", "event:2", "lifecycle:completed"],
+  );
 });
 
 test("Patch projection is typed, includes truncation, and preserves event order", () => {
@@ -368,16 +398,13 @@ test("Transform segment views consume all API context states without recreating 
   assert.equal(crossWire[1].status, "EVIDENCE_INCOMPLETE");
 });
 
-test("Drawer integrates complete responsive panels without raw JSON rendering", async () => {
-  const [page, drawer, overview, diagnosticsPanel, timeline, patch, transform, card, presentation] =
+test("Drawer integrates a unified responsive diagnostic timeline without raw JSON rendering", async () => {
+  const [page, drawer, overview, diagnosticsPanel, card, presentation] =
     await Promise.all([
       readSource("src/pages/record/RecordPage.vue"),
       readSource("src/pages/record/components/RecordDetailDrawer.vue"),
       readSource("src/pages/record/components/RecordOverviewPanel.vue"),
       readSource("src/pages/record/components/RecordDiagnosticsPanel.vue"),
-      readSource("src/pages/record/components/RecordTimelinePanel.vue"),
-      readSource("src/pages/record/components/RecordPatchPanel.vue"),
-      readSource("src/pages/record/components/RecordTransformPanel.vue"),
       readSource("src/pages/record/components/DiagnosticEventCard.vue"),
       readSource("src/pages/record/composables/diagnosticPresentation.ts"),
     ]);
@@ -396,35 +423,29 @@ test("Drawer integrates complete responsive panels without raw JSON rendering", 
   assert.match(drawer, /TabsTrigger value="overview"/);
   assert.match(drawer, /TabsTrigger value="diagnostics"/);
   assert.match(drawer, /TabsTrigger value="payload"/);
-  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 3);
+  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 2);
   assert.match(drawer, /RecordOverviewPanel/);
   assert.match(drawer, /RecordDiagnosticsPanel/);
   assert.match(drawer, /RecordPayloadPanel/);
-  for (const tab of ["timeline", "patch", "transform"]) {
-    assert.match(diagnosticsPanel, new RegExp(`TabsTrigger value="${tab}"`));
-  }
+  assert.match(diagnosticsPanel, /diagnosticTimelineEntries/);
+  assert.match(diagnosticsPanel, /lifecycleAnchors/);
+  assert.match(diagnosticsPanel, /DiagnosticEventCard/);
+  assert.doesNotMatch(diagnosticsPanel, /Tabs(?:List|Trigger|Content)/);
   assert.match(overview, /first_token_after_ms/);
   assert.match(overview, /billingRows/);
   assert.doesNotMatch(overview, /version_no|providerCredentialId/);
-  assert.match(timeline, /lifecycle\.synthesized/);
-  assert.match(timeline, /v-for="event in decisionEvents"/);
-  assert.doesNotMatch(timeline, /\.sort\(/);
-  for (const section of ["evaluation", "layers", "applied", "overridden", "conflicts", "truncation"]) {
-    assert.match(patch, new RegExp(`key: "${section}"`));
-  }
-  assert.match(patch, /patch\.emptyTitle/);
-  assert.match(patch, /diagnostics\.has_truncation/);
+  assert.match(diagnosticsPanel, /diagnostics\.has_truncation/);
+  assert.match(diagnosticsPanel, /data-diagnostic-entry/);
+  assert.match(diagnosticsPanel, /entry\.type === 'lifecycle'/);
   assert.match(card, /diagnosticFields\(props\.event\)/);
   assert.match(card, /event\.summary/);
-  assert.match(transform, /diagnostics\.transform_context/);
-  assert.match(transform, /transformSegmentViews\(props\.diagnostics\)/);
-  assert.match(transform, /transformOmittedIssueFactCount/);
-  assert.match(transform, /segmentView\.issues/);
   assert.doesNotMatch(
-    `${timeline}\n${patch}\n${transform}\n${card}`,
+    `${diagnosticsPanel}\n${card}`,
     /JSON\.stringify|<pre|v-html|value_json|raw_error|sha256|payload_preview/i,
   );
-  assert.doesNotMatch(presentation, /summary\.(?:match|split)|value_json|raw_error/);
+  assert.match(presentation, /diagnosticTimelineEvents/);
+  assert.match(presentation, /occurred_after_ms/);
+  assert.doesNotMatch(presentation, /value_json|raw_error/);
 });
 
 test("every locale covers tab, state, kind, field, and enum renderers", async () => {
@@ -442,6 +463,8 @@ test("every locale covers tab, state, kind, field, and enum renderers", async ()
     assert.ok(diagnostics.loading);
     assert.ok(diagnostics.errorTitle);
     assert.ok(diagnostics.truncatedWarning);
+    assert.ok(diagnostics.timeline.title);
+    assert.ok(diagnostics.timeline.emptyTitle);
     assert.ok(diagnostics.decisions.emptyTitle);
     assert.ok(diagnostics.patch.emptyTitle);
     assert.ok(diagnostics.transform.title);

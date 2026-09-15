@@ -182,7 +182,7 @@ function factor(value: number): string {
           {{ t(`rateCardPricingIssue.${issue.kind}`) }}<span v-if="issue.meter"> · {{ meterLabel(issue.meter) }}</span>
         </p>
       </div>
-      <div class="app-scroll-x">
+      <div class="min-w-0">
         <Table class="min-w-[680px] text-xs">
           <TableHeader>
             <TableRow class="hover:bg-transparent">

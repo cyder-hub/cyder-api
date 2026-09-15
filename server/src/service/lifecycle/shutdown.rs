@@ -225,7 +225,7 @@ pub(super) async fn run(
     let cost_analysis = ComponentDrainReport::from(
         app_state
             .cost_analysis()
-            .cancel_rebuild_tasks_until(component_deadline(
+            .cancel_background_tasks_until(component_deadline(
                 lifecycle,
                 app_state.database().operation_deadline(),
             ))

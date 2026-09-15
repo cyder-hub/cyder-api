@@ -102,6 +102,9 @@ diesel::table! {
         detail_schema_version -> Int2,
         detail_sha256 -> Bytea,
         detail_payload -> Text,
+        usd_coverage -> Nullable<Text>,
+        usd_amount_picos -> Nullable<Int8>,
+        usd_capture_source -> Nullable<Text>,
     }
 }
 
@@ -179,6 +182,60 @@ diesel::table! {
         input_fingerprint -> Bytea,
         detail_sha256 -> Bytea,
         detail_payload -> Text,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    cost_usd_fact (request_record_id) {
+        request_record_id -> Int8,
+        schema_version -> Int4,
+        source_coverage -> Text,
+        source_currency_code -> Text,
+        source_amount_picos -> Int8,
+        pricing_at -> Int8,
+        source_input_fingerprint -> Bytea,
+        source_detail_sha256 -> Bytea,
+        fx_rate_fact_id -> Nullable<Int8>,
+        fx_rate_observation_id -> Nullable<Int8>,
+        fx_rate_derivation -> Nullable<Text>,
+        fx_rate_provider -> Nullable<Text>,
+        fx_rate_numerator -> Int8,
+        fx_rate_denominator -> Int8,
+        fx_published_at -> Nullable<Int8>,
+        fx_observed_at -> Nullable<Int8>,
+        fx_effective_at -> Nullable<Int8>,
+        usd_amount_picos -> Int8,
+        capture_source -> Text,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    cost_usd_backfill_run (run_id) {
+        run_id -> Text,
+        status -> Text,
+        scan_upper_created_at -> Int8,
+        scan_upper_request_record_id -> Int8,
+        cursor_created_at -> Nullable<Int8>,
+        cursor_request_record_id -> Nullable<Int8>,
+        scanned_count -> Int8,
+        succeeded_count -> Int8,
+        skipped_count -> Int8,
+        failed_count -> Int8,
+        started_at -> Int8,
+        finished_at -> Nullable<Int8>,
+        error_code -> Nullable<Text>,
+        updated_at -> Int8,
+    }
+}
+
+diesel::table! {
+    request_record_usd_initial (request_record_id) {
+        request_record_id -> Int8,
+        payload_schema_version -> Int4,
+        payload -> Text,
+        payload_sha256 -> Bytea,
         created_at -> Int8,
     }
 }
@@ -841,6 +898,10 @@ diesel::joinable!(cost_analysis_request_projection -> request_record (request_re
 diesel::joinable!(cost_fact -> pricing_adjustment (pricing_adjustment_id));
 diesel::joinable!(cost_fact -> rate_card (rate_card_id));
 diesel::joinable!(cost_fact -> request_record (request_record_id));
+diesel::joinable!(cost_usd_fact -> cost_fact (request_record_id));
+diesel::joinable!(cost_usd_fact -> fx_rate_fact (fx_rate_fact_id));
+diesel::joinable!(cost_usd_fact -> fx_rate_observation (fx_rate_observation_id));
+diesel::joinable!(request_record_usd_initial -> request_record (request_record_id));
 diesel::joinable!(credit_account -> api_key (api_key_id));
 diesel::joinable!(credit_adjustment_receipt -> credit_account (credit_account_id));
 diesel::joinable!(credit_balance_projection -> credit_account (credit_account_id));
@@ -876,6 +937,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     cost_analysis_projection_state,
     cost_analysis_request_projection,
     cost_fact,
+    cost_usd_backfill_run,
+    cost_usd_fact,
     credit_account,
     credit_adjustment_receipt,
     credit_balance_projection,
@@ -913,6 +976,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     request_patch_variant_version,
     request_record,
     request_record_detail,
+    request_record_usd_initial,
     request_transform_issue_projection,
     request_transform_segment_projection,
     upstream_source,

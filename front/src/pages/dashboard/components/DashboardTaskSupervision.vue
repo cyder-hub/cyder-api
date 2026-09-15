@@ -118,12 +118,12 @@ const { t: $t } = useI18n();
         {{ $t("dashboard.taskSupervision.empty") }}
       </div>
       <template v-else>
-        <div class="hidden overflow-x-auto md:block">
-          <Table class="table-fixed text-sm">
+        <div class="hidden overflow-hidden md:block">
+          <Table scroll container-class="h-auto max-h-[24rem]" class="table-fixed text-sm">
             <TableCaption class="sr-only">
               {{ $t("dashboard.taskSupervision.title") }}
             </TableCaption>
-            <TableHeader>
+            <TableHeader sticky>
               <TableRow class="text-xs uppercase tracking-wide text-gray-500">
                 <TableHead class="w-[22%]">
                   {{ $t("dashboard.taskSupervision.fields.task") }}

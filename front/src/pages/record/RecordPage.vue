@@ -1,11 +1,12 @@
 <template>
-  <div class="app-page flex h-full min-h-0 flex-col overflow-hidden">
+  <div class="app-page app-page--fill flex h-full min-h-0 flex-col overflow-hidden">
     <div
       ref="listScrollElement"
-      class="app-page-shell min-h-0 flex-1 overflow-y-auto"
+      class="app-page-shell app-page-shell--fill min-h-0 flex-1 overflow-y-auto"
+      data-record-scroll-root
       @scroll.passive="rememberScroll"
     >
-      <div class="flex min-h-full flex-col gap-4 sm:gap-6">
+      <div class="app-section app-section--fill min-h-full gap-4 sm:gap-6">
         <PageHeader :title="t('recordPage.title')" />
 
         <RecordFilters

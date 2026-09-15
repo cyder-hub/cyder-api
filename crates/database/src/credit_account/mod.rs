@@ -428,11 +428,17 @@ macro_rules! credit_snapshot_transaction {
 
 mod account;
 mod adjustment;
+mod consumption;
 mod mapping;
 mod projection;
 mod settlement;
 
 use mapping::*;
+
+pub use consumption::{
+    CREDIT_CONSUMPTION_BATCH_SIZE, CreditConsumptionAccount, CreditConsumptionBatch,
+    CreditConsumptionSettlement, CreditConsumptionTransaction,
+};
 
 #[cfg(test)]
 mod tests;

@@ -41,6 +41,7 @@ export type CostAnalysisInterval =
   | "HOUR"
   | "DAY"
   | "MONTH";
+export type CostAnalysisPeriodInterval = "HOUR" | "DAY";
 export type CostAnalysisBucketGranularity = Exclude<
   CostAnalysisInterval,
   "AUTO"
@@ -118,6 +119,9 @@ export const COST_ANALYSIS_ERROR_CODES = {
   EXPORT_SCOPE_TOO_LARGE: 1519,
   REBUILD_IN_PROGRESS: 1520,
   AMOUNT_OUT_OF_RANGE: 1521,
+  USD_BACKFILL_ALREADY_RUNNING: 1522,
+  USD_BACKFILL_NO_WORK: 1523,
+  USD_BACKFILL_SHUTTING_DOWN: 1524,
 } as const;
 
 export type CostAnalysisManagerErrorCode =
@@ -167,6 +171,11 @@ export interface CostAnalysisQueryRequest {
   top_n: CostAnalysisTopN;
 }
 
+export interface CostAnalysisPeriodSummaryRequest {
+  scope: CostAnalysisScopeRequest;
+  interval: CostAnalysisPeriodInterval;
+}
+
 export interface CostAnalysisRequestsRequest {
   scope: CostAnalysisScopeRequest;
   cursor?: string | null;
@@ -188,6 +197,31 @@ export interface CostAnalysisReconciliationRequest {
 }
 
 export type CostAnalysisRebuildRequest = Record<string, never>;
+
+export type CostAnalysisUsdBackfillRequest = Record<string, never>;
+
+export type CostUsdBackfillStatus =
+  | "RUNNING"
+  | "COMPLETED"
+  | "INTERRUPTED"
+  | "FAILED";
+
+export interface CostUsdBackfillRun {
+  run_id: string;
+  status: CostUsdBackfillStatus;
+  scan_upper_created_at: number;
+  scan_upper_request_record_id: number;
+  cursor_created_at: number | null;
+  cursor_request_record_id: number | null;
+  scanned_count: number;
+  succeeded_count: number;
+  skipped_count: number;
+  failed_count: number;
+  started_at: number;
+  finished_at: number | null;
+  error_code: string | null;
+  updated_at: number;
+}
 
 export interface CostAnalysisProjectionFreshness {
   source_watermark_at: number | null;
@@ -407,6 +441,58 @@ export interface CostAnalysisQueryResponse {
   reported_comparison: CostAnalysisReportedComparisonSummary | null;
 }
 
+export interface CostAnalysisPeriodMoney {
+  currency_code: string;
+  amount_picos: string;
+  request_count: number;
+}
+
+export interface CostAnalysisPeriodTrendPoint {
+  bucket: CostAnalysisBucket;
+  request_count: number;
+  token_count: number | null;
+  token_known_request_count: number;
+  original_costs: CostAnalysisPeriodMoney[];
+}
+
+export interface CostAnalysisPeriodTotals {
+  request_count: number;
+  token_count: number | null;
+  token_known_request_count: number;
+  original_costs: CostAnalysisPeriodMoney[];
+  usage_meters: CostAnalysisUsageMeterAggregate[];
+  usage_details: CostAnalysisUsageDetailAggregate[];
+}
+
+export type CostAnalysisPeriodTopValue =
+  | { metric: "COST"; original_costs: CostAnalysisPeriodMoney[] }
+  | { metric: "REQUESTS"; request_count: number }
+  | { metric: "TOKENS"; token_count: number; request_count: number };
+
+export interface CostAnalysisPeriodTopRow {
+  provider_id: number;
+  provider_name: string;
+  model_id: number;
+  model_name: string;
+  value: CostAnalysisPeriodTopValue;
+}
+
+export interface CostAnalysisPeriodTop5 {
+  cost: CostAnalysisPeriodTopRow[];
+  requests: CostAnalysisPeriodTopRow[];
+  tokens: CostAnalysisPeriodTopRow[];
+}
+
+export interface CostAnalysisPeriodSummaryResponse {
+  scope: NormalizedCostAnalysisScope;
+  interval: CostAnalysisPeriodInterval;
+  scan_count: number;
+  freshness: CostAnalysisProjectionFreshness;
+  totals: CostAnalysisPeriodTotals;
+  trend: CostAnalysisPeriodTrendPoint[];
+  top: CostAnalysisPeriodTop5;
+}
+
 export interface CostAnalysisRequestUsageMeterValue {
   meter: UsageMeter;
   quantity: number | null;
@@ -445,6 +531,15 @@ export interface CostAnalysisRequestLocalCost {
   rate_card_version_id: number | null;
   selected_price_profile: SelectedPriceProfile | null;
   pricing_adjustment_id: number | null;
+}
+
+export type CostAnalysisUsdCoverage = "COMPLETE" | "PARTIAL";
+export type CostAnalysisUsdCaptureSource = "REALTIME" | "HISTORICAL_BACKFILL";
+
+export interface CostAnalysisRequestUsdCost {
+  coverage: CostAnalysisUsdCoverage | null;
+  amount_picos: string | null;
+  capture_source: CostAnalysisUsdCaptureSource | null;
 }
 
 export interface CostAnalysisRequestReportedCost {
@@ -491,6 +586,7 @@ export interface CostAnalysisRequestDetail {
   usage_meters: CostAnalysisRequestUsageMeterValue[];
   usage_details: CostAnalysisRequestUsageDetailValue[];
   local_cost: CostAnalysisRequestLocalCost;
+  usd_cost: CostAnalysisRequestUsdCost;
   reported_cost: CostAnalysisRequestReportedCost;
   reported_comparison: CostAnalysisRequestReportedComparison;
   gaps: CostAnalysisGapDetail[];

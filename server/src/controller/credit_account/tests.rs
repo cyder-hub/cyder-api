@@ -113,6 +113,44 @@ async fn credit_controller_adjustment_plan_currency_cursor_and_errors_work() {
             .is_some_and(|timezone| !timezone.is_empty())
     );
 
+    let (status, consumption) = send_direct(
+        &app_state,
+        Method::POST,
+        "/credit-accounts/consumption/query",
+        Some(json!({
+            "range": { "start_time": 1, "end_time": 86_400_001 },
+            "timezone": "UTC",
+            "interval": "DAY",
+            "api_key_ids": [created.detail.id]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{consumption}");
+    assert_eq!(consumption["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(consumption["data"]["items"][0]["amount_picos"], "0");
+    assert_eq!(consumption["data"]["items"][0]["debit_request_count"], 0);
+    assert_eq!(
+        consumption["data"]["items"][0]["trend"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let (status, invalid_consumption) = send_direct(
+        &app_state,
+        Method::POST,
+        "/credit-accounts/consumption/query",
+        Some(json!({
+            "range": { "start_time": 1, "end_time": 2 },
+            "interval": "DAY",
+            "api_key_ids": [created.detail.id, created.detail.id]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid_consumption}");
+    assert_eq!(invalid_consumption["code"], 1527);
+
     let operation_id = "018f4f52-b6a1-7b5d-b5a1-010203040711";
     let adjustment = json!({
         "operation_id": operation_id,
@@ -235,6 +273,7 @@ fn credit_account_openapi_matches_routes_strict_dtos_errors_and_no_store() {
         Some("no-store")
     );
     for (path, method) in [
+        ("/ai/manager/api/credit-accounts/consumption/query", "post"),
         ("/ai/manager/api/credit-accounts/{id}", "get"),
         ("/ai/manager/api/credit-accounts/{id}/transactions", "get"),
         ("/ai/manager/api/credit-accounts/{id}/adjustments", "post"),
@@ -268,6 +307,20 @@ fn credit_account_openapi_matches_routes_strict_dtos_errors_and_no_store() {
             .as_bool(),
         Some(false)
     );
+    for schema in [
+        "CreditConsumptionQueryRequest",
+        "CreditConsumptionTimeRange",
+        "CreditConsumptionCoverage",
+        "CreditConsumptionTrendPoint",
+        "CreditConsumptionAccount",
+        "CreditConsumptionQueryResponse",
+    ] {
+        assert_eq!(
+            document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
+            Some(false),
+            "schema {schema} should be closed",
+        );
+    }
     assert_eq!(
         document["components"]["schemas"]["CreditAdjustmentRequest"]["properties"]["amount_micros"]
             ["maximum"]

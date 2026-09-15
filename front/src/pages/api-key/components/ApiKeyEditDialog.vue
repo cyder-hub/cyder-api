@@ -85,7 +85,7 @@ const {
 
 <template>
   <Dialog :open="props.isOpen" @update:open="handleOpenChange">
-    <DialogContent class="flex max-h-[92dvh] flex-col p-0 sm:max-w-4xl">
+    <DialogContent layer="nested" class="flex max-h-[92dvh] flex-col p-0 sm:max-w-4xl">
       <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
         <DialogTitle class="text-lg font-semibold text-gray-900">
           {{

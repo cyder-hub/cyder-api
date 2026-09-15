@@ -2,7 +2,7 @@
   <div class="min-w-0">
     <pre
       v-if="canonicalText !== null"
-      class="max-h-[32rem] overflow-auto rounded-md border border-gray-200 bg-gray-50 p-3 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-gray-700"
+      class="rounded-md border border-gray-200 bg-gray-50 p-3 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-gray-700"
       tabindex="0"
     >{{ canonicalText }}</pre>
     <div v-else class="overflow-hidden rounded-md border border-gray-200">
@@ -11,7 +11,7 @@
         <span>{{ t("recordPage.payload.workbench.type") }}</span>
         <span>{{ t("recordPage.payload.workbench.value") }}</span>
       </div>
-      <div class="max-h-[32rem] divide-y divide-gray-100 overflow-auto" tabindex="0">
+      <div class="divide-y divide-gray-100" tabindex="0">
         <div
           v-for="node in visibleNodes"
           :key="node.id"

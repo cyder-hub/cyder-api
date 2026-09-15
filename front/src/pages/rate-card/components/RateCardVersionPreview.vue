@@ -97,10 +97,10 @@ function windowLabel(window: ScheduleWindow): string {
         v-for="entry in profiles"
         :key="entry.key"
         :value="entry.key"
-        class="mt-3 max-h-[28rem] overflow-auto"
+        class="mt-3 min-w-0"
       >
-        <Table class="min-w-[36rem] text-xs">
-          <TableHeader>
+        <Table scroll container-class="h-auto max-h-[28rem]" class="min-w-[36rem] text-xs">
+          <TableHeader sticky>
             <TableRow class="hover:bg-transparent">
               <TableHead>{{ t("rateCardEditPage.editor.meter") }}</TableHead>
               <TableHead>{{ t("rateCardEditPage.editor.base") }}</TableHead>

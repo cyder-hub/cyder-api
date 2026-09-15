@@ -252,7 +252,116 @@ export const diagnosticFields = (
   }
 };
 
-export const timelineDecisionEvents = (events: RequestDiagnosticEvent[]) => events;
+const stableDiagnosticValue = (value: unknown): string => {
+  if (value === null) return "null";
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableDiagnosticValue(item)).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const object = value as Record<string, unknown>;
+    return `{${Object.keys(object)
+      .sort()
+      .map((key) => `${stableDiagnosticValue(key)}:${stableDiagnosticValue(object[key])}`)
+      .join(",")}}`;
+  }
+  return `${typeof value}:${String(value)}`;
+};
+
+const diagnosticEventIdentity = (event: RequestDiagnosticEvent) =>
+  stableDiagnosticValue([
+    event.sequence,
+    event.kind,
+    event.scope,
+    event.stage,
+    event.occurred_after_ms,
+    event.summary,
+    event.summary_truncated,
+    event.summary_original_bytes,
+    event.detail,
+  ]);
+
+export const diagnosticTimelineEvents = (events: RequestDiagnosticEvent[]) => {
+  const seen = new Set<string>();
+  return events
+    .map((event, index) => ({ event, index }))
+    .sort((left, right) => {
+      const elapsed =
+        left.event.occurred_after_ms - right.event.occurred_after_ms;
+      if (elapsed !== 0) return elapsed;
+      const sequence = left.event.sequence - right.event.sequence;
+      return sequence !== 0 ? sequence : left.index - right.index;
+    })
+    .filter(({ event }) => {
+      const identity = diagnosticEventIdentity(event);
+      if (seen.has(identity)) return false;
+      seen.add(identity);
+      return true;
+    })
+    .map(({ event }) => event);
+};
+
+export interface DiagnosticTimelineLifecycleAnchor {
+  key: string;
+  afterMs: number;
+  description?: string;
+}
+
+export type DiagnosticTimelineEntry =
+  | {
+      type: "lifecycle";
+      key: string;
+      afterMs: number;
+      anchor: DiagnosticTimelineLifecycleAnchor;
+      order: number;
+    }
+  | {
+      type: "event";
+      key: string;
+      afterMs: number;
+      sequence: number;
+      event: RequestDiagnosticEvent;
+    };
+
+export const diagnosticTimelineEntries = (
+  anchors: DiagnosticTimelineLifecycleAnchor[],
+  events: RequestDiagnosticEvent[],
+): DiagnosticTimelineEntry[] => {
+  const lifecycleEntries: DiagnosticTimelineEntry[] = anchors.map(
+    (anchor, order) => ({
+      type: "lifecycle",
+      key: `lifecycle:${anchor.key}`,
+      afterMs: anchor.afterMs,
+      anchor,
+      order,
+    }),
+  );
+  const eventEntries: DiagnosticTimelineEntry[] = diagnosticTimelineEvents(
+    events,
+  ).map((event, index) => ({
+    type: "event",
+    key: `event:${event.sequence}:${index}`,
+    afterMs: event.occurred_after_ms,
+    sequence: event.sequence,
+    event,
+  }));
+
+  return [...lifecycleEntries, ...eventEntries].sort((left, right) => {
+    const elapsed = left.afterMs - right.afterMs;
+    if (elapsed !== 0) return elapsed;
+    if (left.type !== right.type) return left.type === "lifecycle" ? -1 : 1;
+    if (left.type === "lifecycle" && right.type === "lifecycle") {
+      return left.order - right.order;
+    }
+    if (left.type === "event" && right.type === "event") {
+      return left.sequence - right.sequence;
+    }
+    return 0;
+  });
+};
+
+// Kept as a compatibility alias for focused presentation tests and callers that
+// used the former decision-only name before the timeline became unified.
+export const timelineDecisionEvents = diagnosticTimelineEvents;
 
 export type TransformDiagnosticEvent = Extract<
   RequestDiagnosticEvent,

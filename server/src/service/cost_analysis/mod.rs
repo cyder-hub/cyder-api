@@ -1,5 +1,6 @@
 mod export;
 pub mod money;
+mod period_summary;
 pub(crate) mod projection;
 pub(crate) mod query;
 mod rebuild;
@@ -8,6 +9,7 @@ mod retrieval;
 mod service;
 pub mod time;
 pub mod types;
+mod usd_backfill;
 
 use thiserror::Error;
 
@@ -26,6 +28,7 @@ pub use time::{
     CostAnalysisTimezoneError, LocalDateTimeResolution, resolve_effective_timezone,
 };
 pub use types::*;
+pub(crate) use usd_backfill::UsdBackfillStartError;
 
 pub const DEFAULT_RECONCILIATION_BATCH_SIZE: usize = 500;
 pub const MAX_RECONCILIATION_BATCH_SIZE: usize = 5_000;
@@ -38,9 +41,17 @@ pub const ALLOWED_TOP_N: [u16; 3] = [5, 10, 20];
 
 pub const QUERY_SCOPE_TOO_LARGE_CODE: u16 = 1517;
 pub const PROJECTION_UNAVAILABLE_CODE: u16 = 1518;
+#[cfg(test)]
+pub(crate) const PROJECTION_SCHEMA_UPGRADE_REQUIRED_SAFE_CODE: &str =
+    "COST_ANALYSIS_PROJECTION_SCHEMA_UPGRADE_REQUIRED";
+pub(crate) const PROJECTION_REBUILD_INTERRUPTED_SAFE_CODE: &str =
+    "COST_ANALYSIS_PROJECTION_REBUILD_INTERRUPTED";
 pub const EXPORT_TOO_LARGE_CODE: u16 = 1519;
 pub const REBUILD_IN_PROGRESS_CODE: u16 = 1520;
 pub const AMOUNT_OUT_OF_RANGE_CODE: u16 = 1521;
+pub const USD_BACKFILL_ALREADY_RUNNING_CODE: u16 = 1522;
+pub const USD_BACKFILL_NO_WORK_CODE: u16 = 1523;
+pub const USD_BACKFILL_SHUTTING_DOWN_CODE: u16 = 1524;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CostAnalysisError {

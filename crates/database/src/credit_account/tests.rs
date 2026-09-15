@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use cyder_domain::{
-    cost::rating::RatingStatus, credit::TerminalCreditSettlementDraft, fx::FxRatio,
+    cost::{analysis::CostAnalysisTimeRange, rating::RatingStatus},
+    credit::{AccountCurrency, TerminalCreditSettlementDraft},
+    fx::FxRatio,
 };
 use futures::future::join_all;
 
@@ -34,7 +36,7 @@ async fn insert_api_key(database: &TestDatabase, id: i64) {
                 secret_ciphertext, secret_nonce, secret_format_version,
                 secret_key_fingerprint, created_at, revoked_at
              ) VALUES (
-                {credential_id}, {id}, 'credit-hash-{id}', 'ck-{id}', '000{id}',
+                {credential_id}, {id}, 'credit-hash-{id}', 'ck-{id}', '{id:04}',
                 NULL, NULL, NULL, NULL, 10, NULL
              );
              COMMIT;",
@@ -106,7 +108,60 @@ async fn insert_rated_settlement_inputs(database: &TestDatabase, api_key_id: i64
         .await;
 }
 
+async fn insert_second_rated_request(database: &TestDatabase, api_key_id: i64) {
+    let credential_id = api_key_id + 20_000;
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "BEGIN;
+             INSERT INTO request_record (
+                record_id, request_id, api_key_id, api_key_version_id,
+                api_key_credential_id, operation, downstream_protocol,
+                upstream_protocol, stream_mode, requested_model_namespace,
+                requested_model_variant, status, terminal_stage, visibility,
+                received_at, persisted_at, total_duration_ms,
+                upstream_request_sent_after_ms
+             ) VALUES (
+                502, '00000000-0000-0000-0000-000000000502', {api_key_id},
+                {version_id}, {credential_id}, 'GENERATION', 'OPENAI', 'OPENAI',
+                'NON_STREAMING', 'PHYSICAL', 'BASE', 'SUCCESS', 'downstream_send',
+                'body_started', 20, 32, 12, 5
+             );
+             INSERT INTO request_record_detail (
+                request_record_id, evidence_schema_version, evidence_content_sha256,
+                downstream_route_id, upstream_outcome, actual_response_mode,
+                upstream_request_sent_at
+             ) VALUES (
+                502, 13, zeroblob(32), 'OPENAI_CHAT_COMPLETIONS', 'SUCCEEDED',
+                'NON_STREAMING', 26
+             );
+             INSERT INTO cost_fact (
+                request_record_id, fact_schema_version, detail_schema_version,
+                pricing_schema_version, pricing_engine_version, billing_mode,
+                rating_status, context_state, pricing_at, rate_card_id,
+                rate_card_version_id, selected_price_profile, currency_code,
+                calculated_amount_picos, input_fingerprint, detail_sha256,
+                detail_payload, created_at
+             ) VALUES (
+                502, 2, 1, 1, 2, 'METERED', 'RATED', 'RESOLVED', 26,
+                301, 302, 'STANDARD', 'USD', 7, zeroblob(32), zeroblob(32),
+                '{{}}', 32
+             );
+             COMMIT;",
+            version_id = api_key_id + 10_000,
+        ))
+        .await;
+}
+
 fn rated_settlement_input(api_key_id: i64) -> CreditSettlementInput {
+    rated_settlement_input_for(api_key_id, 501, 5, 31)
+}
+
+fn rated_settlement_input_for(
+    api_key_id: i64,
+    request_record_id: i64,
+    source_amount_picos: i64,
+    created_at: i64,
+) -> CreditSettlementInput {
     let terminal = TerminalCreditSettlementDraft::from_metered_cost(
         api_key_id,
         101,
@@ -114,14 +169,14 @@ fn rated_settlement_input(api_key_id: i64) -> CreditSettlementInput {
         AccountCurrency::Usd,
         FxRatio::same_currency(),
         RatingStatus::Rated,
-        Some(5),
+        Some(source_amount_picos),
     )
     .unwrap();
     CreditSettlementInput {
-        request_record_id: 501,
+        request_record_id,
         settlement: terminal.settlement,
         admitted_account_revision: 0,
-        created_at: 31,
+        created_at,
     }
 }
 
@@ -131,12 +186,29 @@ async fn create_account(
     api_key_id: i64,
     opening_amount_picos: i64,
 ) -> CreditAccountSnapshot {
+    create_account_with_currency(
+        database,
+        account_id,
+        api_key_id,
+        AccountCurrency::Usd,
+        opening_amount_picos,
+    )
+    .await
+}
+
+async fn create_account_with_currency(
+    database: &TestDatabase,
+    account_id: i64,
+    api_key_id: i64,
+    currency: AccountCurrency,
+    opening_amount_picos: i64,
+) -> CreditAccountSnapshot {
     CreditAccountRepository::create(
         database.runtime().as_ref(),
         CreateCreditAccountInput {
             account_id,
             api_key_id,
-            currency: AccountCurrency::Usd,
+            currency,
             opening_amount_picos,
             created_at: 20,
         },
@@ -444,4 +516,105 @@ async fn sqlite_settlement_failpoints_roll_back_fact_debit_and_balance() {
                 .unwrap();
         assert_eq!(transactions.items.len(), 1, "only opening grant may remain");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_consumption_batches_all_accounts_and_uses_received_at() {
+    let database = sqlite_database("r99-credit-consumption.sqlite", 4).await;
+    for api_key_id in 1..=21 {
+        insert_api_key(&database, api_key_id).await;
+        create_account_with_currency(
+            &database,
+            100 + api_key_id,
+            api_key_id,
+            if api_key_id % 2 == 0 {
+                AccountCurrency::Cny
+            } else {
+                AccountCurrency::Usd
+            },
+            0,
+        )
+        .await;
+    }
+
+    insert_rated_settlement_inputs(&database, 1).await;
+    insert_second_rated_request(&database, 1).await;
+    let settled =
+        CreditAccountRepository::settle(database.runtime().as_ref(), rated_settlement_input(1))
+            .await
+            .unwrap();
+    assert_eq!(settled.transaction.unwrap().amount_picos, -5);
+    let second_settled = CreditAccountRepository::settle(
+        database.runtime().as_ref(),
+        rated_settlement_input_for(1, 502, 7, 32),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second_settled.transaction.unwrap().amount_picos, -7);
+    CreditAccountRepository::adjust(
+        database.runtime().as_ref(),
+        adjustment(101, 7, CreditAdjustmentOperation::Add, 1, 100),
+    )
+    .await
+    .unwrap();
+
+    let range = CostAnalysisTimeRange::try_new(20, 21).unwrap();
+    let batch = CreditAccountRepository::load_consumption_batch(
+        database.runtime().as_ref(),
+        &(1..=21).collect::<Vec<_>>(),
+        range,
+        DatabaseWorkload::Foreground,
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch.accounts.len(), 21);
+    assert_eq!(batch.settlements.len(), 2);
+    assert_eq!(batch.transactions.len(), 2);
+    assert!(
+        batch
+            .transactions
+            .iter()
+            .all(|transaction| transaction.received_at == 20)
+    );
+    assert_eq!(
+        batch
+            .transactions
+            .iter()
+            .map(|transaction| transaction.amount_picos)
+            .sum::<i64>(),
+        -12
+    );
+    assert_eq!(batch.accounts[1].currency, AccountCurrency::Cny);
+
+    let created_at_only = CreditAccountRepository::load_consumption_batch(
+        database.runtime().as_ref(),
+        &[1],
+        CostAnalysisTimeRange::try_new(31, 32).unwrap(),
+        DatabaseWorkload::Foreground,
+    )
+    .await
+    .unwrap();
+    assert!(created_at_only.settlements.is_empty());
+    assert!(created_at_only.transactions.is_empty());
+
+    assert!(matches!(
+        CreditAccountRepository::load_consumption_batch(
+            database.runtime().as_ref(),
+            &[2, 1, 2],
+            range,
+            DatabaseWorkload::Foreground,
+        )
+        .await,
+        Err(CreditAccountRepositoryError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        CreditAccountRepository::load_consumption_batch(
+            database.runtime().as_ref(),
+            &(1..=101).collect::<Vec<_>>(),
+            range,
+            DatabaseWorkload::Foreground,
+        )
+        .await,
+        Err(CreditAccountRepositoryError::InvalidInput(_))
+    ));
 }

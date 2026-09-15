@@ -9,6 +9,7 @@ export type FxSourceHealth =
 export type FxObservationKind = "AUTOMATIC" | "MANUAL";
 export type FxRateDerivation = "DIRECT" | "INVERSE" | "CROSS";
 export type FxRefreshOutcome = "DISABLED" | "SUCCEEDED" | "FAILED";
+export type FxCurrentPairStatus = "AVAILABLE" | "MISSING";
 
 export interface FxSourceState {
   automatic_enabled: boolean;
@@ -51,6 +52,38 @@ export interface FxRateFactPage {
   items: FxRateFact[];
   next_cursor_observed_at: number | null;
   next_cursor_id: number | null;
+}
+
+export interface FxCurrentRatePoint {
+  fact_id: number;
+  observation_id: number;
+  source: "ecb" | "manual";
+  observation_kind: FxObservationKind;
+  source_base_currency: string;
+  source_quote_currency: string;
+  rate_numerator: string;
+  rate_denominator: string;
+  inverted: boolean;
+  derivation: FxRateDerivation;
+  parent_fact_ids: number[];
+  provider_date: string | null;
+  published_at: number | null;
+  observed_at: number;
+  effective_at: number;
+  manual_reason: string | null;
+}
+
+export interface FxCurrentPair {
+  base_currency: "USD";
+  quote_currency: string;
+  status: FxCurrentPairStatus;
+  current: FxCurrentRatePoint | null;
+  history: FxCurrentRatePoint[];
+}
+
+export interface FxCurrentRates {
+  as_of: number;
+  pairs: FxCurrentPair[];
 }
 
 export interface ManualFxRatePayload {

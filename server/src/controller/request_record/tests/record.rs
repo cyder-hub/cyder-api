@@ -1223,7 +1223,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     let runtime = &document["components"]["schemas"]["RequestEvidenceRuntime"];
     assert_eq!(
         runtime["properties"]["evidence_schema_version"]["const"].as_u64(),
-        Some(12)
+        Some(14)
     );
     assert_eq!(
         document["components"]["schemas"]["EvidenceGapReasonCounts"]["required"]

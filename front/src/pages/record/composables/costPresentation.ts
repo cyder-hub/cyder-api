@@ -26,6 +26,20 @@ export function formatPicoAmount(
   return currency ? `${currency} ${decimal}` : decimal;
 }
 
+export function formatPicoAmountString(
+  amountPicos: string | null | undefined,
+  currency?: string | null,
+): string | null {
+  if (amountPicos == null || !/^-?\d+$/.test(amountPicos)) return null;
+  const integer = BigInt(amountPicos);
+  const sign = integer < 0n ? "-" : "";
+  const absolute = integer < 0n ? -integer : integer;
+  const whole = absolute / PICOS_PER_UNIT;
+  const fraction = (absolute % PICOS_PER_UNIT).toString().padStart(12, "0").replace(/0+$/, "");
+  const decimal = `${sign}${whole}${fraction ? `.${fraction}` : ".00"}`;
+  return currency ? `${currency} ${decimal}` : decimal;
+}
+
 export function formatCostInteger(value: number | null | undefined): string | null {
   return value != null && Number.isSafeInteger(value) ? String(value) : null;
 }

@@ -45,7 +45,7 @@ function handleContinuation() {
     <div v-else-if="!facts.length" class="px-4 py-12 text-center text-sm text-gray-500 sm:px-6">{{ t("fxRatePage.facts.empty") }}</div>
     <template v-else>
       <div class="divide-y divide-gray-100 md:hidden">
-        <article v-for="fact in facts" :key="fact.id" :data-fx-fact-id="fact.id" class="space-y-3 p-4 scroll-mt-4" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
+        <article v-for="fact in facts" :id="`fx-fact-${fact.id}`" :key="fact.id" :data-fx-fact-id="fact.id" class="space-y-3 p-4 scroll-mt-4" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
           <div class="flex items-start justify-between gap-3">
             <div><p class="text-sm font-semibold text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p><p class="mt-1 text-xs text-gray-500">{{ fact.source.toUpperCase() }}</p></div>
             <Badge class="bg-gray-50 text-gray-700">{{ t(derivationLabelKey(fact.derivation)) }}</Badge>
@@ -59,11 +59,11 @@ function handleContinuation() {
           <p v-if="fact.manual_reason" class="truncate text-xs text-gray-500" :title="fact.manual_reason">{{ fact.manual_reason }}</p>
         </article>
       </div>
-      <div class="hidden overflow-x-auto md:block">
-        <Table class="min-w-[860px] text-xs">
-          <TableHeader><TableRow class="bg-gray-50 hover:bg-gray-50"><TableHead>{{ t("fxRatePage.facts.pair") }}</TableHead><TableHead>{{ t("fxRatePage.facts.source") }}</TableHead><TableHead>{{ t("fxRatePage.facts.ratio") }}</TableHead><TableHead>{{ t("fxRatePage.facts.derivation") }}</TableHead><TableHead>{{ t("fxRatePage.facts.observed") }}</TableHead><TableHead>{{ t("fxRatePage.facts.reason") }}</TableHead></TableRow></TableHeader>
+      <div class="hidden overflow-hidden md:block">
+        <Table scroll container-class="h-auto max-h-[36rem]" class="min-w-[860px] text-xs">
+          <TableHeader sticky><TableRow class="bg-gray-50 hover:bg-gray-50"><TableHead>{{ t("fxRatePage.facts.pair") }}</TableHead><TableHead>{{ t("fxRatePage.facts.source") }}</TableHead><TableHead>{{ t("fxRatePage.facts.ratio") }}</TableHead><TableHead>{{ t("fxRatePage.facts.derivation") }}</TableHead><TableHead>{{ t("fxRatePage.facts.observed") }}</TableHead><TableHead>{{ t("fxRatePage.facts.reason") }}</TableHead></TableRow></TableHeader>
           <TableBody>
-            <TableRow v-for="fact in facts" :key="fact.id" :data-fx-fact-id="fact.id" class="scroll-mt-4 align-top" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
+            <TableRow v-for="fact in facts" :id="`fx-fact-${fact.id}`" :key="fact.id" :data-fx-fact-id="fact.id" class="scroll-mt-4 align-top" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
               <TableCell><p class="font-medium text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p></TableCell>
               <TableCell class="text-gray-700"><p>{{ fact.source.toUpperCase() }}</p><p class="mt-1">{{ fact.observation_kind }}</p></TableCell>
               <TableCell class="max-w-64 break-all font-mono text-gray-800">{{ formatFxRatio(fact.rate_numerator, fact.rate_denominator) }}</TableCell>

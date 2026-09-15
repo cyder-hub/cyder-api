@@ -410,6 +410,10 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
             .await,
         RequestEvidenceFinish::Submitted,
     );
+    wait_for_writer_snapshot(&writer, |snapshot| {
+        snapshot.inserted == 1 || snapshot.gap_total > 0
+    })
+    .await;
     writer
         .flush()
         .await
@@ -435,6 +439,164 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
     assert_eq!(runtime.inserted, 1);
     assert_eq!(runtime.gap_total, 0);
     assert!(runtime.recent_gaps.is_empty());
+    writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn rating_failure_with_known_subtotal_keeps_terminal_evidence_when_usd_is_unavailable() {
+    use cyder_domain::cost::rate_card::{
+        CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
+        ValidatedPricingPayloadV1,
+    };
+    use cyder_domain::cost::rating::{
+        RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextState,
+    };
+
+    let database =
+        TestDatabase::new_sqlite_default("request-evidence-rating-overflow-usd.sqlite").await;
+    database
+        .execute_batch(
+            "INSERT INTO rate_card (
+                 id, name_key, name, description, model_kind, currency_code,
+                 archived_at, revision, created_at, updated_at
+             ) VALUES (
+                 72001, 'rating-overflow', 'Rating overflow', NULL, 'CHAT', 'CNY',
+                 NULL, 0, 1, 1
+             );
+             INSERT INTO rate_card_version (
+                 id, rate_card_id, version_no, effective_from, pricing_schema_version,
+                 pricing_payload, payload_hash, cancelled_at, cancellation_reason, created_at
+             ) VALUES (
+                 72101, 72001, 1, 100, 1, '{}', zeroblob(32), NULL, NULL, 100
+             );",
+        )
+        .await
+        .expect("rating-overflow Rate Card identities should persist");
+    let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+    let request_id = "4b1cc9e5-12f7-45eb-a020-71a0b742fef4";
+    let pricing_at = 1_700_000_000_001;
+    let pricing = ValidatedPricingPayloadV1::try_new(
+        ModelKind::Chat,
+        PricingPayloadV1 {
+            standard: Some(PriceProfileV1 {
+                base: PriceBandV1 {
+                    min_total_input_tokens: 0,
+                    items: vec![PriceItemV1 {
+                        meter: UsageMeter::TokenUncachedInput,
+                        amount_picos: i64::MAX,
+                        pricing_quantity: 1,
+                        charge_trigger: None,
+                    }],
+                },
+                tiers: Vec::new(),
+            }),
+            scheduled: None,
+        },
+    )
+    .unwrap();
+    let context = RatingContextSnapshot::try_new(
+        pricing_at,
+        201,
+        301,
+        401,
+        Some(RateCardBindingSnapshot::try_new(301, 0, 72_001).unwrap()),
+        Some(
+            RateCardVersionSnapshot::try_new(
+                72_001,
+                72_101,
+                1,
+                ModelKind::Chat,
+                CurrencyCode::parse("CNY").unwrap(),
+                100,
+                pricing,
+            )
+            .unwrap(),
+        ),
+        None,
+        RatingContextState::Resolved,
+    )
+    .unwrap();
+    let handle = RequestEvidenceHandle::try_new(
+        Arc::clone(&writer),
+        metered_start(request_id, RequestOperation::Generation),
+    )
+    .expect("rating-overflow handle should construct");
+    assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
+    assert!(handle.record_target(metered_target(1, UpstreamProtocol::Openai, ModelKind::Chat,)));
+    assert!(handle.record_upstream_request(
+        Some("POST".to_string()),
+        normalize_url("https://upstream.example/v1/chat/completions"),
+    ));
+    assert_eq!(
+        handle.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),
+        Ok(true),
+    );
+    assert_eq!(
+        handle.observe_usage_meter(
+            UsageMeter::TokenUncachedInput,
+            i64::MAX,
+            UsageEvidenceSource::ProviderReported,
+        ),
+        Ok(true),
+    );
+    assert!(handle.begin_reported_cost_observation(ReportedCostProfile::None));
+    assert!(handle.freeze_rating_context(Some(context)));
+    assert!(handle.freeze_usd_dispatch_context(None, true));
+    assert!(handle.record_timing(RequestEvidenceTimingFacts {
+        upstream_request_sent_at: Some(pricing_at),
+        upstream_request_sent_after_ms: Some(1),
+        upstream_response_headers_after_ms: Some(2),
+        upstream_first_body_chunk_after_ms: Some(3),
+        first_response_body_after_ms: Some(3),
+        max_upstream_response_idle_ms: Some(1),
+        ..RequestEvidenceTimingFacts::default()
+    }));
+    assert!(handle.record_upstream_status(200));
+    assert!(handle.record_upstream_outcome(UpstreamOutcome::Succeeded));
+    assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
+
+    assert_eq!(
+        handle
+            .finish_success_async(ResponseVisibility::HeadersCommitted)
+            .await,
+        RequestEvidenceFinish::Submitted,
+    );
+    wait_for_writer_snapshot(&writer, |snapshot| {
+        snapshot.inserted == 1 || snapshot.gap_total > 0
+    })
+    .await;
+    let runtime = writer.snapshot();
+    assert_eq!(runtime.gap_total, 0, "unexpected Evidence gap: {runtime:?}");
+    writer
+        .flush()
+        .await
+        .expect("terminal evidence should flush");
+
+    let row = RequestRecordRepository::get_by_request_id(&database, request_id)
+        .await
+        .expect("rating-failed RequestRecord should persist");
+    let cost_fact =
+        cyder_database::cost_fact::CostFactRepository::load(&database, row.internal_record_id())
+            .await
+            .expect("rating-failed CostFact should query")
+            .expect("rating-failed CostFact should exist");
+    assert_eq!(
+        cost_fact.fact.status(),
+        cyder_domain::cost::rating::RatingStatus::RatingFailed
+    );
+    assert_eq!(cost_fact.fact.known_subtotal().unwrap().amount_picos, 0);
+    assert!(
+        cyder_database::cost_usd::CostUsdFactRepository::load(
+            database.runtime().as_ref(),
+            row.internal_record_id(),
+        )
+        .await
+        .expect("USD fact lookup should succeed")
+        .is_none(),
+        "an unavailable partial valuation must not become a successful USD fact",
+    );
+    assert_eq!(runtime.inserted, 1);
+    assert_eq!(runtime.gap_total, 0);
     writer.close_and_drain().await;
 }
 
@@ -493,7 +655,7 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
         )
         .await
         .expect("production finalizer receipt should load"),
-        13
+        14
     );
     assert!(
         cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -673,7 +835,7 @@ async fn logical_pre_dispatch_failure_persists_v12_snapshot_without_physical_tar
         RequestRecordRepository::evidence_schema_version_for_test(&database, request_id)
             .await
             .unwrap(),
-        13
+        14
     );
     writer.close_and_drain().await;
 }

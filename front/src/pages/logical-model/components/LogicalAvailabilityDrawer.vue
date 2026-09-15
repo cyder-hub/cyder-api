@@ -4,7 +4,6 @@ import { useMediaQuery } from "@vueuse/core";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronRight,
   CircleSlash2,
   Loader2,
   RefreshCcw,
@@ -12,6 +11,11 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   Drawer,
   DrawerContent,
@@ -326,28 +330,29 @@ function availabilityValueClass(value: boolean | null): string {
                   <span class="font-mono text-gray-800">{{ cell.selected_source.profile_type }} · {{ cell.selected_source.upstream_protocol }} · {{ cell.selected_source.selection_reason }}</span>
                 </p>
 
-                <details class="group mt-3 border-t border-gray-100 pt-3">
-                  <summary class="flex cursor-pointer list-none items-center text-xs font-medium text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300">
-                    <ChevronRight class="mr-1.5 h-4 w-4 transition-transform group-open:rotate-90" />
+                <Collapsible class="mt-3 border-t border-gray-100 pt-3">
+                  <CollapsibleTrigger class="text-xs font-medium text-gray-700">
                     {{ t("logicalModelPage.availability.trace") }}
-                  </summary>
-                  <ol class="mt-3 space-y-2" :aria-label="t('logicalModelPage.availability.trace')">
-                    <li v-for="decision in cell.trace" :key="decision.stage" class="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-2 text-xs">
-                      <CheckCircle2 v-if="decision.status === 'PASSED'" class="mt-0.5 h-4 w-4 text-emerald-600" />
-                      <AlertTriangle v-else-if="decision.status === 'BLOCKED'" class="mt-0.5 h-4 w-4 text-red-600" />
-                      <CircleSlash2 v-else class="mt-0.5 h-4 w-4 text-gray-400" />
-                      <div>
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <span class="font-medium text-gray-800">{{ t(AVAILABILITY_STAGE_LABELS[decision.stage]) }}</span>
-                          <span class="rounded border px-1.5 py-0.5 font-mono text-[10px]" :class="toneClass(availabilityReasonPresentation(decision.reason_code).tone)">
-                            {{ t(statusLabelKeys[decision.status]) }}
-                          </span>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <ol class="mt-3 space-y-2" :aria-label="t('logicalModelPage.availability.trace')">
+                      <li v-for="decision in cell.trace" :key="decision.stage" class="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-2 text-xs">
+                        <CheckCircle2 v-if="decision.status === 'PASSED'" class="mt-0.5 h-4 w-4 text-emerald-600" />
+                        <AlertTriangle v-else-if="decision.status === 'BLOCKED'" class="mt-0.5 h-4 w-4 text-red-600" />
+                        <CircleSlash2 v-else class="mt-0.5 h-4 w-4 text-gray-400" />
+                        <div>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="font-medium text-gray-800">{{ t(AVAILABILITY_STAGE_LABELS[decision.stage]) }}</span>
+                            <span class="rounded border px-1.5 py-0.5 font-mono text-[10px]" :class="toneClass(availabilityReasonPresentation(decision.reason_code).tone)">
+                              {{ t(statusLabelKeys[decision.status]) }}
+                            </span>
+                          </div>
+                          <p class="mt-0.5 text-gray-500">{{ reasonLabel(decision.reason_code) }}</p>
                         </div>
-                        <p class="mt-0.5 text-gray-500">{{ reasonLabel(decision.reason_code) }}</p>
-                      </div>
-                    </li>
-                  </ol>
-                </details>
+                      </li>
+                    </ol>
+                  </CollapsibleContent>
+                </Collapsible>
               </article>
             </div>
           </section>

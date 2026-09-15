@@ -92,6 +92,18 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
         created["data"]["facts"][0]["manual_reason"],
         "operator evidence"
     );
+    let (status, current_rates) =
+        send_direct(&app_state, Method::GET, "/fx-rates/current", None).await;
+    assert_eq!(status, StatusCode::OK, "{current_rates}");
+    assert_eq!(current_rates["data"]["pairs"].as_array().unwrap().len(), 4);
+    let cny = &current_rates["data"]["pairs"][0];
+    assert_eq!(cny["base_currency"], "USD");
+    assert_eq!(cny["quote_currency"], "CNY");
+    assert_eq!(cny["status"], "AVAILABLE");
+    assert_eq!(cny["current"]["rate_numerator"], "29");
+    assert_eq!(cny["current"]["rate_denominator"], "4");
+    assert_eq!(cny["history"].as_array().unwrap().len(), 1);
+    assert_eq!(current_rates["data"]["pairs"][1]["status"], "MISSING");
     let direct_fact_id = created["data"]["facts"][0]["id"].as_i64().unwrap();
     let (status, direct_fact) = send_direct(
         &app_state,
@@ -286,6 +298,12 @@ fn manager_fx_openapi_matches_routes_dtos_and_error_registry() {
             vec![],
         ),
         (
+            "/ai/manager/api/fx-rates/current",
+            "get",
+            "getCurrentFxRates",
+            vec![],
+        ),
+        (
             "/ai/manager/api/fx-rates/facts",
             "get",
             "listFxRateFacts",
@@ -353,6 +371,13 @@ fn manager_fx_openapi_matches_routes_dtos_and_error_registry() {
         assert_eq!(
             document["components"]["schemas"][request]["additionalProperties"].as_bool(),
             Some(false)
+        );
+    }
+    for schema in ["FxCurrentRatePoint", "FxCurrentPair", "FxCurrentRates"] {
+        assert_eq!(
+            document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
+            Some(false),
+            "schema {schema} should be closed",
         );
     }
     assert_eq!(

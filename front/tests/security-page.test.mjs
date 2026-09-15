@@ -188,22 +188,23 @@ test("password and all-session dialogs collect TOTP only when enabled and fail c
 });
 
 test("shared TOTP field preserves native autofill and paste behind six styled slots", async () => {
-  const field = await source("src/pages/login/components/TotpField.vue");
+  const [field, inputOtp, slot] = await Promise.all([
+    source("src/pages/login/components/TotpField.vue"),
+    source("src/components/ui/input-otp/InputOTP.vue"),
+    source("src/components/ui/input-otp/InputOTPSlot.vue"),
+  ]);
 
-  assert.match(field, /autocomplete="one-time-code"/);
-  assert.match(field, /name="totp"/);
-  assert.match(field, /inputmode="numeric"/);
-  assert.doesNotMatch(field, /opacity-0/);
-  assert.match(field, /v-for="\(digit, index\) in digits"/);
-  assert.match(field, /activeIndex === index/);
-  assert.match(field, /Array\.from\(/);
-  assert.match(field, /@paste="handlePaste"/);
-  assert.match(field, /const handlePaste = \(event: ClipboardEvent\)/);
-  assert.match(field, /event\.clipboardData\?\.getData\("text"\)/);
-  assert.match(field, /event\.preventDefault\(\)/);
-  assert.match(field, /const normalize = \(event: Event\)/);
-  assert.match(field, /event\.target as HTMLInputElement/);
-  assert.match(field, /value\.replace\(\/\\D\/g, ""\)\.slice\(0, CODE_LENGTH\)/);
-  assert.match(field, /input\.value = normalized/);
-  assert.match(field, /model\.value = normalized/);
+  assert.match(field, /InputOTP/);
+  assert.match(field, /maxlength="CODE_LENGTH"/);
+  assert.match(field, /:name="index === 1 \? 'totp' : undefined"/);
+  assert.match(inputOtp, /type="number"/);
+  assert.match(inputOtp, /:otp="true"/);
+  assert.match(inputOtp, /maxlength/);
+  assert.match(inputOtp, /const slotValue = ref<number\[]>/);
+  assert.match(inputOtp, /slotValue\.value = value\.slice\(\)/);
+  assert.doesNotMatch(inputOtp, /computed<number\[]>/);
+  assert.match(slot, /PinInputInput/);
+  assert.match(slot, /:index="index"/);
+  assert.match(slot, /@focus="focused = true"/);
+  assert.match(slot, /@blur="focused = false"/);
 });

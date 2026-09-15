@@ -161,6 +161,14 @@ test("payload route state is fixed, normalized, retained across tabs, and cleare
   assert.equal(deepLink.payloadStage, "upstream_response");
   assert.equal(deepLink.payloadMode, "events");
   assert.equal(deepLink.invalidPayloadParams, false);
+  const eventRequestLink = parseRecordRouteState({
+    request_id: requestId,
+    record_tab: "payload",
+    payload_stage: "upstream_request",
+    payload_mode: "events",
+  });
+  assert.equal(eventRequestLink.payloadStage, "upstream_response");
+  assert.equal(eventRequestLink.invalidPayloadParams, true);
 
   const invalid = parseRecordRouteState({
     request_id: requestId,
@@ -389,8 +397,9 @@ test("Record page implements push/back restoration and the responsive three-tab 
   assert.match(drawer, /:detail-error="detailError"/);
   assert.match(drawer, /@retry-detail="\$emit\('retry-detail'\)"/);
   assert.match(drawer, /overflow-x-auto/);
-  assert.match(payload, /PayloadStageMatrix/);
   assert.match(payload, /PayloadAnalysisWorkbench/);
+  assert.doesNotMatch(payload, /PayloadStageMatrix/);
+  assert.match(payload, /min-h-0 flex-1 flex-col/);
   assert.doesNotMatch(payload, /captureAxis|readAxis|analysisAxis/);
   assert.doesNotMatch(payload, /<a\b/i);
   assert.match(overview, /billingRows/);

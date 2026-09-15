@@ -8,6 +8,11 @@ import {
   formatMilliseconds,
   invalidValue,
 } from "../src/pages/record/composables/recordFormat.ts";
+import {
+  buildRecordTokenSummary,
+  calculateRecordTps,
+} from "../src/pages/record/composables/recordUsagePresentation.ts";
+import { formatPicoAmountString } from "../src/pages/record/composables/costPresentation.ts";
 
 const ROOT = new URL("../", import.meta.url);
 
@@ -50,4 +55,63 @@ test("timing and null-state labels stay aligned in both locales", async () => {
     assert.ok(messages.recordPage.value.notFormedAtStage);
     assert.ok(messages.recordPage.value.notObserved);
   }
+});
+
+test("request overview keeps zero and positive token evidence distinct and derives TTFT throughput", async () => {
+  const summary = buildRecordTokenSummary({
+    usage_fact: {
+      meters: {
+        token_uncached_input: { quantity: 14_834, source: "PROVIDER_REPORTED" },
+        token_cache_write: { quantity: 0, source: "DERIVED_EXACT" },
+        token_cache_read: { quantity: 1_000, source: "PROVIDER_REPORTED" },
+        token_output: { quantity: 1_102, source: "PROVIDER_REPORTED" },
+        request_count: { quantity: 1, source: "DERIVED_EXACT" },
+        image_input_count: null,
+        image_output_count: null,
+      },
+      details: {
+        reasoning_output_tokens: { quantity: 12, source: "PROVIDER_REPORTED" },
+        image_input_tokens: { quantity: 0, source: "DERIVED_EXACT" },
+        image_output_tokens: null,
+      },
+      derived: {
+        total_input_tokens: 15_834,
+        total_tokens: 16_936,
+        known_token_lower_bound: 16_936,
+        token_usage_gap: false,
+      },
+    },
+  });
+
+  assert.equal(summary.input, 15_834);
+  assert.equal(summary.output, 1_102);
+  assert.equal(summary.cacheWrite, 0);
+  assert.equal(summary.cacheRead, 1_000);
+  assert.equal(summary.reasoning, 12);
+  assert.equal(summary.imageInput, 0);
+  assert.equal(summary.cacheRate, 1_000 / 15_834);
+  assert.equal(calculateRecordTps(summary.output, 200, 1_500), 1_102 / 1.3);
+  assert.equal(calculateRecordTps(summary.output, null, 1_500), null);
+  assert.equal(calculateRecordTps(summary.output, 1_500, 1_500), null);
+});
+
+test("request amount views keep exact USD picos and separate source/account states", async () => {
+  assert.equal(formatPicoAmountString("1234567890123", "USD"), "USD 1.234567890123");
+  assert.equal(formatPicoAmountString("0", "USD"), "USD 0.00");
+  assert.equal(formatPicoAmountString("-250000000000", "USD"), "USD -0.25");
+  assert.equal(formatPicoAmountString("not-a-number", "USD"), null);
+
+  const [overview, money, costPanel] = await Promise.all([
+    readFile(new URL("src/pages/record/components/RecordOverviewPanel.vue", ROOT), "utf8"),
+    readFile(new URL("src/pages/record/components/RecordMoneySummary.vue", ROOT), "utf8"),
+    readFile(new URL("src/pages/record/components/RecordCostPanel.vue", ROOT), "utf8"),
+  ]);
+  assert.match(overview, /HelpHint/);
+  assert.match(overview, /tokenDetails/);
+  assert.match(overview, /cache_write/);
+  assert.match(overview, /RecordMoneySummary/);
+  assert.match(money, /formatPicoAmountString/);
+  assert.match(money, /data-money-view/);
+  assert.match(money, /settlementMissing/);
+  assert.match(costPanel, /RecordMoneySummary/);
 });

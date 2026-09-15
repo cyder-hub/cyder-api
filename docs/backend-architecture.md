@@ -77,8 +77,9 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | --- | --- |
 | `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/domain/src/portable_config/container.rs`, `crates/domain/src/portable_config/v2` | Shared Container V1 envelope plus the only supported Resource V2 writer/reader contracts, validation, import plans, references/counts and golden fixtures; no database/schema/Manager dependency |
-| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, Portable Config snapshot/eligibility/apply adapters, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
-| `crates/database/migrations` | One R9.9 terminal development baseline plus the ordered, paired R9.7 Resource V2-only increment for each of SQLite and PostgreSQL; startup accepts only the exact known prefix and rejects unknown/partial histories before writes |
+| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, Portable Config snapshot/eligibility/apply adapters, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
+| `crates/database/src/cost_usd` | Immutable `cost_usd_fact` and `request_record_usd_initial` persistence, historical USD backfill run state, keyset-bounded batches, FX/CostFact identity checks, and dual-backend transaction boundaries |
+| `crates/database/migrations` | One R9.9 terminal development baseline plus ordered, paired R9.7 Resource V2-only and 2026-09-15 USD CostFact/projection increments for each of SQLite and PostgreSQL; startup accepts only the exact known prefix and rejects unknown/partial histories before writes |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, reported-cost wire observation, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -97,7 +98,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
 | `server/src/service/catalog` | One trusted Provider/Model/Logical public-name runtime catalog, Memory/Redis cache adapters, `r53:` schema publication/retirement, and fail-closed whole-Catalog plus API Key ACL mutation fences |
-| `server/src/service/fx_rate`, `rating_context`, `reported_cost`, `cost_analysis`, `credit_replenishment` | Active R7 Rate Card, FX, rating, reported-cost, analysis, and credit application workflows |
+| `server/src/service/fx_rate`, `rating_context`, `reported_cost`, `cost_analysis`, `cost_analysis/usd_backfill`, `credit_replenishment` | Active R7 Rate Card, FX, rating, reported-cost, Cost Analysis/projection, bounded historical USD backfill, and credit application workflows; USD backfill remains owned by Cost Analysis and is not a new Supervisor task |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
 | `server/src/proxy/runtime/route_resolver` | Strict direct (`provider/model`) or exact Logical Registry (no `/`, base or derived suffix) resolution into one frozen public/base identity, physical target, Selected Source, and Patch trace; no miss fallback or retry/fallback candidate graph |
@@ -151,7 +152,9 @@ rejects old, unknown, or partial schemas before writing.
    remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
-   at most one `EvidenceEnvelopeV13` to the bounded writer.
+   at most one `EvidenceEnvelopeV14` to the bounded writer. V14 carries the
+   optional initial USD valuation while preserving the closed V11–V13 canonical
+   encoders.
 6. `service/lifecycle` owns task registration, execution-state supervision,
    critical-fault notification, periodic workers, and the ordered drain of
    workers, analysis rebuilds, request cleanup, Artifact work, evidence
@@ -380,14 +383,24 @@ Evidence finalization, Prometheus, or readiness.
 
 ## Current evidence and cost boundary
 
-`EvidenceEnvelopeV13` is the current immutable write contract. Its canonical
-digest covers the RequestRecord, including an optional frozen Logical Model
-ID/name/revision snapshot; optional UsageFact, billing/rating context, CostFact,
-credit settlement/transaction/projection, and reported-cost evidence; the
-ordered Diagnostic Event V3 set; and up to four initial Artifact V4 manifests.
-Receipt schema v13 and all relational facts commit atomically. The independent
-V11/V12 canonical/hash contracts remain fixed for historical verification and
-are not recomputed through V13.
+`EvidenceEnvelopeV14` is the current immutable write contract. Its canonical
+digest delegates the existing RequestRecord, optional frozen Logical Model
+ID/name/revision snapshot, UsageFact, billing/rating context, CostFact, credit
+settlement/transaction/projection, reported-cost evidence, ordered Diagnostic
+Event V3 set, and up to four initial Artifact V4 manifests to V13, then adds
+the optional initial USD source/valuation capture. Receipt schema v14 and all
+relational facts commit atomically. The independent V11/V12/V13 canonical/hash
+contracts remain closed and byte-stable for historical verification; the USD
+capture is never retrofitted into those older encoders.
+
+The USD ownership and operational rules are maintained in
+[`docs/request-cost-usd.md`](request-cost-usd.md). Invariant highlights are:
+the original-currency CostFact remains the source of truth, USD picos and FX
+ratios stay exact, account settlement has its own readiness rules, a missing
+USD valuation does not fail an otherwise admissible request, and historical
+backfill appends only a matching immutable `cost_usd_fact`. Cost Analysis may
+rebuild its derived USD columns, but it cannot rewrite RequestRecord, Evidence,
+CostFact, credit, or USD facts.
 
 Logical Model is a public-name and authorization aggregate, not a second
 execution, pricing, or metering layer. R5.1—R5.4 support base CRUD, quick
@@ -433,7 +446,7 @@ name, base identity, suffix, physical target, Selected Source, and evaluated
 Patch plan. Logical ACL applies once to the family; Provider/Model ACL is not
 stacked onto it. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
-retain the full public identity and existing Evidence V13 records both public
+retain the full public identity and existing Evidence V14 records both public
 and physical facts.
 
 R5.4 preserves requested Logical identity as immutable request-time evidence:
@@ -446,10 +459,14 @@ only immutable request/usage evidence into narrow rebuildable request and
 measure projections. It can filter by current Logical ID, exact historical
 name, or namespace and group into tagged
 Logical buckets, but it does not introduce Logical pricing, rerating, runtime
-health, Dashboard rollups, or an implicit rebuild. Schema upgrade clears the
-projections and marks an explicit rebuild-required state while UsageFact,
-CostFact, and other immutable facts remain unchanged. Retry/fallback and
-multi-target routing are not part of this boundary.
+health or Dashboard rollups. Schema upgrade marks the projection as requiring
+a rebuild while UsageFact, CostFact, and other immutable facts remain
+unchanged. Process startup does not run the rebuild; it only records an orphaned
+`REBUILDING` state as interrupted so that it can be started manually again. The
+management console reports a required rebuild once after entry and the
+administrator starts the bounded rebuild explicitly from Settings. A clean
+installation has no old projection rows and remains ready without a rebuild.
+Retry/fallback and multi-target routing are not part of this boundary.
 
 `ArtifactObjectKeyV1` remains a Request Artifact business contract in
 `cyder-domain::request_evidence`. The application validates and maps it to the

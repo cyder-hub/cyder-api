@@ -14,13 +14,16 @@ use crate::service::{
 use cyder_domain::cost::rating::{
     CostFactDraft, RatingContextSnapshot, RatingIssueCode, RatingStatus, ReportedCostEvidence,
 };
-use cyder_domain::request_evidence::BillingContextSnapshot;
 use cyder_domain::usage::UsageFact;
+use cyder_domain::{
+    cost::UsdInitialCapture,
+    request_evidence::{BillingContextSnapshot, EvidenceEnvelopeV14},
+};
 
 use super::{
-    DiagnosticEventV3, EvidenceAdmissionResult, EvidenceEnvelopeV13,
-    EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission,
-    EvidenceWriter, RequestEvidenceFinish, RequestRecord, RequestRecordId,
+    DiagnosticEventV3, EvidenceAdmissionResult, EvidenceEnvelopeValidationError,
+    EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission, EvidenceWriter,
+    RequestEvidenceFinish, RequestRecord, RequestRecordId,
 };
 
 pub(crate) struct FrozenRequestEvidence {
@@ -30,6 +33,7 @@ pub(crate) struct FrozenRequestEvidence {
     pub(crate) billing_context: Option<BillingContextSnapshot>,
     pub(crate) rating_context: Option<RatingContextSnapshot>,
     pub(crate) initial_cost_fact: Option<CostFactDraft>,
+    pub(crate) usd_initial_capture: Option<UsdInitialCapture>,
     pub(crate) reported_cost_evidence: Option<ReportedCostEvidence>,
     pub(crate) diagnostic_events: Vec<DiagnosticEventV3>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
@@ -64,7 +68,7 @@ impl FrozenRequestEvidence {
         }
 
         let sequence = writer.allocate_submission_sequence();
-        let envelope = match EvidenceEnvelopeV13::try_new_with_billing_evidence(
+        let envelope = match EvidenceEnvelopeV14::try_new_with_usd_capture(
             self.request_id.clone(),
             self.request_record,
             self.usage_fact,
@@ -72,6 +76,7 @@ impl FrozenRequestEvidence {
             self.rating_context,
             initial_cost_fact,
             self.reported_cost_evidence,
+            self.usd_initial_capture,
             self.diagnostic_events,
             artifact_initial_manifests,
         ) {

@@ -155,8 +155,8 @@ onBeforeUnmount(() => {
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
     <DialogContent
-      overlay-class="z-[200]"
-      class="z-[201] border border-gray-200 bg-white p-0 sm:max-w-lg"
+      layer="system"
+      class="border border-gray-200 bg-white p-0 sm:max-w-lg"
     >
       <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
         <DialogTitle>{{ t("managerReauth.title") }}</DialogTitle>

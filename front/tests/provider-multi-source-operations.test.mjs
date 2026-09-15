@@ -79,6 +79,8 @@ test("credential secrets are opaque text while dialog cleanup and reveal governa
 
   assert.match(form, /v-model="quickStart\.api_key"[\s\S]*type="password"/);
   assert.match(key, /v-model="secretInput"[\s\S]*type="password"/);
+  assert.match(key, /:model-value="revealedSecret\.api_key"/);
+  assert.doesNotMatch(key, /:value="revealedSecret\.api_key"/);
   assert.doesNotMatch(form, /vertexPlaceholder|vertexHelp/);
   assert.doesNotMatch(key, /isVertex|vertexInvalid|JSON\.parse/);
   assert.match(secretState, /clearDialog/);

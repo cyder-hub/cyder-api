@@ -180,6 +180,22 @@ fn assert_generation_downstream_usage_projection(
 async fn configure_metered_ready_router(
     router: &RouterFixture,
 ) -> cyder_database::credit_account::CreditAccountSnapshot {
+    configure_metered_ready_router_with_rate_currency(router, "USD").await
+}
+
+async fn configure_metered_ready_router_with_rate_currency(
+    router: &RouterFixture,
+    rate_currency: &str,
+) -> cyder_database::credit_account::CreditAccountSnapshot {
+    configure_metered_ready_router_with_fixtures(router, rate_currency, "USD", "CNY").await
+}
+
+async fn configure_metered_ready_router_with_fixtures(
+    router: &RouterFixture,
+    rate_currency: &str,
+    fx_base_currency: &str,
+    fx_quote_currency: &str,
+) -> cyder_database::credit_account::CreditAccountSnapshot {
     let account = CreditAccountRepository::load_by_api_key(
         &router.app_state.database(),
         router.downstream_api_key_id,
@@ -206,8 +222,8 @@ async fn configure_metered_ready_router(
         .fx_rate
         .record_manual(RecordManualFxRateCommand {
             operation_id: uuid::Uuid::new_v4(),
-            base_currency: CurrencyCode::parse("USD").unwrap(),
-            quote_currency: CurrencyCode::parse("CNY").unwrap(),
+            base_currency: CurrencyCode::parse(fx_base_currency).unwrap(),
+            quote_currency: CurrencyCode::parse(fx_quote_currency).unwrap(),
             rate_picos: 7_000_000_000_000,
             reason: "direct metered settlement FX fixture".to_string(),
         })
@@ -221,7 +237,7 @@ async fn configure_metered_ready_router(
             name: format!("direct-metered-{}", router.model_id),
             description: Some("direct metered settlement fixture".to_string()),
             model_kind: ModelKind::Chat,
-            currency_code: "USD".to_string(),
+            currency_code: rate_currency.to_string(),
         })
         .await
         .expect("direct metered Rate Card Root should create");
@@ -300,11 +316,35 @@ async fn configure_metered_ready_router(
         .unwrap()
 }
 
+async fn assert_usd_evidence_for_terminal(
+    router: &RouterFixture,
+    record: &cyder_database::request_record::RequestRecordRow,
+) -> cyder_database::request_record::RequestUsdEvidence {
+    let evidence = RequestRecordRepository::get_usd_evidence_by_request_id(
+        &router.app_state.database(),
+        &record.request_id,
+    )
+    .await
+    .expect("terminal request should expose USD evidence");
+    let initial = evidence
+        .initial_payload
+        .as_ref()
+        .expect("terminal request should persist its USD initial payload");
+    if let Some(fact) = evidence.fact.as_ref() {
+        assert_eq!(fact.request_record_id, initial.request_record_id);
+        assert_eq!(fact.fact.source(), initial.payload.source());
+        assert_eq!(fact.fact.fx().source_currency(), initial.payload.source().currency().unwrap());
+        assert!(initial.payload.valuation().available().is_some());
+    }
+    evidence
+}
+
 async fn assert_metered_terminal_settlement_applied(
     router: &RouterFixture,
     record: &cyder_database::request_record::RequestRecordRow,
     before: &cyder_database::credit_account::CreditAccountSnapshot,
 ) {
+    let _ = assert_usd_evidence_for_terminal(router, record).await;
     let settlement = CreditAccountRepository::load_settlement_by_request(
         &router.app_state.database(),
         record.internal_record_id(),

@@ -14,6 +14,7 @@ withDefaults(
     pageClass?: string;
     shellClass?: string;
     contentClass?: string;
+    stateMode?: "replace" | "inline";
   }>(),
   {
     description: "",
@@ -27,6 +28,7 @@ withDefaults(
     pageClass: "",
     shellClass: "",
     contentClass: "",
+    stateMode: "replace",
   },
 );
 </script>
@@ -51,7 +53,19 @@ withDefaults(
       <slot name="navigation" />
 
       <div class="app-section" :class="contentClass">
-        <template v-if="loading">
+        <template v-if="stateMode === 'inline'">
+          <slot />
+          <template v-if="loading">
+            <slot name="loading" />
+          </template>
+          <template v-else-if="error">
+            <slot name="error" :error="error" />
+          </template>
+          <template v-else-if="empty">
+            <slot name="empty" />
+          </template>
+        </template>
+        <template v-else-if="loading">
           <slot name="loading" />
         </template>
         <template v-else-if="error">

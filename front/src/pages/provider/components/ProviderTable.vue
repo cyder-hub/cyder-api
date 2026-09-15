@@ -63,9 +63,9 @@ function safeSourceUrl(source: UpstreamSource) {
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-lg border border-border bg-background">
-    <Table>
-      <TableHeader>
+  <div class="app-table-region overflow-hidden rounded-lg border border-border bg-background">
+    <Table scroll>
+      <TableHeader sticky>
         <TableRow class="bg-muted/50 hover:bg-muted/50">
           <TableHead>{{ t("providerPage.table.name") }}</TableHead>
           <TableHead>{{ t("providerPage.table.key") }}</TableHead>

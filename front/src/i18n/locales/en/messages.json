@@ -175,8 +175,12 @@
     "title": "Dashboard",
     "period": {
       "ranges": { "today": "Today", "yesterday": "Yesterday", "last7": "Last 7 days", "last30": "Last 30 days", "month": "This month", "previousMonth": "Previous month" },
+      "range": "Range",
+      "provider": "Provider",
+      "allProviders": "All Providers",
       "allApiKeys": "All API Keys",
-      "cost": "Spend",
+      "apiKey": "API KEY",
+      "cost": "Original-currency spend",
       "requests": "Requests",
       "tokens": "Token usage",
       "success": "Success",
@@ -202,6 +206,14 @@
       "partial": "Partial evidence",
       "gaps": "Token gaps",
       "observedCacheRate": "Cache rate is based on currently observed evidence",
+      "dataBasis": "Trends and rankings use the selected range and filters; monetary values retain their original currencies.",
+      "top": {
+        "cost": "Top spend",
+        "costRanking": "Ranked by USD equivalent; amounts retain their original currencies.",
+        "requests": "Top requests",
+        "tokens": "Top tokens",
+        "empty": "No ranked results in this range"
+      },
       "loadFailed": "Period data is temporarily unavailable"
     },
     "latestFx": { "title": "Latest FX rates" },
@@ -707,6 +719,24 @@
   "fxRatePage": {
     "title": "FX Rates",
     "description": "Operate the immutable exchange-rate facts used by METERED settlement and inspect the server-owned source health.",
+    "current": {
+      "title": "Current USD rates",
+      "description": "Server-selected USD pairs use only facts valid at the current time. Select a value to inspect its exact ratio and immutable fact.",
+      "asOf": "Selected at {time}",
+      "available": "Available",
+      "missing": "Missing",
+      "noValue": "No valid fact is available for this pair.",
+      "clickForExact": "Select for exact ratio and fact",
+      "exactRate": "Exact {pair} ratio {ratio}",
+      "exactRatio": "Exact normalized ratio",
+      "observedAt": "Observed",
+      "effectiveAt": "Effective",
+      "source": "Source",
+      "derivation": "Derivation",
+      "viewFact": "Open fact #{id}",
+      "history": "Recent valid facts ({count})",
+      "loadFailed": "Current FX rates are unavailable. Retry to load the server-selected values."
+    },
     "status": {
       "title": "FX source status",
       "loading": "Loading FX source status...",
@@ -792,6 +822,33 @@
       "refreshSuccess": "The ECB refresh completed and the server state was reloaded.",
       "refreshFailed": "The ECB refresh completed with a safe failure: {error}",
       "disabledSuccess": "The automatic FX source is disabled."
+    },
+    "backfill": {
+      "title": "Historical USD cost backfill",
+      "description": "Create missing USD facts for historical request costs using the frozen historical FX rules. One server-owned run is tracked here and can be checked again after closing this view.",
+      "start": "Run historical backfill",
+      "runAgain": "Run again",
+      "tracking": "Tracking run",
+      "loading": "Loading backfill status...",
+      "updated": "Updated {time}",
+      "finished": "Finished {time}",
+      "scanned": "Scanned",
+      "succeeded": "Created",
+      "skipped": "Skipped",
+      "failed": "Failed",
+      "failureCode": "Safe failure code: {code}",
+      "status": {
+        "RUNNING": "Running",
+        "COMPLETED": "Completed",
+        "INTERRUPTED": "Interrupted",
+        "FAILED": "Failed"
+      },
+      "errors": {
+        "alreadyRunning": "A historical backfill is already running. The current run status is shown below.",
+        "noWork": "There are no historical USD gaps to fill.",
+        "shuttingDown": "The gateway is shutting down. Try again after it is ready.",
+        "unknown": "The historical backfill could not start. Current facts were not changed."
+      }
     },
     "facts": {
       "title": "Immutable FX facts",
@@ -1155,7 +1212,7 @@
       "deletedLogicalReadOnly": "The current Logical Model was deleted. This historical snapshot stays read-only and has no mutation link.",
       "unresolvedLogicalReadOnly": "No valid Logical snapshot was formed, so there is no current object to open.",
       "openLogical": "Open current Logical Model",
-      "costEvent": "Cost event time",
+      "costEvent": "Request received (analysis time)",
       "protocol": "Wire protocols",
       "localCost": "Local cost evidence",
       "calculated": "Calculated amount",
@@ -1308,6 +1365,39 @@
   "settingsPage": {
     "title": "Settings",
     "back": "Back to console",
+    "costAnalysis": {
+      "title": "Cost Analysis",
+      "description": "Inspect and rebuild the derived Cost Analysis projection.",
+      "projection": "Request projection",
+      "epoch": "Epoch {epoch}",
+      "lastCompleted": "Last rebuild completed: {value}",
+      "loadFailed": "Cost Analysis projection status is unavailable.",
+      "upgradeRequired": "This existing installation needs one manual rebuild before Cost Analysis can be used. Immutable usage and cost facts remain unchanged.",
+      "rebuildingDescription": "The projection is rebuilding in the background. This page will refresh its status automatically.",
+      "rebuildFailedDescription": "The last projection rebuild failed. Review the service logs, then start it again when the cause is resolved.",
+      "readyDescription": "The projection is ready. New installations do not need an initial rebuild.",
+      "rebuild": "Rebuild projection",
+      "started": "Cost Analysis rebuild started",
+      "startFailed": "Failed to start the Cost Analysis rebuild.",
+      "status": {
+        "unavailable": "Unavailable",
+        "ready": "Ready",
+        "degraded": "Degraded",
+        "rebuilding": "Rebuilding",
+        "rebuildFailed": "Rebuild required"
+      },
+      "notice": {
+        "title": "Cost Analysis needs a rebuild",
+        "description": "An upgrade changed the derived Cost Analysis projection. Start the rebuild manually from Settings when convenient. Gateway requests and immutable cost evidence are unaffected.",
+        "later": "Later",
+        "openSettings": "Open Settings"
+      },
+      "confirm": {
+        "title": "Rebuild the Cost Analysis projection?",
+        "description": "The rebuild runs in the background from immutable request, usage, and cost facts. Cost Analysis remains unavailable until it completes.",
+        "action": "Start rebuild"
+      }
+    },
     "fx": {
       "lastObserved": "Last observed"
     },
@@ -1498,6 +1588,27 @@
     "cost": {
       "title": "Cost facts",
       "description": "Inspect the request's single immutable local CostFact and independent upstream-reported evidence. Every amount below comes from a persisted server fact.",
+      "money": {
+        "title": "Amount views",
+        "original": "Original currency",
+        "usd": "Frozen USD",
+        "account": "Account-currency debit",
+        "calculated": "Complete local CostFact",
+        "knownSubtotal": "Known subtotal; not a total",
+        "missing": "Original amount unavailable",
+        "usdMissing": "No successful USD fact",
+        "settlementMissing": "No account debit fact",
+        "captureSource": {
+          "REALTIME": "Persisted at request time",
+          "HISTORICAL_BACKFILL": "Persisted by historical backfill"
+        },
+        "usdUnavailable": {
+          "MISSING_SOURCE_COST": "Source cost is unavailable",
+          "MISSING_FX": "Historical USD FX is unavailable",
+          "FX_LOOKUP_FAILED": "USD FX lookup failed",
+          "CONVERSION_OVERFLOW": "USD conversion overflowed"
+        }
+      },
       "loading": "Loading cost facts...",
       "localFact": "Local CostFact",
       "lines": "Rated lines ({count})",
@@ -2043,6 +2154,12 @@
           "completed": "Request completed"
         }
       },
+      "timeline": {
+        "title": "Diagnostic timeline",
+        "description": "Lifecycle anchors stay separate from persisted events. Events are ordered by elapsed time, then sequence, with exact duplicates removed.",
+        "emptyTitle": "No diagnostic events were recorded",
+        "emptyDescription": "No tracked diagnostic event was persisted for this request."
+      },
       "decisions": {
         "title": "Decision Timeline",
         "description": "Persisted decisions are shown in authoritative sequence order. Equal elapsed times do not change their order.",
@@ -2141,6 +2258,12 @@
         "search": "Search",
         "events": "Events"
       },
+      "stageMatrixModes": {
+        "inspect": "Evidence stage",
+        "compare": "Comparison path",
+        "search": "Search stage",
+        "events": "Response stage"
+      },
       "searchScope": "Scope",
       "currentStage": "Current stage",
       "allStages": "All readable stages",
@@ -2198,7 +2321,7 @@
       "previewTruncated": " (preview truncated)",
       "showMore": "Show more ({count} remaining)",
       "sideBySide": { "cross-wire": "Cross-wire evidence is shown side by side", "streaming-response": "Streaming response JSON is shown side by side without diff" },
-      "transformHint": "Open the Transform tab for gateway-owned protocol conversion evidence.",
+      "transformHint": "Open the Diagnostics tab for gateway-owned protocol conversion evidence.",
       "diffSummary": "{count} structural differences returned",
       "searchSummary": "{count} literal matches returned",
       "eventsSummary": "{count} matching SSE records returned",
@@ -2208,6 +2331,15 @@
       "notDispatched": "not dispatched",
       "readVerified": "read verified",
       "readUnverified": "read not verified",
+      "sse": {
+        "expand": "Expand SSE event {order}",
+        "collapse": "Collapse SSE event {order}",
+        "field": { "event": "event", "id": "id", "data": "data" },
+        "emptyValue": "(empty)",
+        "previewOnly": "Only the retained bounded preview is shown; it is not a complete JSON value.",
+        "range": "bytes {start}–{end}",
+        "retry": "retry {milliseconds} ms"
+      },
       "analysisUnavailable": "Analyzer result is unavailable"
     },
     "output": {
@@ -2415,6 +2547,8 @@
         "source": "Source",
         "upstreamProtocol": "Upstream protocol",
         "selectionReason": "Selection reason",
+        "tokenFlow": "Input → output tokens",
+        "tokenDetails": "Show token details",
         "sourceUrl": "Source base URL",
         "providerCredentialId": "Provider Credential ID",
         "providerCredentialMask": "Provider Credential mask",
@@ -3349,7 +3483,33 @@
       "quotaDailyRequests": "Daily Request Quota",
       "quotaDailyTokens": "Daily Token Quota",
       "quotaMonthlyTokens": "Monthly Token Quota"
-   },
+    },
+    "consumption": {
+      "title": "Account consumption",
+      "range": "Consumption range",
+      "periods": {
+        "today": "Today",
+        "yesterday": "Yesterday",
+        "last7": "Last 7 days",
+        "last30": "Last 30 days",
+        "month": "This month",
+        "previousMonth": "Previous month",
+        "custom": "Custom range"
+      },
+      "start": "Start date",
+      "end": "End date",
+      "amount": "Actual debits",
+      "debits": "Debit requests",
+      "currency": "Account currency",
+      "empty": "No account debits were observed in this range.",
+      "noTrend": "No debit buckets in this range.",
+      "invalidRange": "Choose a valid custom date range.",
+      "coverage": {
+        "PARTIALLY_SETTLED": "Partially settled",
+        "UNSETTLED": "Unsettled",
+        "UNAVAILABLE": "Unavailable"
+      }
+    },
     "runtime": {
       "currentConcurrency": "Current Concurrency",
       "currentMinuteRequests": "Current Minute Requests",
@@ -3769,6 +3929,7 @@
     "credentials": {
       "items": "credentials",
       "keyId": "Key #{id}",
+      "status": "Status",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "enable": "Enable",
@@ -3934,6 +4095,9 @@
       "modelId": "Exact model ID",
       "pageSize": "Rows per page",
       "versionFeatures": "Version features",
+      "advanced": "More filters",
+      "apply": "Apply filters",
+      "invalidModelId": "Model ID must be a positive integer.",
       "all": "All",
       "bound": "Bound",
       "unbound": "Unbound",
@@ -4052,6 +4216,15 @@
     "timeline": {
       "title": "Version timeline",
       "hint": "Phases are derived at read time. Price payloads remain immutable; a future Version may be cancelled once before it takes effect.",
+      "currentTitle": "Current Version",
+      "currentHint": "The active price is shown here. Add a new immutable Version only when you need to change it.",
+      "noCurrent": "This Rate Card has no current Version.",
+      "futureTitle": "Future Versions",
+      "history": "History",
+      "historyCount": "{count} historical Versions",
+      "hideEditor": "Hide Version editor",
+      "showPreview": "Show pricing preview",
+      "hidePreview": "Hide pricing preview",
       "empty": "No Versions are available.",
       "notScheduled": "No effective time",
       "revision": "revision {revision}",

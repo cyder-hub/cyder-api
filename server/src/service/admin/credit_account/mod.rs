@@ -56,6 +56,8 @@ pub enum CreditAccountAdminError {
     Runtime(#[from] CreditRuntimeStoreError),
     #[error("request history lookup failed")]
     RequestHistory(#[from] PersistenceError),
+    #[error("credit consumption query is invalid: {0}")]
+    ConsumptionValidation(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +76,9 @@ impl CreditAccountAdminError {
             Self::MutationTask | Self::Runtime(_) => CreditAccountAdminFailure::Unavailable,
             Self::RequestHistory(_) => CreditAccountAdminFailure::Internal,
             Self::Money(_) => CreditAccountAdminFailure::Internal,
+            Self::ConsumptionValidation(message) => {
+                CreditAccountAdminFailure::Validation(message.clone())
+            }
             Self::CurrencyChangeInFlight(_) => {
                 CreditAccountAdminFailure::Conflict(self.to_string())
             }
@@ -757,6 +762,14 @@ fn project_transaction(
         created_at: transaction.created_at,
     })
 }
+
+mod consumption;
+
+pub use consumption::{
+    CreditConsumptionAccountView, CreditConsumptionCoverage, CreditConsumptionInterval,
+    CreditConsumptionQueryRequest, CreditConsumptionQueryResponse,
+    CreditConsumptionSettlementState, CreditConsumptionTrendPoint,
+};
 
 #[cfg(test)]
 mod tests;

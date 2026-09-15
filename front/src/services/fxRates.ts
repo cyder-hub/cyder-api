@@ -1,5 +1,6 @@
 import { request } from "./http";
 import type {
+  FxCurrentRates,
   FxRateFact,
   FxRateFactPage,
   FxRateStatus,
@@ -7,6 +8,10 @@ import type {
   ManualFxRatePayload,
   ManualFxRateResult,
 } from "./types";
+
+export function getCurrentFxRates(): Promise<FxCurrentRates> {
+  return request.get("/ai/manager/api/fx-rates/current");
+}
 
 export function getFxRateStatus(): Promise<FxRateStatus> {
   return request.get("/ai/manager/api/fx-rates/status");

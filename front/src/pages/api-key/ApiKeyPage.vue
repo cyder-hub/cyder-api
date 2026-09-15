@@ -192,9 +192,10 @@ watch(
     :error="error"
     :empty="!apiKeys.length"
     header-class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
-    page-class="flex flex-col"
-    shell-class="flex flex-col"
-    content-class="flex flex-col gap-4 sm:gap-5"
+    state-mode="inline"
+    page-class="app-page--fill"
+    shell-class="app-page-shell--fill"
+    content-class="app-section--fill flex flex-col gap-4 sm:gap-5"
   >
     <template #actions>
       <Button
@@ -231,15 +232,14 @@ watch(
       </div>
     </template>
 
-    <div>
-      <ApiKeyTable
-        :api-keys="apiKeys"
-        :runtime-by-id="runtimeById"
-        :today-cost-by-id="todayCostById"
-        :selected-key-id="selectedKeyId"
-        @select="onSelectKey"
-      />
-    </div>
+    <ApiKeyTable
+      v-if="!loading && !error && apiKeys.length"
+      :api-keys="apiKeys"
+      :runtime-by-id="runtimeById"
+      :today-cost-by-id="todayCostById"
+      :selected-key-id="selectedKeyId"
+      @select="onSelectKey"
+    />
 
     <ApiKeyDetailDrawer
       :open="isDetailOpen"

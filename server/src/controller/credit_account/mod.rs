@@ -14,7 +14,8 @@ use {
     crate::service::{
         admin::credit_account::{
             CreditAccountAdminError, CreditAccountAdminFailure, CreditAccountDetailView,
-            CreditAdjustmentResultView, CreditTransactionPageCursor, CreditTransactionPageView,
+            CreditAdjustmentResultView, CreditConsumptionQueryRequest,
+            CreditConsumptionQueryResponse, CreditTransactionPageCursor, CreditTransactionPageView,
         },
         app_state::{AppState, StateRouter, create_state_router},
     },
@@ -171,6 +172,20 @@ async fn list_credit_transactions(
             .admin()
             .credit_account
             .list_transactions(id, cursor, limit)
+            .await?,
+    ))
+}
+
+async fn query_credit_consumption(
+    State(app_state): State<Arc<AppState>>,
+    payload: Result<Json<CreditConsumptionQueryRequest>, JsonRejection>,
+) -> Result<HttpResult<CreditConsumptionQueryResponse>, CreditAccountHttpError> {
+    let request = json_payload(payload)?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .credit_account
+            .query_consumption(request, app_state.cost_analysis_timezone())
             .await?,
     ))
 }
@@ -345,6 +360,7 @@ pub(super) fn create_credit_account_router() -> StateRouter {
     create_state_router().nest(
         "/credit-accounts",
         create_state_router()
+            .route("/consumption/query", post(query_credit_consumption))
             .route("/{id}", get(get_credit_account))
             .route("/{id}/transactions", get(list_credit_transactions))
             .route("/{id}/adjustments", post(adjust_credit_account))

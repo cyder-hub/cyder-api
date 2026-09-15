@@ -441,7 +441,7 @@ fn logical_generation_matrix_covers_four_downstreams_and_four_upstream_wires() {
                         )
                         .await
                         .expect("Logical matrix Evidence receipt should exist"),
-                        13,
+                        14,
                         "{case_name}"
                     );
 
@@ -1002,7 +1002,7 @@ fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mut
                     )
                     .await
                     .unwrap(),
-                    13
+                    14
                 );
             }
             let first_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -1195,7 +1195,7 @@ fn logical_finite_execution_keeps_physical_upstream_and_public_downstream_identi
             )
             .await
             .expect("Evidence receipt should exist"),
-            13
+            14
         );
         let usage = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
@@ -1312,7 +1312,7 @@ fn r53_logical_suffix_execution_freezes_public_and_physical_evidence() {
             )
             .await
             .unwrap(),
-            13
+            14
         );
 
         router.wait_for_api_key_lease_release().await;
@@ -1381,7 +1381,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 )
                 .await
                 .unwrap(),
-                13
+                14
             );
             upstream.shutdown().await;
         },
@@ -1483,7 +1483,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 )
                 .await
                 .unwrap(),
-                13
+                14
             );
             upstream.shutdown().await;
         },
@@ -1596,7 +1596,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 )
                 .await
                 .unwrap(),
-                13
+                14
             );
             upstream.shutdown().await;
         },
@@ -1726,7 +1726,7 @@ fn logical_utilities_resolve_one_physical_target_without_inventing_public_identi
             )
             .await
             .unwrap(),
-            13
+            14
         );
         assert!(
             cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -1791,7 +1791,7 @@ fn logical_utilities_resolve_one_physical_target_without_inventing_public_identi
             )
             .await
             .unwrap(),
-            13
+            14
         );
         assert_initial_cost_evidence(
             &router.app_state,
@@ -2114,8 +2114,8 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
             )
             .await
             .unwrap(),
-            13,
-            "immutable Evidence V13 receipt must survive"
+            14,
+            "immutable Evidence V14 receipt must survive"
         );
         assert!(
             !read_artifact_identity(

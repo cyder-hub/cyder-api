@@ -7,6 +7,7 @@ import { ArrowLeft } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import SecurityPage from "@/pages/security/SecurityPage.vue";
 import PortableConfigSettingsSection from "./components/PortableConfigSettingsSection.vue";
+import SettingsCostAnalysisSection from "./components/SettingsCostAnalysisSection.vue";
 import SettingsFxSection from "./components/SettingsFxSection.vue";
 
 const { t } = useI18n();
@@ -15,7 +16,7 @@ const router = useRouter();
 
 async function revealSection() {
   await nextTick();
-  if (!["#security", "#fx-rate", "#portable-config"].includes(route.hash)) return;
+  if (!["#security", "#cost-analysis", "#fx-rate", "#portable-config"].includes(route.hash)) return;
   document.querySelector(route.hash)?.scrollIntoView({ block: "start" });
 }
 
@@ -35,6 +36,7 @@ onMounted(revealSection);
     <main class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto flex w-full max-w-4xl flex-col gap-10 px-4 py-6 sm:px-6 sm:py-10">
         <SecurityPage />
+        <SettingsCostAnalysisSection />
         <SettingsFxSection />
         <PortableConfigSettingsSection />
       </div>

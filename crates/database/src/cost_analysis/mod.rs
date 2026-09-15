@@ -7,6 +7,7 @@ use thiserror::Error;
 
 use super::{
     cost_fact::{CostFactRow, decode_aggregate as decode_cost_fact},
+    cost_usd::{CostUsdFactRow, PersistedUsdCostFact, decode_fact_row as decode_cost_usd_fact},
     error::PersistenceError,
     reported_cost_evidence::{
         ReportedCostEvidenceRow, decode_row as decode_reported_cost_evidence,
@@ -36,7 +37,7 @@ use {
 };
 
 pub const COST_ANALYSIS_SOURCE_BATCH_MAX: usize = 5_000;
-pub const COST_ANALYSIS_SOURCE_BATCH_QUERY_COUNT: usize = 6;
+pub const COST_ANALYSIS_SOURCE_BATCH_QUERY_COUNT: usize = 7;
 pub const COST_ANALYSIS_QUERY_BATCH_MAX: usize = 5_000;
 pub const COST_ANALYSIS_REBUILD_GATE: i64 = 75_250_010;
 
@@ -131,7 +132,15 @@ pub struct CostAnalysisSourceSnapshot {
     pub request: RequestProjectionSource,
     pub usage: Option<UsageFact>,
     pub latest_cost_fact: LatestCostFactSource,
+    pub latest_usd_cost_fact: LatestUsdCostFactSource,
     pub reported: Option<super::reported_cost_evidence::PersistedReportedCostEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LatestUsdCostFactSource {
+    Missing,
+    Valid(PersistedUsdCostFact),
+    Corrupt,
 }
 
 #[derive(Clone, Debug)]
@@ -143,6 +152,7 @@ pub struct ProjectedCostAnalysisRequest {
 mod source_postgres_models {
     pub(super) use super::_postgres_model::*;
     pub(super) use crate::cost_fact::_postgres_model::*;
+    pub(super) use crate::cost_usd::_postgres_model::*;
     pub(super) use crate::reported_cost_evidence::_postgres_model::*;
     pub(super) use crate::request_record::_postgres_model::*;
     pub(super) use crate::usage_fact::_postgres_model::*;
@@ -151,6 +161,7 @@ mod source_postgres_models {
 mod source_sqlite_models {
     pub(super) use super::_sqlite_model::*;
     pub(super) use crate::cost_fact::_sqlite_model::*;
+    pub(super) use crate::cost_usd::_sqlite_model::*;
     pub(super) use crate::reported_cost_evidence::_sqlite_model::*;
     pub(super) use crate::request_record::_sqlite_model::*;
     pub(super) use crate::usage_fact::_sqlite_model::*;
@@ -219,6 +230,9 @@ db_object_no_default! {
         pub detail_schema_version: i16,
         pub detail_sha256: Vec<u8>,
         pub detail_payload: String,
+        pub usd_coverage: Option<String>,
+        pub usd_amount_picos: Option<i64>,
+        pub usd_capture_source: Option<String>,
     }
 
     #[derive(Queryable, Selectable, Insertable, Identifiable, AsChangeset, Debug, Clone, PartialEq, Eq)]
@@ -446,6 +460,7 @@ struct RawSourceBatch {
     requests: Vec<(TerminalRequestRecordRow, TerminalRequestRecordDetailRow)>,
     usages: Vec<(UsageFactRow, RequestOperation, Option<UpstreamProtocol>)>,
     cost_facts: Vec<CostFactRow>,
+    usd_cost_facts: Vec<CostUsdFactRow>,
     reported: Vec<ReportedCostEvidenceRow>,
     model_kinds: BTreeMap<i64, ModelKind>,
     logical_model_kinds: BTreeMap<i64, ModelKind>,
@@ -757,6 +772,21 @@ fn validate_projection(
     };
     if !valid_reported_shape {
         return Err(integrity("invalid cost analysis reported amount shape"));
+    }
+
+    let valid_usd_shape = match measure.usd_coverage.as_deref() {
+        None => measure.usd_amount_picos.is_none() && measure.usd_capture_source.is_none(),
+        Some("COMPLETE" | "PARTIAL") => {
+            measure.usd_amount_picos.is_some_and(|value| value >= 0)
+                && matches!(
+                    measure.usd_capture_source.as_deref(),
+                    Some("REALTIME" | "HISTORICAL_BACKFILL")
+                )
+        }
+        Some(_) => false,
+    };
+    if !valid_usd_shape {
+        return Err(integrity("invalid cost analysis USD amount shape"));
     }
 
     let schema_version = u32::try_from(measure.detail_schema_version)

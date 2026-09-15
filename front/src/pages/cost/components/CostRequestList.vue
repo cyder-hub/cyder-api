@@ -119,8 +119,8 @@ function ratingClass(status: CostAnalysisRequestDetail["local_cost"]["rating_sta
       </div>
 
       <div class="hidden overflow-hidden rounded-xl border border-gray-200 bg-white md:block">
-        <Table>
-          <TableHeader>
+        <Table scroll container-class="h-auto max-h-[32rem]">
+          <TableHeader sticky>
             <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
               <TableHead>{{ t("costPage.requests.request") }}</TableHead>
               <TableHead>{{ t("costPage.requests.context") }}</TableHead>

@@ -42,8 +42,8 @@
 
     <template v-else>
       <div class="hidden overflow-hidden rounded-lg border border-gray-200 md:block">
-        <Table>
-          <TableHeader>
+        <Table scroll container-class="h-auto max-h-[32rem]">
+          <TableHeader sticky>
             <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
               <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
                 {{ $t("providerEditPage.sources.table.profile") }}

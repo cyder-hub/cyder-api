@@ -40,9 +40,9 @@
         </Button>
       </div>
 
-      <div class="hidden overflow-x-auto md:block">
-        <Table>
-          <TableHeader>
+      <div class="app-table-region hidden md:block">
+        <Table scroll>
+          <TableHeader sticky>
             <TableRow class="bg-muted/50 hover:bg-muted/50">
               <TableHead>{{ t("recordPage.table.model") }}</TableHead>
               <TableHead>{{ t("recordPage.table.target") }}</TableHead>
@@ -99,7 +99,7 @@
       </div>
     </template>
 
-    <div class="mt-auto flex shrink-0 flex-col gap-2 border-t border-border bg-background px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+    <div data-table-pagination class="mt-auto flex shrink-0 flex-col gap-2 border-t border-border bg-background px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
       <span class="text-xs text-muted-foreground">{{ t("recordPage.pagination.total", { total }) }}</span>
       <Pagination
         v-slot="{ page }"

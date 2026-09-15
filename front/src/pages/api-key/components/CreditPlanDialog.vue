@@ -67,7 +67,7 @@ function submit() {
 
 <template>
   <Dialog :open="open" @update:open="!busy && emit('update:open', $event)">
-    <DialogContent class="sm:max-w-xl">
+    <DialogContent layer="nested" class="sm:max-w-xl">
       <form @submit.prevent="submit">
         <DialogHeader>
           <DialogTitle>{{ t("creditAccount.plan.dialogTitle") }}</DialogTitle>

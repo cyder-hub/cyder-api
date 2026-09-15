@@ -27,9 +27,9 @@ function versionLabel(version: RateCardVersionSummary | null): string {
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
-    <Table>
-      <TableHeader>
+  <div class="app-table-region overflow-hidden rounded-xl border border-gray-200 bg-white">
+    <Table scroll>
+      <TableHeader sticky>
         <TableRow class="bg-gray-50/80">
           <TableHead>{{ $t("rateCardPage.table.identity") }}</TableHead>
           <TableHead>{{ $t("rateCardPage.table.status") }}</TableHead>

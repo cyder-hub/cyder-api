@@ -418,6 +418,43 @@ async fn dispatch_finalization_retimes_prepared_facts_after_async_lookup() {
         observed.snapshot.as_ref().unwrap().pricing_at,
         observed.pricing_at
     );
+    assert_eq!(
+        observed.usd_fx.as_ref().unwrap().ratio(),
+        FxRatio::same_currency()
+    );
+    assert!(!observed.usd_fx_lookup_failed);
+
+    resolution.release_credit_lease().await;
+    app_state.shutdown_persistence().await;
+}
+
+#[tokio::test]
+async fn dispatch_usd_lookup_failure_is_best_effort_after_account_fx_is_ready() {
+    let (app_state, target, _) = seeded_app(
+        "billing-dispatch-usd-fx-missing.sqlite",
+        SeedOptions {
+            billing_mode: BillingMode::Metered,
+            binding: true,
+            version: true,
+            rate_currency: "CNY",
+            // The JPY/CNY observation is enough for the same-currency account
+            // readiness anchor, while the requested CNY/USD pair is absent.
+            fx_pair: Some(("JPY", "CNY")),
+            account: Some(("CNY", 10)),
+        },
+    )
+    .await;
+    let mut resolution = resolve_dispatch_billing_context(&app_state, target, 200)
+        .await
+        .unwrap();
+
+    let observed = resolution
+        .at_dispatch_boundary(&app_state.database())
+        .await
+        .unwrap();
+    assert!(observed.snapshot.is_some());
+    assert!(observed.usd_fx.is_none());
+    assert!(observed.usd_fx_lookup_failed);
 
     resolution.release_credit_lease().await;
     app_state.shutdown_persistence().await;

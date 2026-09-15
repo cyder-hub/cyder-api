@@ -96,6 +96,9 @@ fn projection(
                 .unwrap(),
             detail_sha256: detail.digest().as_bytes().to_vec(),
             detail_payload: detail.payload().to_string(),
+            usd_coverage: None,
+            usd_amount_picos: None,
+            usd_capture_source: None,
         },
     }
 }

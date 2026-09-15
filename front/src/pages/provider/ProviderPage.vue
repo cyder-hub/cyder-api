@@ -47,7 +47,10 @@ const openProviderRecords = (provider: ProviderSummaryItem) => {
     :loading="isLoading"
     :error="error"
     :empty="!providers.length"
-    content-class="space-y-4"
+    state-mode="inline"
+    page-class="app-page--fill"
+    shell-class="app-page-shell--fill"
+    content-class="app-section--fill space-y-4"
   >
     <template #navigation>
       <CatalogViewTabs model-value="providers" />
@@ -79,35 +82,37 @@ const openProviderRecords = (provider: ProviderSummaryItem) => {
       </div>
     </template>
 
-    <ProviderCards
-      class="md:hidden"
-      :providers="providers"
-      :runtime-levels="providerRuntimeLevelMap"
-      :sources-by-provider-id="sourcesByProviderId"
-      :provider-state-label="providerStateLabel"
-      :provider-state-class="providerStateClass"
-      :runtime-level-label="runtimeLevelLabel"
-      :runtime-badge-class="runtimeBadgeClass"
-      @edit="openProviderEdit"
-      @sources="openProviderSources"
-      @records="openProviderRecords"
-      @delete="deleteProvider"
-    />
+    <template v-if="!isLoading && !error && providers.length">
+      <ProviderCards
+        class="md:hidden"
+        :providers="providers"
+        :runtime-levels="providerRuntimeLevelMap"
+        :sources-by-provider-id="sourcesByProviderId"
+        :provider-state-label="providerStateLabel"
+        :provider-state-class="providerStateClass"
+        :runtime-level-label="runtimeLevelLabel"
+        :runtime-badge-class="runtimeBadgeClass"
+        @edit="openProviderEdit"
+        @sources="openProviderSources"
+        @records="openProviderRecords"
+        @delete="deleteProvider"
+      />
 
-    <ProviderTable
-      class="hidden md:block"
-      :providers="providers"
-      :runtime-levels="providerRuntimeLevelMap"
-      :sources-by-provider-id="sourcesByProviderId"
-      :provider-state-label="providerStateLabel"
-      :provider-state-class="providerStateClass"
-      :runtime-level-label="runtimeLevelLabel"
-      :runtime-badge-class="runtimeBadgeClass"
-      @edit="openProviderEdit"
-      @sources="openProviderSources"
-      @records="openProviderRecords"
-      @delete="deleteProvider"
-    />
+      <ProviderTable
+        class="hidden md:block"
+        :providers="providers"
+        :runtime-levels="providerRuntimeLevelMap"
+        :sources-by-provider-id="sourcesByProviderId"
+        :provider-state-label="providerStateLabel"
+        :provider-state-class="providerStateClass"
+        :runtime-level-label="runtimeLevelLabel"
+        :runtime-badge-class="runtimeBadgeClass"
+        @edit="openProviderEdit"
+        @sources="openProviderSources"
+        @records="openProviderRecords"
+        @delete="deleteProvider"
+      />
+    </template>
 
     <template #modals>
       <LifecycleImpactDialog

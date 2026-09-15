@@ -11,6 +11,66 @@ export type CreditTransactionKind =
   | "MANUAL_SET"
   | "COST_DEBIT";
 
+export type CreditConsumptionInterval = "HOUR" | "DAY";
+export type CreditConsumptionSettlementState =
+  | "SETTLED"
+  | "ZERO_SETTLED"
+  | "PARTIALLY_SETTLED"
+  | "UNSETTLED"
+  | "UNAVAILABLE";
+
+export interface CreditConsumptionTimeRange {
+  start_time: number;
+  end_time: number;
+}
+
+export interface CreditConsumptionCoverage {
+  settled_request_count: number;
+  zero_settled_request_count: number;
+  partially_settled_request_count: number;
+  unsettled_request_count: number;
+  unavailable_request_count: number;
+}
+
+export interface CreditConsumptionTrendPoint {
+  bucket: {
+    bucket_start_ms: number;
+    bucket_end_ms: number;
+    local_start: string;
+    local_end: string;
+    utc_offset_seconds: number;
+    partial_start: boolean;
+    partial_end: boolean;
+  };
+  amount_picos: string;
+  debit_request_count: number;
+  settlement_states: CreditConsumptionCoverage;
+}
+
+export interface CreditConsumptionAccount {
+  api_key_id: number;
+  credit_account_id: number;
+  currency_code: AccountCurrency;
+  amount_picos: string;
+  debit_request_count: number;
+  settlement_states: CreditConsumptionCoverage;
+  trend: CreditConsumptionTrendPoint[];
+}
+
+export interface CreditConsumptionQueryRequest {
+  range: CreditConsumptionTimeRange;
+  timezone?: string | null;
+  interval: CreditConsumptionInterval;
+  api_key_ids: number[];
+}
+
+export interface CreditConsumptionQueryResponse {
+  range: CreditConsumptionTimeRange;
+  effective_timezone: string;
+  interval: CreditConsumptionInterval;
+  items: CreditConsumptionAccount[];
+}
+
 export interface CreditAccountSummary {
   id: number;
   currency_code: AccountCurrency;

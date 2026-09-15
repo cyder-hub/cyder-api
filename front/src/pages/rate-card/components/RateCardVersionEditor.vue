@@ -74,7 +74,7 @@ function setExplicitDays(index: number, value: string | number): void {
       <Button type="button" size="sm" variant="outline" :disabled="disabled || editor.tiers.length >= 5" @click="addTier(editor)"><Plus class="h-4 w-4" />{{ $t("rateCardEditPage.editor.addTier") }}</Button>
     </div>
 
-    <div class="app-scroll-x border border-border">
+    <div class="overflow-hidden border border-border">
       <Table class="min-w-[760px] text-xs">
         <TableHeader><TableRow class="bg-muted/50 hover:bg-muted/50"><TableHead class="min-w-44">{{ $t("rateCardEditPage.editor.meter") }}</TableHead><TableHead v-for="(_band, index) in bands" :key="index">{{ index === 0 ? $t("rateCardEditPage.editor.base") : $t("rateCardEditPage.editor.tier", { number: index }) }}</TableHead><TableHead>{{ $t("rateCardEditPage.editor.trigger") }}</TableHead><TableHead class="w-12"><span class="sr-only">{{ $t("common.actions") }}</span></TableHead></TableRow></TableHeader>
         <TableBody>

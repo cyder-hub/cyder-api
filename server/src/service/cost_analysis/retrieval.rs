@@ -39,8 +39,8 @@ use super::{
     MAX_QUERY_SCAN_ROWS, NormalizedCostAnalysisScope, ProjectionFreshness,
     ReportedComparisonReason, ReportedComparisonState, RequestLocalCostDetail,
     RequestLogicalModelSnapshot, RequestReportedComparisonDetail, RequestReportedCostDetail,
-    RequestUsageDetailValue, RequestUsageMeterValue, resolve_effective_timezone,
-    validate_request_page_size,
+    RequestUsageDetailValue, RequestUsageMeterValue, RequestUsdCostDetail,
+    resolve_effective_timezone, validate_request_page_size,
 };
 use super::{
     query::{
@@ -215,7 +215,7 @@ impl CostAnalysisService {
         Ok(count)
     }
 
-    async fn fold_projection_snapshot<T, F>(
+    pub(super) async fn fold_projection_snapshot<T, F>(
         &self,
         scope: &NormalizedCostAnalysisScope,
         mut accumulator: T,
@@ -661,7 +661,7 @@ fn finish_identity_facets(values: BTreeMap<i64, IdentityFacetAccumulator>) -> Ve
     facets
 }
 
-fn decode_kernel_row(
+pub(super) fn decode_kernel_row(
     stored: &StoredCostAnalysisProjection,
     record: &RequestRecordRow,
 ) -> Result<CostAnalysisKernelRow, CostAnalysisError> {
@@ -718,6 +718,8 @@ fn decode_kernel_row(
             measure.reported_currency_code.as_deref(),
         )?,
         reported_amount_picos: measure.reported_amount_picos,
+        usd_coverage: decode_optional_usd_coverage(measure.usd_coverage.as_deref())?,
+        usd_amount_picos: measure.usd_amount_picos,
         gaps: detail
             .gaps
             .iter()
@@ -827,6 +829,13 @@ pub(super) fn decode_request_detail(
             selected_price_profile: local_context
                 .and_then(|context| context.selected_price_profile),
             pricing_adjustment_id: local_context.and_then(|context| context.pricing_adjustment_id),
+        },
+        usd_cost: RequestUsdCostDetail {
+            coverage: decode_optional_usd_coverage(measure.usd_coverage.as_deref())?,
+            amount_picos: measure.usd_amount_picos.map(|value| value.to_string()),
+            capture_source: decode_optional_usd_capture_source(
+                measure.usd_capture_source.as_deref(),
+            )?,
         },
         reported_cost: RequestReportedCostDetail {
             profile: reported_profile,
@@ -1162,6 +1171,30 @@ fn decode_optional_currency(
     value: Option<&str>,
 ) -> Result<Option<CurrencyCode>, CostAnalysisError> {
     value.map(decode_currency).transpose()
+}
+
+fn decode_optional_usd_coverage(
+    value: Option<&str>,
+) -> Result<Option<cyder_domain::cost::UsdCostCoverage>, CostAnalysisError> {
+    value
+        .map(|value| match value {
+            "COMPLETE" => Ok(cyder_domain::cost::UsdCostCoverage::Complete),
+            "PARTIAL" => Ok(cyder_domain::cost::UsdCostCoverage::Partial),
+            _ => Err(CostAnalysisError::ProjectionIntegrity),
+        })
+        .transpose()
+}
+
+fn decode_optional_usd_capture_source(
+    value: Option<&str>,
+) -> Result<Option<cyder_domain::cost::UsdCaptureSource>, CostAnalysisError> {
+    value
+        .map(|value| match value {
+            "REALTIME" => Ok(cyder_domain::cost::UsdCaptureSource::Realtime),
+            "HISTORICAL_BACKFILL" => Ok(cyder_domain::cost::UsdCaptureSource::HistoricalBackfill),
+            _ => Err(CostAnalysisError::ProjectionIntegrity),
+        })
+        .transpose()
 }
 
 fn decode_optional_billability(

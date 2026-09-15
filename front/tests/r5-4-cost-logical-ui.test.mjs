@@ -250,7 +250,7 @@ test("projection view model distinguishes ready, rebuilding, and failed recovery
     status({
       mode: "REBUILD_FAILED",
       health: "DEGRADED",
-      last_safe_error_code: "SCHEMA_UPGRADE_REBUILD_REQUIRED",
+      last_safe_error_code: "COST_ANALYSIS_PROJECTION_SCHEMA_UPGRADE_REQUIRED",
     }),
     query(),
   );
@@ -265,7 +265,7 @@ test("migration-required recovery is explicit and rebuild remains user-triggered
     readSource("src/pages/cost/CostPage.vue"),
     readSource("src/pages/cost/composables/useCostExplorerData.ts"),
   ]);
-  assert.match(freshness, /SCHEMA_UPGRADE_REBUILD_REQUIRED/);
+  assert.match(freshness, /COST_ANALYSIS_PROJECTION_SCHEMA_UPGRADE_REQUIRED/);
   assert.match(freshness, /costPage\.projection\.upgradeRebuildRequired/);
   assert.match(recovery, /costPage\.recovery\.upgradeRebuildDescription/);
   assert.match(recovery, /@click="emit\('rebuild'\)"/);

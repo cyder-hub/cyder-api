@@ -5,6 +5,7 @@ use cyder_domain::{
     request_evidence::{
         DiagnosticDetailV3, DiagnosticTimelineV1, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
         EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V13,
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V14,
     },
     request_patch::{REQUEST_PATCH_RULES_SCHEMA_VERSION, RequestPatchRulesPayload},
 };
@@ -23,6 +24,8 @@ pub(super) enum PersistEnvelopeFailpoint {
     AfterDiagnosticInsert,
     AfterUsageFactInsert,
     AfterInitialCostFactInsert,
+    AfterUsdInitialInsert,
+    AfterUsdFactInsert,
     AfterReportedCostEvidenceInsert,
     AfterCreditSettlementInsert,
     AfterCreditTransactionInsert,
@@ -64,6 +67,7 @@ pub(super) fn is_supported_evidence_schema(schema_version: i32) -> bool {
         EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
         EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12,
         EVIDENCE_ENVELOPE_SCHEMA_VERSION_V13,
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V14,
     ]
     .into_iter()
     .filter_map(|version| i32::try_from(version).ok())
@@ -316,6 +320,28 @@ impl RequestRecordRepository {
         let cost_fact = envelope
             .initial_cost_fact()
             .map(|fact| encode_cost_fact_aggregate(record_id, persisted_at, fact))
+            .transpose()
+            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let usd_initial_payload = envelope
+            .usd_initial_capture()
+            .map(|capture| encode_cost_usd_initial_payload_row(record_id, capture, persisted_at))
+            .transpose()
+            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
+        let usd_fact = envelope
+            .usd_initial_capture()
+            .filter(|capture| capture.valuation().available().is_some())
+            .map(|capture| {
+                cyder_domain::cost::UsdCostFact::try_new(
+                    record_id,
+                    capture.source().clone(),
+                    capture.valuation().clone(),
+                    cyder_domain::cost::UsdCaptureSource::Realtime,
+                    persisted_at,
+                )
+                .map_err(|_| permanent(EvidenceErrorCategory::Validation))
+            })
+            .transpose()?
+            .map(|fact| encode_cost_usd_fact_row(&fact))
             .transpose()
             .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
         let reported_cost = envelope
@@ -729,6 +755,38 @@ impl RequestRecordRepository {
                                     fail_if(
                                         failpoint,
                                         PersistEnvelopeFailpoint::AfterInitialCostFactInsert,
+                                    )?;
+
+                                    if let Some(row) = usd_initial_payload.as_ref() {
+                                        let affected = diesel_async::RunQueryDsl::execute(
+                                            diesel::insert_into(request_record_usd_initial::table)
+                                                .values(CostUsdInitialPayloadRowDb::to_db(row)),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if affected != 1 {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterUsdInitialInsert,
+                                    )?;
+
+                                    if let Some(row) = usd_fact.as_ref() {
+                                        let affected = diesel_async::RunQueryDsl::execute(
+                                            diesel::insert_into(cost_usd_fact::table)
+                                                .values(CostUsdFactRowDb::to_db(row)),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if affected != 1 {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterUsdFactInsert,
                                     )?;
 
                                     if let Some(row) = reported_cost.as_ref() {

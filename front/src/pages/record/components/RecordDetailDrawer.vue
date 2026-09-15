@@ -60,7 +60,7 @@
             @retry-diagnostics="$emit('retry-diagnostics')"
           />
         </TabsContent>
-        <TabsContent value="payload" class="overflow-y-auto" tabindex="0">
+        <TabsContent value="payload" class="min-h-0 overflow-hidden" tabindex="0">
           <RecordPayloadPanel
             :record="record"
             :detail-loading="detailLoading"

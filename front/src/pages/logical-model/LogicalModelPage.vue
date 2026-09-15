@@ -317,7 +317,10 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
     :loading="logicalModelStore.loading && logicalModelStore.items.length === 0"
     :error="logicalModelStore.error"
     :empty="pageState.isPageEmpty"
-    content-class="space-y-4"
+    state-mode="inline"
+    page-class="app-page--fill"
+    shell-class="app-page-shell--fill"
+    content-class="app-section--fill space-y-4"
   >
     <template #navigation>
       <CatalogViewTabs model-value="logical" />
@@ -366,35 +369,37 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
       />
     </div>
 
-    <div
-      v-if="pageState.isSearchEmpty"
-      class="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center text-gray-500"
-    >
-      <Search class="mb-3 h-10 w-10 stroke-1 text-gray-400" />
-      <p class="text-sm font-medium">{{ $t("logicalModelPage.noSearchResults") }}</p>
-    </div>
+    <template v-if="!logicalModelStore.error && !pageState.isPageEmpty">
+      <div
+        v-if="pageState.isSearchEmpty"
+        class="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center text-gray-500"
+      >
+        <Search class="mb-3 h-10 w-10 stroke-1 text-gray-400" />
+        <p class="text-sm font-medium">{{ $t("logicalModelPage.noSearchResults") }}</p>
+      </div>
 
-    <template v-else>
-      <LogicalModelCards
-        class="md:hidden"
-        :items="pageState.items"
-        :busy-id="busyId"
-        @availability="availability.openDrawer"
-        @edit="openEdit"
-        @rename="openRename"
-        @switch="openTargetSwitch"
-        @delete="deleteLogicalModel"
-      />
-      <LogicalModelTable
-        class="hidden md:block"
-        :items="pageState.items"
-        :busy-id="busyId"
-        @availability="availability.openDrawer"
-        @edit="openEdit"
-        @rename="openRename"
-        @switch="openTargetSwitch"
-        @delete="deleteLogicalModel"
-      />
+      <template v-else>
+        <LogicalModelCards
+          class="md:hidden"
+          :items="pageState.items"
+          :busy-id="busyId"
+          @availability="availability.openDrawer"
+          @edit="openEdit"
+          @rename="openRename"
+          @switch="openTargetSwitch"
+          @delete="deleteLogicalModel"
+        />
+        <LogicalModelTable
+          class="hidden md:block"
+          :items="pageState.items"
+          :busy-id="busyId"
+          @availability="availability.openDrawer"
+          @edit="openEdit"
+          @rename="openRename"
+          @switch="openTargetSwitch"
+          @delete="deleteLogicalModel"
+        />
+      </template>
     </template>
 
     <template #modals>

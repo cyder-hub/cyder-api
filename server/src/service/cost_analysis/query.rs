@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use {
     cyder_domain::cost::{
-        MoneyOutputError,
+        MoneyOutputError, UsdCostCoverage,
         analysis::CostAnalysisLogicalBucket,
         rate_card::CurrencyCode,
         rating::{RatingStatus, ReportedCostState},
@@ -73,6 +73,8 @@ pub(crate) struct CostAnalysisKernelRow {
     pub(crate) reported_state: ReportedCostState,
     pub(crate) reported_currency_code: Option<CurrencyCode>,
     pub(crate) reported_amount_picos: Option<i64>,
+    pub(crate) usd_coverage: Option<UsdCostCoverage>,
+    pub(crate) usd_amount_picos: Option<i64>,
     pub(crate) gaps: Vec<CostAnalysisKernelGap>,
 }
 
@@ -1007,6 +1009,8 @@ mod tests {
             reported_state: ReportedCostState::Reported,
             reported_currency_code: Some(currency("USD")),
             reported_amount_picos: Some(3_000_000),
+            usd_coverage: None,
+            usd_amount_picos: None,
             gaps: vec![
                 CostAnalysisKernelGap {
                     code: CostAnalysisGapCode::MissingPrice,

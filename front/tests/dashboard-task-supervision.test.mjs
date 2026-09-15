@@ -193,7 +193,9 @@ test("task supervision component is responsive, complete, and read-only", async 
     "utf8",
   );
 
-  assert.match(component, /hidden overflow-x-auto md:block/);
+  assert.match(component, /hidden overflow-hidden md:block/);
+  assert.match(component, /<Table scroll container-class="h-auto max-h-\[24rem\]"/);
+  assert.match(component, /<TableHeader sticky>/);
   assert.match(component, /divide-y divide-gray-100 md:hidden/);
   assert.equal(
     [...component.matchAll(/v-for="task in props\.taskSupervision\.tasks"/g)]

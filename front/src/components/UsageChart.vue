@@ -795,9 +795,8 @@ const chartOptions = computed<EChartsOption>(() => {
         <h3 class="text-base font-semibold text-gray-900 sm:text-lg">
           {{ t("dashboard.usageStats.summary.title") }}
         </h3>
-        <div class="max-h-72 overflow-y-auto rounded-lg border border-gray-200">
-          <Table>
-            <TableHeader class="sticky top-0 z-10 bg-gray-50">
+        <Table scroll container-class="h-auto max-h-72 rounded-lg border border-gray-200">
+          <TableHeader sticky class="bg-gray-50">
               <TableRow>
                 <TableHead>{{ t("dashboard.usageStats.summary.entity") }}</TableHead>
                 <TableHead>{{ t("dashboard.usageStats.summary.detail") }}</TableHead>
@@ -819,8 +818,7 @@ const chartOptions = computed<EChartsOption>(() => {
                 </TableCell>
               </TableRow>
             </TableBody>
-          </Table>
-        </div>
+        </Table>
       </div>
     </div>
   </div>

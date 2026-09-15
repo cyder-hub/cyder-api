@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRoute } from "vue-router";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +16,7 @@ import { useFxRateData } from "@/pages/fx-rate/composables/useFxRateData";
 import { formatTimestamp } from "@/utils/datetime";
 
 const { t, locale } = useI18n();
+const route = useRoute();
 const open = ref(false);
 const state = useFxRateData();
 
@@ -26,6 +28,13 @@ const observedAt = computed(() => {
 });
 
 onMounted(() => void state.loadAll());
+watch(
+  () => route.query.fact_id,
+  (value) => {
+    if (typeof value === "string" && /^[1-9]\d*$/.test(value)) open.value = true;
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -42,12 +51,14 @@ onMounted(() => void state.loadAll());
     </div>
 
     <Dialog v-model:open="open">
-      <DialogContent class="max-h-[92dvh] max-w-[min(96rem,calc(100vw-1rem))] overflow-y-auto">
+      <DialogContent class="h-[min(92dvh,calc(100dvh-1rem))] max-h-[92dvh] max-w-[calc(100vw-1rem)] overflow-hidden sm:h-[min(90dvh,48rem)] sm:max-w-[min(96rem,calc(100vw-2rem))]">
         <DialogHeader>
           <DialogTitle>{{ t("fxRatePage.title") }}</DialogTitle>
           <DialogDescription class="sr-only">{{ t("fxRatePage.description") }}</DialogDescription>
         </DialogHeader>
-        <FxRatePage v-if="open" embedded />
+        <div class="min-h-0 flex-1 overflow-y-auto pr-1">
+          <FxRatePage v-if="open" embedded />
+        </div>
       </DialogContent>
     </Dialog>
   </section>

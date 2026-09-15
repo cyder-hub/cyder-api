@@ -37,6 +37,7 @@ use crate::service::runtime::{
     ProviderKeySelector, RuntimeStateBackendBundle, RuntimeStateBackendError,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
+use cyder_database::cost_usd::CostUsdRepositoryError;
 use cyder_database::request_record::RequestRecordRepository;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_transform::TransformContext;
@@ -70,6 +71,8 @@ pub(crate) enum AppStateInitializationError {
     CostAnalysisTimezone(#[from] CostAnalysisTimezoneError),
     #[error("background task supervision registration is invalid")]
     TaskSupervision(#[from] TaskSupervisorError),
+    #[error("USD backfill startup recovery failed")]
+    UsdBackfillRecovery(#[source] CostUsdRepositoryError),
 }
 
 pub(crate) struct AppStateBuilder {
@@ -262,6 +265,21 @@ impl AppStateBuilder {
             Arc::clone(&database),
             config.cost_analysis.clone(),
         ));
+        cost_analysis
+            .recover_usd_backfill()
+            .await
+            .map_err(AppStateInitializationError::UsdBackfillRecovery)?;
+        match cost_analysis.record_interrupted_rebuild_on_startup().await {
+            Ok(true) => crate::warn_event!(
+                "cost_analysis.rebuild_interrupted",
+                recovery = "manual_rebuild_required",
+            ),
+            Ok(false) => {}
+            Err(_) => crate::warn_event!(
+                "cost_analysis.interrupted_rebuild_state_failed",
+                error_category = "state_update_failed",
+            ),
+        }
         let credit_runtime_sink: Arc<dyn RequestRecordPersistedSink> =
             runtime_backend.credit_runtime.clone();
         let governance_sink: Arc<dyn RequestRecordPersistedSink> =

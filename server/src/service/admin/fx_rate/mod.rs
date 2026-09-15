@@ -15,8 +15,9 @@ use {
     },
     cyder_database::fx_rate::{
         AppendFxObservationResult, FxManualObservationInput,
-        FxRateFactCursor as PersistedFxRateFactCursor, FxRateFactListPage, FxRateRepository,
-        FxRateRepositoryError, PersistedFxRateObservation, PersistedFxRateSourceState,
+        FxRateFactCursor as PersistedFxRateFactCursor, FxRateFactListPage, FxRatePairHistory,
+        FxRateRepository, FxRateRepositoryError, PersistedFxRateObservation,
+        PersistedFxRateSourceState,
     },
     cyder_domain::cost::rate_card::CurrencyCode,
     cyder_domain::enums::{FxObservationKind, FxRateDerivation, FxRateProvider},
@@ -32,6 +33,7 @@ use super::{
 const RATE_PICOS_DENOMINATOR: i64 = 1_000_000_000_000;
 pub const FX_STALE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 pub const MAX_FX_FACT_LIST_LIMIT: i64 = 200;
+pub const FX_CURRENT_TARGET_CURRENCIES: [&str; 4] = ["CNY", "EUR", "JPY", "GBP"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FxRateMutationEventKind {
@@ -184,6 +186,48 @@ pub struct FxRateFactPageView {
     pub next_cursor_id: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FxCurrentPairStatus {
+    Available,
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FxCurrentRatePoint {
+    pub fact_id: i64,
+    pub observation_id: i64,
+    pub source: String,
+    pub observation_kind: FxObservationKind,
+    pub source_base_currency: String,
+    pub source_quote_currency: String,
+    pub rate_numerator: String,
+    pub rate_denominator: String,
+    pub inverted: bool,
+    pub derivation: FxRateDerivation,
+    pub parent_fact_ids: Vec<i64>,
+    pub provider_date: Option<String>,
+    pub published_at: Option<i64>,
+    pub observed_at: i64,
+    pub effective_at: i64,
+    pub manual_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FxCurrentPairView {
+    pub base_currency: String,
+    pub quote_currency: String,
+    pub status: FxCurrentPairStatus,
+    pub current: Option<FxCurrentRatePoint>,
+    pub history: Vec<FxCurrentRatePoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FxCurrentRatesView {
+    pub as_of: i64,
+    pub pairs: Vec<FxCurrentPairView>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ManualFxRateResult {
     pub created: bool,
@@ -283,6 +327,35 @@ impl FxRateAdminService {
             return Ok(None);
         };
         project_fact(&item.observation, item.fact.id).map(Some)
+    }
+
+    pub async fn current(&self) -> Result<FxCurrentRatesView, FxRateAdminError> {
+        let as_of = current_time_ms();
+        let database = self.mutation_runner.database();
+        let mut pairs = Vec::with_capacity(FX_CURRENT_TARGET_CURRENCIES.len());
+        for target in FX_CURRENT_TARGET_CURRENCIES {
+            let target = CurrencyCode::parse(target).map_err(|_| FxRateAdminError::Internal)?;
+            let history =
+                FxRateRepository::load_pair_history(&database, target.clone(), as_of).await?;
+            let (selected, inverted) = select_current_orientation(&history);
+            let history = selected
+                .iter()
+                .map(|item| project_current_point(item, inverted))
+                .collect::<Vec<_>>();
+            let current = history.first().cloned();
+            pairs.push(FxCurrentPairView {
+                base_currency: "USD".to_string(),
+                quote_currency: target.to_string(),
+                status: if current.is_some() {
+                    FxCurrentPairStatus::Available
+                } else {
+                    FxCurrentPairStatus::Missing
+                },
+                current,
+                history,
+            });
+        }
+        Ok(FxCurrentRatesView { as_of, pairs })
     }
 
     pub async fn record_manual(
@@ -547,6 +620,71 @@ fn project_fact(
         effective_at: fact.effective_at,
         manual_reason: observation.manual_reason.clone(),
     })
+}
+
+fn select_current_orientation(
+    history: &FxRatePairHistory,
+) -> (&Vec<cyder_database::fx_rate::FxRateFactListItem>, bool) {
+    match (history.direct.first(), history.inverse.first()) {
+        (Some(direct), Some(inverse)) => {
+            let direct_key = (
+                direct.fact.effective_at,
+                direct.observation.candidate.observed_at_ms(),
+                direct.fact.id,
+            );
+            let inverse_key = (
+                inverse.fact.effective_at,
+                inverse.observation.candidate.observed_at_ms(),
+                inverse.fact.id,
+            );
+            if direct_key >= inverse_key {
+                (&history.direct, false)
+            } else {
+                (&history.inverse, true)
+            }
+        }
+        (Some(_), None) => (&history.direct, false),
+        (None, Some(_)) => (&history.inverse, true),
+        (None, None) => (&history.direct, false),
+    }
+}
+
+fn project_current_point(
+    item: &cyder_database::fx_rate::FxRateFactListItem,
+    inverted: bool,
+) -> FxCurrentRatePoint {
+    let fact = &item.fact;
+    let ratio = if inverted {
+        fact.candidate.ratio().inverse()
+    } else {
+        fact.candidate.ratio()
+    };
+    FxCurrentRatePoint {
+        fact_id: fact.id,
+        observation_id: item.observation.id,
+        source: match item.observation.candidate.kind() {
+            FxObservationKind::Automatic => provider_name(FxRateProvider::Ecb),
+            FxObservationKind::Manual => "manual",
+        }
+        .to_string(),
+        observation_kind: item.observation.candidate.kind(),
+        source_base_currency: fact.candidate.pair().base().to_string(),
+        source_quote_currency: fact.candidate.pair().quote().to_string(),
+        rate_numerator: ratio.numerator().to_string(),
+        rate_denominator: ratio.denominator().to_string(),
+        inverted,
+        derivation: fact.candidate.derivation(),
+        parent_fact_ids: fact.parent_fact_ids.clone(),
+        provider_date: item
+            .observation
+            .candidate
+            .provider_date()
+            .map(|date| date.to_string()),
+        published_at: item.observation.published_at,
+        observed_at: item.observation.candidate.observed_at_ms(),
+        effective_at: fact.effective_at,
+        manual_reason: item.observation.manual_reason.clone(),
+    }
 }
 
 fn project_status(

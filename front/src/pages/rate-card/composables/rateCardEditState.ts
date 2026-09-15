@@ -5,7 +5,12 @@ import type {
   UsageMeter,
   UsageSample,
 } from "../../../services/types/index";
-import { parseSafeInteger } from "./rateCardNumbers.ts";
+import type { PricingProfileEditorState } from "./pricingProfileEditor.ts";
+import {
+  formatPicoAmount,
+  parsePicoAmount,
+  parseSafeInteger,
+} from "./rateCardNumbers.ts";
 
 export interface RateCardLifecycleCapabilities {
   canArchive: boolean;
@@ -35,6 +40,76 @@ export function buildRateCardLifecycleCapabilities(
       .map((version) => version.id),
     reusableVersions: detail.versions,
   };
+}
+
+export interface RateCardMetadataDraft {
+  name: string;
+  description: string | null | undefined;
+}
+
+function normalizePicoText(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  try {
+    return formatPicoAmount(parsePicoAmount(raw));
+  } catch {
+    return raw;
+  }
+}
+
+function normalizeIntegerText(value: unknown, min: number): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  try {
+    return String(parseSafeInteger(raw, { min }));
+  } catch {
+    return raw;
+  }
+}
+
+function normalizeBand(
+  band: PricingProfileEditorState["base"],
+  isBase: boolean,
+) {
+  return {
+    threshold: normalizeIntegerText(band.threshold, isBase ? 0 : 1),
+    items: band.items.map((item) => ({
+      meter: item.meter,
+      primaryAmount: normalizePicoText(item.primaryAmount),
+      alternateAmount: normalizePicoText(item.alternateAmount),
+      pricingQuantity: normalizeIntegerText(item.pricingQuantity, 1),
+      chargeTrigger: item.chargeTrigger ?? null,
+    })),
+  };
+}
+
+export function buildRateCardMetadataSnapshot(
+  metadata: RateCardMetadataDraft,
+): string {
+  return JSON.stringify({
+    name: String(metadata.name ?? "").trim(),
+    description: String(metadata.description ?? "").trim() || null,
+  });
+}
+
+export function buildRateCardEditorSnapshot(
+  editor: PricingProfileEditorState,
+): string {
+  return JSON.stringify({
+    effectiveFromUtc: String(editor.effectiveFromUtc ?? "").trim(),
+    mode: editor.mode,
+    timezone: String(editor.timezone ?? "").trim(),
+    base: normalizeBand(editor.base, true),
+    tiers: editor.tiers.map((tier) => normalizeBand(tier, false)),
+    windows: editor.windows.map((window) => ({
+      selectorKind: window.selectorKind,
+      weekdays: [...new Set(window.weekdays.map(Number))].sort(
+        (left, right) => left - right,
+      ),
+      start: String(window.start ?? "").trim(),
+      end: String(window.end ?? "").trim(),
+    })),
+  });
 }
 
 export interface PreviewUsageInput {

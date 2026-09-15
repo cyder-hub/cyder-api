@@ -24,6 +24,7 @@ import type {
 import { maskedApiKey } from "../composables/useApiKeyDetail";
 import ApiKeyGovernancePanel from "./ApiKeyGovernancePanel.vue";
 import ApiKeyCreditPanel from "./ApiKeyCreditPanel.vue";
+import ApiKeyConsumptionPanel from "./ApiKeyConsumptionPanel.vue";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerFooter } from "@/components/ui/drawer";
 
 defineProps<{
@@ -153,13 +154,18 @@ const { t } = useI18n();
         <Input
           readonly
           class="mt-3 font-mono text-sm"
-          :value="secretReveal.api_key"
+          :model-value="secretReveal.api_key"
         />
       </div>
 
         <ApiKeyCreditPanel
           :summary="detail.credit_account"
           @changed="$emit('creditChanged')"
+        />
+
+        <ApiKeyConsumptionPanel
+          :api-key-id="detail.id"
+          :currency="detail.credit_account.currency_code"
         />
 
         <ApiKeyGovernancePanel

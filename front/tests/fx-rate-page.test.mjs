@@ -6,6 +6,7 @@ import {
   FX_SOURCE_HEALTHS,
   buildFxHealthView,
   buildManualFxRatePayload,
+  formatFxDecimal,
   formatFxRatio,
   newFxOperationId,
   parseFxRatePicos,
@@ -28,6 +29,15 @@ test("manual FX input serializes an exact positive pico string", () => {
   assert.throws(() => parseFxRatePicos("1.0000000000001"), /RATE_TOO_PRECISE/);
   assert.throws(() => parseFxRatePicos("9223372.036854775808"), /RATE_TOO_LARGE/);
   assert.equal(formatFxRatio("29", "4"), "29 / 4");
+});
+
+test("current FX values preserve exact ratios without floating point formatting", () => {
+  assert.equal(formatFxDecimal("8", "1"), "8");
+  assert.equal(formatFxDecimal("29", "4"), "7.25");
+  assert.equal(formatFxDecimal("1", "3"), "0.333333333333…");
+  assert.equal(formatFxDecimal("1", "-2"), "-0.5");
+  assert.equal(formatFxDecimal("1", "0"), "—");
+  assert.equal(formatFxDecimal("9007199254740993", "1"), "9007199254740993");
 });
 
 test("manual FX payload normalizes the pair and preserves retry-owned operation identity", () => {
@@ -90,21 +100,27 @@ test("FX history is available from Settings while services and stale guards rema
     readSource("src/pages/fx-rate/composables/useFxRateData.ts"),
     readSource("src/pages/fx-rate/FxRatePage.vue"),
     readSource("src/pages/settings/components/SettingsFxSection.vue"),
-    readSource("src/pages/dashboard/components/DashboardFxSignal.vue"),
+    readSource("src/pages/dashboard/components/DashboardFxRates.vue"),
   ]);
   const nav = navItems.find((item) => item.path === "/fx-rate");
   assert.equal(nav, undefined);
   assert.match(router, /path:\s*"fx-rate"[\s\S]*name:\s*"FxRate"/);
-  assert.match(router, /name:\s*"FxRate"[\s\S]*redirect:\s*\{ name:\s*"Settings"/);
+  assert.match(router, /name:\s*"FxRate"[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*"Settings"[\s\S]*query:\s*to\.query/);
   assert.match(settings, /<FxRatePage v-if="open" embedded/);
-  for (const route of ["status", "facts", "manual", "automatic-source", "refresh"]) {
+  assert.match(settings, /sm:max-w-\[min\(96rem,calc\(100vw-2rem\)\)\]/);
+  assert.match(settings, /min-h-0 flex-1 overflow-y-auto/);
+  for (const route of ["status", "current", "facts", "manual", "automatic-source", "refresh"]) {
     assert.match(service, new RegExp(`fx-rates/${route}`));
   }
+  assert.match(service, /getCurrentFxRates\(\): Promise<FxCurrentRates>/);
+  assert.match(await readSource("src/services/types/fxRates.ts"), /interface FxCurrentRates/);
   assert.match(service, /cursor_observed_at/);
   assert.match(service, /getFxRateFact\(id: number\)/);
   assert.match(service, /fx-rates\/facts\/\$\{id\}/);
   assert.match(service, /expected_revision/);
   assert.match(state, /statusGeneration/);
+  assert.match(state, /currentGeneration/);
+  assert.match(state, /loadCurrent/);
   assert.match(state, /factGeneration/);
   assert.match(state, /getFxHttpErrorCode\(error\) === 1524/);
   assert.match(state, /ensureFactVisible/);
@@ -114,18 +130,21 @@ test("FX history is available from Settings while services and stale guards rema
   assert.match(page, /route\.query\.fact_id/);
   assert.match(page, /ensureFactVisible\(factId\)/);
   assert.match(page, /scrollIntoView/);
-  assert.match(dashboard, /getFxRateStatus\(\)/);
-  assert.match(dashboard, /view\.attention/);
-  assert.doesNotMatch(dashboard, /stale_age_ms\s*[><=]/);
+  assert.match(page, /<FxCurrentRatesPanel/);
+  assert.match(page, /<FxUsdBackfillPanel/);
+  assert.match(dashboard, /getCurrentFxRates\(\)/);
+  assert.doesNotMatch(dashboard, /getFxRateFacts\(/);
 });
 
 test("FX source display follows the latest immutable observation after automatic enable", async () => {
-  const [types, service, banner, dashboard, facts] = await Promise.all([
+  const [types, service, banner, dashboard, facts, current, backfill] = await Promise.all([
     readSource("src/services/types/fxRates.ts"),
     readSource("src/services/fxRates.ts"),
     readSource("src/pages/fx-rate/components/FxStatusBanner.vue"),
     readSource("src/pages/dashboard/components/DashboardFxSignal.vue"),
     readSource("src/pages/fx-rate/components/FxFactList.vue"),
+    readSource("src/pages/fx-rate/components/FxCurrentRatesPanel.vue"),
+    readSource("src/pages/fx-rate/components/FxUsdBackfillPanel.vue"),
   ]);
   assert.match(types, /latest_source:\s*"ecb" \| "manual" \| null/);
   assert.doesNotMatch(types, /active_provider|pending_provider|manual_override/);
@@ -136,7 +155,14 @@ test("FX source display follows the latest immutable observation after automatic
   assert.match(banner, /status\.latest_source\?\.toUpperCase/);
   assert.match(dashboard, /status\.latest_source\?\.toUpperCase/);
   assert.match(facts, /fact\.observed_at/);
+  assert.match(facts, /`fx-fact-\$\{fact\.id\}`/);
   assert.doesNotMatch(facts, /fact\.created_at|fact\.fetched_at/);
+  assert.match(current, /formatFxDecimal/);
+  assert.match(current, /history/);
+  assert.match(current, /data-fx-fact-link/);
+  assert.match(backfill, /getCostAnalysisUsdBackfillStatus/);
+  assert.match(backfill, /startCostAnalysisUsdBackfill/);
+  assert.match(backfill, /setTimeout/);
 });
 
 test("FX facts and command surfaces remain read-only, responsive, and free of arbitrary integration inputs", async () => {
@@ -148,7 +174,9 @@ test("FX facts and command surfaces remain read-only, responsive, and free of ar
   assert.match(facts, /grid-cols-1/);
   assert.match(page, /w-full sm:w-auto/);
   assert.match(facts, /md:hidden/);
-  assert.match(facts, /hidden overflow-x-auto md:block/);
+  assert.match(facts, /hidden overflow-hidden md:block/);
+  assert.match(facts, /<Table scroll container-class="h-auto max-h-\[36rem\]"/);
+  assert.match(facts, /<TableHeader sticky>/);
   assert.match(facts, /key="fact\.id"/);
   assert.match(facts, /data-fx-fact-id/);
   assert.match(page, /:target-fact-id="targetFactId"/);
@@ -175,5 +203,9 @@ test("English and Chinese cover all FX health, commands, and Dashboard states", 
     assert.ok(messages.fxRatePage.automatic.refreshFailed);
     assert.ok(messages.fxRatePage.facts.loadMore);
     assert.ok(messages.fxRatePage.providerErrors.UNKNOWN);
+    assert.ok(messages.fxRatePage.current.exactRatio);
+    assert.ok(messages.fxRatePage.current.history);
+    assert.ok(messages.fxRatePage.backfill.status.RUNNING);
+    assert.ok(messages.fxRatePage.backfill.errors.noWork);
   }
 });

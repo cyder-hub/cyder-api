@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use {
     cyder_domain::cost::{
+        UsdCaptureSource, UsdCostCoverage,
         analysis::{CostAnalysisFilter, CostAnalysisLogicalBucket, CostAnalysisTimeRange},
         rate_card::CurrencyCode,
         rating::{
@@ -167,6 +168,10 @@ pub struct CostAnalysisReconciliationRequest {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostAnalysisRebuildRequest {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAnalysisUsdBackfillRequest {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -461,6 +466,91 @@ pub struct CostAnalysisQueryResponse {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CostAnalysisPeriodSummaryRequest {
+    pub scope: CostAnalysisScopeRequest,
+    pub interval: CostAnalysisInterval,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAnalysisPeriodMoney {
+    pub currency_code: CurrencyCode,
+    pub amount_picos: String,
+    pub request_count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAnalysisPeriodTrendPoint {
+    pub bucket: CostAnalysisBucket,
+    pub request_count: u64,
+    pub token_count: Option<u64>,
+    pub token_known_request_count: u64,
+    pub original_costs: Vec<CostAnalysisPeriodMoney>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAnalysisPeriodTotals {
+    pub request_count: u64,
+    pub token_count: Option<u64>,
+    pub token_known_request_count: u64,
+    pub original_costs: Vec<CostAnalysisPeriodMoney>,
+    pub usage_meters: Vec<UsageMeterAggregate>,
+    pub usage_details: Vec<UsageDetailAggregate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "metric",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+pub enum CostAnalysisPeriodTopValue {
+    Cost {
+        original_costs: Vec<CostAnalysisPeriodMoney>,
+    },
+    Requests {
+        request_count: u64,
+    },
+    Tokens {
+        token_count: u64,
+        request_count: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAnalysisPeriodTopRow {
+    pub provider_id: i64,
+    pub provider_name: String,
+    pub model_id: i64,
+    pub model_name: String,
+    pub value: CostAnalysisPeriodTopValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAnalysisPeriodTop5 {
+    pub cost: Vec<CostAnalysisPeriodTopRow>,
+    pub requests: Vec<CostAnalysisPeriodTopRow>,
+    pub tokens: Vec<CostAnalysisPeriodTopRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostAnalysisPeriodSummaryResponse {
+    pub scope: NormalizedCostAnalysisScope,
+    pub interval: CostAnalysisInterval,
+    pub scan_count: u64,
+    pub freshness: ProjectionFreshness,
+    pub totals: CostAnalysisPeriodTotals,
+    pub trend: Vec<CostAnalysisPeriodTrendPoint>,
+    pub top: CostAnalysisPeriodTop5,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RequestUsageMeterValue {
     pub meter: UsageMeter,
     pub quantity: Option<i64>,
@@ -507,6 +597,14 @@ pub struct RequestLocalCostDetail {
     pub rate_card_version_id: Option<i64>,
     pub selected_price_profile: Option<SelectedPriceProfile>,
     pub pricing_adjustment_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestUsdCostDetail {
+    pub coverage: Option<UsdCostCoverage>,
+    pub amount_picos: Option<String>,
+    pub capture_source: Option<UsdCaptureSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -569,6 +667,7 @@ pub struct CostRequestDetail {
     pub usage_meters: Vec<RequestUsageMeterValue>,
     pub usage_details: Vec<RequestUsageDetailValue>,
     pub local_cost: RequestLocalCostDetail,
+    pub usd_cost: RequestUsdCostDetail,
     pub reported_cost: RequestReportedCostDetail,
     pub reported_comparison: RequestReportedComparisonDetail,
     pub gaps: Vec<CostGapDetail>,

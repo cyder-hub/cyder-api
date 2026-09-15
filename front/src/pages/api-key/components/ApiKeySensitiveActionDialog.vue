@@ -57,7 +57,7 @@ const submit = () => {
 
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogContent class="border border-gray-200 bg-white p-0 sm:max-w-lg">
+    <DialogContent layer="nested" class="border border-gray-200 bg-white p-0 sm:max-w-lg">
       <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
         <DialogTitle class="text-lg font-semibold text-gray-900">
           {{ title }}

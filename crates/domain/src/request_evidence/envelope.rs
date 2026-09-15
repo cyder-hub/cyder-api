@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
+    cost::UsdInitialCapture,
     cost::rating::{
         CostFactDraft, RatingContextSnapshot, RatingEngineInput, RatingRequestOutcome,
         RatingStatus, ReportedCostEvidence, rate_cost_fact, rate_model_free_cost_fact,
@@ -26,6 +27,7 @@ use super::*;
 pub const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11: u32 = 11;
 pub const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12: u32 = 12;
 pub const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V13: u32 = 13;
+pub const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V14: u32 = 14;
 pub(crate) const MAX_ARTIFACT_INITIAL_MANIFESTS_V4: usize = 4;
 
 /// Immutable, process-local payload admitted by the reliable evidence writer.
@@ -808,6 +810,10 @@ impl EvidenceEnvelopeV13 {
         &self.content_sha256
     }
 
+    pub const fn usd_initial_capture(&self) -> Option<&UsdInitialCapture> {
+        None
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn canonical_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(&CanonicalEnvelopeV13::from_parts(
@@ -815,6 +821,162 @@ impl EvidenceEnvelopeV13 {
             &self.diagnostic_timeline,
         ))
         .expect("canonical V13 test encoding should succeed")
+    }
+}
+
+/// Immutable envelope for terminal evidence that carries the initial USD
+/// valuation captured at request completion. V14 delegates every pre-existing
+/// projection to V13 and adds one new canonical field, leaving V11-V13 byte
+/// encoders untouched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceEnvelopeV14 {
+    inner: EvidenceEnvelopeV13,
+    usd_initial_capture: Option<UsdInitialCapture>,
+    canonical_size_bytes: usize,
+    content_sha256: String,
+}
+
+impl EvidenceEnvelopeV14 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn try_new(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        let usage_fact = test_usage_fact_for_record(&request_record)?;
+        let (rating_context, initial_cost_fact, reported_cost_evidence) =
+            test_cost_evidence_for_record(&request_record, usage_fact.as_ref())?;
+        Self::try_new_with_usd_capture(
+            request_id,
+            request_record,
+            usage_fact,
+            None,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+            None,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new_with_usd_capture(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        usage_fact: Option<UsageFact>,
+        billing_context: Option<BillingContextSnapshot>,
+        rating_context: Option<RatingContextSnapshot>,
+        initial_cost_fact: Option<CostFactDraft>,
+        reported_cost_evidence: Option<ReportedCostEvidence>,
+        usd_initial_capture: Option<UsdInitialCapture>,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        let inner = EvidenceEnvelopeV13::try_new_with_billing_evidence(
+            request_id,
+            request_record,
+            usage_fact,
+            billing_context,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )?;
+        validate_usd_initial_capture(inner.initial_cost_fact(), usd_initial_capture.as_ref())?;
+        let mut writer = DigestCountingWriter::default();
+        serde_json::to_writer(
+            &mut writer,
+            &CanonicalEnvelopeV14::from_parts(&inner, usd_initial_capture.as_ref()),
+        )
+        .map_err(|_| EvidenceEnvelopeValidationError::CanonicalEncodingFailed)?;
+        let (canonical_size_bytes, content_sha256) = writer.finish();
+        Ok(Self {
+            inner,
+            usd_initial_capture,
+            canonical_size_bytes,
+            content_sha256,
+        })
+    }
+
+    pub fn request_id(&self) -> &RequestRecordId {
+        self.inner.request_id()
+    }
+
+    pub const fn schema_version(&self) -> u32 {
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V14
+    }
+
+    pub fn request_record(&self) -> &RequestRecord {
+        self.inner.request_record()
+    }
+
+    pub fn usage_fact(&self) -> Option<&UsageFact> {
+        self.inner.usage_fact()
+    }
+
+    pub fn billing_context(&self) -> Option<&BillingContextSnapshot> {
+        self.inner.billing_context()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rating_context(&self) -> Option<&RatingContextSnapshot> {
+        self.inner.rating_context()
+    }
+
+    pub fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
+        self.inner.initial_cost_fact()
+    }
+
+    pub fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
+        self.inner.credit_settlement()
+    }
+
+    pub fn credit_transaction(&self) -> Option<&CreditTransactionDraft> {
+        self.inner.credit_transaction()
+    }
+
+    pub fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
+        self.inner.credit_balance_projection()
+    }
+
+    pub fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
+        self.inner.reported_cost_evidence()
+    }
+
+    pub fn usd_initial_capture(&self) -> Option<&UsdInitialCapture> {
+        self.usd_initial_capture.as_ref()
+    }
+
+    pub fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
+        self.inner.diagnostic_events()
+    }
+
+    pub fn diagnostic_timeline(&self) -> Option<&DiagnosticTimelineV1> {
+        self.inner.diagnostic_timeline()
+    }
+
+    pub fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
+        self.inner.artifact_initial_manifests()
+    }
+
+    pub const fn canonical_size_bytes(&self) -> usize {
+        self.canonical_size_bytes
+    }
+
+    pub fn content_sha256(&self) -> &str {
+        &self.content_sha256
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(&CanonicalEnvelopeV14::from_parts(
+            &self.inner,
+            self.usd_initial_capture.as_ref(),
+        ))
+        .expect("canonical V14 test encoding should succeed")
     }
 }
 
@@ -830,6 +992,7 @@ pub trait EvidenceEnvelopePayload: sealed::EvidenceEnvelopePayloadSealed {
     fn usage_fact(&self) -> Option<&UsageFact>;
     fn billing_context(&self) -> Option<&BillingContextSnapshot>;
     fn initial_cost_fact(&self) -> Option<&CostFactDraft>;
+    fn usd_initial_capture(&self) -> Option<&UsdInitialCapture>;
     fn credit_settlement(&self) -> Option<&CreditSettlementDraft>;
     fn credit_transaction(&self) -> Option<&CreditTransactionDraft>;
     fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft>;
@@ -863,6 +1026,9 @@ macro_rules! impl_envelope_payload {
             }
             fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
                 self.initial_cost_fact()
+            }
+            fn usd_initial_capture(&self) -> Option<&UsdInitialCapture> {
+                None
             }
             fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
                 self.credit_settlement()
@@ -899,11 +1065,65 @@ impl_envelope_payload!(EvidenceEnvelopeV11);
 impl_envelope_payload!(EvidenceEnvelopeV12);
 impl_envelope_payload!(EvidenceEnvelopeV13);
 
+impl sealed::EvidenceEnvelopePayloadSealed for EvidenceEnvelopeV14 {}
+
+impl EvidenceEnvelopePayload for EvidenceEnvelopeV14 {
+    fn request_id(&self) -> &RequestRecordId {
+        self.request_id()
+    }
+    fn schema_version(&self) -> u32 {
+        self.schema_version()
+    }
+    fn request_record(&self) -> &RequestRecord {
+        self.request_record()
+    }
+    fn usage_fact(&self) -> Option<&UsageFact> {
+        self.usage_fact()
+    }
+    fn billing_context(&self) -> Option<&BillingContextSnapshot> {
+        self.billing_context()
+    }
+    fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
+        self.initial_cost_fact()
+    }
+    fn usd_initial_capture(&self) -> Option<&UsdInitialCapture> {
+        self.usd_initial_capture()
+    }
+    fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
+        self.credit_settlement()
+    }
+    fn credit_transaction(&self) -> Option<&CreditTransactionDraft> {
+        self.credit_transaction()
+    }
+    fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
+        self.credit_balance_projection()
+    }
+    fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
+        self.reported_cost_evidence()
+    }
+    fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
+        self.diagnostic_events()
+    }
+    fn diagnostic_timeline(&self) -> Option<&DiagnosticTimelineV1> {
+        self.diagnostic_timeline()
+    }
+    fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
+        self.artifact_initial_manifests()
+    }
+    fn canonical_size_bytes(&self) -> usize {
+        self.canonical_size_bytes()
+    }
+    fn content_sha256(&self) -> &str {
+        self.content_sha256()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VersionedEvidenceEnvelope {
     V11(EvidenceEnvelopeV11),
     V12(EvidenceEnvelopeV12),
     V13(EvidenceEnvelopeV13),
+    V14(EvidenceEnvelopeV14),
 }
 
 impl From<EvidenceEnvelopeV11> for VersionedEvidenceEnvelope {
@@ -924,6 +1144,12 @@ impl From<EvidenceEnvelopeV13> for VersionedEvidenceEnvelope {
     }
 }
 
+impl From<EvidenceEnvelopeV14> for VersionedEvidenceEnvelope {
+    fn from(value: EvidenceEnvelopeV14) -> Self {
+        Self::V14(value)
+    }
+}
+
 impl sealed::EvidenceEnvelopePayloadSealed for VersionedEvidenceEnvelope {}
 
 impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
@@ -932,6 +1158,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.request_id(),
             Self::V12(v) => v.request_id(),
             Self::V13(v) => v.request_id(),
+            Self::V14(v) => v.request_id(),
         }
     }
     fn schema_version(&self) -> u32 {
@@ -939,6 +1166,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.schema_version(),
             Self::V12(v) => v.schema_version(),
             Self::V13(v) => v.schema_version(),
+            Self::V14(v) => v.schema_version(),
         }
     }
     fn request_record(&self) -> &RequestRecord {
@@ -946,6 +1174,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.request_record(),
             Self::V12(v) => v.request_record(),
             Self::V13(v) => v.request_record(),
+            Self::V14(v) => v.request_record(),
         }
     }
     fn usage_fact(&self) -> Option<&UsageFact> {
@@ -953,6 +1182,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.usage_fact(),
             Self::V12(v) => v.usage_fact(),
             Self::V13(v) => v.usage_fact(),
+            Self::V14(v) => v.usage_fact(),
         }
     }
     fn billing_context(&self) -> Option<&BillingContextSnapshot> {
@@ -960,6 +1190,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.billing_context(),
             Self::V12(v) => v.billing_context(),
             Self::V13(v) => v.billing_context(),
+            Self::V14(v) => v.billing_context(),
         }
     }
     fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
@@ -967,6 +1198,15 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.initial_cost_fact(),
             Self::V12(v) => v.initial_cost_fact(),
             Self::V13(v) => v.initial_cost_fact(),
+            Self::V14(v) => v.initial_cost_fact(),
+        }
+    }
+    fn usd_initial_capture(&self) -> Option<&UsdInitialCapture> {
+        match self {
+            Self::V11(v) => v.usd_initial_capture(),
+            Self::V12(v) => v.usd_initial_capture(),
+            Self::V13(v) => v.usd_initial_capture(),
+            Self::V14(v) => v.usd_initial_capture(),
         }
     }
     fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
@@ -974,6 +1214,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.credit_settlement(),
             Self::V12(v) => v.credit_settlement(),
             Self::V13(v) => v.credit_settlement(),
+            Self::V14(v) => v.credit_settlement(),
         }
     }
     fn credit_transaction(&self) -> Option<&CreditTransactionDraft> {
@@ -981,6 +1222,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.credit_transaction(),
             Self::V12(v) => v.credit_transaction(),
             Self::V13(v) => v.credit_transaction(),
+            Self::V14(v) => v.credit_transaction(),
         }
     }
     fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
@@ -988,6 +1230,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.credit_balance_projection(),
             Self::V12(v) => v.credit_balance_projection(),
             Self::V13(v) => v.credit_balance_projection(),
+            Self::V14(v) => v.credit_balance_projection(),
         }
     }
     fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
@@ -995,6 +1238,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.reported_cost_evidence(),
             Self::V12(v) => v.reported_cost_evidence(),
             Self::V13(v) => v.reported_cost_evidence(),
+            Self::V14(v) => v.reported_cost_evidence(),
         }
     }
     fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
@@ -1002,6 +1246,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.diagnostic_events(),
             Self::V12(v) => v.diagnostic_events(),
             Self::V13(v) => v.diagnostic_events(),
+            Self::V14(v) => v.diagnostic_events(),
         }
     }
     fn diagnostic_timeline(&self) -> Option<&DiagnosticTimelineV1> {
@@ -1009,6 +1254,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.diagnostic_timeline(),
             Self::V12(v) => v.diagnostic_timeline(),
             Self::V13(v) => v.diagnostic_timeline(),
+            Self::V14(v) => v.diagnostic_timeline(),
         }
     }
     fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
@@ -1016,6 +1262,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.artifact_initial_manifests(),
             Self::V12(v) => v.artifact_initial_manifests(),
             Self::V13(v) => v.artifact_initial_manifests(),
+            Self::V14(v) => v.artifact_initial_manifests(),
         }
     }
     fn canonical_size_bytes(&self) -> usize {
@@ -1023,6 +1270,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.canonical_size_bytes(),
             Self::V12(v) => v.canonical_size_bytes(),
             Self::V13(v) => v.canonical_size_bytes(),
+            Self::V14(v) => v.canonical_size_bytes(),
         }
     }
     fn content_sha256(&self) -> &str {
@@ -1030,6 +1278,7 @@ impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
             Self::V11(v) => v.content_sha256(),
             Self::V12(v) => v.content_sha256(),
             Self::V13(v) => v.content_sha256(),
+            Self::V14(v) => v.content_sha256(),
         }
     }
 }
@@ -1052,6 +1301,9 @@ impl VersionedEvidenceEnvelope {
     }
     pub fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
         EvidenceEnvelopePayload::initial_cost_fact(self)
+    }
+    pub fn usd_initial_capture(&self) -> Option<&UsdInitialCapture> {
+        EvidenceEnvelopePayload::usd_initial_capture(self)
     }
     pub fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
         EvidenceEnvelopePayload::credit_settlement(self)
@@ -1100,6 +1352,8 @@ pub enum EvidenceEnvelopeValidationError {
     RatingContextInvalid,
     #[error("evidence envelope initial CostFact is missing or does not match deterministic rating")]
     InitialCostFactInvalid,
+    #[error("evidence envelope initial USD capture is missing or does not match the CostFact")]
+    UsdInitialCaptureInvalid,
     #[error("evidence envelope terminal credit settlement draft is invalid")]
     CreditSettlementInvalid,
     #[error("evidence envelope reported cost evidence presence is invalid")]
@@ -1130,6 +1384,46 @@ pub enum EvidenceEnvelopeValidationError {
     ArtifactInitialManifestOrderInvalid,
     #[error("evidence envelope canonical encoding failed")]
     CanonicalEncodingFailed,
+}
+
+fn validate_usd_initial_capture(
+    initial_cost_fact: Option<&CostFactDraft>,
+    capture: Option<&UsdInitialCapture>,
+) -> Result<(), EvidenceEnvelopeValidationError> {
+    let Some(capture) = capture else {
+        return Ok(());
+    };
+    let source = capture.source();
+    let Some(initial_cost_fact) = initial_cost_fact else {
+        return capture
+            .valuation()
+            .available()
+            .is_none()
+            .then_some(())
+            .ok_or(EvidenceEnvelopeValidationError::UsdInitialCaptureInvalid);
+    };
+    if source.rating_fingerprint() != initial_cost_fact.input_fingerprint() {
+        return Err(EvidenceEnvelopeValidationError::UsdInitialCaptureInvalid);
+    }
+    if initial_cost_fact
+        .context()
+        .is_some_and(|context| source.pricing_at() != context.pricing_at())
+    {
+        return Err(EvidenceEnvelopeValidationError::UsdInitialCaptureInvalid);
+    }
+    let money = initial_cost_fact
+        .calculated()
+        .or_else(|| initial_cost_fact.known_subtotal());
+    if let Some(money) = money {
+        if source.currency() != Some(&money.currency)
+            || source.amount_picos() != Some(money.amount_picos)
+        {
+            return Err(EvidenceEnvelopeValidationError::UsdInitialCaptureInvalid);
+        }
+    } else if capture.valuation().available().is_some() {
+        return Err(EvidenceEnvelopeValidationError::UsdInitialCaptureInvalid);
+    }
+    Ok(())
 }
 
 fn validate_usage_fact(
@@ -1688,6 +1982,52 @@ impl<'a> CanonicalEnvelopeV13<'a> {
             reported_cost_evidence: inner.reported_cost_evidence.as_ref(),
             diagnostic_timeline_payload: diagnostic_timeline.canonical_payload(),
             artifact_initial_manifests: &inner.artifact_initial_manifests,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalEnvelopeV14<'a> {
+    schema_version: u32,
+    request_id: &'a str,
+    request_record: CanonicalRequestRecordV13<'a>,
+    usage_fact: Option<&'a UsageFact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    billing_context: Option<&'a BillingContextSnapshot>,
+    rating_context: Option<&'a RatingContextSnapshot>,
+    cost_fact: Option<&'a CostFactDraft>,
+    usd_initial_capture: Option<&'a UsdInitialCapture>,
+    credit_settlement: Option<&'a CreditSettlementDraft>,
+    credit_transaction: Option<&'a CreditTransactionDraft>,
+    credit_balance_projection: Option<&'a CreditProjectionMutationDraft>,
+    reported_cost_evidence: Option<&'a ReportedCostEvidence>,
+    diagnostic_timeline_payload: &'a str,
+    artifact_initial_manifests: &'a [ArtifactInitialManifestV4],
+}
+
+impl<'a> CanonicalEnvelopeV14<'a> {
+    fn from_parts(
+        inner: &'a EvidenceEnvelopeV13,
+        usd_initial_capture: Option<&'a UsdInitialCapture>,
+    ) -> Self {
+        Self {
+            schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V14,
+            request_id: inner.request_id().as_str(),
+            request_record: CanonicalRequestRecordV13::from(inner.request_record()),
+            usage_fact: inner.usage_fact(),
+            billing_context: inner.billing_context(),
+            rating_context: inner.inner.rating_context.as_ref(),
+            cost_fact: inner.initial_cost_fact(),
+            usd_initial_capture,
+            credit_settlement: inner.credit_settlement(),
+            credit_transaction: inner.credit_transaction(),
+            credit_balance_projection: inner.credit_balance_projection(),
+            reported_cost_evidence: inner.reported_cost_evidence(),
+            diagnostic_timeline_payload: inner
+                .diagnostic_timeline()
+                .expect("V13 always carries a diagnostic timeline")
+                .canonical_payload(),
+            artifact_initial_manifests: inner.artifact_initial_manifests(),
         }
     }
 }
@@ -2503,6 +2843,109 @@ mod terminal_identity_tests {
         assert!(!canonical.contains("request_record_id"));
         assert!(!canonical.contains("record_id"));
         assert!(!canonical.contains("object_state"));
+    }
+
+    #[test]
+    fn legacy_envelope_golden_hashes_remain_stable() {
+        let record = terminal_record();
+        let v11 = EvidenceEnvelopeV11::try_new(
+            record.request_id.clone(),
+            record.clone(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("V11 envelope");
+        let v12 = EvidenceEnvelopeV12::try_new(
+            record.request_id.clone(),
+            record.clone(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("V12 envelope");
+        let v13 =
+            EvidenceEnvelopeV13::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+                .expect("V13 envelope");
+        assert_eq!(
+            v11.content_sha256(),
+            "39e3413df3b38ee2c8f6da8921c4ce18164b2e7ed4e523eafee93bee2ad4758d"
+        );
+        assert_eq!(
+            v12.content_sha256(),
+            "b5d03983201c00cd5f455ef93d02a6a6925c51d5645f4a7769e54135cb613832"
+        );
+        assert_eq!(
+            v13.content_sha256(),
+            "1241861167c1c7be4e4b9251a5b20395ecf7ef61bd351492b60a91e4b67c6a93"
+        );
+    }
+
+    #[test]
+    fn v14_carries_missing_usd_capture_and_rejects_available_without_cost() {
+        let record = terminal_record();
+        let source = crate::cost::UsdSourceCost::try_new(
+            crate::cost::UsdCostCoverage::Unknown,
+            None,
+            None,
+            0,
+            crate::cost::rating::RatingFingerprint::from_bytes([3; 32]),
+            [4; 32],
+        )
+        .unwrap();
+        let valuation = crate::cost::UsdValuation::from_source(&source, None).unwrap();
+        let capture = crate::cost::UsdInitialCapture::try_new(source, valuation).unwrap();
+        let envelope = EvidenceEnvelopeV14::try_new_with_usd_capture(
+            record.request_id.clone(),
+            record.clone(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(capture),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("unavailable USD capture should be admitted");
+        assert_eq!(envelope.schema_version(), 14);
+        let canonical: serde_json::Value =
+            serde_json::from_slice(&envelope.canonical_bytes()).expect("V14 JSON");
+        assert_eq!(canonical["schema_version"], 14);
+        assert_eq!(
+            canonical["usd_initial_capture"]["valuation"]["state"],
+            "UNAVAILABLE"
+        );
+
+        let available_source = crate::cost::UsdSourceCost::try_new(
+            crate::cost::UsdCostCoverage::Complete,
+            Some(crate::cost::rate_card::CurrencyCode::parse("USD").unwrap()),
+            Some(0),
+            0,
+            crate::cost::rating::RatingFingerprint::from_bytes([3; 32]),
+            [4; 32],
+        )
+        .unwrap();
+        let available_valuation = crate::cost::UsdValuation::from_source(
+            &available_source,
+            Some(crate::cost::UsdFxSnapshot::same_currency(0).unwrap()),
+        )
+        .unwrap();
+        let available_capture =
+            crate::cost::UsdInitialCapture::try_new(available_source, available_valuation).unwrap();
+        assert_eq!(
+            EvidenceEnvelopeV14::try_new_with_usd_capture(
+                record.request_id.clone(),
+                record,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(available_capture),
+                Vec::new(),
+                Vec::new(),
+            ),
+            Err(EvidenceEnvelopeValidationError::UsdInitialCaptureInvalid)
+        );
     }
 
     #[test]

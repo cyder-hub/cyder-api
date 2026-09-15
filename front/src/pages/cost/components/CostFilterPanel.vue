@@ -4,6 +4,11 @@ import { Filter, FilterX } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAppI18n } from "@/i18n";
@@ -40,6 +45,7 @@ const emit = defineEmits<{
 
 const { t } = useAppI18n();
 const validationError = ref("");
+const advancedOpen = ref(false);
 
 interface FilterDraft {
   start: string;
@@ -413,24 +419,26 @@ function applyPreset(days: number): void {
       <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs"><span class="text-gray-500">{{ t("costPage.filter.unknownNamespaceRequests") }}</span><span class="ml-2 font-mono text-gray-900">{{ facets.facets.unknown_namespace_request_count }}</span></div>
     </div>
 
-    <details class="mt-4 rounded-lg border border-gray-100 bg-gray-50/60">
-      <summary class="cursor-pointer px-3 py-2 text-sm font-medium text-gray-700">
+    <Collapsible v-model:open="advancedOpen" class="mt-4 rounded-lg border border-gray-100 bg-gray-50/60">
+      <CollapsibleTrigger class="px-3 py-2 text-sm font-medium text-gray-700">
         {{ t("costPage.filter.advanced") }}
-      </summary>
-      <div class="grid grid-cols-1 gap-3 border-t border-gray-100 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-        <CostFilterSelect id="cost-downstream" v-model="draft.downstreamProtocol" :label="t('costPage.filter.downstreamProtocol')" :options="protocolOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-upstream" v-model="draft.upstreamProtocol" :label="t('costPage.filter.upstreamProtocol')" :options="protocolOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-model-kind" v-model="draft.modelKind" :label="t('costPage.filter.modelKind')" :options="modelKindOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-request-status" v-model="draft.requestStatus" :label="t('costPage.filter.requestStatus')" :options="requestStatusOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-usage-completeness" v-model="draft.usageCompleteness" :label="t('costPage.filter.usageCompleteness')" :options="completenessOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-usage-finality" v-model="draft.usageFinality" :label="t('costPage.filter.usageFinality')" :options="finalityOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-rating-status" v-model="draft.ratingStatus" :label="t('costPage.filter.ratingStatus')" :options="ratingOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-requested-namespace" v-model="draft.requestedNamespace" :label="t('costPage.filter.requestedNamespace')" :options="requestedNamespaceOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-requested-variant" v-model="draft.requestedVariant" :label="t('costPage.filter.requestedVariant')" :options="requestedVariantOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-interval" v-model="draft.interval" :label="t('costPage.filter.interval')" :options="intervalOptions" :disabled="disabled" />
-        <CostFilterSelect id="cost-top-n" v-model="draft.topN" :label="t('costPage.filter.topN')" :options="topNOptions" :disabled="disabled" />
-      </div>
-    </details>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div class="grid grid-cols-1 gap-3 border-t border-gray-100 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <CostFilterSelect id="cost-downstream" v-model="draft.downstreamProtocol" :label="t('costPage.filter.downstreamProtocol')" :options="protocolOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-upstream" v-model="draft.upstreamProtocol" :label="t('costPage.filter.upstreamProtocol')" :options="protocolOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-model-kind" v-model="draft.modelKind" :label="t('costPage.filter.modelKind')" :options="modelKindOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-request-status" v-model="draft.requestStatus" :label="t('costPage.filter.requestStatus')" :options="requestStatusOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-usage-completeness" v-model="draft.usageCompleteness" :label="t('costPage.filter.usageCompleteness')" :options="completenessOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-usage-finality" v-model="draft.usageFinality" :label="t('costPage.filter.usageFinality')" :options="finalityOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-rating-status" v-model="draft.ratingStatus" :label="t('costPage.filter.ratingStatus')" :options="ratingOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-requested-namespace" v-model="draft.requestedNamespace" :label="t('costPage.filter.requestedNamespace')" :options="requestedNamespaceOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-requested-variant" v-model="draft.requestedVariant" :label="t('costPage.filter.requestedVariant')" :options="requestedVariantOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-interval" v-model="draft.interval" :label="t('costPage.filter.interval')" :options="intervalOptions" :disabled="disabled" />
+          <CostFilterSelect id="cost-top-n" v-model="draft.topN" :label="t('costPage.filter.topN')" :options="topNOptions" :disabled="disabled" />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
 
     <p v-if="validationError" class="mt-3 text-sm text-red-700" role="alert">
       {{ validationError }}

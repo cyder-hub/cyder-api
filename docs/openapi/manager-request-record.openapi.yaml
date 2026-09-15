@@ -300,7 +300,7 @@ components:
     CostFactView:
       type: object
       additionalProperties: false
-      required: [request_id, local, reported, comparison, settlement]
+      required: [request_id, local, reported, comparison, settlement, usd]
       properties:
         request_id: { $ref: "#/components/schemas/RequestId" }
         local:
@@ -315,6 +315,109 @@ components:
         settlement:
           oneOf:
             - { $ref: "#/components/schemas/CreditSettlement" }
+            - { type: "null" }
+        usd: { $ref: "#/components/schemas/UsdCostEvidence" }
+    UsdCostEvidenceStatus:
+      type: string
+      enum: [AVAILABLE, UNAVAILABLE, MISSING]
+    UsdCostCoverage:
+      type: string
+      enum: [COMPLETE, PARTIAL, UNKNOWN]
+    UsdCaptureSource:
+      type: string
+      enum: [REALTIME, HISTORICAL_BACKFILL]
+    UsdUnavailableReason:
+      type: string
+      enum: [MISSING_SOURCE_COST, MISSING_FX, FX_LOOKUP_FAILED, CONVERSION_OVERFLOW]
+    ExactRatio:
+      type: object
+      additionalProperties: false
+      required: [numerator, denominator]
+      properties:
+        numerator: { type: string, pattern: "^[0-9]+$" }
+        denominator: { type: string, pattern: "^[0-9]+$" }
+    UsdFxSnapshot:
+      type: object
+      additionalProperties: false
+      required: [source_currency_code, ratio, fact_id, observation_id, derivation, provider, published_at, observed_at, effective_at]
+      properties:
+        source_currency_code: { $ref: "#/components/schemas/CurrencyCode" }
+        ratio: { $ref: "#/components/schemas/ExactRatio" }
+        fact_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        observation_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        derivation: { type: [string, "null"], enum: [DIRECT, INVERSE, CROSS, null] }
+        provider: { type: [string, "null"], enum: [ECB, null] }
+        published_at: { type: [integer, "null"], format: int64, minimum: 0 }
+        observed_at: { type: [integer, "null"], format: int64, minimum: 0 }
+        effective_at: { type: [integer, "null"], format: int64, minimum: 0 }
+    UsdSourceCost:
+      type: object
+      additionalProperties: false
+      required: [coverage, currency_code, amount_picos, pricing_at, rating_fingerprint, detail_sha256]
+      properties:
+        coverage: { $ref: "#/components/schemas/UsdCostCoverage" }
+        currency_code: { type: [string, "null"], pattern: "^[A-Z]{3}$" }
+        amount_picos: { type: [string, "null"], pattern: "^[0-9]+$" }
+        pricing_at: { type: integer, format: int64, minimum: 0 }
+        rating_fingerprint: { type: string, pattern: "^[0-9a-f]{64}$" }
+        detail_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+    UsdCostFact:
+      type: object
+      additionalProperties: false
+      required: [schema_version, request_record_id, source, fx, usd_amount_picos, capture_source, created_at]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        request_record_id: { type: integer, format: int64, minimum: 1 }
+        source: { $ref: "#/components/schemas/UsdSourceCost" }
+        fx: { $ref: "#/components/schemas/UsdFxSnapshot" }
+        usd_amount_picos: { type: string, pattern: "^[0-9]+$" }
+        capture_source: { $ref: "#/components/schemas/UsdCaptureSource" }
+        created_at: { type: integer, format: int64, minimum: 0 }
+    UsdValuation:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [state, coverage, source_currency_code, source_amount_picos, usd_amount_picos, fx]
+          properties:
+            state: { const: AVAILABLE }
+            coverage: { $ref: "#/components/schemas/UsdCostCoverage" }
+            source_currency_code: { $ref: "#/components/schemas/CurrencyCode" }
+            source_amount_picos: { type: string, pattern: "^[0-9]+$" }
+            usd_amount_picos: { type: string, pattern: "^[0-9]+$" }
+            fx: { $ref: "#/components/schemas/UsdFxSnapshot" }
+        - type: object
+          additionalProperties: false
+          required: [state, coverage, source_currency_code, source_amount_picos, reason, fx]
+          properties:
+            state: { const: UNAVAILABLE }
+            coverage: { $ref: "#/components/schemas/UsdCostCoverage" }
+            source_currency_code: { type: [string, "null"], pattern: "^[A-Z]{3}$" }
+            source_amount_picos: { type: [string, "null"], pattern: "^[0-9]+$" }
+            reason: { $ref: "#/components/schemas/UsdUnavailableReason" }
+            fx:
+              oneOf:
+                - { $ref: "#/components/schemas/UsdFxSnapshot" }
+                - { type: "null" }
+    UsdInitialCapture:
+      type: object
+      additionalProperties: false
+      required: [source, valuation]
+      properties:
+        source: { $ref: "#/components/schemas/UsdSourceCost" }
+        valuation: { $ref: "#/components/schemas/UsdValuation" }
+    UsdCostEvidence:
+      type: object
+      additionalProperties: false
+      required: [status, fact, initial]
+      properties:
+        status: { $ref: "#/components/schemas/UsdCostEvidenceStatus" }
+        fact:
+          oneOf:
+            - { $ref: "#/components/schemas/UsdCostFact" }
+            - { type: "null" }
+        initial:
+          oneOf:
+            - { $ref: "#/components/schemas/UsdInitialCapture" }
             - { type: "null" }
     CreditSettlement:
       type: object
@@ -595,7 +698,7 @@ components:
       additionalProperties: false
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
       properties:
-        evidence_schema_version: { type: integer, const: 12 }
+        evidence_schema_version: { type: integer, const: 14 }
         lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
         accepting: { type: boolean }
         degraded: { type: boolean }

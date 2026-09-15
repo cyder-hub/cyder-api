@@ -7,11 +7,17 @@ import {
   DialogClose,
   DialogContent,
   DialogPortal,
+  injectDialogRootContext,
   useForwardPropsEmits,
 } from "reka-ui";
 import { cn } from "@/utils/cn";
 import { useAppI18n } from "@/i18n";
 import DialogOverlay from "./DialogOverlay.vue";
+import {
+  dialogLayerClasses,
+  hasOpenPopupLayer,
+  type DialogLayer,
+} from "./layers";
 
 defineOptions({
   inheritAttrs: false,
@@ -23,29 +29,47 @@ const props = withDefaults(
       class?: HTMLAttributes["class"];
       overlayClass?: HTMLAttributes["class"];
       showCloseButton?: boolean;
+      layer?: DialogLayer;
     }
   >(),
   {
     showCloseButton: true,
+    layer: "base",
   },
 );
 const emits = defineEmits<DialogContentEmits>();
 
-const delegatedProps = reactiveOmit(props, "class", "overlayClass");
+const delegatedProps = reactiveOmit(props, "class", "overlayClass", "layer");
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits);
 const { t } = useAppI18n();
+const dialogContext = injectDialogRootContext();
+
+function handleKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Escape" && event.key !== "Esc" && event.keyCode !== 27) return;
+  if (event.defaultPrevented || hasOpenPopupLayer(document)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  dialogContext.onOpenChange(false);
+}
 </script>
 
 <template>
   <DialogPortal>
-    <DialogOverlay :class="props.overlayClass" />
+    <DialogOverlay
+      :layer="props.layer"
+      :data-modal-layer="props.layer"
+      :class="cn(dialogLayerClasses[props.layer].overlay, props.overlayClass)"
+    />
     <DialogContent
       data-slot="dialog-content"
+      :data-modal-layer="props.layer"
       v-bind="{ ...$attrs, ...forwarded }"
+      @keydown.capture="handleKeydown"
       :class="
         cn(
-          'bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-[50%] left-[50%] z-50 flex w-[calc(100%-1rem)] max-w-[calc(100%-1rem)] translate-x-[-50%] translate-y-[-50%] flex-col gap-4 overflow-y-auto rounded-xl border p-4 shadow-lg duration-200 [max-height:calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-1rem)] [padding-bottom:calc(env(safe-area-inset-bottom)+1rem)] sm:w-full sm:max-w-lg sm:gap-5 sm:rounded-lg sm:p-6 sm:[max-height:min(90dvh,48rem)] sm:[padding-bottom:1.5rem] [&>[data-slot=dialog-header]]:shrink-0 [&>[data-slot=dialog-header]]:pr-10 [&>[data-slot=dialog-footer]]:shrink-0',
+          'bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-[50%] left-[50%] flex w-[calc(100%-1rem)] max-w-[calc(100%-1rem)] translate-x-[-50%] translate-y-[-50%] flex-col gap-4 overflow-y-auto rounded-xl border p-4 shadow-lg duration-200 [max-height:calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-1rem)] [padding-bottom:calc(env(safe-area-inset-bottom)+1rem)] sm:w-full sm:max-w-lg sm:gap-5 sm:p-6 sm:[max-height:min(90dvh,48rem)] sm:[padding-bottom:1.5rem] [&>[data-slot=dialog-header]]:shrink-0 [&>[data-slot=dialog-footer]]:shrink-0',
+          dialogLayerClasses[props.layer].content,
           props.class,
         )
       "

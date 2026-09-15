@@ -12,9 +12,13 @@ use std::{
 
 use crate::service::artifact::ArtifactCaptureHandle;
 use crate::service::runtime::credit::CreditRuntimeLease;
-use cyder_domain::cost::rating::{
-    OPENROUTER_REPORTED_COST_JSON_PATH, RatingContextSnapshot, ReportedCostEvidence,
-    ReportedCostProfile, ReportedCostState, ReportedCostValidationError,
+use cyder_domain::cost::{
+    UsdCostCoverage, UsdFxSnapshot, UsdInitialCapture, UsdSourceCost, UsdValuation,
+    rating::{
+        OPENROUTER_REPORTED_COST_JSON_PATH, RatingContextSnapshot, RatingStatus,
+        ReportedCostEvidence, ReportedCostProfile, ReportedCostState, ReportedCostValidationError,
+        encode_cost_fact_detail,
+    },
 };
 use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
@@ -112,7 +116,55 @@ struct RequestEvidenceDraft {
     rating_context: Option<RatingContextSnapshot>,
     billing_context_frozen: bool,
     billing_context: Option<BillingContextSnapshot>,
+    usd_dispatch_frozen: bool,
+    usd_fx: Option<UsdFxSnapshot>,
+    usd_fx_lookup_failed: bool,
     diagnostics: DiagnosticCollectorV3,
+}
+
+fn build_usd_initial_capture(
+    initial_cost_fact: Option<&cyder_domain::cost::rating::CostFactDraft>,
+    billing_context: Option<&BillingContextSnapshot>,
+    usd_fx: Option<&UsdFxSnapshot>,
+    usd_fx_lookup_failed: bool,
+) -> Option<UsdInitialCapture> {
+    let Some(fact) = initial_cost_fact else {
+        return None;
+    };
+    let detail = encode_cost_fact_detail(fact).ok()?;
+    let money = fact.calculated().or_else(|| fact.known_subtotal());
+    let currency = money.map(|money| money.currency.clone()).or_else(|| {
+        fact.context()
+            .and_then(|context| context.version())
+            .map(|version| version.currency().clone())
+    });
+    let source = UsdSourceCost::try_new(
+        match fact.status() {
+            RatingStatus::Rated => UsdCostCoverage::Complete,
+            RatingStatus::PartiallyRated => UsdCostCoverage::Partial,
+            RatingStatus::RatingFailed if money.is_some() => UsdCostCoverage::Partial,
+            RatingStatus::Unrated | RatingStatus::RatingFailed | RatingStatus::NotBillable => {
+                UsdCostCoverage::Unknown
+            }
+        },
+        currency,
+        money.map(|money| money.amount_picos),
+        fact.context()
+            .map(|context| context.pricing_at())
+            .or_else(|| billing_context.map(|context| context.pricing_at))
+            .unwrap_or(0),
+        fact.input_fingerprint(),
+        *detail.digest().as_bytes(),
+    )
+    .ok()?;
+    let valuation = match (source.amount_picos(), usd_fx, usd_fx_lookup_failed) {
+        (Some(_), Some(fx), _) => UsdValuation::from_source(&source, Some(fx.clone())),
+        (Some(_), None, true) => UsdValuation::unavailable_due_to_fx_failure(&source),
+        (None, _, _) => UsdValuation::from_source(&source, None),
+        (_, None, _) => UsdValuation::from_source(&source, None),
+    }
+    .ok()?;
+    UsdInitialCapture::try_new(source, valuation).ok()
 }
 
 struct RequestEvidenceInner {
@@ -268,6 +320,9 @@ impl RequestEvidenceHandle {
                     rating_context: None,
                     billing_context_frozen: false,
                     billing_context: None,
+                    usd_dispatch_frozen: false,
+                    usd_fx: None,
+                    usd_fx_lookup_failed: false,
                     diagnostics,
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
@@ -620,6 +675,22 @@ impl RequestEvidenceHandle {
             }
             draft.billing_context_frozen = true;
             draft.billing_context = Some(context);
+            true
+        })
+    }
+
+    pub(crate) fn freeze_usd_dispatch_context(
+        &self,
+        usd_fx: Option<UsdFxSnapshot>,
+        lookup_failed: bool,
+    ) -> bool {
+        self.mutate(|draft| {
+            if draft.usd_dispatch_frozen {
+                return false;
+            }
+            draft.usd_dispatch_frozen = true;
+            draft.usd_fx = usd_fx;
+            draft.usd_fx_lookup_failed = lookup_failed;
             true
         })
     }
@@ -1218,6 +1289,12 @@ impl RequestEvidenceHandle {
             draft.rating_context.as_ref(),
         )
         .map_err(|error| self.invalid_envelope(&request_id, error))?;
+        let usd_initial_capture = build_usd_initial_capture(
+            initial_cost_fact.as_ref(),
+            draft.billing_context.as_ref(),
+            draft.usd_fx.as_ref(),
+            draft.usd_fx_lookup_failed,
+        );
         let terminal_credit = build_terminal_credit_settlement(
             draft.billing_context.as_ref(),
             initial_cost_fact.as_ref(),
@@ -1260,6 +1337,7 @@ impl RequestEvidenceHandle {
             billing_context: draft.billing_context,
             rating_context: draft.rating_context,
             initial_cost_fact,
+            usd_initial_capture,
             reported_cost_evidence,
             diagnostic_events,
             artifact_captures,

@@ -1,6 +1,9 @@
 <template>
-  <div class="space-y-5 p-4 sm:p-6">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+  <div
+    data-payload-panel
+    class="flex h-full min-h-0 flex-col gap-5 p-4 sm:p-6"
+  >
+    <div class="flex flex-none flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div class="min-w-0">
         <h2 class="text-base font-semibold text-gray-900">{{ t("recordPage.payload.title") }}</h2>
       </div>
@@ -14,27 +17,27 @@
       </div>
     </div>
 
-    <div v-if="detailLoading && record === null" class="flex items-center justify-center py-16" role="status">
+    <div v-if="detailLoading && record === null" class="flex min-h-0 flex-1 items-center justify-center" role="status">
       <Loader2 class="h-5 w-5 animate-spin text-gray-500" aria-hidden="true" />
       <span class="ml-2 text-sm text-gray-500">{{ t("recordPage.detail.loading") }}</span>
     </div>
-    <div v-else-if="detailError && record === null" class="border-y border-gray-100 py-10 text-center" role="alert">
+    <div v-else-if="detailError && record === null" class="flex min-h-0 flex-1 flex-col items-center justify-center border-y border-gray-100 text-center" role="alert">
       <p class="text-sm font-medium text-gray-700">{{ t("recordPage.detail.errorTitle") }}</p>
       <p class="mt-1 text-sm text-gray-500">{{ detailError }}</p>
       <Button variant="outline" size="sm" class="mt-4" @click="$emit('retry-detail')">
         {{ t("common.retry") }}
       </Button>
     </div>
-    <div v-else-if="record?.request.operation === 'MODELS_LIST'" class="flex flex-col items-center justify-center border-y border-gray-100 py-16 text-center">
+    <div v-else-if="record?.request.operation === 'MODELS_LIST'" class="flex min-h-0 flex-1 flex-col items-center justify-center border-y border-gray-100 text-center">
       <FileX2 class="h-10 w-10 stroke-1 text-gray-400" aria-hidden="true" />
       <p class="mt-4 text-sm font-medium text-gray-700">{{ t("recordPage.payload.modelsNotApplicableTitle") }}</p>
       <p class="mt-1 max-w-lg text-sm leading-6 text-gray-500">{{ t("recordPage.payload.modelsNotApplicableDescription") }}</p>
     </div>
-    <div v-else-if="record === null || (metadataLoading && !metadataLoaded)" class="flex items-center justify-center py-16" role="status">
+    <div v-else-if="record === null || (metadataLoading && !metadataLoaded)" class="flex min-h-0 flex-1 items-center justify-center" role="status">
       <Loader2 class="h-5 w-5 animate-spin text-gray-500" aria-hidden="true" />
       <span class="ml-2 text-sm text-gray-500">{{ t("recordPage.payload.loading") }}</span>
     </div>
-    <div v-else-if="metadataError && !metadata" class="border-y border-gray-100 py-10 text-center" role="alert">
+    <div v-else-if="metadataError && !metadata" class="flex min-h-0 flex-1 flex-col items-center justify-center border-y border-gray-100 text-center" role="alert">
       <p class="text-sm font-medium text-gray-700">{{ t("recordPage.payload.metadataErrorTitle") }}</p>
       <p class="mt-1 text-sm text-gray-500">{{ metadataError }}</p>
       <Button variant="outline" size="sm" class="mt-4" @click="$emit('retry-metadata')">
@@ -42,17 +45,12 @@
       </Button>
     </div>
 
-    <div v-else class="space-y-6">
-      <div v-if="metadataError" class="flex flex-col gap-2 border-y border-red-100 bg-red-50/40 py-3 sm:flex-row sm:items-center sm:justify-between" role="alert">
+    <div v-else class="flex min-h-0 flex-1 flex-col gap-4">
+      <div v-if="metadataError" class="flex flex-none flex-col gap-2 border-y border-red-100 bg-red-50/40 py-3 sm:flex-row sm:items-center sm:justify-between" role="alert">
         <p class="text-xs text-red-600">{{ metadataError }}</p>
         <Button variant="ghost" size="sm" @click="$emit('retry-metadata')">{{ t("common.retry") }}</Button>
       </div>
 
-      <PayloadStageMatrix
-        :metadata="metadata"
-        :selected-stage="activeStage"
-        @select="$emit('update-stage', $event)"
-      />
       <PayloadAnalysisWorkbench
         :active-mode="activeMode"
         :active-stage="activeStage"
@@ -67,6 +65,7 @@
         :output-download-active="outputDownloadActive"
         :output-error="outputError"
         :export-error="exportError"
+        @select-stage="$emit('update-stage', $event)"
         @update-mode="$emit('update-mode', $event)"
         @update-input="(key, value) => $emit('update-input', key, value)"
         @run="$emit('run-analysis')"
@@ -97,7 +96,6 @@ import type {
 } from "../payload-analysis/contracts";
 import type { PayloadAnalysisActionOutcome } from "../payload-analysis/workerClient";
 import PayloadAnalysisWorkbench from "./payload/PayloadAnalysisWorkbench.vue";
-import PayloadStageMatrix from "./payload/PayloadStageMatrix.vue";
 
 const props = defineProps<{
   record: RequestRecordDetail | null;

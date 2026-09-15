@@ -14,8 +14,10 @@ import {
 } from "./composables/fxRateState";
 import { useFxRateData } from "./composables/useFxRateData";
 import FxFactList from "./components/FxFactList.vue";
+import FxCurrentRatesPanel from "./components/FxCurrentRatesPanel.vue";
 import FxManualRateDialog from "./components/FxManualRateDialog.vue";
 import FxStatusBanner from "./components/FxStatusBanner.vue";
+import FxUsdBackfillPanel from "./components/FxUsdBackfillPanel.vue";
 
 const { t } = useI18n();
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
@@ -159,6 +161,13 @@ watch(targetFactId, () => {
         </Button>
       </div>
 
+      <FxCurrentRatesPanel
+        :rates="state.currentRates.value"
+        :loading="state.currentLoading.value"
+        :error="state.currentError.value"
+        @retry="revealTargetFact(true)"
+      />
+
       <FxStatusBanner
         :status="state.status.value"
         :latest-fact="state.latestFact.value"
@@ -190,6 +199,8 @@ watch(targetFactId, () => {
           </div>
         </div>
       </section>
+
+      <FxUsdBackfillPanel />
 
       <FxFactList
         :facts="state.facts.value"

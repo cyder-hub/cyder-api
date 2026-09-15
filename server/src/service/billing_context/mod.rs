@@ -1,5 +1,6 @@
 use chrono::Utc;
 use serde::Serialize;
+use std::time::Duration;
 
 use {
     crate::service::{
@@ -17,7 +18,11 @@ use {
         fx_rate::{FxRateRepository, FxRateRepositoryError, FxRateSnapshot},
         runtime::DatabaseRuntime,
     },
-    cyder_domain::cost::rating::{RatingContextSnapshot, RatingContextState},
+    cyder_domain::cost::{
+        USD_CURRENCY_CODE, UsdFxSnapshot,
+        rate_card::CurrencyCode,
+        rating::{RatingContextSnapshot, RatingContextState},
+    },
     cyder_domain::enums::BillingMode,
     cyder_domain::request_evidence::{
         BILLING_CONTEXT_SCHEMA_VERSION, BillingContextSnapshot, BillingCreditFacts,
@@ -240,7 +245,11 @@ pub(crate) struct BillingContextResolution {
 pub(crate) struct BillingDispatchResolution {
     pub(crate) pricing_at: i64,
     pub(crate) snapshot: Option<BillingContextSnapshot>,
+    pub(crate) usd_fx: Option<UsdFxSnapshot>,
+    pub(crate) usd_fx_lookup_failed: bool,
 }
+
+const USD_FX_LOOKUP_TIMEOUT: Duration = Duration::from_millis(100);
 
 impl BillingContextResolution {
     pub(crate) fn snapshot(&self) -> &BillingContextSnapshot {
@@ -319,6 +328,10 @@ impl BillingContextResolution {
     ) -> Result<BillingDispatchResolution, BillingPreflightFailure> {
         let lookup_at = Utc::now().timestamp_millis().max(0);
         let prepared = self.at_pricing_time(database, lookup_at).await?;
+        let (usd_fx, usd_fx_lookup_failed) = match prepared.as_ref() {
+            Some(snapshot) => resolve_usd_fx_best_effort(database, snapshot, lookup_at).await,
+            None => (None, false),
+        };
         let pricing_at = Utc::now().timestamp_millis().max(0);
         let snapshot = match prepared {
             Some(prepared) => self.finalize_dispatch_context(prepared, pricing_at)?,
@@ -327,6 +340,8 @@ impl BillingContextResolution {
         Ok(BillingDispatchResolution {
             pricing_at,
             snapshot,
+            usd_fx,
+            usd_fx_lookup_failed,
         })
     }
 
@@ -360,6 +375,55 @@ impl BillingContextResolution {
                 BillingContextSnapshot::metered(pricing_at, rating_context, fx, credit).map(Some)
             }
         }
+    }
+}
+
+async fn resolve_usd_fx_best_effort(
+    database: &DatabaseRuntime,
+    billing_context: &BillingContextSnapshot,
+    pricing_at: i64,
+) -> (Option<UsdFxSnapshot>, bool) {
+    let Some(source_currency) = billing_context
+        .rating_context
+        .as_ref()
+        .and_then(|context| context.version())
+        .map(|version| version.currency().clone())
+    else {
+        return (None, false);
+    };
+    if source_currency.as_str() == USD_CURRENCY_CODE {
+        return (UsdFxSnapshot::same_currency(pricing_at).ok(), false);
+    }
+    let usd = match CurrencyCode::parse(USD_CURRENCY_CODE) {
+        Ok(currency) => currency,
+        Err(_) => return (None, true),
+    };
+    let resolved = tokio::time::timeout(
+        USD_FX_LOOKUP_TIMEOUT,
+        FxRateRepository::resolve(database, source_currency, usd, pricing_at),
+    )
+    .await;
+    let Ok(Ok(snapshot)) = resolved else {
+        return (None, true);
+    };
+    let Some(derivation) = snapshot.derivation else {
+        return (None, true);
+    };
+    let usd_snapshot = UsdFxSnapshot::try_new(
+        snapshot.source_currency,
+        snapshot.ratio,
+        snapshot.fact_id,
+        snapshot.observation_id,
+        derivation,
+        snapshot.provider,
+        snapshot.published_at,
+        snapshot.observed_at,
+        snapshot.effective_at,
+        pricing_at,
+    );
+    match usd_snapshot {
+        Ok(snapshot) => (Some(snapshot), false),
+        Err(_) => (None, true),
     }
 }
 

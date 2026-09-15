@@ -164,7 +164,7 @@ test("legacy Cost route redirects to Dashboard and has no navigation entry", asy
   }
 });
 
-test("Cost service owns all nine endpoints, AbortSignal, CSV transport, stable errors, and amount units", async () => {
+test("Cost service owns all twelve endpoints, AbortSignal, CSV transport, stable errors, and amount units", async () => {
   const [service, download, types, http] = await Promise.all([
     readSource("src/services/costAnalysis.ts"),
     readSource("src/services/costAnalysisDownload.ts"),
@@ -176,12 +176,14 @@ test("Cost service owns all nine endpoints, AbortSignal, CSV transport, stable e
     "/status",
     "/facets",
     "/query",
+    "/period-summary",
     "/requests",
     "/export/preview",
     "/export",
     "/reconciliation/preview",
     "/reconciliation/run",
     "/rebuild",
+    "/usd-backfill",
   ]) {
     assert.match(service, new RegExp(path.replaceAll("/", "\\/")));
   }
@@ -190,7 +192,7 @@ test("Cost service owns all nine endpoints, AbortSignal, CSV transport, stable e
   assert.match(download, /SAFE_EXPORT_FILENAME/);
   assert.match(service, /responseType: "blob"/);
   assert.match(service, /CostAnalysisDownloadError/);
-  assert.match(service, /1517[\s\S]*1518[\s\S]*1519[\s\S]*1520[\s\S]*1521/);
+  assert.match(service, /1517[\s\S]*1518[\s\S]*1519[\s\S]*1520[\s\S]*1521[\s\S]*1522[\s\S]*1523[\s\S]*1524/);
   assert.match(service, /signal\?: AbortSignal/g);
   assert.match(http, /export function postRawManagerResponse<T>/);
   assert.match(types, /amount_micros: CostAnalysisAmountMicros/);
@@ -222,12 +224,15 @@ test("Cost TypeScript contract keeps manual parity with the living OpenAPI", asy
     "getCostAnalysisStatus",
     "getCostAnalysisFacets",
     "queryCostAnalysis",
+    "getCostAnalysisPeriodSummary",
     "listCostAnalysisRequests",
     "previewCostAnalysisExport",
     "exportCostAnalysisCsv",
     "previewCostAnalysisReconciliation",
     "runCostAnalysisReconciliation",
     "rebuildCostAnalysisProjection",
+    "getCostAnalysisUsdBackfillStatus",
+    "startCostAnalysisUsdBackfill",
   ]) {
     assert.match(openapi, new RegExp(`operationId: ${operation}`));
   }

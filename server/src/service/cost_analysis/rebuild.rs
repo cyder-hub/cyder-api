@@ -11,10 +11,14 @@ use cyder_database::{
 };
 
 use super::{
-    CostAnalysisError, CostAnalysisRebuildResult, RebuildStartOutcome,
+    CostAnalysisError, CostAnalysisRebuildResult, PROJECTION_REBUILD_INTERRUPTED_SAFE_CODE,
+    RebuildStartOutcome,
     reconciliation::{ClassifiedProjection, classify_projection},
     service::CostAnalysisService,
 };
+
+#[cfg(test)]
+use super::PROJECTION_SCHEMA_UPGRADE_REQUIRED_SAFE_CODE;
 
 const REBUILD_STABLE_VALIDATION_PASSES: usize = 2;
 const REBUILD_MAX_VALIDATION_PASSES: usize = 8;
@@ -49,6 +53,41 @@ impl RebuildExecutionError {
 }
 
 impl CostAnalysisService {
+    pub(crate) async fn record_interrupted_rebuild_on_startup(
+        &self,
+    ) -> Result<bool, CostAnalysisError> {
+        let rebuilding_state = CostAnalysisRepository::load_state(
+            self.database.as_ref(),
+            DatabaseWorkload::Background,
+        )
+        .await
+        .map_err(|_| CostAnalysisError::Storage)?;
+        if rebuilding_state.mode != "REBUILDING" {
+            return Ok(false);
+        }
+        let owner = rebuild_owner(&rebuilding_state)?;
+        let now = Utc::now()
+            .timestamp_millis()
+            .max(rebuilding_state.updated_at.saturating_add(1));
+        let mut failed = rebuilding_state.clone();
+        failed.mode = "REBUILD_FAILED".into();
+        failed.health = "DEGRADED".into();
+        failed.last_observed_failed = failed.last_observed_failed.max(1);
+        failed.consecutive_failures = failed.consecutive_failures.max(1);
+        failed.last_safe_error_code = Some(PROJECTION_REBUILD_INTERRUPTED_SAFE_CODE.into());
+        failed.updated_at = now;
+        CostAnalysisRepository::finish_rebuild(
+            self.database.as_ref(),
+            owner,
+            &failed,
+            DatabaseWorkload::Background,
+        )
+        .await
+        .map_err(|_| CostAnalysisError::Storage)?
+        .then_some(true)
+        .ok_or(CostAnalysisError::ProjectionIntegrity)
+    }
+
     pub(crate) async fn start_rebuild(
         self: &Arc<Self>,
     ) -> Result<CostAnalysisRebuildResult, CostAnalysisError> {
@@ -497,12 +536,22 @@ mod tests {
     use super::*;
     use {
         crate::config::CostAnalysisConfig,
-        crate::service::cost_analysis::{CostAnalysisProjectionHealth, CostAnalysisProjectionMode},
+        crate::service::{
+            bootstrap::TestAppStateBuilder,
+            cost_analysis::{
+                CostAnalysisInterval, CostAnalysisPeriodSummaryRequest,
+                CostAnalysisProjectionHealth, CostAnalysisProjectionMode, CostAnalysisScopeRequest,
+                CostAnalysisTimezone,
+            },
+        },
         cyder_database::{
             TestDatabase,
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
-        cyder_domain::request_evidence::EvidenceEnvelopeV11,
+        cyder_domain::{
+            cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange},
+            request_evidence::EvidenceEnvelopeV11,
+        },
     };
 
     #[tokio::test(start_paused = true)]
@@ -588,6 +637,118 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("rebuild did not reach a terminal state");
+    }
+
+    #[tokio::test]
+    async fn clean_projection_stays_ready_without_rebuild() {
+        let database = TestDatabase::new_sqlite_default("cost-analysis-clean-startup.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
+
+        let app_state = TestAppStateBuilder::new(database).build().await;
+        let status = app_state.cost_analysis().status().await.unwrap();
+        assert_eq!(status.mode, CostAnalysisProjectionMode::Ready);
+        assert_eq!(status.health, CostAnalysisProjectionHealth::Healthy);
+        assert_eq!(status.active_epoch, 1);
+        assert_eq!(status.last_rebuild_started_at, None);
+        app_state.shutdown_persistence().await;
+    }
+
+    #[tokio::test]
+    async fn schema_upgrade_projection_waits_for_explicit_rebuild() {
+        let database =
+            TestDatabase::new_sqlite_default("cost-analysis-manual-recovery.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
+        let now = Utc::now().timestamp_millis();
+        insert_request(&database, 901, now - 1_000).await;
+
+        let initial = Arc::new(CostAnalysisService::new(
+            database.runtime(),
+            CostAnalysisConfig::default(),
+        ));
+        assert_eq!(initial.rebuild_to_completion_for_test().await.unwrap(), 2);
+        database
+            .execute_sqlite_batch(format!(
+                "UPDATE cost_analysis_projection_state
+                 SET mode = 'REBUILD_FAILED',
+                     health = 'DEGRADED',
+                     last_safe_error_code = '{PROJECTION_SCHEMA_UPGRADE_REQUIRED_SAFE_CODE}',
+                     updated_at = updated_at + 1
+                 WHERE id = 1;"
+            ))
+            .await
+            .unwrap();
+
+        let request = CostAnalysisPeriodSummaryRequest {
+            scope: CostAnalysisScopeRequest {
+                range: CostAnalysisTimeRange::try_new(now - 10_000, now + 10_000).unwrap(),
+                timezone: Some("UTC".into()),
+                filters: CostAnalysisFilter::default(),
+            },
+            interval: CostAnalysisInterval::Day,
+        };
+        let app_state = TestAppStateBuilder::new(database.clone()).build().await;
+        let status = app_state.cost_analysis().status().await.unwrap();
+        assert_eq!(status.mode, CostAnalysisProjectionMode::RebuildFailed);
+        assert_eq!(status.health, CostAnalysisProjectionHealth::Degraded);
+        assert_eq!(status.active_epoch, 2);
+        assert_eq!(
+            status.last_safe_error_code.as_deref(),
+            Some(PROJECTION_SCHEMA_UPGRADE_REQUIRED_SAFE_CODE),
+        );
+        assert_eq!(
+            app_state
+                .cost_analysis()
+                .period_summary(request.clone(), CostAnalysisTimezone::parse("UTC").unwrap())
+                .await,
+            Err(CostAnalysisError::ProjectionUnavailable),
+        );
+
+        let started = app_state.cost_analysis().start_rebuild().await.unwrap();
+        assert_eq!(started.outcome, RebuildStartOutcome::Started);
+        assert_eq!(started.projection_epoch, 3);
+        let status = wait_for_terminal(app_state.cost_analysis()).await;
+        assert_eq!(status.mode, CostAnalysisProjectionMode::Ready);
+        assert_eq!(status.health, CostAnalysisProjectionHealth::Healthy);
+        assert_eq!(status.active_epoch, 3);
+        let summary = app_state
+            .cost_analysis()
+            .period_summary(request, CostAnalysisTimezone::parse("UTC").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(summary.totals.request_count, 1);
+        app_state.shutdown_persistence().await;
+    }
+
+    #[tokio::test]
+    async fn interrupted_projection_is_marked_failed_without_restarting() {
+        let database =
+            TestDatabase::new_sqlite_default("cost-analysis-interrupted-recovery.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
+        database
+            .execute_sqlite_batch(
+                "UPDATE cost_analysis_projection_state
+                 SET active_epoch = 2,
+                     mode = 'REBUILDING',
+                     health = 'DEGRADED',
+                     last_rebuild_started_at = updated_at + 1,
+                     updated_at = updated_at + 1
+                 WHERE id = 1;",
+            )
+            .await
+            .unwrap();
+
+        let app_state = TestAppStateBuilder::new(database).build().await;
+        let status = app_state.cost_analysis().status().await.unwrap();
+        assert_eq!(status.mode, CostAnalysisProjectionMode::RebuildFailed);
+        assert_eq!(status.health, CostAnalysisProjectionHealth::Degraded);
+        assert_eq!(status.active_epoch, 2);
+        assert_eq!(status.last_rebuild_completed_at, None);
+        assert_eq!(
+            status.last_safe_error_code.as_deref(),
+            Some(PROJECTION_REBUILD_INTERRUPTED_SAFE_CODE),
+        );
+        assert_eq!(status.consecutive_failures, 1);
+        app_state.shutdown_persistence().await;
     }
 
     async fn rebuild_contract(database: &TestDatabase) {

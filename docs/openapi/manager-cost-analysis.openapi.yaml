@@ -56,6 +56,23 @@ paths:
         "422": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/cost-analysis/period-summary:
+    post:
+      operationId: getCostAnalysisPeriodSummary
+      description: Scans the normalized half-open scope once and returns request, token, original-currency, and USD totals, interval trend points, usage detail aggregates, and three full-range stable TOP5 rankings. Only provider_id and api_key_id filters are supported; unresolved provider/model targets remain in totals and are excluded from rankings.
+      x-cyder-error-codes: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1517, 1518, 1521]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CostAnalysisPeriodSummaryRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PeriodSummarySuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "422": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/cost-analysis/requests:
     post:
       operationId: listCostAnalysisRequests
@@ -162,6 +179,33 @@ paths:
         "422": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/cost-analysis/usd-backfill:
+    get:
+      operationId: getCostAnalysisUsdBackfillStatus
+      description: Returns the most recent USD backfill run, or null when no run has been started.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200": { $ref: "#/components/responses/UsdBackfillStatusSuccess" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+    post:
+      operationId: startCostAnalysisUsdBackfill
+      description: Starts one bounded, idempotent historical USD backfill. An existing run is returned in the conflict error data.
+      x-cyder-error-codes: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1522, 1523, 1524]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CostAnalysisUsdBackfillRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/UsdBackfillStartSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerErrorWithData" }
+        "422": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
 components:
   securitySchemes:
     managerAccessToken:
@@ -185,6 +229,10 @@ components:
       description: Cost analysis aggregate
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/QueryEnvelope" } } }
+    PeriodSummarySuccess:
+      description: Period request, usage, currency, USD, trend, and full-range TOP5 summary
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/PeriodSummaryEnvelope" } } }
     RequestsSuccess:
       description: Request-level keyset page
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
@@ -195,7 +243,7 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/ExportPreviewEnvelope" } } }
     CsvExportSuccess:
       description: Fully spooled UTF-8 CSV attachment with RFC-compatible quoting and spreadsheet formula guards
-      x-cyder-csv-columns: [request_id, cost_event_at_ms, cost_event_at_utc, received_at_ms, received_at_utc, completed_at_ms, completed_at_utc, api_key_id, api_key_name, api_key_prefix, api_key_last4, provider_id, provider_name, source_id, source_name, model_id, model_public_name, requested_model_namespace, requested_model_variant, requested_model_full_name, requested_model_base_name, requested_model_suffix, logical_model_bucket_kind, logical_model_id, logical_model_public_name, logical_model_version_id, logical_model_version_no, logical_model_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, token_uncached_input_quantity, token_uncached_input_source, token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity, token_cache_read_source, token_output_quantity, token_output_source, request_count_quantity, request_count_source, image_input_count_quantity, image_input_count_source, image_output_count_quantity, image_output_count_source, reasoning_output_tokens_quantity, reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source, image_output_tokens_quantity, image_output_tokens_source, rating_status, context_state, rate_card_id, rate_card_version_id, selected_price_profile, pricing_adjustment_id, local_currency_code, calculated_amount_picos, known_subtotal_amount_picos, issues_json, reported_profile, reported_state, reported_currency_code, reported_amount_picos, comparison_state, comparison_reason, difference_amount_picos]
+      x-cyder-csv-columns: [request_id, cost_event_at_ms, cost_event_at_utc, received_at_ms, received_at_utc, completed_at_ms, completed_at_utc, api_key_id, api_key_name, api_key_prefix, api_key_last4, provider_id, provider_name, source_id, source_name, model_id, model_public_name, requested_model_namespace, requested_model_variant, requested_model_full_name, requested_model_base_name, requested_model_suffix, logical_model_bucket_kind, logical_model_id, logical_model_public_name, logical_model_version_id, logical_model_version_no, logical_model_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, token_uncached_input_quantity, token_uncached_input_source, token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity, token_cache_read_source, token_output_quantity, token_output_source, request_count_quantity, request_count_source, image_input_count_quantity, image_input_count_source, image_output_count_quantity, image_output_count_source, reasoning_output_tokens_quantity, reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source, image_output_tokens_quantity, image_output_tokens_source, rating_status, context_state, rate_card_id, rate_card_version_id, selected_price_profile, pricing_adjustment_id, local_currency_code, calculated_amount_picos, known_subtotal_amount_picos, usd_coverage, usd_amount_picos, usd_capture_source, issues_json, reported_profile, reported_state, reported_currency_code, reported_amount_picos, comparison_state, comparison_reason, difference_amount_picos]
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
         Content-Disposition:
@@ -215,10 +263,22 @@ components:
       description: Accepted asynchronous rebuild
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/RebuildEnvelope" } } }
+    UsdBackfillStatusSuccess:
+      description: Most recent historical USD backfill state, or an explicit empty state.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/UsdBackfillStatusEnvelope" } } }
+    UsdBackfillStartSuccess:
+      description: Accepted historical USD backfill run.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/UsdBackfillStartEnvelope" } } }
     ManagerError:
       description: Stable Manager error envelope
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/ManagerError" } } }
+    ManagerErrorWithData:
+      description: Stable Manager error envelope with an existing run in data.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/ManagerErrorWithData" } } }
   schemas:
     UtcMillis:
       type: integer
@@ -237,11 +297,66 @@ components:
       type: [integer, "null"]
       format: int64
       minimum: 0
+    CostAnalysisUsdBackfillRequest:
+      type: object
+      additionalProperties: false
+      description: Empty request object; the server captures the scan boundary.
+    CostUsdBackfillStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, INTERRUPTED, FAILED]
+    CostUsdBackfillRun:
+      type: object
+      additionalProperties: false
+      required: [run_id, status, scan_upper_created_at, scan_upper_request_record_id, cursor_created_at, cursor_request_record_id, scanned_count, succeeded_count, skipped_count, failed_count, started_at, finished_at, error_code, updated_at]
+      properties:
+        run_id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/CostUsdBackfillStatus" }
+        scan_upper_created_at: { $ref: "#/components/schemas/UtcMillis" }
+        scan_upper_request_record_id: { type: integer, format: int64, minimum: 1 }
+        cursor_created_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        cursor_request_record_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        scanned_count: { $ref: "#/components/schemas/Count" }
+        succeeded_count: { $ref: "#/components/schemas/Count" }
+        skipped_count: { $ref: "#/components/schemas/Count" }
+        failed_count: { $ref: "#/components/schemas/Count" }
+        started_at: { $ref: "#/components/schemas/UtcMillis" }
+        finished_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        error_code: { type: [string, "null"], maxLength: 128 }
+        updated_at: { $ref: "#/components/schemas/UtcMillis" }
+    UsdBackfillStatusEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data:
+          oneOf:
+            - { $ref: "#/components/schemas/CostUsdBackfillRun" }
+            - { type: "null" }
+    UsdBackfillStartEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/CostUsdBackfillRun" }
+    ManagerErrorWithData:
+      type: object
+      additionalProperties: false
+      required: [code, msg, data]
+      properties:
+        code: { type: integer, enum: [1522] }
+        msg: { type: string, const: USD_BACKFILL_ALREADY_RUNNING }
+        data: { $ref: "#/components/schemas/CostUsdBackfillRun" }
     AmountPicos:
       type: [integer, "null"]
       format: int64
       minimum: 0
       description: Exact request-level monetary amount in 10^-12 currency units; null means unknown or not applicable.
+    UsdAmountPicos:
+      type: [string, "null"]
+      pattern: "^[0-9]+$"
+      description: Exact USD request-level monetary amount in 10^-12 currency units, transported as a decimal string; null means no saved USD fact.
     SignedAmountPicos:
       type: [integer, "null"]
       format: int64
@@ -288,6 +403,8 @@ components:
     SelectedPriceProfile: { type: string, enum: [STANDARD, PERIODIC_ALTERNATE] }
     ReportedCostProfile: { type: string, enum: [NONE, OPENROUTER_USAGE_COST_USD] }
     ReportedCostState: { type: string, enum: [ABSENT, REPORTED, INVALID] }
+    UsdCostCoverage: { type: string, enum: [COMPLETE, PARTIAL] }
+    UsdCaptureSource: { type: string, enum: [REALTIME, HISTORICAL_BACKFILL] }
     ProjectionMode: { type: string, enum: [READY, REBUILDING, REBUILD_FAILED] }
     ProjectionHealth: { type: string, enum: [HEALTHY, DEGRADED] }
     CurrencyScope: { type: string, enum: [OVERALL_COVERAGE, SINGLE_CURRENCY] }
@@ -434,6 +551,16 @@ components:
         scope: { $ref: "#/components/schemas/CostAnalysisScopeRequest" }
         interval: { $ref: "#/components/schemas/CostAnalysisInterval" }
         top_n: { type: integer, enum: [5, 10, 20] }
+    PeriodSummaryInterval:
+      type: string
+      enum: [HOUR, DAY]
+    CostAnalysisPeriodSummaryRequest:
+      type: object
+      additionalProperties: false
+      required: [scope, interval]
+      properties:
+        scope: { $ref: "#/components/schemas/CostAnalysisScopeRequest" }
+        interval: { $ref: "#/components/schemas/PeriodSummaryInterval" }
     RequestCoverageSummary:
       type: object
       additionalProperties: false
@@ -650,6 +777,94 @@ components:
         top: { type: array, items: { $ref: "#/components/schemas/TopRow" } }
         gaps: { type: array, items: { $ref: "#/components/schemas/GapDistributionRow" } }
         reported_comparison: { oneOf: [{ $ref: "#/components/schemas/ReportedComparisonSummary" }, { type: "null" }] }
+    CostAnalysisPeriodMoney:
+      type: object
+      additionalProperties: false
+      required: [currency_code, amount_picos, request_count]
+      properties:
+        currency_code: { $ref: "#/components/schemas/CurrencyCode" }
+        amount_picos: { type: string, pattern: "^[0-9]+$", description: Exact non-negative amount in 10^-12 currency units. }
+        request_count: { $ref: "#/components/schemas/Count" }
+    CostAnalysisPeriodTrendPoint:
+      type: object
+      additionalProperties: false
+      required: [bucket, request_count, token_count, token_known_request_count, original_costs]
+      properties:
+        bucket: { $ref: "#/components/schemas/CostAnalysisBucket" }
+        request_count: { $ref: "#/components/schemas/Count" }
+        token_count: { $ref: "#/components/schemas/NullableCount" }
+        token_known_request_count: { $ref: "#/components/schemas/Count" }
+        original_costs: { type: array, items: { $ref: "#/components/schemas/CostAnalysisPeriodMoney" } }
+    CostAnalysisPeriodTotals:
+      type: object
+      additionalProperties: false
+      required: [request_count, token_count, token_known_request_count, original_costs, usage_meters, usage_details]
+      properties:
+        request_count: { $ref: "#/components/schemas/Count" }
+        token_count: { $ref: "#/components/schemas/NullableCount" }
+        token_known_request_count: { $ref: "#/components/schemas/Count" }
+        original_costs: { type: array, items: { $ref: "#/components/schemas/CostAnalysisPeriodMoney" } }
+        usage_meters: { type: array, items: { $ref: "#/components/schemas/UsageMeterAggregate" } }
+        usage_details: { type: array, items: { $ref: "#/components/schemas/UsageDetailAggregate" } }
+    PeriodTopCost:
+      type: object
+      additionalProperties: false
+      required: [metric, original_costs]
+      properties:
+        metric: { type: string, const: COST }
+        original_costs: { type: array, minItems: 1, items: { $ref: "#/components/schemas/CostAnalysisPeriodMoney" } }
+    PeriodTopRequests:
+      type: object
+      additionalProperties: false
+      required: [metric, request_count]
+      properties:
+        metric: { type: string, const: REQUESTS }
+        request_count: { $ref: "#/components/schemas/Count" }
+    PeriodTopTokens:
+      type: object
+      additionalProperties: false
+      required: [metric, token_count, request_count]
+      properties:
+        metric: { type: string, const: TOKENS }
+        token_count: { $ref: "#/components/schemas/Count" }
+        request_count: { $ref: "#/components/schemas/Count" }
+    CostAnalysisPeriodTopValue:
+      oneOf:
+        - { $ref: "#/components/schemas/PeriodTopCost" }
+        - { $ref: "#/components/schemas/PeriodTopRequests" }
+        - { $ref: "#/components/schemas/PeriodTopTokens" }
+      discriminator:
+        propertyName: metric
+    CostAnalysisPeriodTopRow:
+      type: object
+      additionalProperties: false
+      required: [provider_id, provider_name, model_id, model_name, value]
+      properties:
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        provider_name: { type: string, minLength: 1 }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        model_name: { type: string, minLength: 1 }
+        value: { $ref: "#/components/schemas/CostAnalysisPeriodTopValue" }
+    CostAnalysisPeriodTop5:
+      type: object
+      additionalProperties: false
+      required: [cost, requests, tokens]
+      properties:
+        cost: { type: array, maxItems: 5, description: Ordered by descending USD equivalent while each row exposes only original-currency amounts., items: { $ref: "#/components/schemas/CostAnalysisPeriodTopRow" } }
+        requests: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/CostAnalysisPeriodTopRow" } }
+        tokens: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/CostAnalysisPeriodTopRow" } }
+    CostAnalysisPeriodSummaryResponse:
+      type: object
+      additionalProperties: false
+      required: [scope, interval, scan_count, freshness, totals, trend, top]
+      properties:
+        scope: { $ref: "#/components/schemas/NormalizedScope" }
+        interval: { $ref: "#/components/schemas/PeriodSummaryInterval" }
+        scan_count: { $ref: "#/components/schemas/Count" }
+        freshness: { $ref: "#/components/schemas/ProjectionFreshness" }
+        totals: { $ref: "#/components/schemas/CostAnalysisPeriodTotals" }
+        trend: { type: array, maxItems: 1000, items: { $ref: "#/components/schemas/CostAnalysisPeriodTrendPoint" } }
+        top: { $ref: "#/components/schemas/CostAnalysisPeriodTop5" }
     CostAnalysisRequestsRequest:
       type: object
       additionalProperties: false
@@ -731,6 +946,14 @@ components:
         rate_card_version_id: { type: [integer, "null"], format: int64, minimum: 1 }
         selected_price_profile: { oneOf: [{ $ref: "#/components/schemas/SelectedPriceProfile" }, { type: "null" }] }
         pricing_adjustment_id: { type: [integer, "null"], format: int64, minimum: 1 }
+    RequestUsdCostDetail:
+      type: object
+      additionalProperties: false
+      required: [coverage, amount_picos, capture_source]
+      properties:
+        coverage: { oneOf: [{ $ref: "#/components/schemas/UsdCostCoverage" }, { type: "null" }] }
+        amount_picos: { $ref: "#/components/schemas/UsdAmountPicos" }
+        capture_source: { oneOf: [{ $ref: "#/components/schemas/UsdCaptureSource" }, { type: "null" }] }
     RequestReportedCostDetail:
       type: object
       additionalProperties: false
@@ -771,11 +994,11 @@ components:
     CostRequestDetail:
       type: object
       additionalProperties: false
-      required: [request_record_id, request_id, cost_event_at, received_at, completed_at, api_key_id, api_key_name, api_key_prefix, api_key_last4, requested_model, logical_model, provider_id, provider_name, provider_exists, model_id, model_public_name, model_exists, source_id, source_name, source_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, usage_meters, usage_details, local_cost, reported_cost, reported_comparison, gaps]
+      required: [request_record_id, request_id, cost_event_at, received_at, completed_at, api_key_id, api_key_name, api_key_prefix, api_key_last4, requested_model, logical_model, provider_id, provider_name, provider_exists, model_id, model_public_name, model_exists, source_id, source_name, source_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, usage_meters, usage_details, local_cost, usd_cost, reported_cost, reported_comparison, gaps]
       properties:
         request_record_id: { type: integer, format: int64, minimum: 1 }
         request_id: { type: string, format: uuid }
-        cost_event_at: { $ref: "#/components/schemas/UtcMillis" }
+        cost_event_at: { $ref: "#/components/schemas/UtcMillis", description: Projection event time; equal to received_at. }
         received_at: { $ref: "#/components/schemas/UtcMillis" }
         completed_at: { $ref: "#/components/schemas/UtcMillis" }
         api_key_id: { type: integer, format: int64, minimum: 1 }
@@ -803,6 +1026,7 @@ components:
         usage_meters: { type: array, items: { $ref: "#/components/schemas/RequestUsageMeterValue" } }
         usage_details: { type: array, items: { $ref: "#/components/schemas/RequestUsageDetailValue" } }
         local_cost: { $ref: "#/components/schemas/RequestLocalCostDetail" }
+        usd_cost: { $ref: "#/components/schemas/RequestUsdCostDetail" }
         reported_cost: { $ref: "#/components/schemas/RequestReportedCostDetail" }
         reported_comparison: { $ref: "#/components/schemas/RequestReportedComparisonDetail" }
         gaps: { type: array, items: { $ref: "#/components/schemas/CostGapDetail" } }
@@ -860,7 +1084,7 @@ components:
       additionalProperties: false
       required: [code, msg]
       properties:
-        code: { type: integer, enum: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1517, 1518, 1519, 1520, 1521] }
+        code: { type: integer, enum: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1517, 1518, 1519, 1520, 1521, 1522, 1523, 1524] }
         msg: { type: string }
     StatusEnvelope:
       type: object
@@ -890,6 +1114,13 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/CostAnalysisRequestsResponse" }
+    PeriodSummaryEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/CostAnalysisPeriodSummaryResponse" }
     ExportPreviewEnvelope:
       type: object
       additionalProperties: false

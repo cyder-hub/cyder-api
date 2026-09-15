@@ -45,9 +45,9 @@ const transformLabel = (item: ProviderRuntimeItem) => {
 </script>
 
 <template>
-  <div class="hidden overflow-x-auto rounded-xl border border-gray-200 bg-white xl:block">
-    <Table>
-      <TableHeader>
+  <div class="hidden overflow-hidden rounded-xl border border-gray-200 bg-white xl:block">
+    <Table scroll container-class="h-auto max-h-[36rem]">
+      <TableHeader sticky>
         <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
           <TableHead>{{ $t("providerRuntimePage.table.provider") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.table.source") }}</TableHead>

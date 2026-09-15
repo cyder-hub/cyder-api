@@ -26,7 +26,7 @@ use super::{
 
 pub(crate) const COST_ANALYSIS_EXPORT_FINGERPRINT_BINDING: &str = "cost_analysis_export_v2";
 
-pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 72] = [
+pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 75] = [
     "request_id",
     "cost_event_at_ms",
     "cost_event_at_utc",
@@ -91,6 +91,9 @@ pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 72] = [
     "local_currency_code",
     "calculated_amount_picos",
     "known_subtotal_amount_picos",
+    "usd_coverage",
+    "usd_amount_picos",
+    "usd_capture_source",
     "issues_json",
     "reported_profile",
     "reported_state",
@@ -372,6 +375,9 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
     record.push(optional_number(
         detail.local_cost.known_subtotal_amount_picos,
     ));
+    record.push(optional_wire(detail.usd_cost.coverage.as_ref())?);
+    record.push(detail.usd_cost.amount_picos.clone().unwrap_or_default());
+    record.push(optional_wire(detail.usd_cost.capture_source.as_ref())?);
     record.push(safe_text(
         &serde_json::to_string(&detail.gaps).map_err(|_| CostAnalysisError::ProjectionIntegrity)?,
     ));
@@ -513,6 +519,11 @@ mod tests {
                 "selected_price_profile": "STANDARD",
                 "pricing_adjustment_id": null
             },
+            "usd_cost": {
+                "coverage": "COMPLETE",
+                "amount_picos": "1234567890123",
+                "capture_source": "HISTORICAL_BACKFILL"
+            },
             "reported_cost": {
                 "profile": "OPENROUTER_USAGE_COST_USD",
                 "state": "REPORTED",
@@ -578,6 +589,15 @@ mod tests {
         assert_eq!(
             record.get(column("calculated_amount_picos")),
             Some("123456789")
+        );
+        assert_eq!(record.get(column("usd_coverage")), Some("COMPLETE"));
+        assert_eq!(
+            record.get(column("usd_amount_picos")),
+            Some("1234567890123")
+        );
+        assert_eq!(
+            record.get(column("usd_capture_source")),
+            Some("HISTORICAL_BACKFILL")
         );
         assert_eq!(
             record.get(column("logical_model_bucket_kind")),

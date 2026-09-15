@@ -30,17 +30,129 @@
       </span>
     </div>
 
-    <div v-else class="divide-y divide-gray-100 overflow-hidden rounded-lg border border-gray-200">
-      <div
-        v-for="keyItem in editingData.provider_credentials"
-        :key="keyItem.id"
-        class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between"
-      >
-        <div class="min-w-0 space-y-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <code class="rounded bg-gray-100 px-2 py-1 text-xs text-gray-800">
-              {{ keyMask(keyItem) }}
-            </code>
+    <template v-else>
+      <div class="hidden overflow-hidden rounded-lg border border-gray-200 md:block">
+        <Table scroll container-class="h-auto max-h-[32rem]">
+          <TableHeader sticky>
+            <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
+              <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+                {{ $t("providerEditPage.tableHeaderApiKey") }}
+              </TableHead>
+              <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+                {{ $t("providerEditPage.tableHeaderDescription") }}
+              </TableHead>
+              <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+                {{ $t("providerEditPage.credentials.status") }}
+              </TableHead>
+              <TableHead class="text-right text-xs font-medium uppercase tracking-wider text-gray-500">
+                {{ $t("common.actions") }}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow
+              v-for="(keyItem, index) in editingData.provider_credentials"
+              :key="keyItem.id"
+              :data-provider-credential-id="keyItem.id"
+            >
+              <TableCell>
+                <code class="rounded bg-gray-100 px-2 py-1 font-mono text-xs text-gray-800">
+                  {{ keyMask(keyItem) }}
+                </code>
+              </TableCell>
+              <TableCell class="max-w-[20rem]">
+                <p class="truncate text-sm text-gray-700" :title="keyItem.description ?? undefined">
+                  {{ keyItem.description || $t("common.notAvailable") }}
+                </p>
+                <p
+                  v-if="keyItem.checkMessage"
+                  class="mt-1 truncate text-xs"
+                  :class="keyItem.checkStatus === 'error' ? 'text-red-600' : 'font-mono text-gray-500'"
+                  :title="keyItem.checkMessage"
+                >
+                  {{ keyItem.checkMessage }}
+                </p>
+              </TableCell>
+              <TableCell>
+                <Badge :variant="keyItem.is_enabled ? 'secondary' : 'outline'">
+                  {{
+                    $t(
+                      keyItem.is_enabled
+                        ? "providerEditPage.credentials.enabled"
+                        : "providerEditPage.credentials.disabled",
+                    )
+                  }}
+                </Badge>
+              </TableCell>
+              <TableCell class="text-right">
+                <div class="flex items-center justify-end gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    :disabled="busyKeyId === keyItem.id || keyItem.checkStatus === 'checking'"
+                    @click="emit('checkSingle', index)"
+                  >
+                    <Loader2 v-if="keyItem.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
+                    <Check v-else class="mr-1.5 h-4 w-4" />
+                    {{ $t("common.check") }}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    :disabled="busyKeyId === keyItem.id"
+                    @click="openRevealDialog(keyItem)"
+                  >
+                    <Eye class="mr-1.5 h-4 w-4" />
+                    {{ $t("providerEditPage.credentials.reveal") }}
+                  </Button>
+                  <Button variant="ghost" size="sm" @click="openMetadataDialog(keyItem)">
+                    <Pencil class="mr-1.5 h-4 w-4" />
+                    {{ $t("common.edit") }}
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger as-child>
+                      <Button variant="ghost" size="icon-sm" :aria-label="$t('common.more')">
+                        <MoreHorizontal />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem :disabled="busyKeyId === keyItem.id" @select="handleToggle(keyItem)">
+                        <Power class="h-4 w-4" />
+                        {{
+                          $t(
+                            keyItem.is_enabled
+                              ? "providerEditPage.credentials.disable"
+                              : "providerEditPage.credentials.enable",
+                          )
+                        }}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        :disabled="busyKeyId === keyItem.id"
+                        @select="handleDelete(keyItem)"
+                      >
+                        <Trash2 class="h-4 w-4" />
+                        {{ $t("common.delete") }}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+
+      <div class="grid grid-cols-1 gap-3 md:hidden">
+        <MobileCrudCard
+          v-for="(keyItem, index) in editingData.provider_credentials"
+          :key="keyItem.id"
+          :data-provider-credential-id="keyItem.id"
+          :title="keyMask(keyItem)"
+          :description="keyItem.description"
+        >
+          <template #header>
             <Badge :variant="keyItem.is_enabled ? 'secondary' : 'outline'">
               {{
                 $t(
@@ -50,69 +162,75 @@
                 )
               }}
             </Badge>
+          </template>
+          <div class="space-y-2 text-xs text-gray-500">
+            <p
+              v-if="keyItem.checkMessage"
+              class="break-words"
+              :class="keyItem.checkStatus === 'error' ? 'text-red-600' : 'font-mono text-gray-500'"
+            >
+              {{ keyItem.checkMessage }}
+            </p>
           </div>
-          <p v-if="keyItem.description" class="truncate text-sm text-gray-600">{{ keyItem.description }}</p>
-          <p
-            v-if="keyItem.checkMessage"
-            class="text-xs"
-            :class="keyItem.checkStatus === 'error' ? 'text-red-600' : 'font-mono text-gray-500'"
-          >
-            {{ keyItem.checkMessage }}
-          </p>
-        </div>
-
-        <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
-          <Button
-            variant="outline"
-            size="sm"
-            :disabled="busyKeyId === keyItem.id"
-            @click="emit('checkSingle', editingData.provider_credentials.indexOf(keyItem))"
-          >
-            <Loader2 v-if="keyItem.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
-            <Check v-else class="mr-1.5 h-4 w-4" />
-            {{ $t("common.check") }}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            :disabled="busyKeyId === keyItem.id"
-            @click="openRevealDialog(keyItem)"
-          >
-            <Eye class="mr-1.5 h-4 w-4" />
-            {{ $t("providerEditPage.credentials.reveal") }}
-          </Button>
-          <Button variant="outline" size="sm" @click="openMetadataDialog(keyItem)">
-            <Pencil class="mr-1.5 h-4 w-4" />
-            {{ $t("common.edit") }}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            :disabled="busyKeyId === keyItem.id"
-            @click="handleToggle(keyItem)"
-          >
-            <Power class="mr-1.5 h-4 w-4" />
-            {{
-              $t(
-                keyItem.is_enabled
-                  ? "providerEditPage.credentials.disable"
-                  : "providerEditPage.credentials.enable",
-              )
-            }}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            class="text-red-600 hover:bg-red-50 hover:text-red-700"
-            :disabled="busyKeyId === keyItem.id"
-            @click="handleDelete(keyItem)"
-          >
-            <Trash2 class="mr-1.5 h-4 w-4" />
-            {{ $t("common.delete") }}
-          </Button>
-        </div>
+          <template #actions>
+            <div class="grid grid-cols-2 gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                :disabled="busyKeyId === keyItem.id || keyItem.checkStatus === 'checking'"
+                @click="emit('checkSingle', index)"
+              >
+                <Loader2 v-if="keyItem.checkStatus === 'checking'" class="mr-1.5 h-4 w-4 animate-spin" />
+                <Check v-else class="mr-1.5 h-4 w-4" />
+                {{ $t("common.check") }}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                :disabled="busyKeyId === keyItem.id"
+                @click="openRevealDialog(keyItem)"
+              >
+                <Eye class="mr-1.5 h-4 w-4" />
+                {{ $t("providerEditPage.credentials.reveal") }}
+              </Button>
+              <Button variant="ghost" size="sm" @click="openMetadataDialog(keyItem)">
+                <Pencil class="mr-1.5 h-4 w-4" />
+                {{ $t("common.edit") }}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <Button variant="outline" size="sm" class="w-full" :aria-label="$t('common.more')">
+                    <MoreHorizontal class="mr-1.5 h-4 w-4" />
+                    {{ $t("common.more") }}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem :disabled="busyKeyId === keyItem.id" @select="handleToggle(keyItem)">
+                    <Power class="h-4 w-4" />
+                    {{
+                      $t(
+                        keyItem.is_enabled
+                          ? "providerEditPage.credentials.disable"
+                          : "providerEditPage.credentials.enable",
+                      )
+                    }}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    :disabled="busyKeyId === keyItem.id"
+                    @select="handleDelete(keyItem)"
+                  >
+                    <Trash2 class="h-4 w-4" />
+                    {{ $t("common.delete") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </template>
+        </MobileCrudCard>
       </div>
-    </div>
+    </template>
 
     <Dialog :open="secretDialogOpen" @update:open="handleSecretDialogOpen">
       <DialogContent class="sm:max-w-xl">
@@ -194,7 +312,7 @@
           v-if="revealedSecret"
           readonly
           class="min-h-32 resize-none bg-gray-50 font-mono text-sm"
-          :value="revealedSecret.api_key"
+          :model-value="revealedSecret.api_key"
         />
         <DialogFooter>
           <template v-if="revealTargetKey && !revealedSecret">
@@ -224,6 +342,7 @@
 import { onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -235,9 +354,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import * as providerService from "@/services/providers";
 import {
@@ -251,6 +378,7 @@ import {
   Eye,
   KeyRound,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Plus,
   Power,

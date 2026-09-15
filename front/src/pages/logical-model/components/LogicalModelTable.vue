@@ -26,9 +26,9 @@ defineEmits<{
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-lg border border-border bg-background">
-    <Table>
-      <TableHeader>
+  <div class="app-table-region overflow-hidden rounded-lg border border-border bg-background">
+    <Table scroll>
+      <TableHeader sticky>
         <TableRow class="bg-muted/50 hover:bg-muted/50">
           <TableHead>{{ $t("logicalModelPage.table.logical") }}</TableHead>
           <TableHead>{{ $t("logicalModelPage.table.target") }}</TableHead>

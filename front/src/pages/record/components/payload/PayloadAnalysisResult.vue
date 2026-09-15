@@ -54,7 +54,7 @@
 
     <template v-else-if="kind === 'text-inspect'">
       <pre
-        class="max-h-[32rem] overflow-auto rounded-md border border-gray-200 bg-gray-50 p-3 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-gray-700"
+        class="rounded-md border border-gray-200 bg-gray-50 p-3 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-gray-700"
         tabindex="0"
       >{{ result.text }}</pre>
     </template>
@@ -82,7 +82,7 @@
       <p class="text-sm text-gray-600">
         {{ t("recordPage.payload.workbench.diffSummary", { count: result.differencesReturned }) }}
       </p>
-      <div class="max-h-[36rem] divide-y divide-gray-100 overflow-auto rounded-md border border-gray-200" tabindex="0">
+      <div class="divide-y divide-gray-100 rounded-md border border-gray-200" tabindex="0">
         <div v-for="(entry, index) in visibleItems(result.differences)" :key="index" class="p-3">
           <div class="flex flex-wrap items-center gap-2">
             <Badge variant="outline" class="font-mono text-[10px]">{{ entry.kind }}</Badge>
@@ -124,7 +124,7 @@
               {{ readLabel(stage.readVerified) }}
             </span>
           </div>
-          <div class="max-h-[28rem] divide-y divide-gray-100 overflow-auto" tabindex="0">
+          <div class="divide-y divide-gray-100" tabindex="0">
             <div v-for="hit in visibleItems(stage.hits)" :key="String(hit.occurrence)" class="p-3 text-xs">
               <p class="font-mono text-gray-500">
                 #{{ hit.occurrence }} · {{ t("recordPage.payload.workbench.line", { line: hit.line }) }} ·
@@ -156,23 +156,14 @@
               {{ readLabel(stage.readVerified) }}
             </span>
           </div>
-          <div class="max-h-[32rem] divide-y divide-gray-100 overflow-auto" tabindex="0">
-            <article v-for="event in visibleItems(stage.matches)" :key="String(event.order)" class="space-y-1 p-3 text-xs">
-              <p class="font-mono text-gray-500">
-                #{{ event.order }} · [{{ asRecord(event.rawApplicationByteRange).start }}, {{ asRecord(event.rawApplicationByteRange).end }}) ·
-                {{ event.dispatched ? t("recordPage.payload.workbench.dispatched") : t("recordPage.payload.workbench.notDispatched") }}
-              </p>
-              <p v-for="field in ['event', 'id', 'data']" :key="field" class="break-words" :class="field === 'data' ? 'font-mono' : ''">
-                <span class="font-sans text-gray-400">{{ field }}</span>
-                {{ preview(event[field]) || "/" }}
-                <span v-if="truncatedPreview(event[field])" class="font-sans text-amber-700">{{ t("recordPage.payload.workbench.previewTruncated") }}</span>
-              </p>
-              <div class="flex flex-wrap gap-1 pt-1">
-                <Button v-for="field in ['event', 'id', 'data']" :key="field" variant="ghost" size="sm" class="h-7 px-2" :disabled="!preview(event[field])" @click="copyPreview(event[field])">
-                  {{ t("recordPage.payload.output.copyField", { field }) }}
-                </Button>
-              </div>
-            </article>
+          <div class="divide-y divide-gray-100" tabindex="0">
+            <SseEventRow
+              v-for="event in sseItems(stage)"
+              :key="String(event.order)"
+              :event="event"
+              :direction="stage.direction"
+              @copy="copyPreview"
+            />
           </div>
           <div v-if="stage.eofTail" class="border-t border-gray-100 bg-gray-50 p-3 text-xs">
             <p class="font-medium text-gray-600">{{ t("recordPage.payload.output.eofTail") }}</p>
@@ -231,7 +222,9 @@ import {
   exportResultKind,
   markedPreviewText,
 } from "../../payload-analysis/output";
+import type { SseRecordView } from "../../payload-analysis/sse/parser";
 import PayloadJsonEvidence from "./PayloadJsonEvidence.vue";
+import SseEventRow from "./SseEventRow.vue";
 
 const props = defineProps<{
   slot: PayloadAnalysisResultSlot;
@@ -260,6 +253,8 @@ const array = (value: unknown): Array<Record<string, any>> =>
 const asRecord = (value: unknown): Record<string, any> =>
   value && typeof value === "object" ? (value as Record<string, any>) : {};
 const visibleItems = (value: unknown) => array(value).slice(0, visibleCount.value);
+const sseItems = (stage: Record<string, any>) =>
+  array(stage.matches).slice(0, visibleCount.value) as SseRecordView[];
 const preview = (value: unknown) => {
   if (typeof value === "string") return value;
   const object = asRecord(value);

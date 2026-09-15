@@ -1,6 +1,13 @@
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::service::{admin::mutation::AdminMutationRunner, catalog::CatalogService};
-use cyder_database::TestDatabase;
+use chrono::NaiveDate;
+use cyder_database::{
+    TestDatabase,
+    fx_rate::{FxAutomaticObservationInput, FxRateRepository},
+};
+use cyder_domain::fx::{FxObservationCandidate, FxRatio};
 
 fn source_state(
     automatic_enabled: bool,
@@ -150,4 +157,84 @@ fn fx_rate_mutation_event_keys_are_operation_specific_and_exhaustive() {
             "manager.fx_rate_refresh_completed",
         ]
     );
+}
+
+fn automatic_input(at: i64, cny_numerator: i64, marker: u8) -> FxAutomaticObservationInput {
+    let legs = [
+        (
+            CurrencyCode::parse("CNY").unwrap(),
+            FxRatio::try_new(cny_numerator, 4).unwrap(),
+        ),
+        (
+            CurrencyCode::parse("USD").unwrap(),
+            FxRatio::try_new(5, 4).unwrap(),
+        ),
+        (
+            CurrencyCode::parse("JPY").unwrap(),
+            FxRatio::try_new(150, 1).unwrap(),
+        ),
+        (
+            CurrencyCode::parse("GBP").unwrap(),
+            FxRatio::try_new(4, 5).unwrap(),
+        ),
+    ]
+    .into_iter()
+    .collect::<BTreeMap<_, _>>();
+    let date = NaiveDate::from_ymd_opt(2026, 8, 24).unwrap();
+    let candidate = FxObservationCandidate::ecb(date, date, at, &legs).unwrap();
+    FxAutomaticObservationInput::try_new(candidate, at, at, [marker; 32]).unwrap()
+}
+
+#[tokio::test]
+async fn current_rates_choose_each_pair_without_global_page_or_float_inversion() {
+    let database = TestDatabase::new_sqlite_default("r76-fx-current-rates.sqlite").await;
+    for (index, at) in [100, 200, 300, 400, 500, 600].into_iter().enumerate() {
+        FxRateRepository::append_automatic(
+            database.runtime().as_ref(),
+            automatic_input(at, 35 + index as i64, index as u8 + 1),
+        )
+        .await
+        .unwrap();
+    }
+    FxRateRepository::append_automatic(
+        database.runtime().as_ref(),
+        automatic_input(i64::MAX / 2, 999, 99),
+    )
+    .await
+    .unwrap();
+
+    let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
+    let runner = Arc::new(AdminMutationRunner::new(catalog));
+    let service = FxRateAdminService::new(
+        Arc::clone(&runner),
+        Arc::new(FxRateService::new(
+            database.runtime(),
+            Arc::new(reqwest::Client::new()),
+        )),
+        CostAnalysisTimezone::parse("UTC").unwrap(),
+    );
+    let current = service.current().await.unwrap();
+    assert_eq!(current.pairs.len(), 4);
+
+    let cny = &current.pairs[0];
+    assert_eq!(cny.base_currency, "USD");
+    assert_eq!(cny.quote_currency, "CNY");
+    assert_eq!(cny.status, FxCurrentPairStatus::Available);
+    assert_eq!(cny.history.len(), 5);
+    assert_eq!(cny.current.as_ref().unwrap().observed_at, 600);
+    assert_eq!(cny.current.as_ref().unwrap().rate_numerator, "8");
+    assert_eq!(cny.current.as_ref().unwrap().rate_denominator, "1");
+    assert_eq!(cny.history[4].observed_at, 200);
+
+    let eur = &current.pairs[1];
+    assert_eq!(eur.current.as_ref().unwrap().source_base_currency, "EUR");
+    assert_eq!(eur.current.as_ref().unwrap().source_quote_currency, "USD");
+    assert!(eur.current.as_ref().unwrap().inverted);
+    assert_eq!(eur.current.as_ref().unwrap().rate_numerator, "4");
+    assert_eq!(eur.current.as_ref().unwrap().rate_denominator, "5");
+    assert!(current.pairs.iter().all(|pair| {
+        pair.current
+            .as_ref()
+            .is_some_and(|point| point.observed_at < i64::MAX / 2)
+    }));
 }

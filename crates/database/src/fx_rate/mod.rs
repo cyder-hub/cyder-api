@@ -19,6 +19,7 @@ pub const FX_OBSERVATION_QUERY_COUNT: usize = 2;
 pub const FX_SAME_CURRENCY_RESOLVE_QUERY_COUNT: usize = 1;
 pub const FX_PAIR_RESOLVE_QUERY_COUNT: usize = 1;
 pub const MAX_FX_FACT_LIST_LIMIT: i64 = 200;
+pub const FX_CURRENT_HISTORY_LIMIT: i64 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FxAutomaticObservationInput {
@@ -151,6 +152,12 @@ pub struct FxRateFactListItem {
 pub struct FxRateFactListPage {
     pub items: Vec<FxRateFactListItem>,
     pub next_cursor: Option<FxRateFactCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FxRatePairHistory {
+    pub direct: Vec<FxRateFactListItem>,
+    pub inverse: Vec<FxRateFactListItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

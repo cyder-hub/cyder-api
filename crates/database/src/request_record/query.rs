@@ -5,6 +5,11 @@ use super::read::{
     RequestRecordHistory, RequestRecordListHttpFacts, RequestRecordListProjectionRow,
 };
 use super::*;
+use crate::cost_usd::{
+    _postgres_model as cost_usd_postgres_model, _sqlite_model as cost_usd_sqlite_model,
+    decode_fact_row as decode_cost_usd_fact_row,
+    decode_initial_payload_row as decode_cost_usd_initial_payload_row,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct KeysetCursor {
@@ -1141,6 +1146,74 @@ impl RequestRecordRepository {
             UsageFactRepository::load_for_request_records(database, &[row.record_id()]).await?;
         let fact = facts.remove(&row.record_id());
         Ok((row, fact))
+    }
+
+    pub async fn get_usd_evidence_by_request_id(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<RequestUsdEvidence> {
+        let row = Self::get_by_request_id(database, request_id).await?;
+        let record_id = row.record_id();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(cost_usd_postgres_model, cost_usd_sqlite_model),
+                        {
+                            let initial_payload =
+                                diesel_async::RunQueryDsl::first::<CostUsdInitialPayloadRowDb>(
+                                    request_record_usd_initial::table
+                                        .filter(
+                                            request_record_usd_initial::dsl::request_record_id
+                                                .eq(record_id),
+                                        )
+                                        .select(CostUsdInitialPayloadRowDb::as_select()),
+                                    &mut **conn,
+                                )
+                                .await
+                                .optional()
+                                .map_err(|error| {
+                                    PersistenceError::DatabaseFatal(Some(format!(
+                                        "Failed to read initial USD payload: {error}"
+                                    )))
+                                })?
+                                .map(|row| decode_cost_usd_initial_payload_row(row.from_db()))
+                                .transpose()
+                                .map_err(|error| {
+                                    PersistenceError::DatabaseFatal(Some(format!(
+                                        "Initial USD payload integrity failed: {error}"
+                                    )))
+                                })?;
+                            let fact = diesel_async::RunQueryDsl::first::<CostUsdFactRowDb>(
+                                cost_usd_fact::table
+                                    .filter(cost_usd_fact::dsl::request_record_id.eq(record_id))
+                                    .select(CostUsdFactRowDb::as_select()),
+                                &mut **conn,
+                            )
+                            .await
+                            .optional()
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "Failed to read USD fact: {error}"
+                                )))
+                            })?
+                            .map(|row| decode_cost_usd_fact_row(row.from_db()))
+                            .transpose()
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "USD fact integrity failed: {error}"
+                                )))
+                            })?;
+                            Ok(RequestUsdEvidence {
+                                initial_payload,
+                                fact,
+                            })
+                        }
+                    )
+                })
+            })
+            .await
     }
 
     pub async fn get_by_record_id_for_metrics(

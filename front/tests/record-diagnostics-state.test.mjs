@@ -34,7 +34,7 @@ const timeline = (requestId, events = []) => ({
   events,
 });
 
-test("Timeline, Patch, and Transform share one in-flight request and cache a zero-event result", async () => {
+test("Unified diagnostics timeline shares one in-flight request and caches a zero-event result", async () => {
   const pending = deferred();
   const calls = [];
   const state = useRecordDiagnostics((key) => key, {
@@ -124,11 +124,13 @@ test("reset discards a late response without writing closed Drawer state", async
   assert.equal(state.diagnostics.value, null);
 });
 
-test("typed service and Reka Tabs stay conditionally lazy, value-free, keyboard-ready primitives", async () => {
-  const [service, types, page, tabs, list, trigger, content] = await Promise.all([
+test("diagnostics keeps top-level tabs while removing the nested timeline tabs", async () => {
+  const [service, types, page, drawer, diagnosticsPanel, tabs, list, trigger, content] = await Promise.all([
     readSource("src/services/records.ts"),
     readSource("src/services/types/records.ts"),
     readSource("src/pages/record/RecordPage.vue"),
+    readSource("src/pages/record/components/RecordDetailDrawer.vue"),
+    readSource("src/pages/record/components/RecordDiagnosticsPanel.vue"),
     readSource("src/components/ui/tabs/Tabs.vue"),
     readSource("src/components/ui/tabs/TabsList.vue"),
     readSource("src/components/ui/tabs/TabsTrigger.vue"),
@@ -173,6 +175,12 @@ test("typed service and Reka Tabs stay conditionally lazy, value-free, keyboard-
     /value_json|raw_error|arbitrary_context|Record<string|Map</,
   );
   assert.match(page, /useRecordDiagnostics\(t, recordService\)/);
+  for (const tab of ["overview", "diagnostics", "payload"]) {
+    assert.match(drawer, new RegExp(`TabsTrigger value="${tab}"`));
+  }
+  assert.match(diagnosticsPanel, /diagnosticTimelineEntries/);
+  assert.match(diagnosticsPanel, /DiagnosticEventCard/);
+  assert.doesNotMatch(diagnosticsPanel, /Tabs(?:List|Trigger|Content)/);
   assert.match(
     page,
     /recordTabRequiresDiagnostics\(parsed\.recordTab\)[\s\S]*diagnostics\.load\(parsed\.selectedRequestId\)/,

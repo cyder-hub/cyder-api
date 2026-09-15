@@ -430,6 +430,8 @@ pub(in crate::proxy) async fn send_materialized_request(
                     .await
                     .map_err(DispatchStartError::BillingRefresh)?;
                 let request_sent_at = dispatch.pricing_at;
+                let usd_fx = dispatch.usd_fx.clone();
+                let usd_fx_lookup_failed = dispatch.usd_fx_lookup_failed;
                 let billing_context = dispatch
                     .snapshot
                     .ok_or(DispatchStartError::BillingBoundaryCrossed(request_sent_at))?;
@@ -487,6 +489,15 @@ pub(in crate::proxy) async fn send_materialized_request(
                         ResponseVisibility::NotVisible,
                         None,
                         "failed to freeze the immutable BillingContext at dispatch",
+                    )));
+                }
+                if !evidence.freeze_usd_dispatch_context(usd_fx, usd_fx_lookup_failed) {
+                    return Err(DispatchStartError::Evidence(ProxyError::gateway(
+                        ProxyErrorCode::ServerError,
+                        ExecutionStage::Connect,
+                        ResponseVisibility::NotVisible,
+                        None,
+                        "failed to freeze the immutable USD context at dispatch",
                     )));
                 }
                 if let Some(credit_lease) = billing_resolution.take_credit_lease()

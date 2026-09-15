@@ -13,7 +13,9 @@ use crate::service::artifact::{
 };
 use crate::service::cache::CacheError;
 use crate::service::catalog::CatalogService;
-use crate::service::cost_analysis::{CostAnalysisService, CostAnalysisTimezone};
+use crate::service::cost_analysis::{
+    CostAnalysisService, CostAnalysisTimezone, UsdBackfillStartError,
+};
 use crate::service::credit_replenishment::CreditReplenishmentService;
 use crate::service::fx_rate::FxRateService;
 use crate::service::infra::AppInfra;
@@ -321,6 +323,15 @@ impl AppState {
 
     pub(crate) fn cost_analysis(&self) -> &Arc<CostAnalysisService> {
         &self.services.cost_analysis
+    }
+
+    pub(crate) async fn start_usd_backfill(
+        &self,
+    ) -> Result<cyder_database::cost_usd::CostUsdBackfillRun, UsdBackfillStartError> {
+        if self.lifecycle_snapshot().phase != ShutdownPhase::Running {
+            return Err(UsdBackfillStartError::ShuttingDown);
+        }
+        self.cost_analysis().start_usd_backfill().await
     }
 
     pub(crate) fn secret_encryption(&self) -> &Arc<SecretEncryptionService> {

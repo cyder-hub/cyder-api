@@ -66,12 +66,17 @@ pub(crate) struct CostAnalysisService {
     pub(super) rebuild_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub(super) reconciliation_retry_ids: Mutex<BTreeSet<i64>>,
     pub(super) projection_operation_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(super) reconciliation_notify: Arc<tokio::sync::Notify>,
+    pub(super) usd_backfill: tokio::sync::Mutex<super::usd_backfill::UsdBackfillControl>,
     #[cfg(test)]
     pub(super) rebuild_fail_after_batches: std::sync::atomic::AtomicI64,
     #[cfg(test)]
     refresh_epoch_test_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     #[cfg(test)]
     pub(super) rebuild_epoch_test_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    #[cfg(test)]
+    pub(super) usd_backfill_test_pause:
+        Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Notify>)>>,
 }
 
 impl CostAnalysisService {
@@ -84,12 +89,16 @@ impl CostAnalysisService {
             rebuild_tasks: Mutex::new(Vec::new()),
             reconciliation_retry_ids: Mutex::new(BTreeSet::new()),
             projection_operation_gate: Arc::new(tokio::sync::Mutex::new(())),
+            reconciliation_notify: Arc::new(tokio::sync::Notify::new()),
+            usd_backfill: tokio::sync::Mutex::new(super::usd_backfill::UsdBackfillControl::new()),
             #[cfg(test)]
             rebuild_fail_after_batches: std::sync::atomic::AtomicI64::new(-1),
             #[cfg(test)]
             refresh_epoch_test_barrier: Mutex::new(None),
             #[cfg(test)]
             rebuild_epoch_test_barrier: Mutex::new(None),
+            #[cfg(test)]
+            usd_backfill_test_pause: Mutex::new(None),
         }
     }
 
@@ -111,8 +120,8 @@ impl CostAnalysisService {
             Some(barrier);
     }
 
-    #[cfg(test)]
-    pub(crate) async fn refresh_request(
+    #[allow(dead_code)]
+    pub(crate) async fn refresh_request_for_background(
         &self,
         request_record_id: i64,
     ) -> Result<ProjectionRefreshResult, CostAnalysisRefreshError> {
@@ -120,6 +129,14 @@ impl CostAnalysisService {
         // post-commit sink uses try_lock below so bulk work cannot park fanout.
         let _projection_operation = self.projection_operation_gate.lock().await;
         self.refresh_request_under_gate(request_record_id).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn refresh_request(
+        &self,
+        request_record_id: i64,
+    ) -> Result<ProjectionRefreshResult, CostAnalysisRefreshError> {
+        self.refresh_request_for_background(request_record_id).await
     }
 
     async fn refresh_request_under_gate(

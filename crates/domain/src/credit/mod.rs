@@ -27,7 +27,7 @@ pub use ledger::{
 };
 pub use money::{
     CreditAdjustmentOperation, CreditAdjustmentOutcome, CreditAmountError, CreditBalanceProjection,
-    MAX_MANAGER_AMOUNT_MICROS, ManagerAmountMicros,
+    MAX_MANAGER_AMOUNT_MICROS, ManagerAmountMicros, PICOS_PER_UNIT, format_picos_decimal,
 };
 pub use plan::{
     CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION, CreditReplenishmentPlanPayload,

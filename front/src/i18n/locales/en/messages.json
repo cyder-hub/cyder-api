@@ -20,6 +20,47 @@
     "noData": "No providers found. Click 'Add New Provider' to get started.",
     "subtitle": "Default start page for new integrations.",
     "deleteSuccess": "Deleted successfully",
+    "balance": {
+      "query": "Query balances",
+      "querying": "Querying balances...",
+      "lastUpdated": "Balance snapshot updated {time}",
+      "loadFailed": "The balance query failed. The previous snapshot is still shown.",
+      "openDetails": "Open balance details for {provider}. Status: {status}",
+      "detailsTitle": "Balance details · {provider}",
+      "detailsDescription": "This temporary snapshot is kept only in the current browser session and is not persisted.",
+      "statusLabel": "Status",
+      "amount": "Balance",
+      "noAmount": "No balance available",
+      "results": "Credential results",
+      "resultCounts": "{success} succeeded · {failure} failed",
+      "key": "Credential",
+      "noDescription": "No description",
+      "attemptedAt": "Started",
+      "completedAt": "Completed",
+      "duration": "Duration",
+      "durationMs": "{duration} ms",
+      "httpStatus": "HTTP {status}",
+      "status": {
+        "SUCCESS": "Succeeded",
+        "PARTIAL": "Partially succeeded",
+        "FAILED": "Failed"
+      },
+      "errors": {
+        "CREDENTIAL_UNAVAILABLE": "The credential is no longer available.",
+        "PROXY_NOT_CONFIGURED": "The configured proxy is unavailable.",
+        "AUTH_FAILED": "The upstream rejected the credential.",
+        "TIMEOUT": "The upstream query timed out.",
+        "CONNECT_ERROR": "The upstream could not be reached.",
+        "UPSTREAM_HTTP_ERROR": "The upstream returned an unsuccessful response.",
+        "RESPONSE_TOO_LARGE": "The upstream response exceeded the safe size limit.",
+        "UNSUPPORTED_ENCODING": "The upstream response encoding is unsupported.",
+        "INVALID_JSON": "The upstream response was not valid JSON.",
+        "EXPRESSION_ERROR": "The configured balance expression could not read this response.",
+        "CANCELLED": "The balance query was cancelled.",
+        "INTERNAL_ERROR": "The balance query could not be completed.",
+        "SUM_OVERFLOW": "Successful balances could not be combined within the supported range."
+      }
+    },
     "summary": {
       "total": "Total Providers",
       "enabled": "Enabled",
@@ -39,6 +80,7 @@
       "models": "Models",
       "apiKeys": "API Keys",
       "sources": "Sources",
+      "balance": "Balance",
       "status": "Status"
     },
     "sources": {
@@ -3925,6 +3967,46 @@
       "placeholderApiKeyDescription": "Optional description for the first API key",
       "placeholderProviderName": "Optional, for example DeepSeek",
       "placeholderProviderKey": "Required, for example ds"
+    },
+    "balanceQuery": {
+      "title": "Balance Query",
+      "description": "Configure this Provider's own balance lookup. It is independent of Sources and query results are never saved.",
+      "optionsLoading": "Loading authentication and currency options…",
+      "optionsFailed": "The complete authentication and currency options could not be loaded. This configuration cannot be saved.",
+      "saveOnlyHelp": "Saving does not contact the upstream service. Balances are queried manually from the Provider list.",
+      "url": "Query URL",
+      "urlPlaceholder": "https://api.example.com/account/balance",
+      "urlHelp": "Enter the complete HTTP(S) GET URL. It is never joined to a Source base URL.",
+      "authType": "Authentication",
+      "authTypePlaceholder": "Select authentication",
+      "currency": "Currency",
+      "currencyPlaceholder": "Select currency",
+      "useProxy": "Use Global Proxy",
+      "useProxyHelp": "Applies only to balance queries and never inherits a Source proxy setting.",
+      "expression": "Amount Expression",
+      "expressionPlaceholder": "num(\"/balance\")",
+      "expressionHelp": "Supports only num(JSON Pointer), decimal constants, arithmetic, parentheses, and unary signs.",
+      "cancelChanges": "Cancel Balance Changes",
+      "revisionConflict": "The Provider changed elsewhere. Its latest state was loaded and your balance draft was preserved; review it before saving again.",
+      "conflictRefreshFailed": "The Provider revision conflicted and the latest balance configuration could not be loaded. Refresh the page and retry.",
+      "saveFailed": "Failed to save the balance configuration: {error}",
+      "authTypes": {
+        "BEARER_API_KEY": "Bearer API Key",
+        "ANTHROPIC_API_KEY": "Anthropic x-api-key",
+        "GEMINI_API_KEY": "Gemini x-goog-api-key",
+        "VERTEX_OAUTH": "Vertex OAuth"
+      },
+      "validation": {
+        "OPTIONS_UNAVAILABLE": "Load the complete authentication and currency options before saving.",
+        "URL_REQUIRED": "Query URL is required.",
+        "URL_INVALID": "Query URL must be a complete HTTP(S) URL without user information or a fragment.",
+        "URL_TOO_LONG": "Query URL cannot exceed 4096 bytes.",
+        "AUTH_TYPE_INVALID": "Select an authentication type supplied by the server.",
+        "CURRENCY_REQUIRED": "Select a currency.",
+        "CURRENCY_INVALID": "Only CNY or USD can currently be selected.",
+        "EXPRESSION_REQUIRED": "Amount expression is required.",
+        "EXPRESSION_TOO_LONG": "Amount expression cannot exceed 2048 bytes."
+      }
     },
     "credentials": {
       "items": "credentials",

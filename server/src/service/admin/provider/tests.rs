@@ -6,7 +6,10 @@ use crate::service::admin::mutation::AdminMutationRunner;
 use crate::service::catalog::CatalogService;
 use crate::service::secret_encryption::SecretEncryptionService;
 use cyder_database::TestDatabase;
+use cyder_database::provider::ProviderVersionedRepository;
+use cyder_domain::cost::rate_card::CurrencyCode;
 use cyder_domain::enums::{ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType};
+use cyder_domain::provider::balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig};
 
 fn service(catalog: Arc<CatalogService>) -> ProviderAdminService {
     let secret_config: SecretEncryptionConfig = serde_yaml::from_str(
@@ -63,6 +66,275 @@ fn source(profile_type: UpstreamProfileType) -> UpstreamSourceCreateInput {
     }
 }
 
+fn balance_config(url: &str, currency: &str) -> ProviderBalanceQueryConfig {
+    ProviderBalanceQueryConfig {
+        url: url.to_string(),
+        auth_type: ProviderBalanceAuthType::BearerApiKey,
+        currency: CurrencyCode::parse(currency).unwrap(),
+        use_proxy: false,
+        expression: "num(\"/balance\")".to_string(),
+    }
+}
+
+#[tokio::test]
+async fn provider_admin_balance_config_has_explicit_three_state_cas_without_versions() {
+    let database = TestDatabase::new_sqlite_default("provider-admin-balance-config.sqlite").await;
+    let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
+    let service = service(catalog);
+    let created = service
+        .create_provider(ProviderUpsertInput {
+            name: "Balance Provider".to_string(),
+            key: "balance-provider".to_string(),
+            is_enabled: Some(true),
+            initial_source: None,
+            provider_api_key_mode: Some(ProviderApiKeyMode::Queue),
+        })
+        .await
+        .unwrap();
+    assert!(created.provider.balance_query_config.is_none());
+    let initial = ProviderVersionedRepository::get(&database.runtime(), created.id)
+        .await
+        .unwrap();
+
+    let configured = service
+        .update_provider(
+            created.id,
+            ProviderUpdateInput {
+                expected_revision: 0,
+                name: created.name.clone(),
+                is_enabled: None,
+                provider_api_key_mode: None,
+                default_source_id: None,
+                balance_query_config: Some(Some(balance_config(
+                    "https://balance.example.com/account",
+                    "CNY",
+                ))),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(configured.revision, 1);
+    assert_eq!(
+        configured
+            .balance_query_config
+            .as_ref()
+            .unwrap()
+            .currency
+            .as_str(),
+        "CNY"
+    );
+    let after_config = ProviderVersionedRepository::get(&database.runtime(), created.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        after_config.root.current_version_id,
+        initial.root.current_version_id
+    );
+    assert_eq!(after_config.current.version_no, initial.current.version_no);
+
+    let omitted = service
+        .update_provider(
+            created.id,
+            ProviderUpdateInput {
+                expected_revision: 1,
+                name: created.name.clone(),
+                is_enabled: None,
+                provider_api_key_mode: None,
+                default_source_id: None,
+                balance_query_config: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(omitted.revision, 1);
+    assert_eq!(
+        omitted
+            .balance_query_config
+            .as_ref()
+            .unwrap()
+            .currency
+            .as_str(),
+        "CNY"
+    );
+
+    let replaced = service
+        .update_provider(
+            created.id,
+            ProviderUpdateInput {
+                expected_revision: 1,
+                name: created.name.clone(),
+                is_enabled: None,
+                provider_api_key_mode: None,
+                default_source_id: None,
+                balance_query_config: Some(Some(balance_config(
+                    "https://balance.example.com/v2/account",
+                    "USD",
+                ))),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(replaced.revision, 2);
+    assert_eq!(
+        replaced
+            .balance_query_config
+            .as_ref()
+            .unwrap()
+            .currency
+            .as_str(),
+        "USD"
+    );
+
+    let cleared = service
+        .update_provider(
+            created.id,
+            ProviderUpdateInput {
+                expected_revision: 2,
+                name: created.name.clone(),
+                is_enabled: None,
+                provider_api_key_mode: None,
+                default_source_id: None,
+                balance_query_config: Some(None),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleared.revision, 3);
+    assert!(cleared.balance_query_config.is_none());
+
+    let invalid = service
+        .update_provider(
+            created.id,
+            ProviderUpdateInput {
+                expected_revision: 3,
+                name: created.name.clone(),
+                is_enabled: None,
+                provider_api_key_mode: None,
+                default_source_id: None,
+                balance_query_config: Some(Some(balance_config("file:///secret", "USD"))),
+            },
+        )
+        .await;
+    assert!(matches!(invalid, Err(ProviderAdminError::InvalidInput(_))));
+    let unchanged = service.get_provider(created.id).await.unwrap();
+    assert_eq!(unchanged.revision, 3);
+    assert!(unchanged.balance_query_config.is_none());
+
+    let stale = service
+        .update_provider(
+            created.id,
+            ProviderUpdateInput {
+                expected_revision: 2,
+                name: created.name.clone(),
+                is_enabled: None,
+                provider_api_key_mode: None,
+                default_source_id: None,
+                balance_query_config: Some(Some(balance_config(
+                    "https://balance.example.com/stale",
+                    "USD",
+                ))),
+            },
+        )
+        .await;
+    assert!(matches!(
+        stale,
+        Err(ProviderAdminError::RevisionConflict {
+            provider_id,
+            expected_revision: 2,
+        }) if provider_id == created.id
+    ));
+}
+
+#[tokio::test]
+async fn provider_summary_balance_availability_tracks_provider_and_credential_lifecycle() {
+    let database = TestDatabase::new_sqlite_default("provider-admin-balance-summary.sqlite").await;
+    let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
+    let service = service(catalog);
+    let created = service
+        .create_provider(ProviderUpsertInput {
+            name: "Balance Summary".to_string(),
+            key: "balance-summary".to_string(),
+            is_enabled: Some(true),
+            initial_source: None,
+            provider_api_key_mode: Some(ProviderApiKeyMode::Queue),
+        })
+        .await
+        .unwrap();
+    let configured = service
+        .update_provider(
+            created.id,
+            ProviderUpdateInput {
+                expected_revision: 0,
+                name: created.name.clone(),
+                is_enabled: None,
+                provider_api_key_mode: None,
+                default_source_id: None,
+                balance_query_config: Some(Some(balance_config(
+                    "https://balance.example.com/account",
+                    "USD",
+                ))),
+            },
+        )
+        .await
+        .unwrap();
+    let unavailable_without_key = service.list_provider_summaries().await.unwrap();
+    assert!(!unavailable_without_key[0].balance_query_available);
+
+    let key = service
+        .create_provider_credential(
+            created.id,
+            CreateProviderCredentialInput {
+                api_key: "balance-summary-secret".to_string(),
+                description: Some("balance key".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(service.list_provider_summaries().await.unwrap()[0].balance_query_available);
+
+    service
+        .update_provider_credential(
+            created.id,
+            key.id,
+            UpdateProviderCredentialInput {
+                description: key.description.clone(),
+                is_enabled: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!service.list_provider_summaries().await.unwrap()[0].balance_query_available);
+
+    service
+        .update_provider_credential(
+            created.id,
+            key.id,
+            UpdateProviderCredentialInput {
+                description: key.description,
+                is_enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(service.list_provider_summaries().await.unwrap()[0].balance_query_available);
+
+    service
+        .update_provider(
+            created.id,
+            ProviderUpdateInput {
+                expected_revision: configured.revision,
+                name: created.name.clone(),
+                is_enabled: Some(false),
+                provider_api_key_mode: None,
+                default_source_id: None,
+                balance_query_config: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!service.list_provider_summaries().await.unwrap()[0].balance_query_available);
+}
+
 #[tokio::test]
 async fn provider_admin_appends_versions_and_rejects_stale_cas() {
     let database = TestDatabase::new_sqlite_default("provider-admin-terminal-cas.sqlite").await;
@@ -90,6 +362,7 @@ async fn provider_admin_appends_versions_and_rejects_stale_cas() {
                 is_enabled: Some(true),
                 provider_api_key_mode: Some(ProviderApiKeyMode::Random),
                 default_source_id: None,
+                balance_query_config: None,
             },
         )
         .await
@@ -110,10 +383,17 @@ async fn provider_admin_appends_versions_and_rejects_stale_cas() {
                 is_enabled: None,
                 provider_api_key_mode: None,
                 default_source_id: None,
+                balance_query_config: None,
             },
         )
         .await;
-    assert!(matches!(stale, Err(ProviderAdminError::InvalidInput(_))));
+    assert!(matches!(
+        stale,
+        Err(ProviderAdminError::RevisionConflict {
+            provider_id,
+            expected_revision: 0,
+        }) if provider_id == created.provider.id
+    ));
 }
 
 #[tokio::test]
@@ -153,6 +433,7 @@ async fn source_creation_requires_explicit_provider_default_cas() {
                 is_enabled: None,
                 provider_api_key_mode: None,
                 default_source_id: Some(Some(created.id)),
+                balance_query_config: None,
             },
         )
         .await

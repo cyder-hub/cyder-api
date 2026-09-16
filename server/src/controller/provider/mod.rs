@@ -26,6 +26,7 @@ use cyder_database::{
 };
 use cyder_domain::logical_model::LogicalPublicNameImpactFingerprint;
 use cyder_domain::model::Model;
+use cyder_domain::provider::balance::ProviderBalanceQueryConfig;
 use cyder_domain::provider::{
     ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem, UpstreamSource,
 };
@@ -65,6 +66,8 @@ use cyder_domain::enums::{
     UpstreamProtocol,
 };
 use cyder_transform::{finalize_request_data, validate_final_generation_request};
+
+mod balance;
 
 #[derive(Serialize)]
 struct ProviderModelDetailResponse {
@@ -499,6 +502,8 @@ struct UpdateProviderPayload {
     pub credential_selection_mode: Option<ProviderApiKeyMode>,
     #[serde(default, with = "serde_with::rust::double_option")]
     pub default_source_id: Option<Option<i64>>,
+    #[serde(default, with = "serde_with::rust::double_option")]
+    pub balance_query_config: Option<Option<ProviderBalanceQueryConfig>>,
 }
 
 #[derive(Deserialize)]
@@ -566,6 +571,18 @@ async fn update_provider(
     Path(id): Path<i64>,
     Json(payload): Json<UpdateProviderPayload>,
 ) -> Result<HttpResult<ProviderAggregateResponse>, ManagerApiError> {
+    if payload
+        .balance_query_config
+        .as_ref()
+        .and_then(Option::as_ref)
+        .is_some_and(|config| config.use_proxy)
+    {
+        app_state
+            .infra()
+            .provider_client(true)
+            .await
+            .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?;
+    }
     let updated_provider = app_state
         .admin()
         .provider
@@ -577,6 +594,7 @@ async fn update_provider(
                 is_enabled: payload.is_enabled,
                 provider_api_key_mode: payload.credential_selection_mode,
                 default_source_id: payload.default_source_id,
+                balance_query_config: payload.balance_query_config,
             },
         )
         .await?;
@@ -845,6 +863,8 @@ pub(super) fn create_provider_router() -> StateRouter {
             .route("/bootstrap", post(bootstrap_provider))
             // .route("/commit", post(full_commit)) // Removed full_commit route
             .route("/summary/list", get(list_summary))
+            .route("/balance-query/options", get(balance::options))
+            .route("/balances/query", post(balance::query))
             .route("/list", get(list))
             .route("/detail/list", get(list_provider_details))
             .route("/{id}", get(get_provider))

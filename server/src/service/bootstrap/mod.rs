@@ -337,6 +337,11 @@ impl AppStateBuilder {
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
             &config.secret_encryption,
         ));
+        let provider_balance =
+            Arc::new(crate::service::provider_balance::ProviderBalanceService::new());
+        let account_balance = Arc::new(
+            crate::service::account_balance::AccountBalanceService::new(Arc::clone(&database)),
+        );
         let fx_rate = Arc::new(FxRateService::new(
             Arc::clone(&database),
             infra
@@ -397,6 +402,8 @@ impl AppStateBuilder {
             metrics,
             cost_analysis,
             secret_encryption,
+            provider_balance,
+            account_balance,
         };
         let runtime = RuntimeContext {
             credit_runtime: Arc::clone(&runtime_backend.credit_runtime),

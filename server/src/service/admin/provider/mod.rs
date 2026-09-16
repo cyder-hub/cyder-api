@@ -33,6 +33,7 @@ use cyder_domain::enums::{
 };
 use cyder_domain::logical_model::{LogicalPublicNameImpactFingerprint, LogicalPublicNameImpactV1};
 use cyder_domain::model::Model;
+use cyder_domain::provider::balance::ProviderBalanceQueryConfig;
 use cyder_domain::provider::{
     ProviderAggregate, ProviderCatalogAggregate, ProviderCredentialSummary, ProviderRoot,
     ProviderSummaryItem, ProviderVersion, ProviderVersionDraft, SourceAggregate, SourceRoot,
@@ -67,6 +68,11 @@ pub enum ProviderAdminError {
     },
     #[error("Provider input is invalid")]
     InvalidInput(Option<String>),
+    #[error("Provider revision is stale")]
+    RevisionConflict {
+        provider_id: i64,
+        expected_revision: i64,
+    },
     #[error("Provider resource was not found")]
     NotFound(Option<String>),
     #[error("Provider API key secret is unavailable")]
@@ -124,6 +130,7 @@ pub struct ProviderUpdateInput {
     pub is_enabled: Option<bool>,
     pub provider_api_key_mode: Option<ProviderApiKeyMode>,
     pub default_source_id: Option<Option<i64>>,
+    pub balance_query_config: Option<Option<ProviderBalanceQueryConfig>>,
 }
 
 #[derive(Debug, Clone)]
@@ -574,6 +581,7 @@ impl ProviderAdminService {
                 current_version_id: provider_version_id,
                 provider_key: input.key,
                 current_name: input.name.clone(),
+                balance_query_config: None,
                 revision: 0,
                 deleted_at: None,
                 created_at: current_time,
@@ -635,6 +643,7 @@ impl ProviderAdminService {
         input: ProviderUpdateInput,
     ) -> Result<ProviderAggregate, ProviderAdminError> {
         let database = self.mutation_runner.database();
+        let expected_revision = input.expected_revision;
         let updated_provider = self
             .run_catalog_write(
                 AdminModelsCatalogWriter::Provider { provider_id: id },
@@ -642,10 +651,18 @@ impl ProviderAdminService {
                     let before = ProviderVersionedRepository::get(&database, id)
                         .await
                         .map_err(map_versioned_provider_error)?;
+                    let balance_query_config = input
+                        .balance_query_config
+                        .unwrap_or_else(|| before.root.balance_query_config.clone());
+                    if let Some(config) = &balance_query_config {
+                        config.validate().map_err(|error| {
+                            ProviderAdminError::InvalidInput(Some(error.to_string()))
+                        })?;
+                    }
                     ProviderVersionedRepository::update_provider(
                         &database,
                         id,
-                        input.expected_revision,
+                        expected_revision,
                         crate::service::id_generator::generate_id(),
                         Utc::now().timestamp_millis(),
                         ProviderVersionDraft {
@@ -658,9 +675,10 @@ impl ProviderAdminService {
                                 .default_source_id
                                 .unwrap_or(before.current.default_source_id),
                         },
+                        balance_query_config,
                     )
                     .await
-                    .map_err(map_versioned_provider_error)?;
+                    .map_err(|error| map_provider_update_error(error, id, expected_revision))?;
                     ProviderVersionedRepository::get(&database, id)
                         .await
                         .map(project_provider_catalog)
@@ -1537,6 +1555,23 @@ fn map_versioned_provider_error(error: ProviderVersionedRepositoryError) -> Prov
     }
 }
 
+fn map_provider_update_error(
+    error: ProviderVersionedRepositoryError,
+    provider_id: i64,
+    expected_revision: i64,
+) -> ProviderAdminError {
+    match error {
+        ProviderVersionedRepositoryError::RevisionConflict
+        | ProviderVersionedRepositoryError::Contract(
+            cyder_domain::provider::ProviderContractError::RevisionConflict,
+        ) => ProviderAdminError::RevisionConflict {
+            provider_id,
+            expected_revision,
+        },
+        other => map_versioned_provider_error(other),
+    }
+}
+
 fn project_provider_catalog(aggregate: ProviderCatalogAggregate) -> ProviderAggregate {
     let default_source_id = aggregate.current.default_source_id;
     ProviderAggregate {
@@ -1545,6 +1580,7 @@ fn project_provider_catalog(aggregate: ProviderCatalogAggregate) -> ProviderAggr
             revision: aggregate.root.revision,
             provider_key: aggregate.root.provider_key,
             name: aggregate.current.name,
+            balance_query_config: aggregate.root.balance_query_config,
             is_enabled: aggregate.current.is_enabled,
             deleted_at: aggregate.root.deleted_at,
             created_at: aggregate.root.created_at,

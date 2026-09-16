@@ -333,7 +333,8 @@ fn provider_credential_error(error: ProviderCredentialError) -> ManagerApiError 
         | ProviderCredentialError::VertexTokenUnavailable
         | ProviderCredentialError::ProxyRequiredButNotConfigured
         | ProviderCredentialError::UnsupportedProtocol
-        | ProviderCredentialError::InvalidAuthHeader => {
+        | ProviderCredentialError::InvalidAuthHeader
+        | ProviderCredentialError::DeadlineExceeded => {
             ManagerApiError::ParamInvalid(Some(error.to_string()))
         }
     }
@@ -422,6 +423,9 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         ManagerApiError::ProviderRuntimeRefreshFailed => {
             "provider configuration was committed, but runtime refresh failed".to_string()
         }
+        ManagerApiError::ProviderBalanceUnavailable => {
+            "Provider balance queries are unavailable while shutting down".to_string()
+        }
         ManagerApiError::PortableConfigRestartRequired => {
             "portable config changed the runtime configuration; restart is required".to_string()
         }
@@ -430,6 +434,9 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         }
         ManagerApiError::LogicalModelRevisionConflict { .. } => {
             "Logical Model revision is stale".to_string()
+        }
+        ManagerApiError::ProviderRevisionConflict { .. } => {
+            "Provider revision is stale".to_string()
         }
         ManagerApiError::LogicalModelTargetInUse { .. } => {
             "resource is referenced by active Logical Models".to_string()
@@ -453,6 +460,7 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         ManagerApiError::Unauthorized(msg) => {
             msg.clone().unwrap_or_else(|| "Unauthorized".to_string())
         }
+        ManagerApiError::Forbidden(msg) => msg.clone().unwrap_or_else(|| "Forbidden".to_string()),
         ManagerApiError::StoreError(msg) => msg
             .clone()
             .unwrap_or_else(|| "Application cache/store operation failed".to_string()),

@@ -29,6 +29,12 @@ Resource V2 使用固定六模块顺序：
 
 启动 YAML、Manager Credential/会话/TOTP、API Key ACL/RPM/并发/请求与 Token 配额、运行计数、Credit 余额/流水、FX、Request/Usage/Cost/Evidence、Artifact、Metrics、日志和外部 Provider 状态都不在包内。
 
+Provider Connectivity 还携带 Provider 根上的可选当前余额查询配置：完整 HTTP(S) GET URL、四类鉴权之一、冻结注册表中的币种代码、是否使用全局代理，以及受限 Decimal/Rhai 表达式。该字段缺失或为 `None` 时不写入 Manifest，因此既有未配置 Resource V2 黄金表示与摘要保持不变，旧包导入后默认为未配置；一旦包中出现该新字段，旧二进制会按 V2 的 `deny_unknown_fields` 边界拒绝，而不会猜测或忽略。配置来自当前 Provider 根并导入目标 Provider 根，不属于 ProviderVersion，也不创建额外版本。余额查询结果、运行错误和上次查询时间永远不进入包。
+
+五字段、鉴权、精确表达式、管理端会话缓存与下游账户接口的完整操作说明见 [Provider 与 API Key 余额查询](provider-balance.md)。
+
+Portable 只迁移 `use_proxy` 选择，不迁移启动 YAML 中的全局代理地址。配置要求代理时，目标部署仍须独立配置全局代理后才能执行余额请求；这不改变 Preview/Apply 的空目标、Secret 或 restart-required 合同。余额配置可能包含带 query 的 URL，因此 Snapshot/Apply 图的 Debug 输出会将其整体隐藏，普通日志和 Receipt 不得输出该字段。
+
 Resource V2 保存当前终态合同。它只导出未删除的当前配置；每张 Rate Card 只保留导出时生效的当前 Version 和最早一个未来 Version，已取消及被取代的历史 Version 不导出。仍被 Model 引用的归档 Rate Card 会随绑定保留。Pricing Adjustment 保留绝对起止时间，已经自然到期的活动不平移或延长。导入为所有 Root/Version/Credential 分配新的本地 ID，并按目标 ID/AAD/当前 encryption key 重新加密 Secret；Provider Credential HMAC 同步重算。
 
 Physical Model 的 public name 在所属 Provider 内唯一，直接请求始终使用 `provider/model` 两段名称；不同 Provider 可以使用相同的 Physical 名。Logical Model 及其公开 Patch 派生名使用独立的单段公共名称目录，因此 Logical 名也可以与某个 Physical 名相同。

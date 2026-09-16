@@ -14,6 +14,7 @@ use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode};
 use cyder_domain::model::{
     Model, ModelRoot, ModelVersion, VersionedModelAggregate, normalize_initial_upstream_name,
 };
+use cyder_domain::provider::balance::ProviderBalanceQueryConfig;
 use cyder_domain::provider::{
     Provider, ProviderAggregate, ProviderCatalogAggregate, ProviderCredentialSummary, ProviderRoot,
     ProviderSummaryItem, ProviderVersion, ProviderVersionDraft, SourceAggregate, SourceRoot,
@@ -22,6 +23,10 @@ use cyder_domain::provider::{
 
 pub(crate) mod source;
 mod versioned_repository;
+
+pub use balance::{
+    ProviderBalanceCredentialTarget, ProviderBalanceQueryRepository, ProviderBalanceQueryTarget,
+};
 
 pub use versioned_repository::{
     ProviderVersionedRepository, ProviderVersionedRepositoryError, VersionedWriteOutcome,
@@ -57,6 +62,7 @@ pub(crate) struct ProviderDb {
     revision: i64,
     provider_key: String,
     name: String,
+    balance_query_config_json: Option<String>,
     is_enabled: bool,
     deleted_at: Option<i64>,
     created_at: i64,
@@ -65,19 +71,63 @@ pub(crate) struct ProviderDb {
 }
 
 impl ProviderDb {
-    pub(crate) fn from_db(self) -> Provider {
-        Provider {
+    pub(crate) fn from_db(self) -> DbResult<Provider> {
+        Ok(Provider {
             id: self.id,
             revision: self.revision,
             provider_key: self.provider_key,
             name: self.name,
+            balance_query_config: deserialize_balance_query_config(self.balance_query_config_json)?,
             is_enabled: self.is_enabled,
             deleted_at: self.deleted_at,
             created_at: self.created_at,
             updated_at: self.updated_at,
             provider_api_key_mode: self.provider_api_key_mode.into(),
-        }
+        })
     }
+}
+
+pub(crate) fn deserialize_balance_query_config(
+    value: Option<String>,
+) -> DbResult<Option<ProviderBalanceQueryConfig>> {
+    value
+        .map(|json| {
+            let config =
+                serde_json::from_str::<ProviderBalanceQueryConfig>(&json).map_err(|_| {
+                    PersistenceError::DatabaseFatal(Some(
+                        "Persisted Provider balance query config is invalid".to_string(),
+                    ))
+                })?;
+            config.validate().map_err(|_| {
+                PersistenceError::DatabaseFatal(Some(
+                    "Persisted Provider balance query config is invalid".to_string(),
+                ))
+            })?;
+            Ok(config)
+        })
+        .transpose()
+}
+
+pub(crate) fn serialize_balance_query_config(
+    value: &Option<ProviderBalanceQueryConfig>,
+) -> DbResult<Option<String>> {
+    if let Some(config) = value {
+        config.validate().map_err(|_| {
+            PersistenceError::ParamInvalid(Some(
+                "Provider balance query config is invalid".to_string(),
+            ))
+        })?;
+    }
+    value
+        .as_ref()
+        .map(|config| {
+            serde_json::to_string(config).map_err(|_| {
+                PersistenceError::InternalServerError(Some(
+                    "Provider balance query config serialization failed".to_string(),
+                ))
+            })
+        })
+        .transpose()
 }
 
 mod _postgres_model {}
@@ -90,6 +140,7 @@ macro_rules! provider_projection {
             provider::dsl::revision,
             provider::dsl::provider_key,
             provider_version::dsl::name,
+            provider::dsl::balance_query_config_json,
             provider_version::dsl::is_enabled,
             provider::dsl::deleted_at,
             provider::dsl::created_at,
@@ -404,15 +455,13 @@ impl ProviderRepository {
                             .select(provider_projection!());
                         let result: Result<ProviderDb, diesel::result::Error> =
                             diesel_async::RunQueryDsl::first(query, &mut **conn).await;
-                        result
-                            .optional()
-                            .map(|row| row.map(ProviderDb::from_db))
-                            .map_err(|error| {
+                        let row = result.optional().map_err(|error| {
                                 PersistenceError::DatabaseFatal(Some(format!(
                                     "Error fetching provider by key '{}': {}",
                                     provider_key_val, error
                                 )))
-                            })
+                            })?;
+                        row.map(ProviderDb::from_db).transpose()
                     })?;
                     match provider {
                         Some(provider) => {
@@ -454,7 +503,7 @@ impl ProviderRepository {
                             .select(provider_projection!());
                         let result: Result<ProviderDb, diesel::result::Error> =
                             diesel_async::RunQueryDsl::first(query, &mut **conn).await;
-                        result.map(ProviderDb::from_db).map_err(|error| {
+                        let row = result.map_err(|error| {
                             if matches!(error, diesel::result::Error::NotFound) {
                                 PersistenceError::ParamInvalid(Some(format!(
                                     "Provider with id {} not found",
@@ -466,7 +515,8 @@ impl ProviderRepository {
                                     target_id_value, error
                                 )))
                             }
-                        })
+                        })?;
+                        ProviderDb::from_db(row)
                     })?;
                     let upstream_sources =
                         crate::provider::UpstreamSourceRepository::list_active_by_provider_id_with_connection(
@@ -497,18 +547,15 @@ impl ProviderRepository {
                             .select(provider_projection!());
                         let result: Result<Vec<ProviderDb>, diesel::result::Error> =
                             diesel_async::RunQueryDsl::load(query, &mut **conn).await;
-                        result
-                            .map(|rows| {
-                                rows.into_iter()
-                                    .map(ProviderDb::from_db)
-                                    .collect::<Vec<_>>()
-                            })
-                            .map_err(|error| {
+                        let rows = result.map_err(|error| {
                                 PersistenceError::DatabaseFatal(Some(format!(
                                     "Failed to list providers: {}",
                                     error
                                 )))
-                            })
+                            })?;
+                        rows.into_iter()
+                            .map(ProviderDb::from_db)
+                            .collect::<DbResult<Vec<_>>>()
                     })?;
                     let provider_ids = providers
                         .iter()
@@ -536,6 +583,11 @@ impl ProviderRepository {
 
     pub async fn list_summary(database: &DatabaseRuntime) -> DbResult<Vec<ProviderSummaryItem>> {
         let mut providers = Self::list_all(database).await?;
+        let balance_available =
+            ProviderBalanceQueryRepository::list_available_provider_ids(database)
+                .await?
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>();
         providers.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(providers
             .into_iter()
@@ -560,6 +612,7 @@ impl ProviderRepository {
                     .iter()
                     .find(|source| source.is_default)
                     .map(|source| source.profile_type),
+                balance_query_available: balance_available.contains(&aggregate.id),
             })
             .collect())
     }
@@ -637,6 +690,7 @@ impl ProviderRepository {
                 current_version_id: new_provider_data.id,
                 provider_key: new_provider_data.provider_key.clone(),
                 current_name: new_provider_data.name.clone(),
+                balance_query_config: None,
                 revision: 0,
                 deleted_at: None,
                 created_at: new_provider_data.created_at,
@@ -690,6 +744,7 @@ impl ProviderRepository {
                     .unwrap_or(current.current.credential_selection_mode),
                 default_source_id: current.current.default_source_id,
             },
+            current.root.balance_query_config.clone(),
         )
         .await
         .map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
@@ -769,6 +824,7 @@ impl ProviderRepository {
                 current_version_id: input.provider_id,
                 provider_key: input.provider_key.clone(),
                 current_name: input.name.clone(),
+                balance_query_config: None,
                 revision: 0,
                 deleted_at: None,
                 created_at: current_time,
@@ -847,6 +903,7 @@ impl ProviderRepository {
                                     .eq(provider_root.current_version_id),
                                 provider::dsl::provider_key.eq(&provider_root.provider_key),
                                 provider::dsl::current_name.eq(&provider_root.current_name),
+                                provider::dsl::balance_query_config_json.eq(None::<String>),
                                 provider::dsl::revision.eq(provider_root.revision),
                                 provider::dsl::deleted_at.eq(provider_root.deleted_at),
                                 provider::dsl::created_at.eq(provider_root.created_at),
@@ -1264,6 +1321,7 @@ fn provider_api_key_selection_from_row(
 pub struct ProviderApiKeyRepository;
 
 mod api_key;
+mod balance;
 
 #[cfg(test)]
 mod tests;

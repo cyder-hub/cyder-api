@@ -8,7 +8,8 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use cyder_domain::{
     canonical::ContentDigest, cost::rate_card::ValidatedPricingPayloadV1, enums::ModelKind,
-    portable_config::v2::MAX_RESOURCE_ITEMS, request_patch::RequestPatchRulesPayload,
+    portable_config::v2::MAX_RESOURCE_ITEMS, provider::balance::ProviderBalanceQueryConfig,
+    request_patch::RequestPatchRulesPayload,
 };
 use diesel::{
     QueryableByName,
@@ -37,7 +38,7 @@ macro_rules! load_rows {
     }};
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderSnapshot {
     pub id: i64,
     pub provider_key: String,
@@ -45,6 +46,25 @@ pub struct ProviderSnapshot {
     pub is_enabled: bool,
     pub credential_selection_mode: String,
     pub default_source_id: Option<i64>,
+    pub balance_query_config: Option<ProviderBalanceQueryConfig>,
+}
+
+impl std::fmt::Debug for ProviderSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderSnapshot")
+            .field("id", &self.id)
+            .field("provider_key", &self.provider_key)
+            .field("name", &self.name)
+            .field("is_enabled", &self.is_enabled)
+            .field("credential_selection_mode", &self.credential_selection_mode)
+            .field("default_source_id", &self.default_source_id)
+            .field(
+                "balance_query_config",
+                &self.balance_query_config.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,7 +419,7 @@ impl PortableConfigSnapshot {
                                 .await
                                 .map_err(|error| db_error("set snapshot isolation", error))?;
                             }
-                            let providers = load_rows!(conn, "SELECT p.id, p.provider_key, v.name, v.is_enabled, CAST(v.credential_selection_mode AS TEXT) AS credential_selection_mode, v.default_source_id FROM provider p JOIN provider_version v ON v.id = p.current_version_id AND v.provider_id = p.id WHERE p.deleted_at IS NULL ORDER BY p.provider_key, p.id", ProviderRow, "provider")?;
+                            let providers = load_rows!(conn, "SELECT p.id, p.provider_key, v.name, v.is_enabled, CAST(v.credential_selection_mode AS TEXT) AS credential_selection_mode, v.default_source_id, p.balance_query_config_json FROM provider p JOIN provider_version v ON v.id = p.current_version_id AND v.provider_id = p.id WHERE p.deleted_at IS NULL ORDER BY p.provider_key, p.id", ProviderRow, "provider")?;
                             barrier.pause().await;
                             let sources = load_rows!(conn, "SELECT s.id, s.provider_id, CAST(s.wire_family AS TEXT) AS wire_family, CAST(s.profile_type AS TEXT) AS profile_type, CAST(v.reported_cost_profile AS TEXT) AS reported_cost_profile, v.base_url, v.use_proxy, v.chat_completions_enabled, v.chat_completions_path_override, v.embeddings_enabled, v.embeddings_path_override, v.rerank_enabled, v.rerank_path_override, v.is_enabled FROM upstream_source s JOIN upstream_source_version v ON v.id = s.current_version_id AND v.source_id = s.id JOIN provider p ON p.id = s.provider_id AND p.deleted_at IS NULL WHERE s.deleted_at IS NULL ORDER BY s.provider_id, s.wire_family, s.id", SourceRow, "upstream_source")?;
                             let provider_credentials = load_rows!(conn, "SELECT c.id, c.provider_id, c.description, c.key_prefix, c.key_last4, c.secret_ciphertext, c.secret_nonce, c.secret_format_version, c.secret_key_fingerprint, c.secret_hmac, c.is_enabled FROM provider_credential c JOIN provider p ON p.id = c.provider_id AND p.deleted_at IS NULL WHERE c.deleted_at IS NULL ORDER BY c.provider_id, c.id", ProviderCredentialRow, "provider_credential")?;
@@ -439,7 +459,10 @@ impl PortableConfigSnapshot {
         let (downstream_api_keys, downstream_key_selection) =
             select_downstream_keys(downstream_keys, export_now)?;
         let snapshot = Self {
-            providers: providers.into_iter().map(Into::into).collect(),
+            providers: providers
+                .into_iter()
+                .map(ProviderSnapshot::try_from)
+                .collect::<Result<_, _>>()?,
             sources: sources.into_iter().map(Into::into).collect(),
             provider_credentials: provider_credentials
                 .into_iter()
@@ -578,17 +601,33 @@ struct ProviderRow {
     credential_selection_mode: String,
     #[diesel(sql_type = Nullable<BigInt>)]
     default_source_id: Option<i64>,
+    #[diesel(sql_type = Nullable<Text>)]
+    balance_query_config_json: Option<String>,
 }
-impl From<ProviderRow> for ProviderSnapshot {
-    fn from(row: ProviderRow) -> Self {
-        Self {
+impl TryFrom<ProviderRow> for ProviderSnapshot {
+    type Error = ConfigurationSnapshotError;
+
+    fn try_from(row: ProviderRow) -> Result<Self, Self::Error> {
+        let balance_query_config = row
+            .balance_query_config_json
+            .map(|value| {
+                let config = serde_json::from_str::<ProviderBalanceQueryConfig>(&value)
+                    .map_err(|_| integrity("Provider balance query config is invalid"))?;
+                config
+                    .validate()
+                    .map_err(|_| integrity("Provider balance query config is invalid"))?;
+                Ok::<ProviderBalanceQueryConfig, ConfigurationSnapshotError>(config)
+            })
+            .transpose()?;
+        Ok(Self {
             id: row.id,
             provider_key: row.provider_key,
             name: row.name,
             is_enabled: row.is_enabled,
             credential_selection_mode: row.credential_selection_mode,
             default_source_id: row.default_source_id,
-        }
+            balance_query_config,
+        })
     }
 }
 

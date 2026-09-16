@@ -1,6 +1,100 @@
 use super::*;
 
 impl CreditAccountRepository {
+    /// Loads the current downstream credential identity and its account balance
+    /// with one SQL statement. The query intentionally does not read quota,
+    /// lease, Catalog, settlement, replenishment, or request-evidence state.
+    pub async fn load_api_key_balance_snapshot(
+        database: &DatabaseRuntime,
+        api_key_hash_value: &str,
+    ) -> Result<Option<ApiKeyAccountBalanceSnapshot>, CreditAccountRepositoryError> {
+        type BalanceRow = (
+            i64,
+            String,
+            bool,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+        );
+
+        let hash = api_key_hash_value.to_string();
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let row = diesel_async::RunQueryDsl::first::<BalanceRow>(
+                            api_key_credential::table
+                                .inner_join(
+                                    api_key::table
+                                        .on(api_key::dsl::id
+                                            .eq(api_key_credential::dsl::api_key_id)),
+                                )
+                                .inner_join(api_key_version::table.on(
+                                    api_key_version::dsl::id.eq(api_key::dsl::current_version_id),
+                                ))
+                                .left_join(
+                                    credit_account::table
+                                        .on(credit_account::dsl::api_key_id.eq(api_key::dsl::id)),
+                                )
+                                .left_join(
+                                    credit_balance_projection::table
+                                        .on(credit_balance_projection::dsl::credit_account_id
+                                            .eq(credit_account::dsl::id)),
+                                )
+                                .filter(api_key_credential::dsl::api_key_hash.eq(hash))
+                                .filter(api_key_credential::dsl::revoked_at.is_null())
+                                .select((
+                                    api_key::dsl::id,
+                                    api_key_version::dsl::name,
+                                    api_key_version::dsl::is_enabled,
+                                    api_key_version::dsl::expires_at,
+                                    api_key::dsl::deleted_at,
+                                    credit_account::dsl::id.nullable(),
+                                    credit_account::dsl::api_key_id.nullable(),
+                                    credit_account::dsl::currency_code.nullable(),
+                                    credit_account::dsl::status.nullable(),
+                                    credit_account::dsl::revision.nullable(),
+                                    credit_account::dsl::created_at.nullable(),
+                                    credit_account::dsl::updated_at.nullable(),
+                                    credit_account::dsl::closed_at.nullable(),
+                                    credit_balance_projection::dsl::credit_account_id.nullable(),
+                                    credit_balance_projection::dsl::revision.nullable(),
+                                    credit_balance_projection::dsl::available_amount_picos
+                                        .nullable(),
+                                    credit_balance_projection::dsl::consumed_amount_picos
+                                        .nullable(),
+                                    credit_balance_projection::dsl::unknown_exposure_count
+                                        .nullable(),
+                                    credit_balance_projection::dsl::updated_at.nullable(),
+                                )),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()
+                        .map_err(|source| {
+                            db_error("load API key account balance snapshot", source)
+                        })?;
+
+                        Ok(row.map(decode_api_key_balance_row))
+                    })
+                })
+            })
+            .await
+    }
+
     pub async fn create(
         database: &DatabaseRuntime,
         input: CreateCreditAccountInput,
@@ -704,5 +798,114 @@ impl CreditAccountRepository {
                 })
             })
             .await
+    }
+}
+
+fn decode_api_key_balance_row(
+    row: (
+        i64,
+        String,
+        bool,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    ),
+) -> ApiKeyAccountBalanceSnapshot {
+    let (
+        api_key_id,
+        name,
+        is_enabled,
+        expires_at,
+        deleted_at,
+        account_id,
+        account_api_key_id,
+        currency,
+        status,
+        account_revision,
+        account_created_at,
+        account_updated_at,
+        account_closed_at,
+        projection_account_id,
+        projection_revision,
+        available_amount_picos,
+        consumed_amount_picos,
+        unknown_exposure_count,
+        projection_updated_at,
+    ) = row;
+
+    let account = match (
+        account_id,
+        account_api_key_id,
+        currency,
+        status,
+        account_revision,
+        account_created_at,
+        account_updated_at,
+        projection_account_id,
+        projection_revision,
+        available_amount_picos,
+        consumed_amount_picos,
+        unknown_exposure_count,
+        projection_updated_at,
+    ) {
+        (
+            Some(account_id),
+            Some(account_api_key_id),
+            Some(currency),
+            Some(status),
+            Some(account_revision),
+            Some(account_created_at),
+            Some(account_updated_at),
+            Some(projection_account_id),
+            Some(projection_revision),
+            Some(available_amount_picos),
+            Some(consumed_amount_picos),
+            Some(unknown_exposure_count),
+            Some(projection_updated_at),
+        ) if api_key_id > 0
+            && account_id > 0
+            && account_api_key_id == api_key_id
+            && projection_account_id == account_id
+            && account_revision >= 0
+            && projection_revision >= 0
+            && account_created_at >= 0
+            && account_updated_at >= account_created_at
+            && consumed_amount_picos >= 0
+            && unknown_exposure_count >= 0
+            && projection_updated_at >= 0
+            && status == "OPEN"
+            && account_closed_at.is_none() =>
+        {
+            currency
+                .parse::<AccountCurrency>()
+                .ok()
+                .map(|currency| AccountBalanceSnapshot {
+                    currency,
+                    available_amount_picos,
+                })
+        }
+        _ => None,
+    };
+
+    ApiKeyAccountBalanceSnapshot {
+        api_key_id,
+        name,
+        is_enabled,
+        expires_at,
+        is_deleted: deleted_at.is_some(),
+        account,
     }
 }

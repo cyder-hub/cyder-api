@@ -373,6 +373,7 @@ import {
 } from "@/services/managerReauth";
 import { toastController } from "@/services/uiFeedback";
 import { useAuthStore } from "@/store/authStore";
+import { useProviderBalanceStore } from "@/store/providerBalanceStore";
 import {
   Check,
   Eye,
@@ -391,6 +392,7 @@ import type { EditingProviderData, LocalProviderCredentialItem } from "../types"
 
 const { t: $t } = useI18n();
 const authStore = useAuthStore();
+const providerBalanceStore = useProviderBalanceStore();
 const editingData = defineModel<EditingProviderData>("editingData", { required: true });
 const emit = defineEmits<{
   (event: "checkSingle", index: number): void;
@@ -468,7 +470,13 @@ const refreshProviderKeys = async () => {
     .filter((key): key is LocalProviderCredentialItem => key !== null);
 };
 
+const invalidateProviderBalance = () => {
+  const providerId = editingData.value.id;
+  if (providerId) providerBalanceStore.invalidateProvider(providerId);
+};
+
 const recoverAfterMutationFailure = async (error: unknown) => {
+  invalidateProviderBalance();
   await refreshProviderKeys().catch(() => undefined);
   toastController.error(
     $t("providerEditPage.credentials.mutationFailed", {
@@ -488,6 +496,7 @@ const handleSecretSubmit = async () => {
         description: createDescription.value.trim() || null,
       }),
     );
+    invalidateProviderBalance();
     toastController.success($t("providerEditPage.credentials.mutationSuccess"));
     closeSecretDialog();
   } catch (error) {
@@ -561,6 +570,7 @@ const updateMetadata = async (keyId: number, description: string | null, enabled
         is_enabled: enabled,
       }),
     );
+    invalidateProviderBalance();
     toastController.success($t("providerEditPage.credentials.mutationSuccess"));
   } catch (error) {
     await recoverAfterMutationFailure(error);
@@ -594,6 +604,7 @@ const handleDelete = async (key: LocalProviderCredentialItem) => {
     editingData.value.provider_credentials = editingData.value.provider_credentials.filter(
       (item) => item.id !== key.id,
     );
+    invalidateProviderBalance();
     toastController.success($t("providerEditPage.alert.apiKeyDeleteSuccess"));
   } catch (error) {
     await recoverAfterMutationFailure(error);

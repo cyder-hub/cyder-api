@@ -1,8 +1,8 @@
 use super::{
-    COST_ANALYSIS_USD_PROJECTION_VERSION, CURRENT_TABLE_NAMES, R97_PORTABLE_V2_ONLY_VERSION,
-    REQUEST_USD_COST_VERSION, SQLITE_CLEAN_BASELINE_MIGRATIONS, TERMINAL_BASELINE_VERSION,
-    TERMINAL_TABLE_NAMES, open_test_sqlite_connection, run_postgres_migrations,
-    run_sqlite_migrations,
+    COST_ANALYSIS_USD_PROJECTION_VERSION, CURRENT_TABLE_NAMES, PROVIDER_BALANCE_QUERY_VERSION,
+    R97_PORTABLE_V2_ONLY_VERSION, REQUEST_USD_COST_VERSION, SQLITE_CLEAN_BASELINE_MIGRATIONS,
+    TERMINAL_BASELINE_VERSION, TERMINAL_TABLE_NAMES, open_test_sqlite_connection,
+    run_postgres_migrations, run_sqlite_migrations,
 };
 use diesel::{
     Connection, PgConnection, QueryableByName, RunQueryDsl,
@@ -156,9 +156,19 @@ fn empty_sqlite_target_installs_the_baseline_and_known_increment() {
     assert_eq!(
         count(
             &mut connection,
+            &format!(
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
+                 WHERE version = '{PROVIDER_BALANCE_QUERY_VERSION}'"
+            ),
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
         ),
-        4
+        5
     );
 }
 
@@ -390,32 +400,19 @@ fn exact_current_sqlite_schema_restarts_without_changing_business_data() {
 }
 
 #[test]
-fn sqlite_restart_accepts_the_committed_usd_migration_prefix() {
+fn sqlite_restart_accepts_the_pre_balance_migration_prefix() {
     let (_temp, mut connection) = open_test_sqlite_connection("usd-prefix-restart.sqlite");
     run_sqlite_migrations(&mut connection).expect("current schema should initialize");
     connection
         .revert_last_migration(SQLITE_CLEAN_BASELINE_MIGRATIONS)
-        .expect("projection migration should revert to the committed USD prefix");
+        .expect("balance migration should revert to the known pre-balance prefix");
     assert_eq!(
         count(
             &mut connection,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
         ),
-        3
+        4
     );
-    assert_eq!(
-        count(
-            &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version = '{REQUEST_USD_COST_VERSION}'"
-            ),
-        ),
-        1
-    );
-
-    run_sqlite_migrations(&mut connection)
-        .expect("the committed USD prefix should apply the remaining projection migration");
     assert_eq!(
         count(
             &mut connection,
@@ -425,6 +422,72 @@ fn sqlite_restart_accepts_the_committed_usd_migration_prefix() {
             ),
         ),
         1
+    );
+
+    run_sqlite_migrations(&mut connection)
+        .expect("the pre-balance prefix should apply the balance migration");
+    assert_eq!(
+        count(
+            &mut connection,
+            &format!(
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
+                 WHERE version = '{PROVIDER_BALANCE_QUERY_VERSION}'"
+            ),
+        ),
+        1
+    );
+}
+
+#[test]
+fn provider_balance_sqlite_migration_preserves_rows_and_documents_rollback_loss() {
+    let (_temp, mut connection) = open_test_sqlite_connection("provider-balance-migration.sqlite");
+    run_sqlite_migrations(&mut connection).expect("current schema should initialize");
+    connection
+        .batch_execute(&sqlite_valid_graph())
+        .expect("representative graph should insert");
+    connection
+        .batch_execute(
+            "UPDATE provider
+             SET balance_query_config_json =
+                '{\"url\":\"https://balance.example.test/v1\",\"auth_type\":\"BEARER_API_KEY\",\"currency\":\"USD\",\"use_proxy\":false,\"expression\":\"num(\\\"/balance\\\")\"}'
+             WHERE id = 1;",
+        )
+        .expect("current balance config should store");
+    run_sqlite_migrations(&mut connection).expect("current schema should restart idempotently");
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM provider
+             WHERE id = 1 AND balance_query_config_json IS NOT NULL",
+        ),
+        1
+    );
+
+    connection
+        .revert_last_migration(SQLITE_CLEAN_BASELINE_MIGRATIONS)
+        .expect("balance migration should roll back");
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM pragma_table_info('provider')
+             WHERE name = 'balance_query_config_json'",
+        ),
+        0
+    );
+    assert_eq!(
+        count(&mut connection, "SELECT COUNT(*) AS count FROM provider"),
+        2
+    );
+
+    run_sqlite_migrations(&mut connection).expect("rolled-back schema should re-upgrade");
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM provider
+             WHERE balance_query_config_json IS NULL",
+        ),
+        2,
+        "down migration intentionally discards only the current balance-query config"
     );
 }
 
@@ -659,8 +722,31 @@ fn r97_postgres_migrations_cover_upgrade_restart_rejection_and_rollback() {
                 &mut connection,
                 "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
             ),
-            4
+            5
         );
+        assert_eq!(
+            postgres_count(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = 'provider'
+                   AND column_name = 'balance_query_config_json'",
+            ),
+            1
+        );
+        connection
+            .revert_last_migration(super::POSTGRES_CLEAN_BASELINE_MIGRATIONS)
+            .expect("PostgreSQL balance migration should roll back");
+        assert_eq!(
+            postgres_count(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM information_schema.columns
+                 WHERE table_schema = current_schema() AND table_name = 'provider'
+                   AND column_name = 'balance_query_config_json'",
+            ),
+            0
+        );
+        run_postgres_migrations(&mut connection)
+            .expect("PostgreSQL pre-balance prefix should re-upgrade");
         connection
             .batch_execute(
                 "INSERT INTO portable_config_import_receipt (

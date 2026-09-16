@@ -1,3 +1,4 @@
+pub(crate) mod account_balance;
 pub mod admin;
 pub mod app_state;
 pub(crate) mod artifact;
@@ -16,6 +17,7 @@ pub(crate) mod lifecycle;
 pub mod metrics;
 pub mod model_availability;
 pub(crate) mod portable_config_runtime;
+pub(crate) mod provider_balance;
 pub mod provider_credential;
 pub(crate) mod provider_http;
 pub(crate) mod rating_context;

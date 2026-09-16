@@ -4,6 +4,7 @@ import type {
   ModelKind,
   ModelSourceConfigSummary,
   UpstreamSource,
+  ProviderBalanceQueryConfig,
 } from "@/services/types";
 
 export interface LocalProviderCredentialItem {
@@ -43,6 +44,7 @@ export interface EditingProviderData {
   provider_key: string;
   is_enabled: boolean;
   credential_selection_mode: "QUEUE" | "RANDOM";
+  balance_query_config: ProviderBalanceQueryConfig | null;
   upstream_sources: EditingProviderSource[];
   models: LocalEditableModelItem[];
   provider_credentials: LocalProviderCredentialItem[];

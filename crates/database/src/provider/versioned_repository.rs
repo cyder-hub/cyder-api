@@ -4,10 +4,11 @@ use thiserror::Error;
 use crate::error::PersistenceError;
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
 use cyder_domain::enums::{ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType};
+use cyder_domain::provider::balance::ProviderBalanceQueryConfig;
 use cyder_domain::provider::{
-    ProviderCatalogAggregate, ProviderContractError, ProviderMutationPlan, ProviderRoot,
-    ProviderVersion, ProviderVersionDraft, SourceAggregate, SourceMutationPlan, SourceRoot,
-    SourceVersion, SourceVersionDraft, UpstreamWireFamily,
+    ProviderCatalogAggregate, ProviderContractError, ProviderCurrentMutationPlan,
+    ProviderMutationPlan, ProviderRoot, ProviderVersion, ProviderVersionDraft, SourceAggregate,
+    SourceMutationPlan, SourceRoot, SourceVersion, SourceVersionDraft, UpstreamWireFamily,
 };
 
 mod _postgres_model {}
@@ -34,6 +35,10 @@ impl From<diesel::result::Error> for ProviderVersionedRepositoryError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VersionedWriteOutcome {
     Noop,
+    Updated {
+        root_id: i64,
+        revision: i64,
+    },
     Appended {
         root_id: i64,
         version_id: i64,
@@ -60,6 +65,7 @@ impl ProviderVersionedRepository {
                             i64,
                             String,
                             String,
+                            Option<String>,
                             i64,
                             Option<i64>,
                             i64,
@@ -84,6 +90,7 @@ impl ProviderVersionedRepository {
                                     provider::dsl::current_version_id,
                                     provider::dsl::provider_key,
                                     provider::dsl::current_name,
+                                    provider::dsl::balance_query_config_json,
                                     provider::dsl::revision,
                                     provider::dsl::deleted_at,
                                     provider::dsl::created_at,
@@ -211,20 +218,24 @@ impl ProviderVersionedRepository {
                                         current_version_id: row.1,
                                         provider_key: row.2,
                                         current_name: row.3,
-                                        revision: row.4,
-                                        deleted_at: row.5,
-                                        created_at: row.6,
-                                        updated_at: row.7,
+                                        balance_query_config:
+                                            crate::provider::deserialize_balance_query_config(
+                                                row.4,
+                                            )?,
+                                        revision: row.5,
+                                        deleted_at: row.6,
+                                        created_at: row.7,
+                                        updated_at: row.8,
                                     },
                                     current: ProviderVersion {
-                                        id: row.8,
-                                        provider_id: row.9,
-                                        version_no: row.10,
-                                        name: row.11,
-                                        is_enabled: row.12,
-                                        credential_selection_mode: parse_credential_mode(&row.13)?,
-                                        default_source_id: row.14,
-                                        created_at: row.15,
+                                        id: row.9,
+                                        provider_id: row.10,
+                                        version_no: row.11,
+                                        name: row.12,
+                                        is_enabled: row.13,
+                                        credential_selection_mode: parse_credential_mode(&row.14)?,
+                                        default_source_id: row.15,
+                                        created_at: row.16,
                                     },
                                     sources: sources_by_provider.remove(&row.0).unwrap_or_default(),
                                 };
@@ -292,6 +303,7 @@ impl ProviderVersionedRepository {
         new_version_id: i64,
         now: i64,
         draft: ProviderVersionDraft,
+        balance_query_config: Option<ProviderBalanceQueryConfig>,
     ) -> Result<VersionedWriteOutcome, ProviderVersionedRepositoryError> {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -300,18 +312,64 @@ impl ProviderVersionedRepository {
                         use diesel_async::AsyncConnection;
                         conn.transaction(async move |conn| {
                             let aggregate = crate::r99_load_provider_aggregate!(conn, provider_id)?;
-                            match aggregate.plan_update(
+                            match aggregate.plan_current_update(
                                 expected_revision,
                                 new_version_id,
                                 now,
                                 draft,
+                                balance_query_config,
                             )? {
-                                ProviderMutationPlan::Noop => Ok(VersionedWriteOutcome::Noop),
-                                ProviderMutationPlan::AppendVersion {
+                                ProviderCurrentMutationPlan::Noop => {
+                                    Ok(VersionedWriteOutcome::Noop)
+                                }
+                                ProviderCurrentMutationPlan::UpdateRoot {
+                                    expected_revision,
+                                    new_revision,
+                                    balance_query_config,
+                                } => {
+                                    let balance_query_config_json =
+                                        crate::provider::serialize_balance_query_config(
+                                            &balance_query_config,
+                                        )?;
+                                    let affected = diesel_async::RunQueryDsl::execute(
+                                        diesel::update(
+                                            provider::table
+                                                .filter(provider::dsl::id.eq(provider_id))
+                                                .filter(
+                                                    provider::dsl::revision.eq(expected_revision),
+                                                )
+                                                .filter(provider::dsl::deleted_at.is_null()),
+                                        )
+                                        .set((
+                                            provider::dsl::balance_query_config_json
+                                                .eq(balance_query_config_json),
+                                            provider::dsl::revision.eq(new_revision),
+                                            provider::dsl::updated_at.eq(now),
+                                        )),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .map_err(PersistenceError::from)?;
+                                    if affected != 1 {
+                                        return Err(
+                                            ProviderVersionedRepositoryError::RevisionConflict,
+                                        );
+                                    }
+                                    Ok(VersionedWriteOutcome::Updated {
+                                        root_id: provider_id,
+                                        revision: new_revision,
+                                    })
+                                }
+                                ProviderCurrentMutationPlan::AppendVersion {
                                     expected_revision,
                                     new_revision,
                                     version,
+                                    balance_query_config,
                                 } => {
+                                    let balance_query_config_json =
+                                        crate::provider::serialize_balance_query_config(
+                                            &balance_query_config,
+                                        )?;
                                     crate::r99_insert_provider_version!(conn, &version)?;
                                     let affected = diesel_async::RunQueryDsl::execute(
                                         diesel::update(
@@ -325,6 +383,8 @@ impl ProviderVersionedRepository {
                                         .set((
                                             provider::dsl::current_version_id.eq(version.id),
                                             provider::dsl::current_name.eq(&version.name),
+                                            provider::dsl::balance_query_config_json
+                                                .eq(balance_query_config_json),
                                             provider::dsl::revision.eq(new_revision),
                                             provider::dsl::updated_at.eq(now),
                                         )),
@@ -646,6 +706,7 @@ macro_rules! r99_load_provider_aggregate {
             i64,
             String,
             String,
+            Option<String>,
             i64,
             Option<i64>,
             i64,
@@ -659,6 +720,7 @@ macro_rules! r99_load_provider_aggregate {
                     provider::dsl::current_version_id,
                     provider::dsl::provider_key,
                     provider::dsl::current_name,
+                    provider::dsl::balance_query_config_json,
                     provider::dsl::revision,
                     provider::dsl::deleted_at,
                     provider::dsl::created_at,
@@ -723,10 +785,11 @@ macro_rules! r99_load_provider_aggregate {
                 current_version_id: root.1,
                 provider_key: root.2,
                 current_name: root.3,
-                revision: root.4,
-                deleted_at: root.5,
-                created_at: root.6,
-                updated_at: root.7,
+                balance_query_config: $crate::provider::deserialize_balance_query_config(root.4)?,
+                revision: root.5,
+                deleted_at: root.6,
+                created_at: root.7,
+                updated_at: root.8,
             },
             current,
             sources,
@@ -895,12 +958,15 @@ macro_rules! r99_load_source_version {
 #[macro_export]
 macro_rules! r99_insert_provider_root {
     ($conn:ident, $root:expr) => {{
+        let balance_query_config_json =
+            $crate::provider::serialize_balance_query_config(&$root.balance_query_config)?;
         diesel_async::RunQueryDsl::execute(
             diesel::insert_into(provider::table).values((
                 provider::dsl::id.eq($root.id),
                 provider::dsl::current_version_id.eq($root.current_version_id),
                 provider::dsl::provider_key.eq(&$root.provider_key),
                 provider::dsl::current_name.eq(&$root.current_name),
+                provider::dsl::balance_query_config_json.eq(balance_query_config_json),
                 provider::dsl::revision.eq($root.revision),
                 provider::dsl::deleted_at.eq($root.deleted_at),
                 provider::dsl::created_at.eq($root.created_at),

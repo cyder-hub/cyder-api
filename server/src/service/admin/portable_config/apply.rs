@@ -333,10 +333,15 @@ mod tests {
     use cyder_database::{
         TestDatabase, api_key::ApiKeyRepository, portable_config::PortableConfigSnapshot,
     };
-    use cyder_domain::{enums::Action, portable_config::ApplyOutcome};
+    use cyder_domain::{
+        cost::rate_card::CurrencyCode,
+        enums::Action,
+        portable_config::ApplyOutcome,
+        provider::balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig},
+    };
 
     use crate::service::{
-        admin::portable_config::PortableConfigApplyExpected,
+        admin::{portable_config::PortableConfigApplyExpected, provider::ProviderUpdateInput},
         app_state::{create_test_app_state, create_test_app_state_with_secret_encryption_key},
         portable_config_runtime::PortableConfigRuntimeState,
     };
@@ -394,6 +399,40 @@ mod tests {
             )
             .await
             .expect("fixed V2 fixture should seed the source backend");
+
+        let provider = app_state
+            .admin()
+            .provider
+            .list_providers()
+            .await
+            .expect("seeded Provider should list")
+            .into_iter()
+            .next()
+            .expect("fixture should contain one Provider");
+        app_state
+            .admin()
+            .provider
+            .update_provider(
+                provider.id,
+                ProviderUpdateInput {
+                    expected_revision: provider.revision,
+                    name: provider.name.clone(),
+                    is_enabled: None,
+                    provider_api_key_mode: None,
+                    default_source_id: None,
+                    balance_query_config: Some(Some(ProviderBalanceQueryConfig {
+                        url: "https://portable-balance.example.test/account?scope=current"
+                            .to_string(),
+                        auth_type: ProviderBalanceAuthType::AnthropicApiKey,
+                        currency: CurrencyCode::parse("AUD").unwrap(),
+                        use_proxy: false,
+                        expression: "num(\"/credit/available\") - num(\"/credit/held\")"
+                            .to_string(),
+                    })),
+                },
+            )
+            .await
+            .expect("source Provider balance config should persist before export");
 
         let source_key_fingerprint = app_state
             .secret_encryption()
@@ -460,6 +499,23 @@ mod tests {
         let snapshot = PortableConfigSnapshot::load(app_state.database().as_ref(), LIVE_EXPORT_NOW)
             .await
             .expect("target snapshot should reload the live package graph");
+        let balance_config = snapshot.providers[0]
+            .balance_query_config
+            .as_ref()
+            .expect("Provider balance config should survive cross-backend Apply");
+        assert_eq!(balance_config.currency.as_str(), "AUD");
+        assert_eq!(
+            balance_config.auth_type,
+            ProviderBalanceAuthType::AnthropicApiKey
+        );
+        assert_eq!(
+            balance_config.url,
+            "https://portable-balance.example.test/account?scope=current"
+        );
+        assert_eq!(
+            balance_config.expression,
+            "num(\"/credit/available\") - num(\"/credit/held\")"
+        );
         let counts = snapshot.counts();
         assert_eq!(counts.providers, 1);
         assert_eq!(counts.sources, 1);
@@ -497,6 +553,44 @@ mod tests {
         assert!(secret_tuple.0.is_none());
         assert!(secret_tuple.1.is_none());
         assert!(secret_tuple.3.is_none());
+
+        let provider = app_state
+            .admin()
+            .provider
+            .list_providers()
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let cleared = app_state
+            .admin()
+            .provider
+            .update_provider(
+                provider.id,
+                ProviderUpdateInput {
+                    expected_revision: provider.revision,
+                    name: provider.name.clone(),
+                    is_enabled: None,
+                    provider_api_key_mode: None,
+                    default_source_id: None,
+                    balance_query_config: Some(None),
+                },
+            )
+            .await
+            .expect("imported balance config should clear through the root CAS");
+        assert!(cleared.balance_query_config.is_none());
+        let cleared_snapshot =
+            PortableConfigSnapshot::load(app_state.database().as_ref(), LIVE_EXPORT_NOW + 1)
+                .await
+                .expect("cleared balance config should remain exportable");
+        assert!(cleared_snapshot.providers[0].balance_query_config.is_none());
+        app_state
+            .admin()
+            .portable_config
+            .export_at(PASSPHRASE, LIVE_EXPORT_NOW + 1)
+            .await
+            .expect("cleared balance config should produce another valid V2 package");
     }
 
     #[tokio::test]

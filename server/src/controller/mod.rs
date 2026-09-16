@@ -5,6 +5,7 @@ use crate::ingress::{
 use crate::proxy::create_proxy_router_for_app_state;
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::utils::auth::authorization_access_middleware;
+use account_balance::create_account_balance_router;
 use api_key::create_api_key_management_router;
 use auth::create_auth_router;
 use axum::{
@@ -40,6 +41,7 @@ mod cost_analysis_end_to_end;
 mod error;
 mod metrics;
 
+mod account_balance;
 mod api_key;
 mod cost_analysis;
 mod credit_account;
@@ -70,6 +72,7 @@ pub fn create_application_router(
 ) -> StateRouter {
     let application = create_state_router()
         .merge(create_system_router())
+        .merge(create_account_balance_router())
         .merge(create_manager_router(
             Arc::clone(&app_state),
             Arc::clone(&client_identity_resolver),

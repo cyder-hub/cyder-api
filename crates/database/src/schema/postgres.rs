@@ -606,6 +606,7 @@ diesel::table! {
         deleted_at -> Nullable<Int8>,
         created_at -> Int8,
         updated_at -> Int8,
+        balance_query_config_json -> Nullable<Text>,
     }
 }
 

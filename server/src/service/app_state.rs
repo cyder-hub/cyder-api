@@ -6,6 +6,7 @@ use cyder_domain::id::IdGenerator;
 use cyder_transform::TransformContext;
 use thiserror::Error;
 
+use crate::service::account_balance::AccountBalanceService;
 use crate::service::admin::AdminServices;
 use crate::service::artifact::{
     ArtifactReader, ArtifactReconciler, ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot,
@@ -28,6 +29,7 @@ use crate::service::lifecycle::{ProxyRequestGuard, ProxyRequestRegistrationError
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::portable_config_runtime::PortableConfigRuntimeState;
+use crate::service::provider_balance::ProviderBalanceService;
 use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
 use crate::service::runtime::{
     ApiKeyGovernanceService, CreditRuntimeService, ProviderKeySelector, RuntimeStateBackendHealth,
@@ -68,6 +70,8 @@ pub(super) struct ServiceContext {
     pub(super) metrics: Arc<MetricsService>,
     pub(super) cost_analysis: Arc<CostAnalysisService>,
     pub(super) secret_encryption: Arc<SecretEncryptionService>,
+    pub(super) provider_balance: Arc<ProviderBalanceService>,
+    pub(super) account_balance: Arc<AccountBalanceService>,
 }
 
 #[derive(Clone)]
@@ -336,6 +340,14 @@ impl AppState {
 
     pub(crate) fn secret_encryption(&self) -> &Arc<SecretEncryptionService> {
         &self.services.secret_encryption
+    }
+
+    pub(crate) fn provider_balance(&self) -> &Arc<ProviderBalanceService> {
+        &self.services.provider_balance
+    }
+
+    pub(crate) fn account_balance(&self) -> &Arc<AccountBalanceService> {
+        &self.services.account_balance
     }
 
     pub(crate) fn runtime_backend_status(&self) -> &Arc<RuntimeStateBackendStatus> {

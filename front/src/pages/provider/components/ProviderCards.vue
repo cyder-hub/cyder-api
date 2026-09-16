@@ -13,7 +13,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { ProviderSummaryItem, UpstreamSource } from "@/services/types";
+import type {
+  ProviderBalanceItemResult,
+  ProviderSummaryItem,
+  UpstreamSource,
+} from "@/services/types";
+import ProviderBalanceCell from "./ProviderBalanceCell.vue";
 import type {
   ProviderBadgeClassResolver,
   ProviderLabelResolver,
@@ -30,6 +35,8 @@ defineProps<{
   providerStateClass: ProviderBadgeClassResolver;
   runtimeLevelLabel: RuntimeLabelResolver;
   runtimeBadgeClass: RuntimeBadgeClassResolver;
+  balances: Record<number, ProviderBalanceItemResult>;
+  balanceLoading: boolean;
 }>();
 
 defineEmits<{
@@ -37,6 +44,7 @@ defineEmits<{
   sources: [provider: ProviderSummaryItem];
   records: [provider: ProviderSummaryItem];
   delete: [provider: ProviderSummaryItem];
+  balanceDetails: [provider: ProviderSummaryItem];
 }>();
 
 const { t } = useI18n();
@@ -68,6 +76,16 @@ const { t } = useI18n();
         >
           {{ source.profile_type }}
         </Badge>
+      </div>
+
+      <div v-if="provider.balance_query_available" class="flex items-center justify-between gap-3 border-t pt-3">
+        <span class="text-xs text-muted-foreground">{{ t("providerPage.table.balance") }}</span>
+        <ProviderBalanceCell
+          :provider="provider"
+          :result="balances[provider.id]"
+          :loading="balanceLoading"
+          @details="$emit('balanceDetails', $event)"
+        />
       </div>
 
       <template #actions>

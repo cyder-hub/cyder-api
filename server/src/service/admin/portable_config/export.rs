@@ -24,11 +24,11 @@ use cyder_domain::{
         V2LogicalModelResource, V2Manifest, V2ManifestModules, V2PatchRuleResource, V2PatchValue,
         V2PatchVariantResource, V2PhysicalModelModule, V2PhysicalModelResource, V2PriceBand,
         V2PriceItem, V2PriceProfile, V2PricingAdjustmentResource, V2PricingPayload,
-        V2ProviderConnectivityModule, V2ProviderCredentialResource, V2ProviderResource,
-        V2RateCardResource, V2RateCardVersionResource, V2RequestPatchModule,
-        V2RequestPatchOperation, V2ScheduleWindow, V2ScheduledPricing, V2Secret, V2SourceBinding,
-        V2SourceResource, V2UsageMeter, V2ValidationError, V2VerifierDigest, ValidatedV2Manifest,
-        v2::MODULE_SCHEMA_VERSION,
+        V2ProviderBalanceAuthType, V2ProviderBalanceQueryConfig, V2ProviderConnectivityModule,
+        V2ProviderCredentialResource, V2ProviderResource, V2RateCardResource,
+        V2RateCardVersionResource, V2RequestPatchModule, V2RequestPatchOperation, V2ScheduleWindow,
+        V2ScheduledPricing, V2Secret, V2SourceBinding, V2SourceResource, V2UsageMeter,
+        V2ValidationError, V2VerifierDigest, ValidatedV2Manifest, v2::MODULE_SCHEMA_VERSION,
     },
     request_patch::{RequestPatchRulePayloadV1, RequestPatchRulesPayload},
     usage::UsageMeter,
@@ -271,6 +271,28 @@ fn build_manifest(
                     .default_source_id
                     .map(|id| reference(&refs.sources, id))
                     .transpose()?,
+                balance_query_config: provider.balance_query_config.as_ref().map(|config| {
+                    V2ProviderBalanceQueryConfig {
+                        url: config.url.clone(),
+                        auth_type: match config.auth_type {
+                            cyder_domain::provider::balance::ProviderBalanceAuthType::BearerApiKey => {
+                                V2ProviderBalanceAuthType::BearerApiKey
+                            }
+                            cyder_domain::provider::balance::ProviderBalanceAuthType::AnthropicApiKey => {
+                                V2ProviderBalanceAuthType::AnthropicApiKey
+                            }
+                            cyder_domain::provider::balance::ProviderBalanceAuthType::GeminiApiKey => {
+                                V2ProviderBalanceAuthType::GeminiApiKey
+                            }
+                            cyder_domain::provider::balance::ProviderBalanceAuthType::VertexOauth => {
+                                V2ProviderBalanceAuthType::VertexOauth
+                            }
+                        },
+                        currency: config.currency.as_str().to_string(),
+                        use_proxy: config.use_proxy,
+                        expression: config.expression.clone(),
+                    }
+                }),
                 sources,
                 credentials: credentials.remove(&provider.id).unwrap_or_default(),
             })

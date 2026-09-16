@@ -264,6 +264,7 @@ const TERMINAL_BASELINE_VERSION: &str = "20260907090000";
 const R97_PORTABLE_V2_ONLY_VERSION: &str = "20260911090000";
 const REQUEST_USD_COST_VERSION: &str = "20260915090000";
 const COST_ANALYSIS_USD_PROJECTION_VERSION: &str = "20260915100000";
+const PROVIDER_BALANCE_QUERY_VERSION: &str = "20260915120000";
 const TERMINAL_TABLE_NAMES: &[&str] = &[
     "api_key",
     "api_key_credential",
@@ -509,7 +510,15 @@ fn classify_schema(
             R97_PORTABLE_V2_ONLY_VERSION,
             REQUEST_USD_COST_VERSION,
             COST_ANALYSIS_USD_PROJECTION_VERSION,
+            PROVIDER_BALANCE_QUERY_VERSION,
         ]
+        || versions
+            == [
+                TERMINAL_BASELINE_VERSION,
+                R97_PORTABLE_V2_ONLY_VERSION,
+                REQUEST_USD_COST_VERSION,
+                COST_ANALYSIS_USD_PROJECTION_VERSION,
+            ]
         || versions
             == [
                 TERMINAL_BASELINE_VERSION,

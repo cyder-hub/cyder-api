@@ -6,6 +6,8 @@ use url::Url;
 
 use crate::enums::{ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType};
 
+use super::balance::{ProviderBalanceConfigError, ProviderBalanceQueryConfig};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UpstreamWireFamily {
@@ -21,6 +23,7 @@ pub struct ProviderRoot {
     pub current_version_id: i64,
     pub provider_key: String,
     pub current_name: String,
+    pub balance_query_config: Option<ProviderBalanceQueryConfig>,
     pub revision: i64,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
@@ -116,6 +119,22 @@ pub enum ProviderMutationPlan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderCurrentMutationPlan {
+    Noop,
+    UpdateRoot {
+        expected_revision: i64,
+        new_revision: i64,
+        balance_query_config: Option<ProviderBalanceQueryConfig>,
+    },
+    AppendVersion {
+        expected_revision: i64,
+        new_revision: i64,
+        version: ProviderVersion,
+        balance_query_config: Option<ProviderBalanceQueryConfig>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceMutationPlan {
     Noop,
     AppendVersion {
@@ -141,6 +160,8 @@ pub enum ProviderContractError {
     CredentialSecretReplacement,
     #[error("Provider Credential lifecycle transition is invalid")]
     InvalidCredentialLifecycle,
+    #[error(transparent)]
+    InvalidBalanceQueryConfig(#[from] ProviderBalanceConfigError),
     #[error("numeric revision or version overflow")]
     Overflow,
 }
@@ -160,6 +181,9 @@ impl ProviderCatalogAggregate {
             return Err(ProviderContractError::InvalidOwnership);
         }
         validate_provider_version(&self.current, &self.sources)?;
+        if let Some(config) = &self.root.balance_query_config {
+            config.validate()?;
+        }
         let mut ids = BTreeSet::new();
         let mut families = BTreeSet::new();
         for source in &self.sources {
@@ -214,6 +238,45 @@ impl ProviderCatalogAggregate {
                 .ok_or(ProviderContractError::Overflow)?,
             version: candidate,
         })
+    }
+
+    pub fn plan_current_update(
+        &self,
+        expected_revision: i64,
+        new_version_id: i64,
+        now: i64,
+        version_draft: ProviderVersionDraft,
+        balance_query_config: Option<ProviderBalanceQueryConfig>,
+    ) -> Result<ProviderCurrentMutationPlan, ProviderContractError> {
+        if let Some(config) = &balance_query_config {
+            config.validate()?;
+        }
+        let version_plan =
+            self.plan_update(expected_revision, new_version_id, now, version_draft)?;
+        let balance_changed = self.root.balance_query_config != balance_query_config;
+        match (version_plan, balance_changed) {
+            (ProviderMutationPlan::Noop, false) => Ok(ProviderCurrentMutationPlan::Noop),
+            (ProviderMutationPlan::Noop, true) => Ok(ProviderCurrentMutationPlan::UpdateRoot {
+                expected_revision,
+                new_revision: expected_revision
+                    .checked_add(1)
+                    .ok_or(ProviderContractError::Overflow)?,
+                balance_query_config,
+            }),
+            (
+                ProviderMutationPlan::AppendVersion {
+                    expected_revision,
+                    new_revision,
+                    version,
+                },
+                _,
+            ) => Ok(ProviderCurrentMutationPlan::AppendVersion {
+                expected_revision,
+                new_revision,
+                version,
+                balance_query_config,
+            }),
+        }
     }
 }
 
@@ -533,6 +596,7 @@ mod tests {
                 current_version_id: 101,
                 provider_key: "stable-key".to_string(),
                 current_name: "Provider".to_string(),
+                balance_query_config: None,
                 revision: 0,
                 deleted_at: None,
                 created_at: 1,
@@ -549,6 +613,16 @@ mod tests {
                 created_at: 1,
             },
             sources: vec![source],
+        }
+    }
+
+    fn balance_config() -> ProviderBalanceQueryConfig {
+        ProviderBalanceQueryConfig {
+            url: "https://balance.example.test/v1?scope=all".to_string(),
+            auth_type: crate::provider::balance::ProviderBalanceAuthType::BearerApiKey,
+            currency: crate::cost::rate_card::CurrencyCode::parse("USD").unwrap(),
+            use_proxy: false,
+            expression: "num(\"/balance\")".to_string(),
         }
     }
 
@@ -591,6 +665,59 @@ mod tests {
             }
         ));
         assert_eq!(aggregate.root.provider_key, "stable-key");
+    }
+
+    #[test]
+    fn current_balance_config_updates_root_without_fabricating_history() {
+        let aggregate = provider();
+        let version_draft = ProviderVersionDraft {
+            name: aggregate.current.name.clone(),
+            is_enabled: aggregate.current.is_enabled,
+            credential_selection_mode: aggregate.current.credential_selection_mode.clone(),
+            default_source_id: aggregate.current.default_source_id,
+        };
+        let config = balance_config();
+        assert_eq!(
+            aggregate
+                .plan_current_update(0, 102, 2, version_draft.clone(), Some(config.clone()))
+                .unwrap(),
+            ProviderCurrentMutationPlan::UpdateRoot {
+                expected_revision: 0,
+                new_revision: 1,
+                balance_query_config: Some(config.clone()),
+            }
+        );
+
+        let mut configured = aggregate.clone();
+        configured.root.balance_query_config = Some(config.clone());
+        configured.root.revision = 1;
+        configured.root.updated_at = 2;
+        assert_eq!(
+            configured
+                .plan_current_update(1, 103, 3, version_draft.clone(), Some(config.clone()))
+                .unwrap(),
+            ProviderCurrentMutationPlan::Noop
+        );
+        assert!(matches!(
+            configured
+                .plan_current_update(
+                    1,
+                    103,
+                    3,
+                    ProviderVersionDraft {
+                        name: "Renamed".to_string(),
+                        ..version_draft
+                    },
+                    None,
+                )
+                .unwrap(),
+            ProviderCurrentMutationPlan::AppendVersion {
+                new_revision: 2,
+                version: ProviderVersion { version_no: 2, .. },
+                balance_query_config: None,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -505,6 +505,7 @@ impl UpstreamSourceRepository {
                     credential_selection_mode: provider.current.credential_selection_mode,
                     default_source_id: Some(new_source.id),
                 },
+                provider.root.balance_query_config,
             )
             .await
             .map_err(|error| {
@@ -605,6 +606,7 @@ impl UpstreamSourceRepository {
                     credential_selection_mode: provider.current.credential_selection_mode,
                     default_source_id: None,
                 },
+                provider.root.balance_query_config.clone(),
             )
             .await
             .map_err(map_versioned_provider_error)?;
@@ -644,6 +646,7 @@ impl UpstreamSourceRepository {
                     credential_selection_mode: refreshed.current.credential_selection_mode,
                     default_source_id,
                 },
+                refreshed.root.balance_query_config,
             )
             .await
             .map_err(map_versioned_provider_error)?;
@@ -716,6 +719,7 @@ impl UpstreamSourceRepository {
                     credential_selection_mode: provider.current.credential_selection_mode,
                     default_source_id: None,
                 },
+                provider.root.balance_query_config,
             )
             .await
             .map_err(|error| {

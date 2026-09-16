@@ -6,6 +6,7 @@ import { normalizeError } from "@/utils/error";
 import * as providerRuntimeService from "@/services/providerRuntime";
 import * as providerService from "@/services/providers";
 import { useProviderStore } from "@/store/providerStore";
+import { useProviderBalanceStore } from "@/store/providerBalanceStore";
 import type { ProviderRuntimeLevel, ProviderSummaryItem, UpstreamSource } from "@/services/types";
 import type { ProviderRuntimeLevelMap, ProviderSummaryCard } from "../types";
 import { aggregateProviderRuntimeLevels } from "./providerRuntimeAggregation";
@@ -15,6 +16,7 @@ import { useLifecycleStoreRefresh } from "@/composables/useLifecycleStoreRefresh
 export function useProviderList() {
   const { t } = useI18n();
   const store = useProviderStore();
+  const providerBalanceStore = useProviderBalanceStore();
   const { refreshLifecycleStores } = useLifecycleStoreRefresh();
   const lifecycle = useLifecycleDialog(refreshLifecycleStores);
 
@@ -112,6 +114,7 @@ export function useProviderList() {
           state_fingerprint: preview.state_fingerprint,
         }),
       onApplied: () => {
+        providerBalanceStore.invalidateProvider(provider.id);
         toastController.success(t("providerPage.deleteSuccess"));
         void loadRuntimeLevels();
       },

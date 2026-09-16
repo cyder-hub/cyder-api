@@ -50,6 +50,7 @@ Current code already provides:
 - request patch rules with inheritance, conflict detection, and runtime trace
 - request-level log persistence with status, timing, and token summaries
 - dashboard, provider runtime, record, and API key management pages
+- manual, session-only Provider balance queries plus a read-only downstream API Key account-balance endpoint
 
 R7.1 deliberately removed the legacy Cost Catalog, pricing/rating/ledger
 runtime, monetary API-key budgets, request cost snapshots, Manager contracts,
@@ -225,6 +226,23 @@ Important config areas include:
 Current built-in database backends are SQLite and PostgreSQL; other database URL schemes are not supported.
 
 Default `base_path` is `/ai`.
+
+### Balance Queries
+
+The management console can store an optional five-field balance-query
+configuration on the current Provider root and manually query every eligible
+Provider credential in one bounded batch. This configuration is current state,
+not ProviderVersion history; results remain only in the current browser
+session and are never persisted. Downstream callers can independently read
+their own settled credit-account balance at `GET
+{base_path}/account/balance` with their issued Bearer API key. That read does
+not consume generation governance or create request, usage, cost, credit, or
+Evidence facts.
+
+See [Provider and API Key balance queries](docs/provider-balance.md) for the
+five fields, restricted Decimal expression language, DeepSeek/OpenRouter/Cyder
+examples, concurrency and timeout semantics, exact-money rules, errors,
+Portable behavior, and migration rollback boundary.
 
 ### Logical Models
 
@@ -618,6 +636,10 @@ Assuming `base_path: /ai`:
 - Responses-compatible: `/ai/responses/*` and `/ai/responses/v1/*`
 - Anthropic-compatible: `/ai/anthropic/*` and `/ai/anthropic/v1/*`
 - Gemini-compatible: `/ai/gemini/*`, `/ai/gemini/v1/*`, and `/ai/gemini/v1beta/*`
+
+The independent read-only account endpoint is `GET /ai/account/balance`. It is
+not nested under a protocol family and accepts only the caller's issued Bearer
+API key. See [Provider and API Key balance queries](docs/provider-balance.md).
 
 The unversioned routes are direct compatibility aliases for the current `/v1`
 semantics, not redirects or a permanent protocol-version claim. There is no

@@ -92,6 +92,16 @@ macro_rules! insert_acl_rows {
 }
 
 impl ApiKeyRepository {
+    /// Resolves an active verifier and its settled account balance through the
+    /// dedicated single-statement read model. Revoked credentials have no hash
+    /// and therefore resolve as absent under the existing identity rules.
+    pub async fn get_account_balance_snapshot_by_hash(
+        database: &DatabaseRuntime,
+        api_key_hash_value: &str,
+    ) -> Result<Option<ApiKeyAccountBalanceSnapshot>, CreditAccountRepositoryError> {
+        CreditAccountRepository::load_api_key_balance_snapshot(database, api_key_hash_value).await
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn secret_tuple_for_test(
         database: &DatabaseRuntime,

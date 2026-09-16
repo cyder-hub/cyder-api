@@ -9,7 +9,10 @@ use diesel::{
 use diesel_async::SimpleAsyncConnection;
 use thiserror::Error;
 
-use cyder_domain::portable_config::{SafeInsertSummary, SafeModuleSummary};
+use cyder_domain::{
+    portable_config::{SafeInsertSummary, SafeModuleSummary},
+    provider::balance::ProviderBalanceQueryConfig,
+};
 
 use crate::{
     error::PersistenceError,
@@ -236,7 +239,7 @@ macro_rules! insert_graph {
     let graph = $graph;
     check_failpoint("providers")?;
     for row in &graph.providers {
-        insert!(connection, "provider insert", "INSERT INTO provider (id,current_version_id,provider_key,current_name,revision,deleted_at,created_at,updated_at) VALUES ($1,$2,$3,$4,0,NULL,$5,$5)", [BigInt,BigInt,Text,Text,BigInt], [row.id,row.version_id,&row.provider_key,&row.name,row.created_at]);
+        insert!(connection, "provider insert", "INSERT INTO provider (id,current_version_id,provider_key,current_name,revision,deleted_at,created_at,updated_at,balance_query_config_json) VALUES ($1,$2,$3,$4,0,NULL,$5,$5,$6)", [BigInt,BigInt,Text,Text,BigInt,Nullable<Text>], [row.id,row.version_id,&row.provider_key,&row.name,row.created_at,row.balance_query_config_json.as_deref()]);
     }
     check_failpoint("sources")?;
     for row in &graph.sources {
@@ -375,9 +378,18 @@ fn validate_graph(graph: &PortableConfigApplyGraph) -> Result<(), PortableConfig
         }
     }
     if graph
-        .provider_credentials
+        .providers
         .iter()
-        .any(|row| row.encrypted_secret.nonce().len() != 24 || !is_lower_hex_64(&row.secret_hmac))
+        .filter_map(|row| row.balance_query_config_json.as_deref())
+        .any(
+            |value| match serde_json::from_str::<ProviderBalanceQueryConfig>(value) {
+                Ok(config) => config.validate().is_err(),
+                Err(_) => true,
+            },
+        )
+        || graph.provider_credentials.iter().any(|row| {
+            row.encrypted_secret.nonce().len() != 24 || !is_lower_hex_64(&row.secret_hmac)
+        })
         || graph.api_keys.iter().any(|row| {
             row.credit_account.api_key_id != row.id
                 || !is_lower_hex_64(&row.api_key_hash)

@@ -54,6 +54,101 @@ fn fixed_v2_manifest_covers_current_pricing_and_has_a_golden_digest() {
         digest.to_hex(),
         "4705ec8de3e4fa68c27511266ea6ef5569aa78198cf75497222d987575ac4c39"
     );
+    let value = serde_json::to_value(manifest).unwrap();
+    assert!(
+        value["modules"]["provider_connectivity"]["providers"][0]
+            .get("balance_query_config")
+            .is_none(),
+        "the optional field must not change the unconfigured V2 golden representation"
+    );
+}
+
+#[test]
+fn provider_balance_config_round_trips_full_v2_shape_and_external_currency() {
+    let mut manifest = fixture().into_manifest();
+    manifest.modules.provider_connectivity.providers[0].balance_query_config =
+        Some(V2ProviderBalanceQueryConfig {
+            url: "https://balance.example.test/v1/account?scope=current".to_string(),
+            auth_type: V2ProviderBalanceAuthType::VertexOauth,
+            currency: "AUD".to_string(),
+            use_proxy: true,
+            expression: "num(\"/credit/available\") - num(\"/credit/held\")".to_string(),
+        });
+    let validated = ValidatedV2Manifest::try_new(manifest).unwrap();
+    let canonical = validated.canonical_bytes().unwrap();
+    let decoded = ValidatedV2Manifest::decode(canonical.as_slice()).unwrap();
+    let config = decoded
+        .as_manifest()
+        .modules
+        .provider_connectivity
+        .providers[0]
+        .balance_query_config
+        .as_ref()
+        .unwrap();
+    assert_eq!(config.auth_type, V2ProviderBalanceAuthType::VertexOauth);
+    assert_eq!(config.currency, "AUD");
+    assert!(config.use_proxy);
+    assert_eq!(
+        config.expression,
+        "num(\"/credit/available\") - num(\"/credit/held\")"
+    );
+}
+
+#[test]
+fn provider_balance_config_rejects_invalid_url_currency_expression_and_result_fields() {
+    let configured = || {
+        let mut manifest = fixture().into_manifest();
+        manifest.modules.provider_connectivity.providers[0].balance_query_config =
+            Some(V2ProviderBalanceQueryConfig {
+                url: "https://balance.example.test/account".to_string(),
+                auth_type: V2ProviderBalanceAuthType::BearerApiKey,
+                currency: "USD".to_string(),
+                use_proxy: false,
+                expression: "num(\"/balance\")".to_string(),
+            });
+        manifest
+    };
+
+    let mut invalid_url = configured();
+    invalid_url.modules.provider_connectivity.providers[0]
+        .balance_query_config
+        .as_mut()
+        .unwrap()
+        .url = "file:///secret".to_string();
+    assert_eq!(
+        ValidatedV2Manifest::try_new(invalid_url).err(),
+        Some(V2ValidationError::InvalidProvider)
+    );
+
+    let mut invalid_currency = configured();
+    invalid_currency.modules.provider_connectivity.providers[0]
+        .balance_query_config
+        .as_mut()
+        .unwrap()
+        .currency = "ZZZ".to_string();
+    assert_eq!(
+        ValidatedV2Manifest::try_new(invalid_currency).err(),
+        Some(V2ValidationError::InvalidProvider)
+    );
+
+    let mut invalid_expression = configured();
+    invalid_expression.modules.provider_connectivity.providers[0]
+        .balance_query_config
+        .as_mut()
+        .unwrap()
+        .expression = "if true { 1 } else { 0 }".to_string();
+    assert_eq!(
+        ValidatedV2Manifest::try_new(invalid_expression).err(),
+        Some(V2ValidationError::InvalidProvider)
+    );
+
+    let mut forbidden_result: Value = serde_json::to_value(configured()).unwrap();
+    forbidden_result["modules"]["provider_connectivity"]["providers"][0]["balance_query_result"] =
+        serde_json::json!({"balance": "100"});
+    assert!(matches!(
+        ValidatedV2Manifest::decode(&serde_json::to_vec(&forbidden_result).unwrap()),
+        Err(V2ValidationError::InvalidEncoding)
+    ));
 }
 
 #[test]

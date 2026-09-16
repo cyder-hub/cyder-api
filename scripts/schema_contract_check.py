@@ -20,7 +20,7 @@ FIXTURE_DIR = ROOT / "crates/database/tests/fixtures/r99_schema"
 MIGRATION_ROOT = ROOT / "crates/database/migrations"
 TASK_DOCUMENT = ROOT / "task/schema-task.md"
 EXPECTED_TABLES = 54
-EXPECTED_COLUMNS = 617
+EXPECTED_COLUMNS = 618
 EXPECTED_MAX_COLUMNS = 32
 POSTGRES_DATABASE = "cyder_schema_test"
 DEFAULT_POSTGRES_CONTAINER = "cyder-r99-postgres17"
@@ -2058,6 +2058,7 @@ def schema_sql(backend: str) -> str:
         "2026-09-11-090000_r97_portable_resource_v2_only",
         "2026-09-15-090000_request_usd_cost",
         "2026-09-15-100000_cost_analysis_usd_projection",
+        "2026-09-15-120000_provider_balance_query",
     ]
     if [path.parent.name for path in paths] != expected_names:
         raise AssertionError(
@@ -2641,7 +2642,7 @@ def sqlite_deferred_reuse() -> None:
     connection = sqlite_connection()
     connection.execute("BEGIN")
     connection.execute(
-        "INSERT INTO provider VALUES (99, 999, 'deferred', 'Deferred', 0, NULL, 1, 1)"
+        "INSERT INTO provider VALUES (99, 999, 'deferred', 'Deferred', 0, NULL, 1, 1, NULL)"
     )
     try:
         connection.commit()
@@ -3044,7 +3045,7 @@ def postgres_deferred_reuse(runner: PostgresRunner) -> None:
     sql = r"""
     \set ON_ERROR_STOP off
     BEGIN;
-    INSERT INTO provider VALUES (99, 999, 'deferred', 'Deferred', 0, NULL, 1, 1);
+    INSERT INTO provider VALUES (99, 999, 'deferred', 'Deferred', 0, NULL, 1, 1, NULL);
     COMMIT;
     \set ON_ERROR_STOP on
     SELECT 'R99_REUSE_OK:' || count(*)::text FROM provider WHERE id = 99;

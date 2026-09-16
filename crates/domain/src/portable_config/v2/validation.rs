@@ -8,8 +8,10 @@ use uuid::{Variant, Version};
 
 use crate::{
     canonical::{CanonicalJsonBytes, CanonicalJsonCodec, CanonicalJsonError},
+    cost::rate_card::CurrencyCode,
     enums::{RequestPatchOperation, RequestPatchPlacement},
     payload::PayloadKind,
+    provider::balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig},
     request_patch::{
         RequestPatchRuleInput, RequestPatchVariantInput, normalize_variant_input_for_replace,
     },
@@ -203,6 +205,9 @@ fn validate_providers(
         {
             return Err(V2ValidationError::InvalidReference);
         }
+        if let Some(config) = &provider.balance_query_config {
+            validate_provider_balance_query(config)?;
+        }
         let mut family_set = BTreeSet::new();
         let mut local_sources = BTreeSet::new();
         for source in &provider.sources {
@@ -250,6 +255,27 @@ fn validate_providers(
         provider_by_ref,
         source_owner,
     })
+}
+
+fn validate_provider_balance_query(
+    config: &V2ProviderBalanceQueryConfig,
+) -> Result<(), V2ValidationError> {
+    let currency =
+        CurrencyCode::parse(&config.currency).map_err(|_| V2ValidationError::InvalidProvider)?;
+    ProviderBalanceQueryConfig {
+        url: config.url.clone(),
+        auth_type: match config.auth_type {
+            V2ProviderBalanceAuthType::BearerApiKey => ProviderBalanceAuthType::BearerApiKey,
+            V2ProviderBalanceAuthType::AnthropicApiKey => ProviderBalanceAuthType::AnthropicApiKey,
+            V2ProviderBalanceAuthType::GeminiApiKey => ProviderBalanceAuthType::GeminiApiKey,
+            V2ProviderBalanceAuthType::VertexOauth => ProviderBalanceAuthType::VertexOauth,
+        },
+        currency,
+        use_proxy: config.use_proxy,
+        expression: config.expression.clone(),
+    }
+    .validate()
+    .map_err(|_| V2ValidationError::InvalidProvider)
 }
 
 fn validate_source(source: &V2SourceResource) -> Result<(), V2ValidationError> {

@@ -13,8 +13,8 @@ use cyder_database::portable_config::{
 use cyder_domain::{
     api_key::hash_api_key,
     cost::rate_card::{
-        ChargeTrigger, DaySelectorV1, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
-        ScheduleWindowV1, ScheduledPricingV1, ValidatedPricingPayloadV1,
+        ChargeTrigger, CurrencyCode, DaySelectorV1, PriceBandV1, PriceItemV1, PriceProfileV1,
+        PricingPayloadV1, ScheduleWindowV1, ScheduledPricingV1, ValidatedPricingPayloadV1,
     },
     credit::AccountCurrency,
     enums::{ModelKind, RequestPatchOperation, RequestPatchPlacement},
@@ -22,9 +22,11 @@ use cyder_domain::{
     portable_config::{
         SafeInsertSummary, V2AccountCurrency, V2ChargeTrigger, V2DaySelector,
         V2DownstreamCredential, V2Manifest, V2ModelKind, V2PriceBand, V2PriceItem, V2PriceProfile,
-        V2PricingPayload, V2RequestPatchOperation, V2RequestPatchPlacement, V2ScheduleWindow,
-        V2ScheduledPricing, V2UsageMeter,
+        V2PricingPayload, V2ProviderBalanceAuthType, V2ProviderBalanceQueryConfig,
+        V2RequestPatchOperation, V2RequestPatchPlacement, V2ScheduleWindow, V2ScheduledPricing,
+        V2UsageMeter,
     },
+    provider::balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig},
     request_patch::{RequestPatchRuleInput, RequestPatchRulesPayload},
     usage::UsageMeter,
 };
@@ -225,10 +227,37 @@ fn build_providers(
                     .as_deref()
                     .map(|reference| lookup(source_ids, reference))
                     .transpose()?,
+                balance_query_config_json: provider
+                    .balance_query_config
+                    .as_ref()
+                    .map(serialize_provider_balance_query_config)
+                    .transpose()?,
                 created_at: now,
             })
         })
         .collect()
+}
+
+fn serialize_provider_balance_query_config(
+    config: &V2ProviderBalanceQueryConfig,
+) -> Result<String, PortableConfigApplyPlanError> {
+    let config = ProviderBalanceQueryConfig {
+        url: config.url.clone(),
+        auth_type: match config.auth_type {
+            V2ProviderBalanceAuthType::BearerApiKey => ProviderBalanceAuthType::BearerApiKey,
+            V2ProviderBalanceAuthType::AnthropicApiKey => ProviderBalanceAuthType::AnthropicApiKey,
+            V2ProviderBalanceAuthType::GeminiApiKey => ProviderBalanceAuthType::GeminiApiKey,
+            V2ProviderBalanceAuthType::VertexOauth => ProviderBalanceAuthType::VertexOauth,
+        },
+        currency: CurrencyCode::parse(&config.currency)
+            .map_err(|_| PortableConfigApplyPlanError::GraphInvalid)?,
+        use_proxy: config.use_proxy,
+        expression: config.expression.clone(),
+    };
+    config
+        .validate()
+        .map_err(|_| PortableConfigApplyPlanError::GraphInvalid)?;
+    serde_json::to_string(&config).map_err(|_| PortableConfigApplyPlanError::JsonInvalid)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -645,23 +674,35 @@ fn validate_graph(graph: &PortableConfigApplyGraph) -> Result<(), PortableConfig
             return Err(PortableConfigApplyPlanError::GraphInvalid);
         }
     }
-    if graph.provider_credentials.iter().any(|row| {
-        row.encrypted_secret.nonce().len() != 24
-            || row.encrypted_secret.format_version() != 1
-            || !is_lower_hex_64(row.encrypted_secret.key_fingerprint())
-            || !is_lower_hex_64(&row.secret_hmac)
-    }) || graph.api_keys.iter().any(|row| {
-        !is_lower_hex_64(&row.api_key_hash)
-            || row.credit_account.api_key_id != row.id
-            || row
-                .expires_at
-                .is_some_and(|expires_at| expires_at <= graph.apply_now)
-            || row.secret.as_ref().is_some_and(|secret| {
-                secret.nonce().len() != 24
-                    || secret.format_version() != 1
-                    || !is_lower_hex_64(secret.key_fingerprint())
-            })
-    }) {
+    if graph
+        .providers
+        .iter()
+        .filter_map(|row| row.balance_query_config_json.as_deref())
+        .any(
+            |value| match serde_json::from_str::<ProviderBalanceQueryConfig>(value) {
+                Ok(config) => config.validate().is_err(),
+                Err(_) => true,
+            },
+        )
+        || graph.provider_credentials.iter().any(|row| {
+            row.encrypted_secret.nonce().len() != 24
+                || row.encrypted_secret.format_version() != 1
+                || !is_lower_hex_64(row.encrypted_secret.key_fingerprint())
+                || !is_lower_hex_64(&row.secret_hmac)
+        })
+        || graph.api_keys.iter().any(|row| {
+            !is_lower_hex_64(&row.api_key_hash)
+                || row.credit_account.api_key_id != row.id
+                || row
+                    .expires_at
+                    .is_some_and(|expires_at| expires_at <= graph.apply_now)
+                || row.secret.as_ref().is_some_and(|secret| {
+                    secret.nonce().len() != 24
+                        || secret.format_version() != 1
+                        || !is_lower_hex_64(secret.key_fingerprint())
+                })
+        })
+    {
         return Err(PortableConfigApplyPlanError::GraphInvalid);
     }
     Ok(())
@@ -833,7 +874,11 @@ mod tests {
     };
     use cyder_domain::{
         id::IdGenerator,
-        portable_config::{V2DownstreamCredential, V2Manifest},
+        portable_config::{
+            V2DownstreamCredential, V2Manifest, V2ProviderBalanceAuthType,
+            V2ProviderBalanceQueryConfig,
+        },
+        provider::balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig},
     };
 
     use crate::{
@@ -873,10 +918,18 @@ mod tests {
         crate::service::admin::portable_config::PortableConfigPlan,
         V2Manifest,
     ) {
-        let manifest: V2Manifest = serde_json::from_str(include_str!(
+        let mut manifest: V2Manifest = serde_json::from_str(include_str!(
             "../../../../../crates/domain/src/portable_config/v2/fixtures/r9_9_v2_manifest.json"
         ))
         .unwrap();
+        manifest.modules.provider_connectivity.providers[0].balance_query_config =
+            Some(V2ProviderBalanceQueryConfig {
+                url: "https://balance.example.test/account?scope=current".to_string(),
+                auth_type: V2ProviderBalanceAuthType::GeminiApiKey,
+                currency: "AUD".to_string(),
+                use_proxy: false,
+                expression: "num(\"/balance\")".to_string(),
+            });
         let plan = PortableConfigPlanner::plan_at(
             PortableConfigDecoded {
                 manifest: manifest.clone(),
@@ -906,6 +959,19 @@ mod tests {
         );
 
         let provider = &graph.providers[0];
+        let balance_config = serde_json::from_str::<ProviderBalanceQueryConfig>(
+            provider.balance_query_config_json.as_deref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            balance_config.auth_type,
+            ProviderBalanceAuthType::GeminiApiKey
+        );
+        assert_eq!(balance_config.currency.as_str(), "AUD");
+        assert_eq!(
+            balance_config.url,
+            "https://balance.example.test/account?scope=current"
+        );
         let provider_credential = &graph.provider_credentials[0];
         assert_eq!(provider_credential.provider_id, provider.id);
         let encrypted =

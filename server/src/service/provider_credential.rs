@@ -2,6 +2,7 @@ use std::{fmt, sync::Arc, time::Duration};
 
 use axum::http::HeaderMap;
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
+use tokio::time::{Instant, timeout_at};
 
 use {
     crate::config::NonStreamResponseConfig,
@@ -11,13 +12,15 @@ use {
         runtime::{
             GroupItemSelectionStrategy, ProviderKeySelectionFailure, ProviderKeySelectionOutcome,
         },
-        secret_encryption::{EncryptedSecret, SecretDomain, SensitiveSecret},
+        secret_encryption::{
+            EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
+        },
         upstream_profile::{UpstreamAuthProfile, upstream_runtime_profile},
-        vertex::get_vertex_token,
+        vertex::get_vertex_token_with_deadline,
     },
-    cyder_database::provider::ProviderApiKeyRepository,
+    cyder_database::provider::{ProviderApiKeyRepository, StoredProviderApiKey},
     cyder_domain::enums::{UpstreamProfileType, UpstreamProtocol},
-    cyder_domain::provider::ProviderAggregate,
+    cyder_domain::provider::{ProviderAggregate, balance::ProviderBalanceAuthType},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +32,7 @@ pub enum ProviderCredentialError {
     ProxyRequiredButNotConfigured,
     UnsupportedProtocol,
     InvalidAuthHeader,
+    DeadlineExceeded,
 }
 
 impl fmt::Display for ProviderCredentialError {
@@ -45,6 +49,7 @@ impl fmt::Display for ProviderCredentialError {
             }
             Self::UnsupportedProtocol => "provider does not support the requested protocol",
             Self::InvalidAuthHeader => "provider credential cannot be used as an auth header",
+            Self::DeadlineExceeded => "provider credential deadline expired",
         })
     }
 }
@@ -146,17 +151,42 @@ async fn materialize_provider_credential(
     limits: &NonStreamResponseConfig,
     auxiliary_total_timeout: Duration,
 ) -> Result<ProviderCredential, ProviderCredentialError> {
-    let request_secret = match upstream_runtime_profile(profile_type).auth {
-        UpstreamAuthProfile::VertexOAuth => SensitiveSecret::new(
-            get_vertex_token(
-                client,
-                key_id,
-                secret.expose(),
-                limits,
-                auxiliary_total_timeout,
+    materialize_provider_credential_for_auth(
+        client,
+        provider_balance_auth_for_upstream(upstream_runtime_profile(profile_type).auth),
+        key_id,
+        secret,
+        limits,
+        Instant::now() + auxiliary_total_timeout,
+    )
+    .await
+}
+
+/// Materialize one already-decrypted Provider Credential for an explicit auth
+/// contract without constructing or consulting a Source.
+pub(crate) async fn materialize_provider_credential_for_auth(
+    client: &reqwest::Client,
+    auth_type: ProviderBalanceAuthType,
+    key_id: i64,
+    secret: SensitiveSecret,
+    limits: &NonStreamResponseConfig,
+    deadline: Instant,
+) -> Result<ProviderCredential, ProviderCredentialError> {
+    if Instant::now() >= deadline {
+        return Err(ProviderCredentialError::DeadlineExceeded);
+    }
+    let request_secret = match auth_type {
+        ProviderBalanceAuthType::VertexOauth => SensitiveSecret::new(
+            match timeout_at(
+                deadline,
+                get_vertex_token_with_deadline(client, key_id, secret.expose(), limits, deadline),
             )
             .await
-            .map_err(|_| ProviderCredentialError::VertexTokenUnavailable)?,
+            {
+                Ok(Ok(token)) => token,
+                Ok(Err(_)) => return Err(ProviderCredentialError::VertexTokenUnavailable),
+                Err(_) => return Err(ProviderCredentialError::DeadlineExceeded),
+            },
         ),
         _ => secret,
     };
@@ -165,6 +195,15 @@ async fn materialize_provider_credential(
         key_id,
         request_secret,
     })
+}
+
+const fn provider_balance_auth_for_upstream(auth: UpstreamAuthProfile) -> ProviderBalanceAuthType {
+    match auth {
+        UpstreamAuthProfile::BearerApiKey => ProviderBalanceAuthType::BearerApiKey,
+        UpstreamAuthProfile::GeminiApiKey => ProviderBalanceAuthType::GeminiApiKey,
+        UpstreamAuthProfile::AnthropicApiKey => ProviderBalanceAuthType::AnthropicApiKey,
+        UpstreamAuthProfile::VertexOAuth => ProviderBalanceAuthType::VertexOauth,
+    }
 }
 
 async fn auxiliary_client(
@@ -255,22 +294,13 @@ pub async fn resolve_saved_provider_credential(
         ProviderApiKeyRepository::get_stored_by_id(&app_state.database(), provider.id, key_id)
             .await
             .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    let stored = stored
-        .stored_secret()
-        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    let encrypted = EncryptedSecret::from_stored_envelope(stored.secret().clone())
-        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    let secret = app_state
-        .secret_encryption()
-        .decrypt_current(SecretDomain::ProviderApiKey(key_id), &encrypted)
-        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    materialize_provider_credential(
+    resolve_stored_provider_credential_for_auth(
+        &stored,
+        provider_balance_auth_for_upstream(upstream_runtime_profile(&source.profile_type).auth),
         client.as_ref(),
-        &source.profile_type,
-        key_id,
-        secret,
+        app_state.secret_encryption(),
         &app_state.infra().proxy_request_config().non_stream_response,
-        app_state.infra().auxiliary_total_timeout(),
+        Instant::now() + app_state.infra().auxiliary_total_timeout(),
     )
     .await
 }
@@ -295,21 +325,48 @@ pub async fn resolve_draft_provider_credential(
     .await
 }
 
-pub fn apply_provider_request_auth_header(
+/// Resolve a current Stored Provider Credential for an explicit, Source-free
+/// auth contract. The caller owns the absolute deadline and may include its DB
+/// revalidation phase under the same deadline before invoking this helper.
+pub(crate) async fn resolve_stored_provider_credential_for_auth(
+    stored: &StoredProviderApiKey,
+    auth_type: ProviderBalanceAuthType,
+    client: &reqwest::Client,
+    secret_encryption: &SecretEncryptionService,
+    limits: &NonStreamResponseConfig,
+    deadline: Instant,
+) -> Result<ProviderCredential, ProviderCredentialError> {
+    if Instant::now() >= deadline {
+        return Err(ProviderCredentialError::DeadlineExceeded);
+    }
+    let stored_secret = stored
+        .stored_secret()
+        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
+    let encrypted = EncryptedSecret::from_stored_envelope(stored_secret.secret().clone())
+        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
+    let secret = secret_encryption
+        .decrypt_current(SecretDomain::ProviderApiKey(stored.id), &encrypted)
+        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
+    if Instant::now() >= deadline {
+        return Err(ProviderCredentialError::DeadlineExceeded);
+    }
+    materialize_provider_credential_for_auth(client, auth_type, stored.id, secret, limits, deadline)
+        .await
+}
+
+/// Apply exactly one of the closed Provider auth headers without consulting a
+/// Source. Existing auth headers are removed before inserting the new value.
+pub(crate) fn apply_provider_credential_auth_header(
     headers: &mut HeaderMap,
-    source: &CacheUpstreamSource,
-    upstream_protocol: UpstreamProtocol,
+    auth_type: ProviderBalanceAuthType,
     credential: &ProviderCredential,
 ) -> Result<(), ProviderCredentialError> {
-    let profile = upstream_runtime_profile(&source.profile_type);
-    if profile.upstream_protocol != upstream_protocol {
-        return Err(ProviderCredentialError::UnsupportedProtocol);
-    }
-
-    let header_name = match profile.auth {
-        UpstreamAuthProfile::BearerApiKey | UpstreamAuthProfile::VertexOAuth => AUTHORIZATION,
-        UpstreamAuthProfile::GeminiApiKey => HeaderName::from_static("x-goog-api-key"),
-        UpstreamAuthProfile::AnthropicApiKey => HeaderName::from_static("x-api-key"),
+    let header_name = match auth_type {
+        ProviderBalanceAuthType::BearerApiKey | ProviderBalanceAuthType::VertexOauth => {
+            AUTHORIZATION
+        }
+        ProviderBalanceAuthType::GeminiApiKey => HeaderName::from_static("x-goog-api-key"),
+        ProviderBalanceAuthType::AnthropicApiKey => HeaderName::from_static("x-api-key"),
     };
 
     let secret = credential.expose_for_request();
@@ -332,6 +389,24 @@ pub fn apply_provider_request_auth_header(
         return Err(ProviderCredentialError::InvalidAuthHeader);
     }
     Ok(())
+}
+
+pub fn apply_provider_request_auth_header(
+    headers: &mut HeaderMap,
+    source: &CacheUpstreamSource,
+    upstream_protocol: UpstreamProtocol,
+    credential: &ProviderCredential,
+) -> Result<(), ProviderCredentialError> {
+    let profile = upstream_runtime_profile(&source.profile_type);
+    if profile.upstream_protocol != upstream_protocol {
+        return Err(ProviderCredentialError::UnsupportedProtocol);
+    }
+
+    apply_provider_credential_auth_header(
+        headers,
+        provider_balance_auth_for_upstream(profile.auth),
+        credential,
+    )
 }
 
 pub fn upstream_protocol_for_profile(profile_type: &UpstreamProfileType) -> UpstreamProtocol {
@@ -466,6 +541,117 @@ mod tests {
                 "profile={profile_type:?}"
             );
         }
+    }
+
+    #[test]
+    fn source_free_auth_header_contract_covers_all_four_explicit_types() {
+        for (auth_type, name, expected) in [
+            (
+                ProviderBalanceAuthType::BearerApiKey,
+                "authorization",
+                "Bearer provider-secret",
+            ),
+            (
+                ProviderBalanceAuthType::AnthropicApiKey,
+                "x-api-key",
+                "provider-secret",
+            ),
+            (
+                ProviderBalanceAuthType::GeminiApiKey,
+                "x-goog-api-key",
+                "provider-secret",
+            ),
+            (
+                ProviderBalanceAuthType::VertexOauth,
+                "authorization",
+                "Bearer provider-secret",
+            ),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer stale"));
+            headers.insert("x-api-key", HeaderValue::from_static("stale"));
+            headers.insert("x-goog-api-key", HeaderValue::from_static("stale"));
+            apply_provider_credential_auth_header(&mut headers, auth_type, &credential()).unwrap();
+            assert_eq!(headers.get(name).unwrap(), expected);
+            assert_eq!(
+                [AUTHORIZATION.as_str(), "x-api-key", "x-goog-api-key"]
+                    .into_iter()
+                    .map(|header| headers.get_all(header).iter().count())
+                    .sum::<usize>(),
+                1,
+                "auth_type={auth_type:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn source_free_materialization_obeys_the_caller_absolute_deadline() {
+        let expired = materialize_provider_credential_for_auth(
+            &reqwest::Client::new(),
+            ProviderBalanceAuthType::VertexOauth,
+            7,
+            SensitiveSecret::new("sensitive-invalid-vertex-material".to_string()),
+            &crate::config::ProxyRequestConfig::default().non_stream_response,
+            Instant::now(),
+        )
+        .await;
+        assert!(matches!(
+            expired,
+            Err(ProviderCredentialError::DeadlineExceeded)
+        ));
+
+        let bearer = materialize_provider_credential_for_auth(
+            &reqwest::Client::new(),
+            ProviderBalanceAuthType::BearerApiKey,
+            7,
+            SensitiveSecret::new("provider-secret".to_string()),
+            &crate::config::ProxyRequestConfig::default().non_stream_response,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bearer.key_id(), 7);
+        assert_eq!(bearer.expose_for_request(), "provider-secret");
+    }
+
+    #[tokio::test]
+    async fn source_free_stored_credential_failure_is_safe_and_does_not_require_a_source() {
+        let database = cyder_database::TestDatabase::new_sqlite_default(
+            "provider-credential-source-free-invalid.sqlite",
+        )
+        .await;
+        let app_state = crate::service::app_state::create_test_app_state(database).await;
+        let stored = StoredProviderApiKey {
+            id: 91,
+            provider_id: 9,
+            description: Some("safe description".to_string()),
+            key_prefix: "secret-marker-prefix".to_string(),
+            key_last4: "last".to_string(),
+            secret_ciphertext: None,
+            secret_nonce: None,
+            secret_format_version: None,
+            secret_key_fingerprint: None,
+            secret_hmac: None,
+            deleted_at: None,
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+
+        let error = resolve_stored_provider_credential_for_auth(
+            &stored,
+            ProviderBalanceAuthType::BearerApiKey,
+            &reqwest::Client::new(),
+            app_state.secret_encryption(),
+            &app_state.infra().proxy_request_config().non_stream_response,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .expect_err("an incomplete stored envelope must fail closed");
+        assert_eq!(error, ProviderCredentialError::CredentialUnavailable);
+        let rendered = error.to_string();
+        assert!(!rendered.contains("secret-marker-prefix"));
+        assert!(!rendered.contains("last"));
     }
 
     #[test]

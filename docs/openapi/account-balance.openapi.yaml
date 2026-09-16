@@ -1,0 +1,140 @@
+openapi: 3.1.0
+info:
+  title: Cyder downstream account balance API
+  version: 1.0.0
+  description: >-
+    Read-only view of the settled credit-account balance belonging to the
+    authenticated downstream API key. The configured application base_path is
+    prepended to the path below (default: /ai).
+paths:
+  /account/balance:
+    get:
+      operationId: getOwnAccountBalance
+      summary: Read the authenticated API key's settled account balance
+      description: >-
+        This operation does not consume generation quotas or concurrency,
+        mutate the account, create evidence, settle costs, or include unposted
+        request costs. Clients requiring exact arithmetic must use balance;
+        balance_number is a convenience JSON number and may lose precision in
+        clients that decode every number as IEEE-754 double. This route is
+        independent of every public AI protocol family, accepts no account
+        selector or non-empty query parameters, and does not enable public CORS.
+      security:
+        - DownstreamApiKey: []
+      parameters: []
+      responses:
+        '200':
+          description: Current settled available balance from one account snapshot.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountBalance'
+              examples:
+                cny:
+                  value:
+                    balance: '29.05'
+                    balance_number: 29.05
+                    currency: CNY
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/InvalidApiKey'
+        '403':
+          $ref: '#/components/responses/ForbiddenApiKey'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    DownstreamApiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: cyder API key
+  headers:
+    NoStore:
+      description: The response must not be cached.
+      schema:
+        type: string
+        const: no-store
+  schemas:
+    AccountBalance:
+      type: object
+      additionalProperties: false
+      required: [balance, balance_number, currency]
+      properties:
+        balance:
+          type: string
+          pattern: '^-?(0|[1-9][0-9]*)(\.[0-9]{1,12})?$'
+          description: Exact canonical decimal derived directly from persisted picos.
+        balance_number:
+          type: number
+          description: Convenience numeric form of the same decimal; not the exact-computation field.
+        currency:
+          type: string
+          enum: [CNY, USD]
+    AccountBalanceErrorCode:
+      type: string
+      enum:
+        - INVALID_REQUEST
+        - INVALID_API_KEY
+        - API_KEY_DISABLED
+        - API_KEY_EXPIRED
+        - ACCOUNT_UNAVAILABLE
+        - SERVICE_UNAVAILABLE
+    AccountBalanceError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              $ref: '#/components/schemas/AccountBalanceErrorCode'
+            message:
+              type: string
+  responses:
+    InvalidRequest:
+      description: Query parameters are not accepted.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AccountBalanceError'
+    InvalidApiKey:
+      description: Missing, malformed, unknown, deleted, or revoked API key.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        WWW-Authenticate:
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AccountBalanceError'
+    ForbiddenApiKey:
+      description: The API key is disabled or expired.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AccountBalanceError'
+    Unavailable:
+      description: The account snapshot or service is temporarily unavailable.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AccountBalanceError'

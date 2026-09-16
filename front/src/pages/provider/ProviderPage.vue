@@ -1,17 +1,33 @@
 <script setup lang="ts">
+import { computed, ref } from "vue";
+import { storeToRefs } from "pinia";
 import { useRouter } from "vue-router";
-import { Inbox, Loader2, Plus } from "lucide-vue-next";
+import { Inbox, Loader2, Plus, WalletCards } from "lucide-vue-next";
+import { useI18n } from "vue-i18n";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
 import { Button } from "@/components/ui/button";
 import ProviderCards from "./components/ProviderCards.vue";
+import ProviderBalanceDetails from "./components/ProviderBalanceDetails.vue";
 import ProviderTable from "./components/ProviderTable.vue";
 import { useProviderList } from "./composables/useProviderList";
 import type { ProviderSummaryItem } from "@/services/types";
 import LifecycleImpactDialog from "@/components/lifecycle/LifecycleImpactDialog.vue";
+import { useProviderBalanceStore } from "@/store/providerBalanceStore";
+import { formatTimestamp } from "@/utils/datetime";
 
 const router = useRouter();
+const { t, locale } = useI18n();
+const balanceStore = useProviderBalanceStore();
+const {
+  itemsByProviderId: balances,
+  batchCompletedAt,
+  loading: balanceLoading,
+  error: balanceError,
+} = storeToRefs(balanceStore);
+const balanceDetailsOpen = ref(false);
+const balanceDetailsProviderId = ref<number | null>(null);
 
 const {
   providers,
@@ -39,6 +55,28 @@ const openProviderRecords = (provider: ProviderSummaryItem) => {
   void router.push({ path: "/record", query: { provider_id: String(provider.id) } });
 };
 
+const selectedBalanceProvider = computed(() =>
+  providers.value.find((provider) => provider.id === balanceDetailsProviderId.value),
+);
+
+const selectedBalanceItem = computed(() => {
+  const providerId = balanceDetailsProviderId.value;
+  return providerId === null ? null : (balances.value[providerId] ?? null);
+});
+
+const formattedBalanceCompletedAt = computed(() =>
+  formatTimestamp(batchCompletedAt.value, locale.value),
+);
+
+const openBalanceDetails = (provider: ProviderSummaryItem) => {
+  balanceDetailsProviderId.value = provider.id;
+  balanceDetailsOpen.value = true;
+};
+
+const queryBalances = () => {
+  void balanceStore.queryBalances();
+};
+
 </script>
 
 <template>
@@ -56,10 +94,22 @@ const openProviderRecords = (provider: ProviderSummaryItem) => {
       <CatalogViewTabs model-value="providers" />
     </template>
     <template #actions>
-      <Button variant="default" class="w-full sm:w-auto" @click="router.push('/provider/new')">
-        <Plus />
-        {{ $t("providerPage.addProvider") }}
-      </Button>
+      <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+        <Button
+          variant="outline"
+          class="w-full sm:w-auto"
+          :disabled="balanceLoading"
+          @click="queryBalances"
+        >
+          <Loader2 v-if="balanceLoading" class="animate-spin" />
+          <WalletCards v-else />
+          {{ t(balanceLoading ? "providerPage.balance.querying" : "providerPage.balance.query") }}
+        </Button>
+        <Button variant="default" class="w-full sm:w-auto" @click="router.push('/provider/new')">
+          <Plus />
+          {{ $t("providerPage.addProvider") }}
+        </Button>
+      </div>
     </template>
 
     <template #loading>
@@ -83,6 +133,19 @@ const openProviderRecords = (provider: ProviderSummaryItem) => {
     </template>
 
     <template v-if="!isLoading && !error && providers.length">
+      <div
+        v-if="balanceError || formattedBalanceCompletedAt"
+        class="flex flex-col gap-1 rounded-lg border bg-muted/30 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
+        aria-live="polite"
+      >
+        <p v-if="formattedBalanceCompletedAt" class="text-muted-foreground">
+          {{ t("providerPage.balance.lastUpdated", { time: formattedBalanceCompletedAt }) }}
+        </p>
+        <p v-if="balanceError" role="alert" class="text-red-700">
+          {{ t("providerPage.balance.loadFailed") }}
+        </p>
+      </div>
+
       <ProviderCards
         class="md:hidden"
         :providers="providers"
@@ -92,10 +155,13 @@ const openProviderRecords = (provider: ProviderSummaryItem) => {
         :provider-state-class="providerStateClass"
         :runtime-level-label="runtimeLevelLabel"
         :runtime-badge-class="runtimeBadgeClass"
+        :balances="balances"
+        :balance-loading="balanceLoading"
         @edit="openProviderEdit"
         @sources="openProviderSources"
         @records="openProviderRecords"
         @delete="deleteProvider"
+        @balance-details="openBalanceDetails"
       />
 
       <ProviderTable
@@ -107,10 +173,13 @@ const openProviderRecords = (provider: ProviderSummaryItem) => {
         :provider-state-class="providerStateClass"
         :runtime-level-label="runtimeLevelLabel"
         :runtime-badge-class="runtimeBadgeClass"
+        :balances="balances"
+        :balance-loading="balanceLoading"
         @edit="openProviderEdit"
         @sources="openProviderSources"
         @records="openProviderRecords"
         @delete="deleteProvider"
+        @balance-details="openBalanceDetails"
       />
     </template>
 
@@ -129,6 +198,11 @@ const openProviderRecords = (provider: ProviderSummaryItem) => {
         @cancel="lifecycle.close"
         @confirm="lifecycle.confirm"
         @repreview="lifecycle.repreview"
+      />
+      <ProviderBalanceDetails
+        v-model:open="balanceDetailsOpen"
+        :provider-name="selectedBalanceProvider?.name ?? ''"
+        :item="selectedBalanceItem"
       />
     </template>
   </CrudPageLayout>

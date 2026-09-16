@@ -217,6 +217,69 @@ async fn create_account_with_currency(
     .unwrap()
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_api_key_balance_snapshot_is_one_statement_and_fails_closed() {
+    let database = sqlite_database("account-balance-snapshot.sqlite", 2).await;
+    insert_api_key(&database, 1).await;
+    create_account_with_currency(&database, 101, 1, AccountCurrency::Cny, 29_050_000_000_000).await;
+
+    let counter = database.query_counter().await;
+    let before = counter.queries();
+    let snapshot = CreditAccountRepository::load_api_key_balance_snapshot(
+        database.runtime().as_ref(),
+        "credit-hash-1",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        counter.queries() - before,
+        ACCOUNT_BALANCE_SNAPSHOT_QUERY_COUNT as u64 + 1,
+        "bb8 validates the checked-out SQLite connection once in addition to the one balance SQL statement"
+    );
+    assert_eq!(snapshot.api_key_id, 1);
+    assert_eq!(snapshot.name, "credit-1");
+    assert!(snapshot.is_enabled);
+    assert_eq!(
+        snapshot.account,
+        Some(AccountBalanceSnapshot {
+            currency: AccountCurrency::Cny,
+            available_amount_picos: 29_050_000_000_000,
+        })
+    );
+
+    database
+        .execute_unbounded_fixture_batch(
+            "DELETE FROM credit_balance_projection WHERE credit_account_id = 101",
+        )
+        .await;
+    let missing_projection = CreditAccountRepository::load_api_key_balance_snapshot(
+        database.runtime().as_ref(),
+        "credit-hash-1",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(missing_projection.account, None);
+
+    database
+        .execute_unbounded_fixture_batch(
+            "UPDATE api_key_credential
+                SET api_key_hash = NULL, revoked_at = 30
+              WHERE api_key_id = 1 AND revoked_at IS NULL",
+        )
+        .await;
+    assert_eq!(
+        CreditAccountRepository::load_api_key_balance_snapshot(
+            database.runtime().as_ref(),
+            "credit-hash-1",
+        )
+        .await
+        .unwrap(),
+        None
+    );
+}
+
 fn adjustment(
     account_id: i64,
     operation_id: u128,

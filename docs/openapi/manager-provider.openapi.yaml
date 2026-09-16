@@ -347,6 +347,29 @@ paths:
       operationId: listProviderSummaries
       responses:
         "200": { $ref: "#/components/responses/ProviderSummaryList" }
+  /ai/manager/api/provider/balance-query/options:
+    get:
+      operationId: getProviderBalanceQueryOptions
+      description: Returns the complete frozen active currency registry and the closed balance-query authentication enum. It performs no upstream request.
+      responses:
+        "200": { $ref: "#/components/responses/ProviderBalanceQueryOptions" }
+  /ai/manager/api/provider/balances/query:
+    post:
+      operationId: queryProviderBalances
+      description: Performs one bounded, non-streaming balance batch over the complete server-selected eligible Provider/Credential set. The client cannot submit URLs, Credentials, expressions, or target IDs; per-Key failures remain inside a successful batch response. All concurrent batches share 16 Key permits; each Key receives a five-second deadline after permit acquisition, so queueing can make the batch exceed five seconds. Results are no-store and are not persisted or recorded as generation evidence.
+      x-cyder-error-codes: [1001, 1003, 1006, 1100, 1222, 1559]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProviderBalancesQueryRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/ProviderBalanceBatch" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "403": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/provider/bootstrap:
     post:
       operationId: bootstrapProvider
@@ -373,7 +396,8 @@ paths:
         "200": { $ref: "#/components/responses/ProviderAggregate" }
     put:
       operationId: updateProvider
-      description: Updates only Logical Provider fields. It never creates, deletes, enables, selects, or changes the Profile of a Source.
+      description: Updates only Logical Provider fields and the optional current-root balance query configuration under expected_revision CAS. It never creates, deletes, enables, selects, or changes the Profile of a Source. A stale revision returns 409/1216 so the console can reload current state without misclassifying the conflict as invalid balance input.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1216]
       requestBody:
         required: true
         content:
@@ -381,7 +405,11 @@ paths:
             schema: { $ref: "#/components/schemas/ProviderUpdate" }
       responses:
         "200": { $ref: "#/components/responses/ProviderAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
   /ai/manager/api/provider/{id}/deletion/preview:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -840,23 +868,28 @@ components:
     ProviderAggregate:
       type: object
       additionalProperties: false
-      required: [id, provider_key, name, is_enabled, deleted_at, created_at, updated_at, provider_api_key_mode, upstream_sources]
+      required: [id, revision, provider_key, name, balance_query_config, is_enabled, deleted_at, created_at, updated_at, credential_selection_mode, upstream_sources]
       properties:
         id: { type: integer, format: int64 }
+        revision: { type: integer, format: int64, minimum: 0 }
         provider_key: { type: string }
         name: { type: string }
+        balance_query_config:
+          anyOf:
+            - $ref: "#/components/schemas/ProviderBalanceQueryConfig"
+            - type: "null"
         is_enabled: { type: boolean }
         deleted_at: { type: [integer, "null"], format: int64 }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
-        provider_api_key_mode: { type: string, enum: [QUEUE, RANDOM] }
+        credential_selection_mode: { type: string, enum: [QUEUE, RANDOM] }
         upstream_sources:
           type: array
           items: { $ref: "#/components/schemas/UpstreamSource" }
     ProviderSummary:
       type: object
       additionalProperties: false
-      required: [id, provider_key, name, is_enabled, source_count, enabled_source_count, default_source_id, default_source_profile_type]
+      required: [id, provider_key, name, is_enabled, source_count, enabled_source_count, default_source_id, default_source_profile_type, balance_query_available]
       properties:
         id: { type: integer, format: int64 }
         provider_key: { type: string }
@@ -869,6 +902,171 @@ components:
           anyOf:
             - $ref: "#/components/schemas/UpstreamProfileType"
             - type: "null"
+        balance_query_available:
+          type: boolean
+          description: True only while the Provider is enabled, has a valid current balance configuration, and owns at least one enabled non-deleted Credential.
+    ProviderBalanceAuthType:
+      type: string
+      enum: [BEARER_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, VERTEX_OAUTH]
+    ProviderBalanceQueryConfig:
+      type: object
+      additionalProperties: false
+      required: [url, auth_type, currency, use_proxy, expression]
+      properties:
+        url:
+          type: string
+          format: uri
+          minLength: 1
+          maxLength: 4096
+          x-cyder-max-utf8-bytes: 4096
+          description: Complete HTTP(S) GET URL, limited to 4096 UTF-8 bytes. Userinfo and fragments are rejected; path and query are preserved.
+        auth_type: { $ref: "#/components/schemas/ProviderBalanceAuthType" }
+        currency:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          description: Must be a member of the active currency registry returned by the options operation.
+        use_proxy: { type: boolean }
+        expression:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          x-cyder-max-utf8-bytes: 2048
+          description: Locally validated restricted Decimal/Rhai expression, limited to 2048 UTF-8 bytes; saving never probes the upstream URL.
+    ProviderBalanceCurrencyRegistry:
+      type: object
+      additionalProperties: false
+      required: [published_at, snapshot_at, active_codes]
+      properties:
+        published_at: { type: string, format: date }
+        snapshot_at: { type: string, format: date }
+        active_codes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: string, pattern: "^[A-Z]{3}$" }
+    ProviderBalanceQueryOptions:
+      type: object
+      additionalProperties: false
+      required: [auth_types, currency_registry]
+      properties:
+        auth_types:
+          type: array
+          minItems: 4
+          maxItems: 4
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/ProviderBalanceAuthType" }
+        currency_registry: { $ref: "#/components/schemas/ProviderBalanceCurrencyRegistry" }
+    ProviderBalancesQueryRequest:
+      type: object
+      additionalProperties: false
+      maxProperties: 0
+    ProviderBalanceQueryStatus:
+      type: string
+      enum: [SUCCESS, PARTIAL, FAILED]
+    ProviderBalanceQueryErrorCode:
+      type: string
+      enum: [CREDENTIAL_UNAVAILABLE, PROXY_NOT_CONFIGURED, AUTH_FAILED, TIMEOUT, CONNECT_ERROR, UPSTREAM_HTTP_ERROR, RESPONSE_TOO_LARGE, UNSUPPORTED_ENCODING, INVALID_JSON, EXPRESSION_ERROR, CANCELLED, INTERNAL_ERROR, SUM_OVERFLOW]
+    ProviderBalanceQueryError:
+      type: object
+      additionalProperties: false
+      required: [code, message, http_status]
+      properties:
+        code: { $ref: "#/components/schemas/ProviderBalanceQueryErrorCode" }
+        message:
+          type: string
+          description: Stable safe classification text; never includes a URL, header, body, token, Secret, or underlying client error.
+        http_status: { type: [integer, "null"], minimum: 100, maximum: 599 }
+    ProviderBalanceKeyResult:
+      type: object
+      additionalProperties: false
+      required: [credential_id, description, key_prefix, key_last4, balance, attempted_at, completed_at, duration_ms, error]
+      properties:
+        credential_id: { type: integer, format: int64 }
+        description: { type: [string, "null"] }
+        key_prefix: { type: string }
+        key_last4: { type: string, minLength: 1, maxLength: 4 }
+        balance:
+          type: [string, "null"]
+          description: Exact normalized Decimal string for a successful Key; null on failure.
+        attempted_at:
+          type: integer
+          format: int64
+          description: Unix milliseconds when the Key obtained a shared permit; cancelled queued items use their cancellation observation time.
+        completed_at: { type: integer, format: int64 }
+        duration_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Per-Key work duration excluding semaphore queue time.
+        error:
+          anyOf:
+            - $ref: "#/components/schemas/ProviderBalanceQueryError"
+            - type: "null"
+    ProviderBalanceItemResult:
+      type: object
+      additionalProperties: false
+      required: [provider_id, provider_revision, currency, status, balance, success_count, failure_count, keys, error]
+      properties:
+        provider_id: { type: integer, format: int64 }
+        provider_revision: { type: integer, format: int64, minimum: 0 }
+        currency: { type: string, pattern: "^[A-Z]{3}$" }
+        status: { $ref: "#/components/schemas/ProviderBalanceQueryStatus" }
+        balance:
+          type: [string, "null"]
+          description: Exact sum of successful Key results; null for all-failed or SUM_OVERFLOW.
+        success_count: { type: integer, format: int32, minimum: 0 }
+        failure_count: { type: integer, format: int32, minimum: 0 }
+        keys:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderBalanceKeyResult" }
+        error:
+          anyOf:
+            - $ref: "#/components/schemas/ProviderBalanceQueryError"
+            - type: "null"
+    ProviderBalanceBatch:
+      type: object
+      additionalProperties: false
+      required: [started_at, completed_at, items]
+      properties:
+        started_at: { type: integer, format: int64 }
+        completed_at: { type: integer, format: int64 }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderBalanceItemResult" }
+      example:
+        started_at: 1789444800000
+        completed_at: 1789444801234
+        items:
+          - provider_id: 1
+            provider_revision: 3
+            currency: CNY
+            status: PARTIAL
+            balance: "20"
+            success_count: 1
+            failure_count: 1
+            keys:
+              - credential_id: 11
+                description: main
+                key_prefix: sk-
+                key_last4: "1234"
+                balance: "20"
+                attempted_at: 1789444800001
+                completed_at: 1789444800100
+                duration_ms: 99
+                error: null
+              - credential_id: 12
+                description: backup
+                key_prefix: sk-
+                key_last4: "5678"
+                balance: null
+                attempted_at: 1789444800001
+                completed_at: 1789444801234
+                duration_ms: 1233
+                error:
+                  code: UPSTREAM_HTTP_ERROR
+                  message: upstream returned a non-success status
+                  http_status: 401
+            error: null
     ProviderUpsert:
       type: object
       additionalProperties: false
@@ -877,16 +1075,23 @@ components:
         name: { type: string, minLength: 1 }
         key: { type: string, minLength: 1 }
         initial_source: { $ref: "#/components/schemas/UpstreamSourceInput" }
-        provider_api_key_mode: { type: [string, "null"], enum: [QUEUE, RANDOM, null] }
+        credential_selection_mode: { type: [string, "null"], enum: [QUEUE, RANDOM, null] }
         is_enabled: { type: [boolean, "null"] }
     ProviderUpdate:
       type: object
       additionalProperties: false
-      required: [name]
+      required: [expected_revision, name]
       properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
         name: { type: string, minLength: 1 }
         is_enabled: { type: [boolean, "null"] }
-        provider_api_key_mode: { type: [string, "null"], enum: [QUEUE, RANDOM, null] }
+        credential_selection_mode: { type: [string, "null"], enum: [QUEUE, RANDOM, null] }
+        default_source_id: { type: [integer, "null"], format: int64 }
+        balance_query_config:
+          description: Omission preserves the current root configuration; null clears it; an object completely replaces it under the same Provider revision CAS.
+          anyOf:
+            - $ref: "#/components/schemas/ProviderBalanceQueryConfig"
+            - type: "null"
     ProviderBootstrap:
       type: object
       additionalProperties: false
@@ -1834,6 +2039,20 @@ components:
         data:
           type: array
           items: { $ref: "#/components/schemas/ProviderSummary" }
+    ProviderBalanceQueryOptionsEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/ProviderBalanceQueryOptions" }
+    ProviderBalanceBatchEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/ProviderBalanceBatch" }
     ProviderBootstrapEnvelope:
       type: object
       additionalProperties: false
@@ -2053,6 +2272,20 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ProviderSummaryListEnvelope" }
+    ProviderBalanceQueryOptions:
+      description: Complete current balance-query configuration metadata; does not contact Providers.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderBalanceQueryOptionsEnvelope" }
+    ProviderBalanceBatch:
+      description: One complete server-selected Provider balance batch. Empty targets and any number of per-Key failures remain HTTP 200; only preparation or service gates fail the whole request.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProviderBalanceBatchEnvelope" }
     ProviderDetail:
       description: Provider aggregate detail with active Models, Provider credential summaries, and request patch summaries.
       headers:

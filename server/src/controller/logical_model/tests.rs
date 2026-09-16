@@ -809,6 +809,7 @@ async fn r54_availability_fails_closed_for_catalog_states_and_logs_safe_invarian
                 is_enabled: Some(false),
                 provider_api_key_mode: None,
                 default_source_id: None,
+                balance_query_config: None,
             },
         )
         .await

@@ -20,6 +20,47 @@
     "noData": "未找到渠道。点击\"添加新渠道\"开始。",
     "subtitle": "新集成的默认起步页。",
     "deleteSuccess": "删除成功",
+    "balance": {
+      "query": "查询余额",
+      "querying": "正在查询余额…",
+      "lastUpdated": "余额快照更新于 {time}",
+      "loadFailed": "余额查询失败，当前仍显示上一次快照。",
+      "openDetails": "查看 {provider} 的余额明细，状态：{status}",
+      "detailsTitle": "余额明细 · {provider}",
+      "detailsDescription": "此临时快照仅保留在当前浏览器会话中，不会持久化。",
+      "statusLabel": "状态",
+      "amount": "余额",
+      "noAmount": "没有可用余额",
+      "results": "凭证结果",
+      "resultCounts": "{success} 个成功 · {failure} 个失败",
+      "key": "凭证",
+      "noDescription": "无备注",
+      "attemptedAt": "开始时间",
+      "completedAt": "完成时间",
+      "duration": "耗时",
+      "durationMs": "{duration} 毫秒",
+      "httpStatus": "HTTP {status}",
+      "status": {
+        "SUCCESS": "成功",
+        "PARTIAL": "部分成功",
+        "FAILED": "失败"
+      },
+      "errors": {
+        "CREDENTIAL_UNAVAILABLE": "该凭证已不可用。",
+        "PROXY_NOT_CONFIGURED": "配置的代理不可用。",
+        "AUTH_FAILED": "上游拒绝了该凭证。",
+        "TIMEOUT": "上游余额查询超时。",
+        "CONNECT_ERROR": "无法连接上游。",
+        "UPSTREAM_HTTP_ERROR": "上游返回了失败响应。",
+        "RESPONSE_TOO_LARGE": "上游响应超过安全大小限制。",
+        "UNSUPPORTED_ENCODING": "不支持上游响应的编码格式。",
+        "INVALID_JSON": "上游响应不是有效 JSON。",
+        "EXPRESSION_ERROR": "配置的余额表达式无法读取此响应。",
+        "CANCELLED": "余额查询已取消。",
+        "INTERNAL_ERROR": "无法完成余额查询。",
+        "SUM_OVERFLOW": "成功结果的合计超出支持范围。"
+      }
+    },
     "summary": {
       "total": "渠道总数",
       "enabled": "启用",
@@ -39,6 +80,7 @@
       "models": "模型",
       "apiKeys": "API密钥",
       "sources": "Sources",
+      "balance": "余额",
       "status": "状态"
     },
     "sources": {
@@ -3915,6 +3957,46 @@
       "placeholderApiKeyDescription": "可选：给首个 API Key 填一个描述",
       "placeholderProviderName": "可选：例如 DeepSeek",
       "placeholderProviderKey": "必填：例如 ds"
+    },
+    "balanceQuery": {
+      "title": "余额查询",
+      "description": "配置这个 Provider 自身的余额读取方式；它不依赖 Source，也不会保存查询结果。",
+      "optionsLoading": "正在加载鉴权与币种选项…",
+      "optionsFailed": "无法加载完整的鉴权与币种选项，当前配置不能保存。",
+      "saveOnlyHelp": "保存配置不会请求上游；余额仅在渠道列表中手动查询。",
+      "url": "查询 URL",
+      "urlPlaceholder": "https://api.example.com/account/balance",
+      "urlHelp": "填写完整 HTTP(S) GET 地址；不会与 Source Base URL 拼接。",
+      "authType": "鉴权方式",
+      "authTypePlaceholder": "选择鉴权方式",
+      "currency": "币种",
+      "currencyPlaceholder": "选择币种",
+      "useProxy": "使用全局代理",
+      "useProxyHelp": "仅影响余额查询，不继承任何 Source 的代理设置。",
+      "expression": "金额表达式",
+      "expressionPlaceholder": "num(\"/balance\")",
+      "expressionHelp": "仅支持 num(JSON Pointer)、十进制常量、四则运算、括号和一元正负号。",
+      "cancelChanges": "取消余额配置更改",
+      "revisionConflict": "渠道已被其他操作修改，最新渠道状态已载入；你的余额配置草稿已保留，请重新确认后保存。",
+      "conflictRefreshFailed": "渠道版本冲突，且无法重新载入最新余额配置。请刷新页面后重试。",
+      "saveFailed": "余额配置保存失败：{error}",
+      "authTypes": {
+        "BEARER_API_KEY": "Bearer API Key",
+        "ANTHROPIC_API_KEY": "Anthropic x-api-key",
+        "GEMINI_API_KEY": "Gemini x-goog-api-key",
+        "VERTEX_OAUTH": "Vertex OAuth"
+      },
+      "validation": {
+        "OPTIONS_UNAVAILABLE": "必须先加载完整的鉴权与币种选项。",
+        "URL_REQUIRED": "查询 URL 不能为空。",
+        "URL_INVALID": "查询 URL 必须是无用户信息、无 fragment 的完整 HTTP(S) 地址。",
+        "URL_TOO_LONG": "查询 URL 不能超过 4096 字节。",
+        "AUTH_TYPE_INVALID": "请选择服务端提供的鉴权方式。",
+        "CURRENCY_REQUIRED": "请选择币种。",
+        "CURRENCY_INVALID": "当前仅支持选择 CNY 或 USD。",
+        "EXPRESSION_REQUIRED": "金额表达式不能为空。",
+        "EXPRESSION_TOO_LONG": "金额表达式不能超过 2048 字节。"
+      }
     },
     "credentials": {
       "items": "个凭据",

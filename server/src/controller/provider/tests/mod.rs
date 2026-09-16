@@ -141,6 +141,7 @@ fn sample_provider(profile_type: UpstreamProfileType, endpoint: &str) -> Provide
             id: 1,
             provider_key: "provider".to_string(),
             name: "provider".to_string(),
+            balance_query_config: None,
             is_enabled: true,
             deleted_at: None,
             created_at: 0,

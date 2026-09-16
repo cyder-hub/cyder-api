@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::enums::{ProviderApiKeyMode, UpstreamProfileType};
 
-use super::UpstreamSource;
+use super::{UpstreamSource, balance::ProviderBalanceQueryConfig};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Provider {
@@ -10,6 +10,7 @@ pub struct Provider {
     pub revision: i64,
     pub provider_key: String,
     pub name: String,
+    pub balance_query_config: Option<ProviderBalanceQueryConfig>,
     pub is_enabled: bool,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
@@ -43,4 +44,5 @@ pub struct ProviderSummaryItem {
     pub enabled_source_count: i64,
     pub default_source_id: Option<i64>,
     pub default_source_profile_type: Option<UpstreamProfileType>,
+    pub balance_query_available: bool,
 }

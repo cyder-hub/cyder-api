@@ -10,6 +10,9 @@ use super::{
         CreditAccountRow, CreditBalanceProjectionRow, CreditReplenishmentPlanRow,
         CreditReplenishmentPlanVersionRow, CreditTransactionRow,
     },
+    credit_account::{
+        ApiKeyAccountBalanceSnapshot, CreditAccountRepository, CreditAccountRepositoryError,
+    },
     credit_replenishment::CreditReplenishmentRepositoryError,
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };

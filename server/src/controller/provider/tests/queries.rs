@@ -11,6 +11,7 @@ fn provider_summary_api_contract_serializes_lightweight_rows() {
         enabled_source_count: 1,
         default_source_id: Some(43),
         default_source_profile_type: Some(UpstreamProfileType::Openai),
+        balance_query_available: true,
     }]);
 
     let value = serde_json::to_value(payload).expect("summary payload should serialize");
@@ -36,6 +37,7 @@ fn provider_summary_api_contract_serializes_lightweight_rows() {
             "enabled_source_count".to_string(),
             "default_source_id".to_string(),
             "default_source_profile_type".to_string(),
+            "balance_query_available".to_string(),
         ])
     );
     assert_eq!(item["source_count"], 1);
@@ -43,6 +45,399 @@ fn provider_summary_api_contract_serializes_lightweight_rows() {
     assert!(item.get("models").is_none());
     assert!(item.get("provider_keys").is_none());
     assert!(item.get("custom_fields").is_none());
+}
+
+#[tokio::test]
+async fn provider_balance_query_http_contract_is_strict_and_maps_service_gates() {
+    let database =
+        TestDatabase::new_sqlite_default("controller-provider-balance-query.sqlite").await;
+    let app_state = create_test_app_state(database).await;
+    let response = send(
+        &app_state,
+        json_request(Method::POST, "/provider/balances/query", json!({})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await;
+    assert_eq!(body["code"], 0);
+    assert!(body["data"]["started_at"].is_i64());
+    assert!(body["data"]["completed_at"].is_i64());
+    assert_eq!(body["data"]["items"], json!([]));
+
+    let unknown = send(
+        &app_state,
+        json_request(
+            Method::POST,
+            "/provider/balances/query",
+            json!({"url": "https://forbidden.example"}),
+        ),
+    )
+    .await;
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response_json(unknown).await["code"], 1001);
+
+    app_state
+        .proxy_lifecycle()
+        .begin_shutdown(crate::service::lifecycle::ShutdownCause::ExternalSignal);
+    let shutting_down = send(
+        &app_state,
+        json_request(Method::POST, "/provider/balances/query", json!({})),
+    )
+    .await;
+    assert_eq!(shutting_down.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_json(shutting_down).await["code"], 1222);
+}
+
+#[tokio::test]
+async fn provider_balance_query_inherits_manager_auth_origin_base_path_and_restart_guards() {
+    use axum::extract::ConnectInfo;
+
+    async fn send_application(
+        app_state: &Arc<AppState>,
+        base_path: &str,
+        mut request: Request<Body>,
+    ) -> axum::response::Response {
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 31_250))));
+        crate::controller::create_application_router(
+            Arc::clone(app_state),
+            Arc::new(
+                crate::ingress::client_identity::ClientIdentityResolver::new(
+                    &crate::config::ClientIdentityConfig::default(),
+                ),
+            ),
+            base_path,
+        )
+        .with_state(Arc::clone(app_state))
+        .oneshot(request)
+        .await
+        .unwrap()
+    }
+
+    fn query_request(
+        path: &str,
+        token: Option<&str>,
+        origin: &str,
+        fetch_site: &str,
+    ) -> Request<Body> {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(CONTENT_TYPE, "application/json")
+            .header("origin", origin)
+            .header("sec-fetch-site", fetch_site);
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        request.body(Body::from("{}")).unwrap()
+    }
+
+    let database =
+        TestDatabase::new_sqlite_default("controller-provider-balance-manager.sqlite").await;
+    let app_state = create_test_app_state(database).await;
+    let tokens = app_state
+        .admin()
+        .auth
+        .bootstrap("provider balance manager authorization password")
+        .await
+        .unwrap();
+
+    let unauthorized = send_application(
+        &app_state,
+        "/ai",
+        query_request(
+            "/ai/manager/api/provider/balances/query",
+            None,
+            "http://127.0.0.1:29528",
+            "same-origin",
+        ),
+    )
+    .await;
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauthorized.headers().get("cache-control").unwrap(),
+        "no-store"
+    );
+
+    let forbidden = send_application(
+        &app_state,
+        "/ai",
+        query_request(
+            "/ai/manager/api/provider/balances/query",
+            Some(&tokens.access_token),
+            "https://evil.example",
+            "cross-site",
+        ),
+    )
+    .await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response_json(forbidden).await["code"], 1006);
+
+    for (base_path, path) in [
+        ("/ai", "/ai/manager/api/provider/balances/query"),
+        ("/gateway", "/gateway/manager/api/provider/balances/query"),
+        ("/", "/manager/api/provider/balances/query"),
+    ] {
+        let response = send_application(
+            &app_state,
+            base_path,
+            query_request(
+                path,
+                Some(&tokens.access_token),
+                "http://127.0.0.1:29528",
+                "same-origin",
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "base_path={base_path}");
+        assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
+        assert!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none()
+        );
+        assert_eq!(response_json(response).await["data"]["items"], json!([]));
+    }
+
+    app_state.portable_config_runtime().mark_restart_required();
+    let restart = send_application(
+        &app_state,
+        "/ai",
+        query_request(
+            "/ai/manager/api/provider/balances/query",
+            Some(&tokens.access_token),
+            "http://127.0.0.1:29528",
+            "same-origin",
+        ),
+    )
+    .await;
+    assert_eq!(restart.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_json(restart).await["code"], 1559);
+}
+
+#[tokio::test]
+async fn provider_balance_options_publish_complete_frozen_metadata() {
+    let test_db_context =
+        TestDatabase::new_sqlite_default("controller-provider-balance-options.sqlite").await;
+    let app_state = create_test_app_state(test_db_context).await;
+    let response = send(
+        &app_state,
+        empty_request(Method::GET, "/provider/balance-query/options"),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await;
+    assert_eq!(
+        body["data"]["auth_types"],
+        json!([
+            "BEARER_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "VERTEX_OAUTH"
+        ])
+    );
+    assert_eq!(
+        body["data"]["currency_registry"]["published_at"],
+        cyder_domain::cost::rate_card::CURRENCY_REGISTRY_PUBLISHED_AT
+    );
+    assert_eq!(
+        body["data"]["currency_registry"]["snapshot_at"],
+        cyder_domain::cost::rate_card::CURRENCY_REGISTRY_SNAPSHOT_AT
+    );
+    let codes = body["data"]["currency_registry"]["active_codes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        codes.len(),
+        cyder_domain::cost::rate_card::ACTIVE_CURRENCY_CODES.len()
+    );
+    assert!(codes.contains(&json!("CNY")));
+    assert!(codes.contains(&json!("USD")));
+    assert!(!codes.contains(&json!("XXX")));
+}
+
+#[tokio::test]
+async fn provider_http_balance_config_round_trips_omit_clear_replace_and_rejects_invalid() {
+    let test_db_context =
+        TestDatabase::new_sqlite_default("controller-provider-balance-config.sqlite").await;
+    let app_state = create_test_app_state(test_db_context).await;
+    let created = send(
+        &app_state,
+        json_request(
+            Method::POST,
+            "/provider",
+            json!({
+                "name": "Balance HTTP",
+                "key": "balance-http",
+                "credential_selection_mode": "QUEUE"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = response_json(created).await;
+    let provider_id = created["data"]["id"].as_i64().unwrap();
+    assert_eq!(created["data"]["revision"], 0);
+    assert!(created["data"]["balance_query_config"].is_null());
+
+    let configured = send(
+        &app_state,
+        json_request(
+            Method::PUT,
+            &format!("/provider/{provider_id}"),
+            json!({
+                "expected_revision": 0,
+                "name": "Balance HTTP",
+                "balance_query_config": {
+                    "url": "https://api.deepseek.com/user/balance",
+                    "auth_type": "BEARER_API_KEY",
+                    "currency": "CNY",
+                    "use_proxy": false,
+                    "expression": "num(\"/balance_infos/0/total_balance\")"
+                }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(configured.status(), StatusCode::OK);
+    let configured = response_json(configured).await;
+    assert_eq!(configured["data"]["revision"], 1);
+    assert_eq!(
+        configured["data"]["balance_query_config"]["currency"],
+        "CNY"
+    );
+
+    let omitted = send(
+        &app_state,
+        json_request(
+            Method::PUT,
+            &format!("/provider/{provider_id}"),
+            json!({"expected_revision": 1, "name": "Balance HTTP"}),
+        ),
+    )
+    .await;
+    assert_eq!(omitted.status(), StatusCode::OK);
+    let omitted = response_json(omitted).await;
+    assert_eq!(omitted["data"]["revision"], 1);
+    assert_eq!(omitted["data"]["balance_query_config"]["currency"], "CNY");
+
+    let loaded = send(
+        &app_state,
+        empty_request(Method::GET, &format!("/provider/{provider_id}")),
+    )
+    .await;
+    assert_eq!(loaded.status(), StatusCode::OK);
+    let loaded = response_json(loaded).await;
+    assert_eq!(
+        loaded["data"]["balance_query_config"]["url"],
+        "https://api.deepseek.com/user/balance"
+    );
+    assert_eq!(
+        loaded["data"]["balance_query_config"]["expression"],
+        "num(\"/balance_infos/0/total_balance\")"
+    );
+
+    let cleared = send(
+        &app_state,
+        json_request(
+            Method::PUT,
+            &format!("/provider/{provider_id}"),
+            json!({
+                "expected_revision": 1,
+                "name": "Balance HTTP",
+                "balance_query_config": null
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(cleared.status(), StatusCode::OK);
+    let cleared = response_json(cleared).await;
+    assert_eq!(cleared["data"]["revision"], 2);
+    assert!(cleared["data"]["balance_query_config"].is_null());
+
+    let invalid = send(
+        &app_state,
+        json_request(
+            Method::PUT,
+            &format!("/provider/{provider_id}"),
+            json!({
+                "expected_revision": 2,
+                "name": "Balance HTTP",
+                "balance_query_config": {
+                    "url": "file:///secret",
+                    "auth_type": "BEARER_API_KEY",
+                    "currency": "USD",
+                    "use_proxy": false,
+                    "expression": "num(\"/balance\")"
+                }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let invalid = response_json(invalid).await;
+    assert_eq!(invalid["code"], 1001);
+
+    let stale = send(
+        &app_state,
+        json_request(
+            Method::PUT,
+            &format!("/provider/{provider_id}"),
+            json!({
+                "expected_revision": 1,
+                "name": "Balance HTTP",
+                "balance_query_config": {
+                    "url": "https://balance.example.com/stale",
+                    "auth_type": "BEARER_API_KEY",
+                    "currency": "USD",
+                    "use_proxy": false,
+                    "expression": "num(\"/balance\")"
+                }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let stale = response_json(stale).await;
+    assert_eq!(stale["code"], 1216);
+    assert_eq!(stale["symbol"], "PROVIDER_REVISION_CONFLICT");
+    assert_eq!(stale["provider_id"], provider_id);
+    assert_eq!(stale["expected_revision"], 1);
+
+    let missing_proxy = send(
+        &app_state,
+        json_request(
+            Method::PUT,
+            &format!("/provider/{provider_id}"),
+            json!({
+                "expected_revision": 2,
+                "name": "Balance HTTP",
+                "balance_query_config": {
+                    "url": "https://balance.example.com/proxy",
+                    "auth_type": "BEARER_API_KEY",
+                    "currency": "USD",
+                    "use_proxy": true,
+                    "expression": "num(\"/balance\")"
+                }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(missing_proxy.status(), StatusCode::BAD_REQUEST);
+    let missing_proxy = response_json(missing_proxy).await;
+    assert_eq!(missing_proxy["code"], 1001);
+
+    let unchanged = send(
+        &app_state,
+        empty_request(Method::GET, &format!("/provider/{provider_id}")),
+    )
+    .await;
+    let unchanged = response_json(unchanged).await;
+    assert_eq!(unchanged["data"]["revision"], 2);
+    assert!(unchanged["data"]["balance_query_config"].is_null());
 }
 
 #[tokio::test]
@@ -217,6 +612,8 @@ async fn r99_terminal_manager_provider_openapi_matches_routes_safe_dtos_and_erro
         ("/ai/manager/api/provider", "post"),
         ("/ai/manager/api/provider/list", "get"),
         ("/ai/manager/api/provider/summary/list", "get"),
+        ("/ai/manager/api/provider/balance-query/options", "get"),
+        ("/ai/manager/api/provider/balances/query", "post"),
         ("/ai/manager/api/provider/bootstrap", "post"),
         ("/ai/manager/api/provider/{id}", "get"),
         ("/ai/manager/api/provider/{id}", "put"),
@@ -539,6 +936,81 @@ async fn r99_terminal_manager_provider_openapi_matches_routes_safe_dtos_and_erro
         document["components"]["schemas"]["ProviderAggregate"]["properties"]["upstream_sources"]
             .is_mapping()
     );
+    let provider_properties = document["components"]["schemas"]["ProviderAggregate"]["properties"]
+        .as_mapping()
+        .expect("Provider aggregate properties should exist");
+    for field in [
+        "revision",
+        "balance_query_config",
+        "credential_selection_mode",
+    ] {
+        assert!(provider_properties.contains_key(serde_yaml::Value::from(field)));
+    }
+    assert!(!provider_properties.contains_key(serde_yaml::Value::from("provider_api_key_mode")));
+    let provider_update = document["components"]["schemas"]["ProviderUpdate"]["properties"]
+        .as_mapping()
+        .expect("Provider update properties should exist");
+    for field in [
+        "expected_revision",
+        "balance_query_config",
+        "default_source_id",
+    ] {
+        assert!(provider_update.contains_key(serde_yaml::Value::from(field)));
+    }
+    let provider_update_operation = &document["paths"]["/ai/manager/api/provider/{id}"]["put"];
+    assert!(
+        provider_update_operation["x-cyder-error-codes"]
+            .as_sequence()
+            .unwrap()
+            .contains(&serde_yaml::Value::from(1216))
+    );
+    for status in ["200", "400", "404", "409", "500", "503"] {
+        assert!(provider_update_operation["responses"][status].is_mapping());
+    }
+    assert!(
+        document["components"]["schemas"]["ProviderSummary"]["properties"]
+            ["balance_query_available"]
+            .is_mapping()
+    );
+    assert_eq!(
+        document["components"]["schemas"]["ProviderBalanceAuthType"]["enum"]
+            .as_sequence()
+            .expect("balance auth enum should exist")
+            .len(),
+        4
+    );
+    assert!(
+        document["components"]["schemas"]["ProviderBalanceCurrencyRegistry"]["properties"]
+            ["active_codes"]
+            .is_mapping()
+    );
+    assert_eq!(
+        document["components"]["schemas"]["ProviderBalancesQueryRequest"]["additionalProperties"]
+            .as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        document["components"]["schemas"]["ProviderBalanceQueryStatus"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        document["components"]["schemas"]["ProviderBalanceQueryErrorCode"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .len(),
+        13
+    );
+    let batch_operation = &document["paths"]["/ai/manager/api/provider/balances/query"]["post"];
+    assert_eq!(
+        batch_operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].as_str(),
+        Some("#/components/schemas/ProviderBalancesQueryRequest")
+    );
+    for status in ["200", "400", "401", "403", "500", "503"] {
+        assert!(batch_operation["responses"][status].is_mapping());
+    }
     let model_properties = document["components"]["schemas"]["Model"]["properties"]
         .as_mapping()
         .expect("Model properties should exist");

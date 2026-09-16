@@ -5,6 +5,8 @@ import type {
   ProviderBase,
   ProviderBootstrapPayload,
   ProviderBootstrapResponse,
+  ProviderBalanceQueryOptions,
+  ProviderBalanceBatchResult,
   ProviderCheckPayload,
   ProviderCheckResponse,
   ProviderCreatePayload,
@@ -30,6 +32,20 @@ export function getProviderDetailList(): Promise<ProviderListItem[]> {
 
 export function getProviderSummaryList(): Promise<ProviderSummaryItem[]> {
   return request.get("/ai/manager/api/provider/summary/list");
+}
+
+export function getProviderBalanceQueryOptions(): Promise<ProviderBalanceQueryOptions> {
+  return request.get("/ai/manager/api/provider/balance-query/options");
+}
+
+export function queryProviderBalances(
+  signal?: AbortSignal,
+): Promise<ProviderBalanceBatchResult> {
+  return request.post(
+    "/ai/manager/api/provider/balances/query",
+    {},
+    signal ? { signal } : undefined,
+  );
 }
 
 export function bootstrapProvider(

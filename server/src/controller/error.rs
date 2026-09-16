@@ -14,6 +14,7 @@ pub enum ManagerApiError {
     ApiKeySecretUnavailable,
     ProviderApiKeySecretUnavailable,
     ProviderRuntimeRefreshFailed,
+    ProviderBalanceUnavailable,
     PortableConfigRestartRequired,
     LogicalPublicNameConflict {
         public_name: String,
@@ -23,6 +24,10 @@ pub enum ManagerApiError {
         logical_model_id: i64,
         expected_revision: i64,
         actual_revision: i64,
+    },
+    ProviderRevisionConflict {
+        provider_id: i64,
+        expected_revision: i64,
     },
     LogicalModelTargetInUse {
         resource_type: &'static str,
@@ -45,6 +50,7 @@ pub enum ManagerApiError {
     ModelAvailabilityInvariant,
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
     Unauthorized(Option<String>),
+    Forbidden(Option<String>),
     StoreError(Option<String>), // For AppStoreError
     InternalServerError(Option<String>),
 }
@@ -426,6 +432,13 @@ impl From<crate::service::admin::provider::ProviderAdminError> for ManagerApiErr
                     .collect(),
             },
             ProviderAdminError::InvalidInput(message) => Self::ParamInvalid(message),
+            ProviderAdminError::RevisionConflict {
+                provider_id,
+                expected_revision,
+            } => Self::ProviderRevisionConflict {
+                provider_id,
+                expected_revision,
+            },
             ProviderAdminError::NotFound(message) => Self::NotFound(message),
             ProviderAdminError::CredentialUnavailable => Self::ProviderApiKeySecretUnavailable,
             ProviderAdminError::RuntimeRefreshFailed => Self::ProviderRuntimeRefreshFailed,
@@ -580,6 +593,22 @@ impl IntoResponse for ManagerApiError {
                         "logical_model_id": logical_model_id,
                         "expected_revision": expected_revision,
                         "actual_revision": actual_revision,
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::ProviderRevisionConflict {
+                provider_id,
+                expected_revision,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1216,
+                        "symbol": "PROVIDER_REVISION_CONFLICT",
+                        "msg": "Provider revision is stale",
+                        "provider_id": provider_id,
+                        "expected_revision": expected_revision,
                     })),
                 )
                     .into_response();
@@ -813,8 +842,15 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
                 "provider configuration was committed, but runtime refresh failed; the provider is fail-closed"
                     .to_string(),
             ),
+            ManagerApiError::ProviderBalanceUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                1222,
+                "Provider balance queries are unavailable while the service is shutting down"
+                    .to_string(),
+            ),
             ManagerApiError::LogicalPublicNameConflict { .. }
             | ManagerApiError::LogicalModelRevisionConflict { .. }
+            | ManagerApiError::ProviderRevisionConflict { .. }
             | ManagerApiError::LogicalModelTargetInUse { .. }
             | ManagerApiError::LifecycleStateConflict { .. }
             | ManagerApiError::PublicNameStateConflict { .. }
@@ -829,6 +865,11 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
                 StatusCode::UNAUTHORIZED,
                 1003,
                 msg.unwrap_or("Unauthorized".to_string()),
+            ),
+            ManagerApiError::Forbidden(msg) => (
+                StatusCode::FORBIDDEN,
+                1006,
+                msg.unwrap_or("Forbidden".to_string()),
             ),
             ManagerApiError::StoreError(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1109,6 +1150,19 @@ mod tests {
         assert_eq!(body["logical_model_id"], 41);
         assert_eq!(body["expected_revision"], 3);
         assert_eq!(body["actual_revision"], 4);
+
+        let response = ManagerApiError::ProviderRevisionConflict {
+            provider_id: 42,
+            expected_revision: 5,
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1216);
+        assert_eq!(body["symbol"], "PROVIDER_REVISION_CONFLICT");
+        assert_eq!(body["provider_id"], 42);
+        assert_eq!(body["expected_revision"], 5);
 
         let response = ManagerApiError::LogicalModelTargetInUse {
             resource_type: "PROVIDER",

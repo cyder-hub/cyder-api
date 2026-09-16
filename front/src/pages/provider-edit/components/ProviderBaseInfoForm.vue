@@ -278,6 +278,18 @@
       </div>
     </div>
 
+    <ProviderBalanceQueryForm
+      v-if="editingData.id"
+      v-model="balanceQueryState"
+      :options="balanceQueryOptions"
+      :options-loading="balanceQueryOptionsLoading"
+      :options-error="balanceQueryOptionsError"
+      :validation-issue="balanceQueryValidationIssue"
+      :backend-error="balanceQueryBackendError"
+      @retry-options="loadBalanceQueryOptions"
+      @reset="resetBalanceQueryDraft"
+    />
+
     <div class="border-t border-gray-100 pt-4">
       <div class="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
         <div class="min-w-0">
@@ -356,17 +368,32 @@ import { useProviderStore } from "@/store/providerStore";
 import { useAuthStore } from "@/store/authStore";
 import { toastController } from "@/services/uiFeedback";
 import SectionHeader from "@/components/SectionHeader.vue";
+import ProviderBalanceQueryForm from "./ProviderBalanceQueryForm.vue";
 import type { EditingProviderData } from "../types";
-import type { ProviderBootstrapResponse, ReportedCostProfile } from "@/services/types";
-import type { ProviderBootstrapFormState } from "../composables/providerEditState";
+import type {
+  ProviderBalanceQueryOptions,
+  ProviderBootstrapResponse,
+  ReportedCostProfile,
+} from "@/services/types";
+import type {
+  ProviderBalanceQueryValidationIssue,
+  ProviderBootstrapFormState,
+} from "../composables/providerEditState";
 import {
+  buildProviderBalanceQueryMutation,
   buildProviderUpdatePayload,
+  createProviderBalanceQueryFormState,
   createProviderBootstrapFormState,
   buildProviderBootstrapPayload,
   buildProviderBootstrapPreview,
   hydrateEditingProviderDataFromBootstrap,
+  isProviderRevisionConflict,
   normalizeBootstrapCheckResult,
+  providerUpdateErrorMessage,
+  rebaseProviderBalanceQueryFormState,
+  resetProviderBalanceQueryFormState,
   syncProviderBootstrapFormState,
+  validateProviderBalanceQueryFormState,
 } from "../composables/providerEditState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -406,6 +433,17 @@ const reportedCostProfileLabel = (profile: ReportedCostProfile) =>
 const quickStart = reactive<ProviderBootstrapFormState>(
   createProviderBootstrapFormState(editingData.value),
 );
+const balanceQueryState = reactive(
+  createProviderBalanceQueryFormState(editingData.value.balance_query_config),
+);
+const balanceQueryOptions = ref<ProviderBalanceQueryOptions | null>(null);
+const balanceQueryOptionsLoading = ref(false);
+const balanceQueryOptionsError = ref(false);
+const balanceQueryValidationIssue = ref<ProviderBalanceQueryValidationIssue | null>(
+  null,
+);
+const balanceQueryBackendError = ref<string | null>(null);
+let balanceOptionsRequestEpoch = 0;
 
 const isSubmitting = ref(false);
 const pendingAction = ref<"save" | "test" | null>(null);
@@ -432,6 +470,63 @@ watch(
     }
   },
 );
+
+watch(
+  () => [
+    balanceQueryState.enabled,
+    balanceQueryState.url,
+    balanceQueryState.auth_type,
+    balanceQueryState.currency,
+    balanceQueryState.use_proxy,
+    balanceQueryState.expression,
+  ],
+  () => {
+    balanceQueryValidationIssue.value = null;
+    balanceQueryBackendError.value = null;
+  },
+);
+
+const loadBalanceQueryOptions = async () => {
+  if (!editingData.value.id || balanceQueryOptionsLoading.value) return;
+  const requestEpoch = ++balanceOptionsRequestEpoch;
+  balanceQueryOptionsLoading.value = true;
+  balanceQueryOptionsError.value = false;
+  try {
+    const options = await providerService.getProviderBalanceQueryOptions();
+    if (requestEpoch === balanceOptionsRequestEpoch) {
+      balanceQueryOptions.value = options;
+    }
+  } catch {
+    if (requestEpoch === balanceOptionsRequestEpoch) {
+      balanceQueryOptions.value = null;
+      balanceQueryOptionsError.value = true;
+    }
+  } finally {
+    if (requestEpoch === balanceOptionsRequestEpoch) {
+      balanceQueryOptionsLoading.value = false;
+    }
+  }
+};
+
+watch(
+  () => editingData.value.id,
+  (providerId) => {
+    resetProviderBalanceQueryFormState(
+      balanceQueryState,
+      editingData.value.balance_query_config,
+    );
+    balanceQueryValidationIssue.value = null;
+    balanceQueryBackendError.value = null;
+    if (providerId) void loadBalanceQueryOptions();
+  },
+  { immediate: true },
+);
+
+const resetBalanceQueryDraft = () => {
+  resetProviderBalanceQueryFormState(balanceQueryState);
+  balanceQueryValidationIssue.value = null;
+  balanceQueryBackendError.value = null;
+};
 
 watch(
   editingData,
@@ -544,32 +639,104 @@ const handleUpdateProvider = async () => {
     return;
   }
 
+  const balanceQueryMutation = buildProviderBalanceQueryMutation(balanceQueryState);
+  if (balanceQueryMutation !== undefined) {
+    const issue = validateProviderBalanceQueryFormState(
+      balanceQueryState,
+      balanceQueryOptions.value,
+    );
+    if (issue) {
+      balanceQueryValidationIssue.value = issue;
+      toastController.warn(
+        $t(`providerEditPage.balanceQuery.validation.${issue.code}`),
+      );
+      return;
+    }
+  }
+
   isSubmitting.value = true;
   pendingAction.value = "save";
 
   try {
     const updated = await providerService.updateProvider(
       data.id,
-      buildProviderUpdatePayload(data, quickStart),
+      buildProviderUpdatePayload(data, quickStart, balanceQueryMutation),
     );
+    data.revision = updated.revision;
     data.name = updated.name;
     data.provider_key = updated.provider_key;
     data.is_enabled = updated.is_enabled;
     data.credential_selection_mode = updated.credential_selection_mode;
+    data.balance_query_config = updated.balance_query_config
+      ? { ...updated.balance_query_config }
+      : null;
     data.upstream_sources = updated.upstream_sources.map((source) => ({ ...source }));
     syncProviderBootstrapFormState(quickStart, data);
+    resetProviderBalanceQueryFormState(
+      balanceQueryState,
+      data.balance_query_config,
+    );
 
     void providerStore.fetchProviders().catch(() => undefined);
+    providerStore.notifyBalanceConfigurationChanged(data.id);
     toastController.success($t("providerEditPage.alert.baseInfoUpdateSuccess"));
   } catch (error) {
+    const operatorError = providerUpdateErrorMessage(
+      error,
+      $t("common.unknownError"),
+    );
+    if (balanceQueryMutation !== undefined) {
+      if (isProviderRevisionConflict(error)) {
+        const refreshed = await refreshProviderAfterRevisionConflict(data);
+        balanceQueryBackendError.value = $t(
+          refreshed
+            ? "providerEditPage.balanceQuery.revisionConflict"
+            : "providerEditPage.balanceQuery.conflictRefreshFailed",
+        );
+      } else {
+        balanceQueryBackendError.value = $t(
+          "providerEditPage.balanceQuery.saveFailed",
+          {
+            error: operatorError,
+          },
+        );
+      }
+    }
     toastController.error(
       $t("providerEditPage.alert.baseInfoSaveFailed", {
-        error: (error as Error).message || $t("common.unknownError"),
+        error: balanceQueryBackendError.value || operatorError,
       }),
     );
   } finally {
     isSubmitting.value = false;
     pendingAction.value = null;
+  }
+};
+
+const refreshProviderAfterRevisionConflict = async (data: EditingProviderData) => {
+  if (!data.id) return false;
+  try {
+    const latest = await providerService.getProviderDetail(data.id);
+    data.revision = latest.provider.revision;
+    data.name = latest.provider.name;
+    data.provider_key = latest.provider.provider_key;
+    data.is_enabled = latest.provider.is_enabled;
+    data.credential_selection_mode = latest.provider.credential_selection_mode;
+    data.balance_query_config = latest.provider.balance_query_config
+      ? { ...latest.provider.balance_query_config }
+      : null;
+    data.upstream_sources = latest.provider.upstream_sources.map((source) => ({
+      ...source,
+    }));
+    syncProviderBootstrapFormState(quickStart, data);
+    rebaseProviderBalanceQueryFormState(
+      balanceQueryState,
+      data.balance_query_config,
+    );
+    void providerStore.fetchProviders().catch(() => undefined);
+    return true;
+  } catch {
+    return false;
   }
 };
 
@@ -587,6 +754,9 @@ watch(
     if (lifecycle === "anonymous") clearBootstrapSecret();
   },
 );
-onBeforeUnmount(clearBootstrapSecret);
+onBeforeUnmount(() => {
+  balanceOptionsRequestEpoch += 1;
+  clearBootstrapSecret();
+});
 
 </script>

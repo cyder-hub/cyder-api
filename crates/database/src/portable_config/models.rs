@@ -54,7 +54,7 @@ impl PortableConfigApplyGraph {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PortableConfigApplyProvider {
     pub id: i64,
     pub version_id: i64,
@@ -63,7 +63,31 @@ pub struct PortableConfigApplyProvider {
     pub is_enabled: bool,
     pub credential_selection_mode: String,
     pub default_source_id: Option<i64>,
+    pub balance_query_config_json: Option<String>,
     pub created_at: i64,
+}
+
+impl std::fmt::Debug for PortableConfigApplyProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PortableConfigApplyProvider")
+            .field("id", &self.id)
+            .field("version_id", &self.version_id)
+            .field("provider_key", &self.provider_key)
+            .field("name", &self.name)
+            .field("is_enabled", &self.is_enabled)
+            .field("credential_selection_mode", &self.credential_selection_mode)
+            .field("default_source_id", &self.default_source_id)
+            .field(
+                "balance_query_config_json",
+                &self
+                    .balance_query_config_json
+                    .as_ref()
+                    .map(|_| "<redacted>"),
+            )
+            .field("created_at", &self.created_at)
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

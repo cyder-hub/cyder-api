@@ -14,7 +14,7 @@ use super::upstream_response::read_complete_response_body;
 use super::{
     auxiliary_http::{
         AuxiliaryHttpError, parse_auxiliary_json, read_auxiliary_response_body,
-        send_auxiliary_request,
+        send_auxiliary_request_with_deadline,
     },
     provider_http::validate_vertex_token_uri,
     upstream_response::apply_upstream_accept_encoding,
@@ -134,6 +134,26 @@ pub async fn get_vertex_token(
     limits: &NonStreamResponseConfig,
     auxiliary_total_timeout: Duration,
 ) -> Result<String, String> {
+    get_vertex_token_with_deadline(
+        client,
+        provider_key_id,
+        service_account_str,
+        limits,
+        tokio::time::Instant::now() + auxiliary_total_timeout,
+    )
+    .await
+}
+
+pub(crate) async fn get_vertex_token_with_deadline(
+    client: &Client,
+    provider_key_id: i64,
+    service_account_str: &str,
+    limits: &NonStreamResponseConfig,
+    deadline: tokio::time::Instant,
+) -> Result<String, String> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err("Vertex OAuth deadline expired".to_string());
+    }
     let account: VertexServiceAccount = serde_json::from_str(service_account_str)
         .map_err(|_| "Vertex credential must be a valid service account JSON".to_string())?;
     validate_vertex_token_uri(&account.token_uri)
@@ -147,7 +167,7 @@ pub async fn get_vertex_token(
     let now = get_current_timestamp();
     info!("{provider_key_id} vertex token not in cache or expired, regenerate token");
     let vertex_token_result =
-        request_google_token(client, service_account_str, limits, auxiliary_total_timeout).await?;
+        request_google_token_with_deadline(client, service_account_str, limits, deadline).await?;
     Ok(cache_vertex_token_result(
         provider_key_id,
         vertex_token_result,
@@ -178,6 +198,24 @@ pub async fn request_google_token(
     limits: &NonStreamResponseConfig,
     auxiliary_total_timeout: Duration,
 ) -> Result<VertexTokenResult, String> {
+    request_google_token_with_deadline(
+        client,
+        service_account_str,
+        limits,
+        tokio::time::Instant::now() + auxiliary_total_timeout,
+    )
+    .await
+}
+
+async fn request_google_token_with_deadline(
+    client: &Client,
+    service_account_str: &str,
+    limits: &NonStreamResponseConfig,
+    deadline: tokio::time::Instant,
+) -> Result<VertexTokenResult, String> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err("Vertex OAuth deadline expired".to_string());
+    }
     let vertex_account: VertexServiceAccount = serde_json::from_str(service_account_str)
         .map_err(|_| "Vertex credential must be a valid service account JSON".to_string())?;
     let client_email = &vertex_account.client_email;
@@ -218,9 +256,9 @@ pub async fn request_google_token(
     .map_err(|_| "Failed to encode Vertex OAuth request".to_string())?;
 
     let headers = vertex_oauth_request_headers();
-    let auxiliary_response = send_auxiliary_request(
+    let auxiliary_response = send_auxiliary_request_with_deadline(
         client.post(token_uri).headers(headers).body(body_str),
-        auxiliary_total_timeout,
+        deadline,
     )
     .await
     .map_err(|error| auxiliary_error_message("Failed to send Vertex OAuth request", &error))?;
@@ -410,6 +448,25 @@ mod tests {
         .expect("cached token should be returned without parsing the private key");
 
         assert_eq!(token, "cached-oauth-token");
+        invalidate_vertex_token(key_id);
+    }
+
+    #[tokio::test]
+    async fn caller_owned_deadline_precedes_even_a_cached_vertex_token() {
+        let key_id = 98_764;
+        cache_vertex_token_for_test(key_id, "cached-oauth-token");
+
+        let error = get_vertex_token_with_deadline(
+            &Client::new(),
+            key_id,
+            r#"{"client_email":"svc@example.com","token_uri":"https://oauth2.googleapis.com/token","private_key_id":"kid","private_key":"not-a-key"}"#,
+            &limits(),
+            tokio::time::Instant::now(),
+        )
+        .await
+        .expect_err("an expired caller deadline must not return cached material");
+
+        assert_eq!(error, "Vertex OAuth deadline expired");
         invalidate_vertex_token(key_id);
     }
 

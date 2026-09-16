@@ -1,5 +1,6 @@
 //! Provider aggregate, source recipe, and credential identity contracts.
 
+pub mod balance;
 mod credential;
 mod entity;
 mod source;

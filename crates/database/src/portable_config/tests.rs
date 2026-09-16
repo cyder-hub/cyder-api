@@ -7,7 +7,8 @@ use super::{
     CONFIGURATION_REGISTRY_TABLES, ConfigurationEligibilitySnapshot, ConfigurationTableCount,
     PortableConfigApplyError, PortableConfigApplyGraph, PortableConfigApplyOutcome,
     PortableConfigApplyProvider, PortableConfigImportReceipt, PortableConfigReceiptSummaryV1,
-    PortableConfigRepository, apply, clear_apply_failpoint, set_apply_failpoint,
+    PortableConfigRepository, PortableConfigSnapshot, apply, clear_apply_failpoint,
+    set_apply_failpoint,
 };
 use crate::{
     TestDatabase,
@@ -59,6 +60,7 @@ fn graph(manifest_id: &str, digest: &str) -> PortableConfigApplyGraph {
             is_enabled: true,
             credential_selection_mode: "QUEUE".to_string(),
             default_source_id: None,
+            balance_query_config_json: None,
             created_at: 100,
         }],
         provider_credentials: Vec::new(),
@@ -231,14 +233,31 @@ async fn assert_all_apply_failpoints_roll_back(database: &TestDatabase) {
 }
 
 async fn assert_receipt_replay_conflicts_and_corruption(database: &TestDatabase) {
-    let first_graph = graph(
+    let mut first_graph = graph(
         "123e4567-e89b-42d3-a456-426614174002",
         "2222222222222222222222222222222222222222222222222222222222222222",
+    );
+    first_graph.providers[0].balance_query_config_json = Some(
+        r#"{"url":"https://balance.example.test/account?scope=current","auth_type":"GEMINI_API_KEY","currency":"AUD","use_proxy":false,"expression":"num(\"/balance\")"}"#
+            .to_string(),
     );
     let first = apply(&database.runtime(), first_graph.clone())
         .await
         .expect("first apply");
     assert_eq!(first.outcome, PortableConfigApplyOutcome::Applied);
+    let snapshot = PortableConfigSnapshot::load(&database.runtime(), 100)
+        .await
+        .expect("applied Provider balance config should be readable from the root snapshot");
+    let config = snapshot.providers[0]
+        .balance_query_config
+        .as_ref()
+        .expect("balance config should persist");
+    assert_eq!(config.currency.as_str(), "AUD");
+    assert_eq!(
+        config.url,
+        "https://balance.example.test/account?scope=current"
+    );
+    assert_eq!(count(database, "provider_version").await, 1);
     let retry = apply(&database.runtime(), first_graph)
         .await
         .expect("exact retry on nonempty target");
@@ -298,6 +317,26 @@ async fn r99_portable_recovery_sqlite_receipt_conflicts_and_all_failpoints() {
 
     let receipt = TestDatabase::new_sqlite_default("r99-portable-receipt-contract.sqlite").await;
     assert_receipt_replay_conflicts_and_corruption(&receipt).await;
+}
+
+#[tokio::test]
+async fn portable_apply_rejects_invalid_provider_balance_config_before_writes() {
+    let database = TestDatabase::new_sqlite_default("portable-invalid-balance-config.sqlite").await;
+    let mut invalid = graph(
+        "123e4567-e89b-42d3-a456-426614174099",
+        "9999999999999999999999999999999999999999999999999999999999999999",
+    );
+    invalid.providers[0].balance_query_config_json = Some(
+        r#"{"url":"file:///secret","auth_type":"BEARER_API_KEY","currency":"USD","use_proxy":false,"expression":"num(\"/balance\")"}"#
+            .to_string(),
+    );
+    assert!(matches!(
+        apply(&database.runtime(), invalid).await,
+        Err(PortableConfigApplyError::GraphInvalid)
+    ));
+    assert_eq!(count(&database, "provider").await, 0);
+    assert_eq!(count(&database, "provider_version").await, 0);
+    assert_eq!(count(&database, "portable_config_import_receipt").await, 0);
 }
 
 #[tokio::test]

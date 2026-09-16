@@ -16,6 +16,80 @@ export type UpstreamProfileType =
   | "ANTHROPIC"
   | "RESPONSES";
 export type ReportedCostProfile = "NONE" | "OPENROUTER_USAGE_COST_USD";
+export type ProviderBalanceAuthType =
+  | "BEARER_API_KEY"
+  | "ANTHROPIC_API_KEY"
+  | "GEMINI_API_KEY"
+  | "VERTEX_OAUTH";
+
+export interface ProviderBalanceQueryConfig {
+  url: string;
+  auth_type: ProviderBalanceAuthType;
+  currency: string;
+  use_proxy: boolean;
+  expression: string;
+}
+
+export interface ProviderBalanceQueryOptions {
+  auth_types: ProviderBalanceAuthType[];
+  currency_registry: {
+    published_at: string;
+    snapshot_at: string;
+    active_codes: string[];
+  };
+}
+
+export type ProviderBalanceQueryStatus = "SUCCESS" | "PARTIAL" | "FAILED";
+export type ProviderBalanceQueryErrorCode =
+  | "CREDENTIAL_UNAVAILABLE"
+  | "PROXY_NOT_CONFIGURED"
+  | "AUTH_FAILED"
+  | "TIMEOUT"
+  | "CONNECT_ERROR"
+  | "UPSTREAM_HTTP_ERROR"
+  | "RESPONSE_TOO_LARGE"
+  | "UNSUPPORTED_ENCODING"
+  | "INVALID_JSON"
+  | "EXPRESSION_ERROR"
+  | "CANCELLED"
+  | "INTERNAL_ERROR"
+  | "SUM_OVERFLOW";
+
+export interface ProviderBalanceQueryError {
+  code: ProviderBalanceQueryErrorCode;
+  message: string;
+  http_status: number | null;
+}
+
+export interface ProviderBalanceKeyResult {
+  credential_id: number;
+  description: string | null;
+  key_prefix: string;
+  key_last4: string;
+  balance: string | null;
+  attempted_at: number;
+  completed_at: number;
+  duration_ms: number;
+  error: ProviderBalanceQueryError | null;
+}
+
+export interface ProviderBalanceItemResult {
+  provider_id: number;
+  provider_revision: number;
+  currency: string;
+  status: ProviderBalanceQueryStatus;
+  balance: string | null;
+  success_count: number;
+  failure_count: number;
+  keys: ProviderBalanceKeyResult[];
+  error: ProviderBalanceQueryError | null;
+}
+
+export interface ProviderBalanceBatchResult {
+  started_at: number;
+  completed_at: number;
+  items: ProviderBalanceItemResult[];
+}
 
 // ========== Provider Types ==========
 export interface ProviderBase {
@@ -23,6 +97,7 @@ export interface ProviderBase {
   revision: number;
   provider_key: string;
   name: string;
+  balance_query_config: ProviderBalanceQueryConfig | null;
   is_enabled: boolean;
   deleted_at: number | null;
   created_at: number;
@@ -133,6 +208,7 @@ export interface ProviderSummaryItem {
   enabled_source_count: number;
   default_source_id: number | null;
   default_source_profile_type: string | null;
+  balance_query_available: boolean;
 }
 
 export interface ProviderCredentialSummary {
@@ -257,6 +333,7 @@ export interface ProviderUpdatePayload {
   is_enabled?: boolean;
   credential_selection_mode?: "QUEUE" | "RANDOM";
   default_source_id?: number | null;
+  balance_query_config?: ProviderBalanceQueryConfig | null;
 }
 
 export interface ProviderCredentialCreatePayload {

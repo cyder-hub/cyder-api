@@ -128,7 +128,8 @@ fn provider_credential_proxy_error(error: ProviderCredentialError) -> ProxyError
         | ProviderCredentialError::VertexTokenUnavailable
         | ProviderCredentialError::ProxyRequiredButNotConfigured
         | ProviderCredentialError::UnsupportedProtocol
-        | ProviderCredentialError::InvalidAuthHeader => ProxyErrorCode::ProviderConfigurationError,
+        | ProviderCredentialError::InvalidAuthHeader
+        | ProviderCredentialError::DeadlineExceeded => ProxyErrorCode::ProviderConfigurationError,
     };
     ProxyError::gateway(
         code,

@@ -3,6 +3,30 @@ use thiserror::Error;
 
 use crate::{cost::PICOS_PER_MICRO, enums::CreditTransactionKind};
 
+/// One whole account-currency unit expressed in picos (`10^-12`).
+pub const PICOS_PER_UNIT: i128 = 1_000_000_000_000;
+
+/// Formats signed persisted picos as a canonical, non-exponential decimal.
+///
+/// The output has at most twelve fractional digits, keeps every persisted
+/// pico, trims insignificant trailing zeroes, and never passes through a
+/// floating-point representation.
+pub fn format_picos_decimal(amount_picos: i64) -> String {
+    let amount = i128::from(amount_picos);
+    let negative = amount < 0;
+    let magnitude = amount.abs();
+    let whole = magnitude / PICOS_PER_UNIT;
+    let remainder = magnitude % PICOS_PER_UNIT;
+    let sign = if negative { "-" } else { "" };
+    if remainder == 0 {
+        return format!("{sign}{whole}");
+    }
+
+    let fraction = format!("{remainder:012}");
+    let fraction = fraction.trim_end_matches('0');
+    format!("{sign}{whole}.{fraction}")
+}
+
 /// Largest non-negative Manager input that can be converted to signed i64
 /// picos without truncation.
 pub const MAX_MANAGER_AMOUNT_MICROS: i64 = 9_223_372_036_854;
@@ -196,6 +220,17 @@ mod tests {
             ManagerAmountMicros::try_new(MAX_MANAGER_AMOUNT_MICROS + 1),
             Err(CreditAmountError::ManagerMicrosOutOfRange)
         );
+    }
+
+    #[test]
+    fn persisted_picos_format_as_exact_canonical_decimals() {
+        assert_eq!(format_picos_decimal(0), "0");
+        assert_eq!(format_picos_decimal(1), "0.000000000001");
+        assert_eq!(format_picos_decimal(-1), "-0.000000000001");
+        assert_eq!(format_picos_decimal(29_050_000_000_000), "29.05");
+        assert_eq!(format_picos_decimal(1_000_000_000_000), "1");
+        assert_eq!(format_picos_decimal(i64::MAX), "9223372.036854775807");
+        assert_eq!(format_picos_decimal(i64::MIN), "-9223372.036854775808");
     }
 
     #[test]

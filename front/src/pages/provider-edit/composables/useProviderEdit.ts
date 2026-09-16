@@ -68,6 +68,9 @@ export function useProviderEdit() {
           provider_key: detail.provider.provider_key,
           is_enabled: detail.provider.is_enabled,
           credential_selection_mode: detail.provider.credential_selection_mode,
+          balance_query_config: detail.provider.balance_query_config
+            ? { ...detail.provider.balance_query_config }
+            : null,
           upstream_sources: detail.provider.upstream_sources.map((source) => ({ ...source })),
           models: detail.models.map((m) => ({
             id: m.model.id,

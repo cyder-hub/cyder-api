@@ -371,6 +371,7 @@ impl RouterFixture {
                     is_enabled: None,
                     provider_api_key_mode: None,
                     default_source_id: Some(Some(source.id)),
+                    balance_query_config: None,
                 },
             )
             .await
@@ -457,6 +458,7 @@ impl RouterFixture {
                     is_enabled: None,
                     provider_api_key_mode: None,
                     default_source_id: Some(Some(source_id)),
+                    balance_query_config: None,
                 },
             )
             .await

@@ -25,6 +25,12 @@ macro_rules! closed_enum {
 }
 
 closed_enum!(V2CredentialSelectionMode { Queue, Random });
+closed_enum!(V2ProviderBalanceAuthType {
+    BearerApiKey,
+    AnthropicApiKey,
+    GeminiApiKey,
+    VertexOauth
+});
 closed_enum!(V2WireFamily {
     Openai,
     Responses,
@@ -131,8 +137,20 @@ pub struct V2ProviderResource {
     pub is_enabled: bool,
     pub credential_selection_mode: V2CredentialSelectionMode,
     pub default_source_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_query_config: Option<V2ProviderBalanceQueryConfig>,
     pub sources: Vec<V2SourceResource>,
     pub credentials: Vec<V2ProviderCredentialResource>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct V2ProviderBalanceQueryConfig {
+    pub url: String,
+    pub auth_type: V2ProviderBalanceAuthType,
+    pub currency: String,
+    pub use_proxy: bool,
+    pub expression: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

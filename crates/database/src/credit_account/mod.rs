@@ -27,6 +27,8 @@ use {
 
 /// Account and current balance projection are loaded in two fixed statements.
 pub const CREDIT_ACCOUNT_SNAPSHOT_QUERY_COUNT: usize = 2;
+/// Downstream identity and its settled account balance are read in one SQL snapshot.
+pub const ACCOUNT_BALANCE_SNAPSHOT_QUERY_COUNT: usize = 1;
 /// A page loads its bounded ledger rows and, when needed, manager reasons in one batched lookup.
 /// An exact cursor adds one lookup; pages without Manager rows skip the reason query.
 pub const CREDIT_TRANSACTION_FIRST_PAGE_MAX_QUERY_COUNT: usize = 2;
@@ -67,6 +69,27 @@ pub struct CreditAccountSnapshot {
     pub updated_at: i64,
     pub closed_at: Option<i64>,
     pub projection: CreditProjectionSnapshot,
+}
+
+/// Read-only identity and monetary snapshot used by the public self-balance endpoint.
+///
+/// `account` is absent when an otherwise recognized credential has a missing or
+/// inconsistent account/projection aggregate. Callers must fail closed rather
+/// than treating that state as a zero balance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiKeyAccountBalanceSnapshot {
+    pub api_key_id: i64,
+    pub name: String,
+    pub is_enabled: bool,
+    pub expires_at: Option<i64>,
+    pub is_deleted: bool,
+    pub account: Option<AccountBalanceSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountBalanceSnapshot {
+    pub currency: AccountCurrency,
+    pub available_amount_picos: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

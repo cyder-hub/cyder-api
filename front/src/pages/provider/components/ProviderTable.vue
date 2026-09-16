@@ -14,8 +14,13 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAppI18n } from "@/i18n";
-import type { ProviderSummaryItem, UpstreamSource } from "@/services/types";
+import type {
+  ProviderBalanceItemResult,
+  ProviderSummaryItem,
+  UpstreamSource,
+} from "@/services/types";
 import { sourceProfileLabel } from "@/pages/provider-edit/composables/sourceProfileContract";
+import ProviderBalanceCell from "./ProviderBalanceCell.vue";
 import type {
   ProviderBadgeClassResolver,
   ProviderLabelResolver,
@@ -32,6 +37,8 @@ defineProps<{
   providerStateClass: ProviderBadgeClassResolver;
   runtimeLevelLabel: RuntimeLabelResolver;
   runtimeBadgeClass: RuntimeBadgeClassResolver;
+  balances: Record<number, ProviderBalanceItemResult>;
+  balanceLoading: boolean;
 }>();
 
 defineEmits<{
@@ -39,6 +46,7 @@ defineEmits<{
   sources: [provider: ProviderSummaryItem];
   records: [provider: ProviderSummaryItem];
   delete: [provider: ProviderSummaryItem];
+  balanceDetails: [provider: ProviderSummaryItem];
 }>();
 
 const { t } = useAppI18n();
@@ -70,6 +78,7 @@ function safeSourceUrl(source: UpstreamSource) {
           <TableHead>{{ t("providerPage.table.name") }}</TableHead>
           <TableHead>{{ t("providerPage.table.key") }}</TableHead>
           <TableHead>{{ t("providerPage.table.sources") }}</TableHead>
+          <TableHead>{{ t("providerPage.table.balance") }}</TableHead>
           <TableHead>{{ t("providerPage.table.status") }}</TableHead>
           <TableHead class="text-right">{{ t("common.actions") }}</TableHead>
         </TableRow>
@@ -96,6 +105,14 @@ function safeSourceUrl(source: UpstreamSource) {
                 </Tooltip>
               </div>
             </TooltipProvider>
+          </TableCell>
+          <TableCell>
+            <ProviderBalanceCell
+              :provider="provider"
+              :result="balances[provider.id]"
+              :loading="balanceLoading"
+              @details="$emit('balanceDetails', $event)"
+            />
           </TableCell>
           <TableCell>
             <div class="flex flex-wrap gap-1.5">

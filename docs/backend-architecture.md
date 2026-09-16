@@ -79,7 +79,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/domain/src/portable_config/container.rs`, `crates/domain/src/portable_config/v2` | Shared Container V1 envelope plus the only supported Resource V2 writer/reader contracts, validation, import plans, references/counts and golden fixtures; no database/schema/Manager dependency |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, Portable Config snapshot/eligibility/apply adapters, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/cost_usd` | Immutable `cost_usd_fact` and `request_record_usd_initial` persistence, historical USD backfill run state, keyset-bounded batches, FX/CostFact identity checks, and dual-backend transaction boundaries |
-| `crates/database/migrations` | One R9.9 terminal development baseline plus ordered, paired R9.7 Resource V2-only and 2026-09-15 USD CostFact/projection increments for each of SQLite and PostgreSQL; startup accepts only the exact known prefix and rejects unknown/partial histories before writes |
+| `crates/database/migrations` | One R9.9 terminal development baseline plus ordered, paired R9.7 Resource V2-only and 2026-09-15 USD CostFact/projection and Provider-root balance-query increments for each of SQLite and PostgreSQL; startup accepts only the exact known prefix and rejects unknown/partial histories before writes |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, reported-cost wire observation, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -91,6 +91,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/service/admin/portable_config` | Resource V2-only Portable Config codec/crypto, Export/Inspect/Preview/Apply/Status orchestration, safe projections, target ID/Secret remapping and restart-required response semantics; it does not own generic CRUD or runtime hot reload |
 | `server/src/service/portable_config_runtime.rs` | Process-local restart-required latch and activation projection owned by `AppState`; it is cleared by a fresh process and never persisted as configuration |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
+| `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and independent downstream API Key account snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
 | `server/src/service/lifecycle` | Fixed 12-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
 | `server/src/service/http_server.rs` | Project-owned Hyper/Hyper-util accept and connection runtime; stops accept at draining, requests per-connection graceful close, and aborts/reaps remaining connections at force cancellation |
 | `server/src/service/metrics` | Two explicit metrics domains: `MetricsService` owns persistent historical rollups/read models, while `metrics/process` owns the per-AppState current-process Prometheus Registry, typed recorders, bounded entity collectors, runtime snapshot projection, and exporter |
@@ -106,10 +107,10 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/proxy/runtime/executor` | Exactly-once upstream dispatch for the frozen plan |
 | `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, terminal visibility, and the final Header sanitizer immediately before real dispatch |
 | `server/src/proxy/runtime/log_writer` | Terminal RequestRecord/evidence projection into the evidence service |
-| `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, and the real-wire Provider Source Check adapter |
+| `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, the base-path account-balance route, and the real-wire Provider Source Check adapter |
 | `server/src/controller/portable_config` | Strict Manager Portable Config routes, multipart/body limits, secret-governance reauthentication boundary, no-store/download headers, stable error mapping, and safe Inspect/Preview/Apply/Status DTO adaptation |
 
-The terminal relational baseline contains 51 business tables on both SQLite
+The terminal relational baseline contains 54 business tables on both SQLite
 and PostgreSQL. Every table has at most 32 columns, and Diesel uses only its
 default `32-column-tables` support. Root/Version/Credential ownership, typed
 immutable Evidence, and narrow rebuildable projections replace the retired
@@ -135,7 +136,9 @@ rejects old, unknown, or partial schemas before writing.
    supervised workers. Production explicitly starts, seals, and awaits the
    catalog before listener bind; tests opt in to worker startup.
 3. `controller::create_manager_router` and `controller::create_system_router`
-   own management/system HTTP entry points. `proxy::create_proxy_router` owns
+   own management/system HTTP entry points. `controller::account_balance` owns
+   the independent base-path `GET /account/balance` route, outside every public
+   protocol family. `proxy::create_proxy_router` owns
    `/openai`, `/responses`, `/anthropic`, and `/gemini` below the base path.
    When explicitly enabled, `controller::prometheus` mounts `GET /metrics` at
    the listener root, independently of `base_path`, Manager authentication, and
@@ -380,6 +383,35 @@ the immutable Evidence transaction; there is no independent Transform cache,
 worker, rollup, endpoint, or page. Current Provider/Model configuration cannot
 reinterpret historical rows, and this read path is not used by Proxy execution,
 Evidence finalization, Prometheus, or readiness.
+
+## Current balance-query boundary
+
+Provider external-balance configuration is nullable current state on the
+Provider root. It participates in the aggregate revision CAS and Portable
+Resource V2, but not `ProviderVersion`; a configuration-only change does not
+append historical state. The Manager batch service snapshots eligible enabled
+Providers and credentials, compiles each Provider expression once, then re-reads
+each credential before use. All concurrent batches share 16 permits, while each
+Key gets a five-second deadline only after acquiring a permit. URL, auth type,
+display currency, proxy choice, and expression come exclusively from the
+Provider root configuration—Source selection and generation request patches do
+not participate.
+
+The separate downstream `GET {base_path}/account/balance` path hashes the
+presented current API Key and loads its current lifecycle plus account and
+projection in one SQL snapshot. It uses the existing lifecycle dispatch fence
+and Portable restart latch, but deliberately bypasses generation ACL, admission,
+quota, routing, evidence, cost, settlement, and request logging. It cannot read
+another account and performs no mutation.
+
+Both paths are request-driven, non-streaming, and `no-store`. They add no
+supervised task, poller, retry/fallback path, Prometheus history, database result
+table, or persisted error/time record. Provider results are held only by the
+management console's in-memory Pinia session store. Exact external arithmetic
+uses checked Decimal strings; the account route formats persisted picos directly
+and exposes a JSON number only as a non-authoritative convenience field. See
+[`docs/provider-balance.md`](provider-balance.md) for the operator contract and
+the two OpenAPI documents.
 
 ## Current evidence and cost boundary
 

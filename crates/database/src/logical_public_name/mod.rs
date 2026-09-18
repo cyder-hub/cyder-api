@@ -1,10 +1,12 @@
+use crate::schema::db_enum::DbChannelType;
+use cyder_domain::channel::ApiRequestContractId;
 use cyder_domain::logical_model::{
-    LOGICAL_PUBLIC_NAME_IMPACT_CONTRACT_VERSION, LogicalPublicNameBindingState,
-    LogicalPublicNameDiagnostic, LogicalPublicNameImpactError, LogicalPublicNameImpactFingerprint,
+    LOGICAL_PUBLIC_NAME_IMPACT_CONTRACT_VERSION, LogicalPublicNameDiagnostic,
+    LogicalPublicNameImpactError, LogicalPublicNameImpactFingerprint,
     LogicalPublicNameImpactFingerprintError, LogicalPublicNameImpactInput,
     LogicalPublicNameImpactOperation, LogicalPublicNameImpactPrecondition,
-    LogicalPublicNameImpactRoot, LogicalPublicNameImpactV1, LogicalPublicNameLogicalState,
-    LogicalPublicNamePatchVariantState, LogicalPublicNameRegistry, LogicalPublicNameSourceState,
+    LogicalPublicNameImpactRoot, LogicalPublicNameImpactV2, LogicalPublicNameLogicalState,
+    LogicalPublicNamePatchVariantState, LogicalPublicNameProviderState, LogicalPublicNameRegistry,
     LogicalPublicNameState, LogicalPublicNameTargetState,
 };
 use thiserror::Error;
@@ -14,13 +16,14 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload},
 };
 
-pub(crate) type ProviderProjectionRow = (i64, i64, Option<i64>);
+pub(crate) type ProviderProjectionRow = (i64, i64, DbChannelType, i64, i64, Option<i64>);
 pub(crate) type LogicalProjectionRow = (i64, String, i64, i64, Option<i64>, i64);
-pub(crate) type TargetProjectionRow = (i64, i64, String, Option<i64>, i64);
-pub(crate) type SourceProjectionRow = (i64, i64, bool, Option<i64>, i64);
-pub(crate) type BindingProjectionRow = (i64, i64, bool, i64);
+pub(crate) type TargetProjectionRow = (i64, i64, i64, i64, Option<i64>, i64);
 pub(crate) type PatchVariantProjectionRow = (
     i64,
+    i64,
+    i64,
+    String,
     i64,
     Option<i64>,
     Option<String>,
@@ -48,8 +51,8 @@ impl LogicalPublicNameDatabaseSnapshot {
         operation: LogicalPublicNameImpactOperation,
         root: LogicalPublicNameImpactRoot,
         after: &Self,
-    ) -> Result<LogicalPublicNameImpactV1, LogicalPublicNameRepositoryError> {
-        LogicalPublicNameImpactV1::try_new(LogicalPublicNameImpactInput {
+    ) -> Result<LogicalPublicNameImpactV2, LogicalPublicNameRepositoryError> {
+        LogicalPublicNameImpactV2::try_new(LogicalPublicNameImpactInput {
             operation,
             root,
             preconditions: self.preconditions.clone(),
@@ -79,22 +82,9 @@ fn same_precondition_identity(
         (State::LogicalModel { id: left, .. }, State::LogicalModel { id: right, .. })
         | (State::TargetModel { id: left, .. }, State::TargetModel { id: right, .. })
         | (State::Provider { id: left, .. }, State::Provider { id: right, .. })
-        | (State::Source { id: left, .. }, State::Source { id: right, .. })
         | (State::PatchVariant { id: left, .. }, State::PatchVariant { id: right, .. }) => {
             left == right
         }
-        (
-            State::ModelSourceBinding {
-                model_id: left_model,
-                source_id: left_source,
-                ..
-            },
-            State::ModelSourceBinding {
-                model_id: right_model,
-                source_id: right_source,
-                ..
-            },
-        ) => left_model == right_model && left_source == right_source,
         _ => false,
     }
 }
@@ -177,7 +167,7 @@ pub fn validate_final_state(
 
 pub fn verify_impact_fingerprint(
     expected: LogicalPublicNameImpactFingerprint,
-    impact: &LogicalPublicNameImpactV1,
+    impact: &LogicalPublicNameImpactV2,
 ) -> Result<(), LogicalPublicNameRepositoryError> {
     let actual = impact.fingerprint()?;
     if expected == actual {
@@ -237,7 +227,7 @@ pub fn build_logical_rename_impact(
     before: &LogicalPublicNameDatabaseSnapshot,
     logical_model_id: i64,
     name: String,
-) -> Result<LogicalPublicNameImpactV1, LogicalPublicNameRepositoryError> {
+) -> Result<LogicalPublicNameImpactV2, LogicalPublicNameRepositoryError> {
     ensure_public_name_available(before, &name, Some(logical_model_id))?;
     let mut after = before.clone();
     let logical = after
@@ -257,7 +247,7 @@ pub fn build_logical_rename_impact(
 }
 
 pub fn validate_projected_final_state(
-    impact: &LogicalPublicNameImpactV1,
+    impact: &LogicalPublicNameImpactV2,
     after: &LogicalPublicNameDatabaseSnapshot,
 ) -> Result<(), LogicalPublicNameRepositoryError> {
     cyder_domain::logical_model::validate_registry_transition(
@@ -290,7 +280,7 @@ fn logical_model_impact_root(
     after: &LogicalPublicNameDatabaseSnapshot,
     logical_model_id: i64,
 ) -> LogicalPublicNameImpactRoot {
-    let mut source_ids = std::collections::BTreeSet::new();
+    let mut provider_ids = std::collections::BTreeSet::new();
     let mut variant_ids = std::collections::BTreeSet::new();
     for family in before
         .registry
@@ -299,9 +289,9 @@ fn logical_model_impact_root(
         .chain(after.registry.families.iter())
         .filter(|family| family.logical_model_id == logical_model_id)
     {
-        source_ids.extend(family.declared_source_ids.iter().copied());
+        provider_ids.extend(family.provider_id);
         for provenance in family.entries.iter().flat_map(|entry| &entry.provenance) {
-            source_ids.insert(provenance.source_id);
+            provider_ids.insert(provenance.provider_id);
             variant_ids.insert(provenance.variant_id);
         }
     }
@@ -309,8 +299,21 @@ fn logical_model_impact_root(
         kind: cyder_domain::logical_model::LogicalPublicNameImpactRootKind::LogicalModel,
         id: logical_model_id,
         affected_logical_model_ids: vec![logical_model_id],
-        affected_source_ids: source_ids.into_iter().collect(),
+        affected_provider_ids: provider_ids.into_iter().collect(),
         affected_variant_ids: variant_ids.into_iter().collect(),
+    }
+}
+
+fn decode_contract(value: &str) -> Result<ApiRequestContractId, LogicalPublicNameRepositoryError> {
+    match value {
+        "CHAT_COMPLETIONS" => Ok(ApiRequestContractId::ChatCompletions),
+        "RESPONSES" => Ok(ApiRequestContractId::Responses),
+        "ANTHROPIC_MESSAGES" => Ok(ApiRequestContractId::AnthropicMessages),
+        "GEMINI_GENERATE_CONTENT" => Ok(ApiRequestContractId::GeminiGenerateContent),
+        _ => Err(PersistenceError::DatabaseFatal(Some(
+            "invalid persisted Patch request contract".into(),
+        ))
+        .into()),
     }
 }
 
@@ -318,189 +321,152 @@ pub(crate) fn build_snapshot(
     providers: Vec<ProviderProjectionRow>,
     logical_models: Vec<LogicalProjectionRow>,
     target_models: Vec<TargetProjectionRow>,
-    sources: Vec<SourceProjectionRow>,
-    bindings: Vec<BindingProjectionRow>,
     patch_variants: Vec<PatchVariantProjectionRow>,
-) -> LogicalPublicNameDatabaseSnapshot {
+) -> Result<LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError> {
     let state = LogicalPublicNameState {
         logical_models: logical_models
             .iter()
             .map(
-                |(logical_model_id, base_name, target_model_id, _, deleted_at, _)| {
-                    LogicalPublicNameLogicalState {
-                        logical_model_id: *logical_model_id,
-                        base_name: base_name.clone(),
-                        target_model_id: *target_model_id,
-                        deleted: deleted_at.is_some(),
-                    }
+                |(id, name, target, _, deleted, _)| LogicalPublicNameLogicalState {
+                    logical_model_id: *id,
+                    base_name: name.clone(),
+                    target_model_id: *target,
+                    deleted: deleted.is_some(),
                 },
             )
             .collect(),
         target_models: target_models
             .iter()
-            .filter(|(_, _, _, deleted_at, _)| deleted_at.is_none())
-            .map(|(model_id, provider_id, source_selection_mode, _, _)| {
-                LogicalPublicNameTargetState {
-                    model_id: *model_id,
+            .filter(|(_, _, _, _, deleted, _)| deleted.is_none())
+            .map(
+                |(id, provider_id, _, _, _, _)| LogicalPublicNameTargetState {
+                    model_id: *id,
                     provider_id: *provider_id,
-                    source_selection_mode: source_selection_mode.clone(),
-                }
+                },
+            )
+            .collect(),
+        providers: providers
+            .iter()
+            .map(|(id, _, _, _, _, deleted)| LogicalPublicNameProviderState {
+                provider_id: *id,
+                deleted: deleted.is_some(),
             })
-            .collect(),
-        sources: sources
-            .iter()
-            .map(
-                |(source_id, provider_id, enabled, deleted_at, _)| LogicalPublicNameSourceState {
-                    source_id: *source_id,
-                    provider_id: *provider_id,
-                    enabled: *enabled,
-                    deleted: deleted_at.is_some(),
-                },
-            )
-            .collect(),
-        bindings: bindings
-            .iter()
-            .map(
-                |(model_id, source_id, _, _)| LogicalPublicNameBindingState {
-                    model_id: *model_id,
-                    source_id: *source_id,
-                },
-            )
             .collect(),
         patch_variants: patch_variants
             .iter()
-            .filter(|(_, _, _, _, _, deleted_at, _)| deleted_at.is_none())
-            .map(|(variant_id, source_id, model_id, suffix, enabled, _, _)| {
-                LogicalPublicNamePatchVariantState {
-                    variant_id: *variant_id,
-                    source_id: *source_id,
-                    model_id: *model_id,
-                    suffix: suffix.clone(),
-                    enabled: *enabled,
-                }
-            })
-            .collect(),
+            .filter(|(_, _, _, _, _, _, _, _, deleted, _)| deleted.is_none())
+            .map(
+                |(id, _, provider_id, contract, _, model_id, suffix, enabled, _, _)| {
+                    Ok(LogicalPublicNamePatchVariantState {
+                        variant_id: *id,
+                        provider_id: *provider_id,
+                        request_contract: decode_contract(contract)?,
+                        model_id: *model_id,
+                        suffix: suffix.clone(),
+                        enabled: *enabled,
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, LogicalPublicNameRepositoryError>>()?,
     };
-
-    let active_target_ids = logical_models
-        .iter()
-        .filter(|(_, _, _, _, deleted_at, _)| deleted_at.is_none())
-        .map(|(_, _, target_model_id, _, _, _)| *target_model_id)
-        .collect::<std::collections::BTreeSet<_>>();
-    let relevant_provider_ids = target_models
-        .iter()
-        .filter(|(model_id, _, _, _, _)| active_target_ids.contains(model_id))
-        .map(|(_, provider_id, _, _, _)| *provider_id)
-        .collect::<std::collections::BTreeSet<_>>();
-    let bound_source_ids = bindings
-        .iter()
-        .filter(|(model_id, _, _, _)| active_target_ids.contains(model_id))
-        .map(|(_, source_id, _, _)| *source_id)
-        .collect::<std::collections::BTreeSet<_>>();
-    let relevant_source_ids = sources
-        .iter()
-        .filter(|(source_id, provider_id, _, _, _)| {
-            relevant_provider_ids.contains(provider_id) || bound_source_ids.contains(source_id)
-        })
-        .map(|(source_id, _, _, _, _)| *source_id)
-        .collect::<std::collections::BTreeSet<_>>();
-
+    // Single-admin conservative configuration fence: retain every owned root,
+    // including deleted roots and Providers without current Logical families.
+    // A type switch or newly relevant scope must invalidate an old Preview.
     let mut preconditions = Vec::new();
-    preconditions.extend(logical_models.iter().filter_map(
-        |(id, name, target_model_id, revision, deleted_at, updated_at)| {
-            deleted_at
-                .is_none()
-                .then(|| LogicalPublicNameImpactPrecondition::LogicalModel {
-                    id: *id,
-                    name: name.clone(),
-                    target_model_id: *target_model_id,
-                    revision: *revision,
-                    updated_at: *updated_at,
-                    deleted: false,
-                })
-        },
-    ));
-    preconditions.extend(target_models.iter().filter_map(
-        |(id, provider_id, source_selection_mode, deleted_at, updated_at)| {
-            active_target_ids.contains(id).then(|| {
-                LogicalPublicNameImpactPrecondition::TargetModel {
-                    id: *id,
-                    provider_id: *provider_id,
-                    source_selection_mode: source_selection_mode.clone(),
-                    updated_at: *updated_at,
-                    deleted: deleted_at.is_some(),
-                }
-            })
-        },
-    ));
-    preconditions.extend(providers.iter().filter_map(|(id, updated_at, deleted_at)| {
-        relevant_provider_ids
-            .contains(id)
-            .then(|| LogicalPublicNameImpactPrecondition::Provider {
+    preconditions.extend(logical_models.iter().map(
+        |(id, name, target, revision, deleted, updated)| {
+            LogicalPublicNameImpactPrecondition::LogicalModel {
                 id: *id,
-                updated_at: *updated_at,
-                deleted: deleted_at.is_some(),
-            })
-    }));
-    preconditions.extend(sources.iter().filter_map(
-        |(id, provider_id, enabled, deleted_at, updated_at)| {
-            relevant_source_ids
-                .contains(id)
-                .then(|| LogicalPublicNameImpactPrecondition::Source {
-                    id: *id,
-                    provider_id: *provider_id,
-                    enabled: *enabled,
-                    updated_at: *updated_at,
-                    deleted: deleted_at.is_some(),
-                })
+                name: name.clone(),
+                target_model_id: *target,
+                revision: *revision,
+                updated_at: *updated,
+                deleted: deleted.is_some(),
+            }
         },
     ));
-    preconditions.extend(bindings.iter().filter_map(
-        |(model_id, source_id, is_default, updated_at)| {
-            active_target_ids.contains(model_id).then(|| {
-                LogicalPublicNameImpactPrecondition::ModelSourceBinding {
-                    model_id: *model_id,
-                    source_id: *source_id,
-                    is_default: *is_default,
-                    updated_at: *updated_at,
-                }
-            })
-        },
-    ));
-    preconditions.extend(patch_variants.iter().filter_map(
-        |(id, source_id, model_id, suffix, enabled, deleted_at, updated_at)| {
-            (deleted_at.is_none()
-                && relevant_source_ids.contains(source_id)
-                && model_id.is_none_or(|model_id| active_target_ids.contains(&model_id)))
-            .then(|| LogicalPublicNameImpactPrecondition::PatchVariant {
+    preconditions.extend(target_models.iter().map(
+        |(id, provider_id, version, revision, deleted, updated)| {
+            LogicalPublicNameImpactPrecondition::TargetModel {
                 id: *id,
-                source_id: *source_id,
-                model_id: *model_id,
-                suffix: suffix.clone(),
-                enabled: *enabled,
-                updated_at: *updated_at,
-                deleted: false,
-            })
+                provider_id: *provider_id,
+                current_version_id: *version,
+                revision: *revision,
+                updated_at: *updated,
+                deleted: deleted.is_some(),
+            }
         },
     ));
-
+    preconditions.extend(providers.iter().map(
+        |(id, version, channel, revision, updated, deleted)| {
+            LogicalPublicNameImpactPrecondition::Provider {
+                id: *id,
+                current_version_id: *version,
+                channel_type: channel.clone().into(),
+                revision: *revision,
+                updated_at: *updated,
+                deleted: deleted.is_some(),
+            }
+        },
+    ));
+    preconditions.extend(
+        patch_variants
+            .iter()
+            .map(
+                |(
+                    id,
+                    version,
+                    provider_id,
+                    contract,
+                    revision,
+                    model_id,
+                    suffix,
+                    enabled,
+                    deleted,
+                    updated,
+                )| {
+                    Ok(LogicalPublicNameImpactPrecondition::PatchVariant {
+                        id: *id,
+                        current_version_id: *version,
+                        provider_id: *provider_id,
+                        request_contract: decode_contract(contract)?,
+                        revision: *revision,
+                        model_id: *model_id,
+                        suffix: suffix.clone(),
+                        enabled: *enabled,
+                        updated_at: *updated,
+                        deleted: deleted.is_some(),
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, LogicalPublicNameRepositoryError>>()?,
+    );
     let registry = LogicalPublicNameRegistry::build(&state);
-    LogicalPublicNameDatabaseSnapshot {
+    Ok(LogicalPublicNameDatabaseSnapshot {
         state,
         registry,
         preconditions,
-    }
+    })
 }
 
 #[allow(unused_macros)]
 macro_rules! load_logical_public_name_snapshot_async {
     ($conn:expr, $load_rows:ident) => {{
         let providers = $load_rows!(
-            provider::table.order(provider::dsl::id.asc()).select((
-                provider::dsl::id,
-                provider::dsl::updated_at,
-                provider::dsl::deleted_at,
-            )),
+            provider::table
+                .inner_join(
+                    provider_version::table
+                        .on(provider_version::dsl::id.eq(provider::dsl::current_version_id))
+                )
+                .order(provider::dsl::id.asc())
+                .select((
+                    provider::dsl::id,
+                    provider::dsl::current_version_id,
+                    provider_version::dsl::channel_type,
+                    provider::dsl::revision,
+                    provider::dsl::updated_at,
+                    provider::dsl::deleted_at,
+                )),
             $crate::logical_public_name::ProviderProjectionRow,
             "load public-name Providers"
         );
@@ -508,8 +474,8 @@ macro_rules! load_logical_public_name_snapshot_async {
             $load_rows!(
                 logical_model::table
                     .inner_join(logical_model_version::table.on(
-                        logical_model_version::dsl::id.eq(logical_model::dsl::current_version_id),
-                    ),)
+                        logical_model_version::dsl::id.eq(logical_model::dsl::current_version_id)
+                    ))
                     .order(logical_model::dsl::id.asc())
                     .select((
                         logical_model::dsl::id,
@@ -523,67 +489,30 @@ macro_rules! load_logical_public_name_snapshot_async {
                 "load public-name Logical Models"
             );
         let target_models = $load_rows!(
-            model::table
-                .inner_join(
-                    model_version::table
-                        .on(model_version::dsl::id.eq(model::dsl::current_version_id)),
-                )
-                .order(model::dsl::id.asc())
-                .select((
-                    model::dsl::id,
-                    model::dsl::provider_id,
-                    model_version::dsl::source_selection_mode,
-                    model::dsl::deleted_at,
-                    model::dsl::updated_at,
-                )),
+            model::table.order(model::dsl::id.asc()).select((
+                model::dsl::id,
+                model::dsl::provider_id,
+                model::dsl::current_version_id,
+                model::dsl::revision,
+                model::dsl::deleted_at,
+                model::dsl::updated_at,
+            )),
             $crate::logical_public_name::TargetProjectionRow,
             "load public-name target Models"
-        );
-        let sources = $load_rows!(
-            upstream_source::table
-                .inner_join(upstream_source_version::table.on(
-                    upstream_source_version::dsl::id.eq(upstream_source::dsl::current_version_id),
-                ),)
-                .order(upstream_source::dsl::id.asc())
-                .select((
-                    upstream_source::dsl::id,
-                    upstream_source::dsl::provider_id,
-                    upstream_source_version::dsl::is_enabled,
-                    upstream_source::dsl::deleted_at,
-                    upstream_source::dsl::updated_at,
-                )),
-            $crate::logical_public_name::SourceProjectionRow,
-            "load public-name Sources"
-        );
-        let bindings = $load_rows!(
-            model_version_source_binding::table
-                .inner_join(
-                    model::table.on(model::dsl::current_version_id
-                        .eq(model_version_source_binding::dsl::model_version_id),),
-                )
-                .order((
-                    model::dsl::id.asc(),
-                    model_version_source_binding::dsl::source_id.asc(),
-                ))
-                .select((
-                    model::dsl::id,
-                    model_version_source_binding::dsl::source_id,
-                    model_version_source_binding::dsl::is_default,
-                    model::dsl::updated_at,
-                )),
-            $crate::logical_public_name::BindingProjectionRow,
-            "load public-name Model Source bindings"
         );
         let patch_variants = $load_rows!(
             request_patch_variant::table
                 .inner_join(
                     request_patch_variant_version::table.on(request_patch_variant_version::dsl::id
-                        .eq(request_patch_variant::dsl::current_version_id),),
+                        .eq(request_patch_variant::dsl::current_version_id))
                 )
                 .order(request_patch_variant::dsl::id.asc())
                 .select((
                     request_patch_variant::dsl::id,
-                    request_patch_variant::dsl::source_id,
+                    request_patch_variant::dsl::current_version_id,
+                    request_patch_variant::dsl::provider_id,
+                    request_patch_variant::dsl::request_contract,
+                    request_patch_variant::dsl::revision,
                     request_patch_variant::dsl::model_id,
                     request_patch_variant::dsl::current_suffix,
                     request_patch_variant_version::dsl::is_enabled,
@@ -597,10 +526,8 @@ macro_rules! load_logical_public_name_snapshot_async {
             providers,
             logical_models,
             target_models,
-            sources,
-            bindings,
             patch_variants,
-        )
+        )?
     }};
 }
 
@@ -650,10 +577,30 @@ macro_rules! logical_public_name_transaction {
                 use diesel_async::AsyncConnection;
                 $conn
                     .transaction(async move |$conn| {
+                        // Lock root rows before joined projections. A joined FOR UPDATE
+                        // can drop a row after waiting on a concurrent current-version
+                        // switch: its immutable version side came from the old statement
+                        // snapshot. Subsequent plain SELECTs see the locked current state.
+                        for query in [
+                            diesel::sql_query("SELECT id FROM provider ORDER BY id FOR UPDATE"),
+                            diesel::sql_query("SELECT id FROM logical_model ORDER BY id FOR UPDATE"),
+                            diesel::sql_query("SELECT id FROM model ORDER BY id FOR UPDATE"),
+                            diesel::sql_query("SELECT id FROM request_patch_variant ORDER BY id FOR UPDATE"),
+                        ] {
+                            #[derive(diesel::QueryableByName)]
+                            struct LockedRoot {
+                                #[diesel(sql_type = diesel::sql_types::BigInt)]
+                                #[diesel(column_name = id)]
+                                _id: i64,
+                            }
+                            if let Err(source) = diesel_async::RunQueryDsl::load::<LockedRoot>(query,&mut *$conn).await {
+                                return Err(db_error("lock public-name configuration roots", source));
+                            }
+                        }
                         macro_rules! logical_public_name_load_rows {
                             ($query:expr, $row:ty, $operation:expr) => {{
                                 match diesel_async::RunQueryDsl::load::<$row>(
-                                    $query.for_update(),
+                                    $query,
                                     &mut *$conn,
                                 )
                                 .await

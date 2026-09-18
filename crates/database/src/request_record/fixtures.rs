@@ -1,13 +1,105 @@
 use super::*;
 use cyder_domain::enums::{ActualResponseMode, UpstreamOutcome};
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ErrorFacts, ModelSnapshot, ProviderCredentialSnapshot, ProviderSnapshot,
-    RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSelectionReason,
-    SourceSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
+    ApiKeySnapshot, ChannelApiSelectionReason, ErrorFacts, FrozenRequestPatchSnapshot,
+    ModelSnapshot, ProviderSnapshot, RequestRecordId, RequestRecordInput, RequestTiming,
+    RequestTimingInput, SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome,
+    UpstreamSnapshot, normalize_url,
 };
+use cyder_domain::{
+    channel::{
+        ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
+        ChannelCredentialForm, ChannelType, FrozenChannelApiIdentity,
+        FrozenChannelApiIdentityInput,
+    },
+    provider::ProviderCredentialSummary,
+    request_patch::evaluate_request_patch_variants_for_channel,
+};
+
+/// Current fixture admission. Unknown observed meters remain unknown; free
+/// billing does not manufacture provider-reported zero usage.
+#[cfg(any(test, feature = "test-support"))]
+pub fn terminal_envelope_fixture(
+    record: DomainRequestRecord,
+) -> Result<
+    cyder_domain::request_evidence::EvidenceEnvelopeV15,
+    cyder_domain::request_evidence::EvidenceEnvelopeValidationError,
+> {
+    use cyder_domain::{
+        enums::BillingMode,
+        request_evidence::{
+            EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, build_initial_cost_fact,
+        },
+        usage::{UsageFinality, UsageObservation, UsageProducerProfile},
+    };
+    let dispatched = record.timing().upstream_request_sent_at;
+    let usage = dispatched.map(|_| {
+        let api = record
+            .target()
+            .expect("validated dispatched fixture has a target")
+            .channel_api
+            .as_ref()
+            .expect("validated dispatched fixture has a selected API");
+        let profile = UsageProducerProfile::for_request(
+            api.identity().request_contract().wire_protocol(),
+            record.operation(),
+        )
+        .expect("validated fixture has a supported usage profile");
+        UsageFact::freeze(UsageObservation::dispatched(profile), UsageFinality::Final)
+            .expect("empty dispatched observation is a valid unknown-usage fixture")
+            .fact
+    });
+    let billing = dispatched
+        .filter(|_| {
+            usage.as_ref().is_some_and(|fact| {
+                fact.billability() == cyder_domain::usage::UsageBillability::Billable
+            })
+        })
+        .map(|timestamp| {
+            BillingContextSnapshot::try_new(timestamp, BillingMode::Free, None, None, None)
+                .expect("validated dispatch timestamp is a valid free billing fixture")
+        });
+    let cost = build_initial_cost_fact(&record, usage.as_ref(), billing.as_ref(), None)?;
+    EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: record,
+        usage_fact: usage,
+        billing_context: billing,
+        rating_context: None,
+        initial_cost_fact: cost,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: vec![],
+        artifact_initial_manifests: vec![],
+    })
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn success_record_fixture(request_id: &str, received_at: i64) -> DomainRequestRecord {
+    let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+        provider_id: 201,
+        provider_version_id: 202,
+        model_id: 301,
+        model_version_id: 302,
+        api: ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::ChatCompletions,
+        },
+        request_contract: ApiRequestContractId::ChatCompletions,
+        rules_version: CHANNEL_RULES_VERSION,
+    })
+    .expect("fixture selected API identity should be valid");
+    let patch = FrozenRequestPatchSnapshot::capture(
+        identity,
+        &evaluate_request_patch_variants_for_channel(
+            &[],
+            201,
+            ChannelType::Openai,
+            ApiRequestContractId::ChatCompletions,
+            Some(301),
+            None,
+        ),
+    )
+    .expect("fixture empty four-layer Patch evaluation should be valid");
     let timing = RequestTiming::try_new(RequestTimingInput {
         received_at,
         total_duration_ms: 50,
@@ -55,19 +147,25 @@ pub fn success_record_fixture(request_id: &str, received_at: i64) -> DomainReque
                 real_model_name: "upstream-model".to_string(),
                 model_kind: ModelKind::Chat,
             },
-            source: Some(SourceSnapshot {
-                id: 401,
-                version_id: 402,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: normalize_url("https://upstream.example/v1"),
-                upstream_protocol: UpstreamProtocol::Openai,
-                selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_credential: Some(ProviderCredentialSnapshot {
-                    id: 501,
-                    key_prefix: "sk-test".to_string(),
-                    key_last4: "test".to_string(),
-                }),
-            }),
+            channel_api: Some(
+                SelectedChannelApiSnapshot::try_new(
+                    identity,
+                    ChannelApiSelectionReason::ProtocolMatch,
+                    Some(&ProviderCredentialSummary {
+                        id: 501,
+                        provider_id: 201,
+                        credential_form: ChannelCredentialForm::ApiKey,
+                        description: None,
+                        key_prefix: "sk-test".to_string(),
+                        key_last4: "test".to_string(),
+                        is_enabled: true,
+                        created_at: received_at - 1,
+                        updated_at: received_at - 1,
+                    }),
+                    Some(patch),
+                )
+                .expect("fixture selected API snapshot should be valid"),
+            ),
         }),
         upstream: Some(UpstreamSnapshot {
             method: Some("POST".to_string()),

@@ -13,11 +13,11 @@ use crate::request_diagnostic::{
 };
 use cyder_domain::{
     enums::{DownstreamProtocol, ExecutionStage, RequestPatchOperation, RequestPatchPlacement},
-    request_evidence::{DiagnosticDetailV3, DiagnosticTimelineError, DiagnosticTimelineV1},
+    request_evidence::{DiagnosticDetailV4, DiagnosticTimelineError, DiagnosticTimelineV2},
 };
 
 use super::{
-    runtime::{DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
+    runtime::{DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
     startup::{StartupDatabaseBackend, StartupDatabaseConnection},
 };
 
@@ -86,14 +86,16 @@ pub struct TestRequestDiagnosticEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TestRequestDiagnosticSource {
+pub struct TestRequestDiagnosticChannelApi {
     pub event_id: i64,
     pub selected: bool,
-    pub selection_mode: String,
+    pub provider_id: i64,
+    pub channel_type: cyder_domain::channel::ChannelType,
+    pub identity: Option<cyder_domain::channel::FrozenChannelApiIdentity>,
+    pub operation: cyder_domain::enums::RequestOperation,
     pub downstream_protocol: DownstreamProtocol,
-    pub selection_reason: Option<String>,
-    pub selection_failure: Option<String>,
-    pub source_id: Option<i64>,
+    pub selection_reason: Option<cyder_domain::request_evidence::ChannelApiSelectionReason>,
+    pub selection_failure: Option<cyder_domain::request_evidence::ChannelApiPlanningFailureV2>,
     pub total_count: i64,
     pub eligible_count: i64,
     pub protocol_match_count: i64,
@@ -146,7 +148,8 @@ pub struct TestRequestDiagnosticProviderKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestRequestDiagnosticPatchEvaluation {
     pub event_id: i64,
-    pub source_id: i64,
+    pub provider_id: i64,
+    pub request_contract: cyder_domain::channel::ApiRequestContractId,
     pub model_id: Option<i64>,
     pub suffix: Option<String>,
     pub suffix_truncated: Option<bool>,
@@ -264,7 +267,7 @@ pub struct TestRequestDiagnosticTruncation {
 pub struct TestRequestDiagnosticRows {
     pub diagnostic: TestRequestDiagnostic,
     pub events: Vec<TestRequestDiagnosticEvent>,
-    pub sources: Vec<TestRequestDiagnosticSource>,
+    pub channel_apis: Vec<TestRequestDiagnosticChannelApi>,
     pub acls: Vec<TestRequestDiagnosticAcl>,
     pub governance: Vec<TestRequestDiagnosticGovernance>,
     pub usage: Vec<TestRequestDiagnosticUsage>,
@@ -283,7 +286,7 @@ impl TestRequestDiagnosticRows {
     pub(crate) fn try_from_terminal_store(
         diagnostic: TestRequestDiagnostic,
     ) -> Result<Self, DiagnosticTimelineError> {
-        let timeline = DiagnosticTimelineV1::decode(
+        let timeline = DiagnosticTimelineV2::decode(
             u32::try_from(diagnostic.payload_schema_version)
                 .map_err(|_| DiagnosticTimelineError::UnsupportedSchemaVersion)?,
             &diagnostic.timeline_payload,
@@ -291,7 +294,7 @@ impl TestRequestDiagnosticRows {
         let mut rows = Self {
             diagnostic,
             events: Vec::new(),
-            sources: Vec::new(),
+            channel_apis: Vec::new(),
             acls: Vec::new(),
             governance: Vec::new(),
             usage: Vec::new(),
@@ -330,38 +333,42 @@ impl TestRequestDiagnosticRows {
     fn push_detail(
         &mut self,
         event_id: i64,
-        detail: &DiagnosticDetailV3,
+        detail: &DiagnosticDetailV4,
     ) -> Result<(), DiagnosticTimelineError> {
         match detail {
-            DiagnosticDetailV3::SourceSelected(detail) => {
-                self.sources.push(TestRequestDiagnosticSource {
+            DiagnosticDetailV4::ChannelApiSelected(detail) => {
+                self.channel_apis.push(TestRequestDiagnosticChannelApi {
                     event_id,
                     selected: true,
-                    selection_mode: detail.mode.as_str().to_string(),
+                    provider_id: detail.identity.provider_id(),
+                    channel_type: detail.identity.api().channel_type,
+                    identity: Some(detail.identity),
+                    operation: detail.identity.request_contract().operation(),
                     downstream_protocol: detail.downstream_protocol,
-                    selection_reason: Some(detail.reason.as_str().to_string()),
+                    selection_reason: Some(detail.reason),
                     selection_failure: None,
-                    source_id: Some(detail.source_id),
                     total_count: i64::from(detail.total_count),
                     eligible_count: i64::from(detail.eligible_count),
                     protocol_match_count: i64::from(detail.protocol_match_count),
                 });
             }
-            DiagnosticDetailV3::SourceSelectionFailed(detail) => {
-                self.sources.push(TestRequestDiagnosticSource {
+            DiagnosticDetailV4::ChannelApiPlanningFailed(detail) => {
+                self.channel_apis.push(TestRequestDiagnosticChannelApi {
                     event_id,
                     selected: false,
-                    selection_mode: detail.mode.as_str().to_string(),
+                    provider_id: detail.provider_id,
+                    channel_type: detail.channel_type,
+                    identity: None,
+                    operation: detail.operation,
                     downstream_protocol: detail.downstream_protocol,
                     selection_reason: None,
-                    selection_failure: Some(detail.failure.as_str().to_string()),
-                    source_id: None,
+                    selection_failure: Some(detail.failure),
                     total_count: i64::from(detail.total_count),
                     eligible_count: i64::from(detail.eligible_count),
                     protocol_match_count: i64::from(detail.protocol_match_count),
                 });
             }
-            DiagnosticDetailV3::AclAllowed(detail) | DiagnosticDetailV3::AclDenied(detail) => {
+            DiagnosticDetailV4::AclAllowed(detail) | DiagnosticDetailV4::AclDenied(detail) => {
                 self.acls.push(TestRequestDiagnosticAcl {
                     event_id,
                     allowed: matches!(
@@ -374,7 +381,7 @@ impl TestRequestDiagnosticRows {
                     rule_scope: detail.rule_scope.map(|scope| scope.as_str().to_string()),
                 });
             }
-            DiagnosticDetailV3::GovernanceAdmitted => {
+            DiagnosticDetailV4::GovernanceAdmitted => {
                 self.governance.push(TestRequestDiagnosticGovernance {
                     event_id,
                     decision: "ADMITTED".to_string(),
@@ -385,7 +392,7 @@ impl TestRequestDiagnosticRows {
                     failure_kind: None,
                 });
             }
-            DiagnosticDetailV3::GovernanceRejected(detail) => {
+            DiagnosticDetailV4::GovernanceRejected(detail) => {
                 self.governance.push(TestRequestDiagnosticGovernance {
                     event_id,
                     decision: "REJECTED".to_string(),
@@ -396,7 +403,7 @@ impl TestRequestDiagnosticRows {
                     failure_kind: None,
                 });
             }
-            DiagnosticDetailV3::GovernanceFailed(detail) => {
+            DiagnosticDetailV4::GovernanceFailed(detail) => {
                 self.governance.push(TestRequestDiagnosticGovernance {
                     event_id,
                     decision: "FAILED".to_string(),
@@ -407,20 +414,20 @@ impl TestRequestDiagnosticRows {
                     failure_kind: Some(detail.failure.as_str().to_string()),
                 });
             }
-            DiagnosticDetailV3::UsageObservationDegraded(detail) => {
+            DiagnosticDetailV4::UsageObservationDegraded(detail) => {
                 self.usage.push(TestRequestDiagnosticUsage {
                     event_id,
                     reason: detail.reason.as_str().to_string(),
                     affected_fields: i64::from(detail.affected_fields.bits()),
                 });
             }
-            DiagnosticDetailV3::BillingDecision(detail) => {
+            DiagnosticDetailV4::BillingDecision(detail) => {
                 self.billing.push(TestRequestDiagnosticBilling {
                     event_id,
                     reason: detail.reason.as_str().to_string(),
                 });
             }
-            DiagnosticDetailV3::ProviderKeySelected(detail) => {
+            DiagnosticDetailV4::ProviderKeySelected(detail) => {
                 self.provider_keys.push(TestRequestDiagnosticProviderKey {
                     event_id,
                     selected: true,
@@ -430,7 +437,7 @@ impl TestRequestDiagnosticRows {
                     failure_kind: None,
                 });
             }
-            DiagnosticDetailV3::ProviderKeySelectionFailed(detail) => {
+            DiagnosticDetailV4::ProviderKeySelectionFailed(detail) => {
                 self.provider_keys.push(TestRequestDiagnosticProviderKey {
                     event_id,
                     selected: false,
@@ -440,13 +447,14 @@ impl TestRequestDiagnosticRows {
                     failure_kind: Some(detail.failure.as_str().to_string()),
                 });
             }
-            DiagnosticDetailV3::PatchEvaluated(detail) => {
+            DiagnosticDetailV4::PatchEvaluated(detail) => {
                 let (suffix, suffix_truncated, suffix_original_bytes) =
                     optional_text(&detail.suffix)?;
                 self.patch_evaluations
                     .push(TestRequestDiagnosticPatchEvaluation {
                         event_id,
-                        source_id: detail.source_id,
+                        provider_id: detail.provider_id,
+                        request_contract: detail.request_contract,
                         model_id: detail.model_id,
                         suffix,
                         suffix_truncated,
@@ -459,7 +467,7 @@ impl TestRequestDiagnosticRows {
                         failure_kind: detail.failure.map(|failure| failure.as_str().to_string()),
                     });
             }
-            DiagnosticDetailV3::PatchLayer(detail) => {
+            DiagnosticDetailV4::PatchLayer(detail) => {
                 self.patch_layers.push(TestRequestDiagnosticPatchLayer {
                     event_id,
                     variant_id: detail.variant_id,
@@ -471,7 +479,7 @@ impl TestRequestDiagnosticRows {
                     tombstone: detail.tombstone,
                 });
             }
-            DiagnosticDetailV3::PatchRuleApplied(detail) => {
+            DiagnosticDetailV4::PatchRuleApplied(detail) => {
                 self.patch_rules.push(TestRequestDiagnosticPatchRule {
                     event_id,
                     disposition: "APPLIED".to_string(),
@@ -490,7 +498,7 @@ impl TestRequestDiagnosticRows {
                     effective_rule_ordinal: None,
                 });
             }
-            DiagnosticDetailV3::PatchRuleOverridden(detail) => {
+            DiagnosticDetailV4::PatchRuleOverridden(detail) => {
                 self.patch_rules.push(TestRequestDiagnosticPatchRule {
                     event_id,
                     disposition: "OVERRIDDEN".to_string(),
@@ -509,7 +517,7 @@ impl TestRequestDiagnosticRows {
                     effective_rule_ordinal: Some(detail.effective_rule_ordinal),
                 });
             }
-            DiagnosticDetailV3::PatchConflict(detail) => {
+            DiagnosticDetailV4::PatchConflict(detail) => {
                 self.patch_conflicts
                     .push(TestRequestDiagnosticPatchConflict {
                         event_id,
@@ -535,7 +543,7 @@ impl TestRequestDiagnosticRows {
                         target_relation: detail.target_relation.as_str().to_string(),
                     });
             }
-            DiagnosticDetailV3::TransformSegmentSummarized(detail) => {
+            DiagnosticDetailV4::TransformSegmentSummarized(detail) => {
                 self.transform_segments
                     .push(TestRequestDiagnosticTransformSegment {
                         event_id,
@@ -569,7 +577,7 @@ impl TestRequestDiagnosticRows {
                         highest_outcome: evidence_enum(detail.highest_outcome.as_str()),
                     });
             }
-            DiagnosticDetailV3::TransformIssueGrouped(detail) => {
+            DiagnosticDetailV4::TransformIssueGrouped(detail) => {
                 self.transform_issues
                     .push(TestRequestDiagnosticTransformIssue {
                         event_id,
@@ -586,7 +594,7 @@ impl TestRequestDiagnosticRows {
                             .map(|origin| evidence_enum(origin.as_str())),
                     });
             }
-            DiagnosticDetailV3::CollectionTruncated(detail) => {
+            DiagnosticDetailV4::CollectionTruncated(detail) => {
                 self.truncations.push(TestRequestDiagnosticTruncation {
                     event_id,
                     event_limit: i64::from(detail.limit),
@@ -690,6 +698,12 @@ struct PostgresQueryPlanRow {
 struct PostgresDatabaseSizeRow {
     #[diesel(sql_type = BigInt)]
     bytes: i64,
+}
+
+#[derive(QueryableByName)]
+struct FixtureCountRow {
+    #[diesel(sql_type = BigInt)]
+    count: i64,
 }
 
 #[derive(Clone)]
@@ -848,6 +862,36 @@ impl TestDatabase {
         }
     }
 
+    /// Opens a SQLite database produced by an offline maintenance flow while
+    /// retaining ownership of its temporary directory for the runtime's life.
+    pub async fn from_existing_sqlite(
+        temp_dir: TempDir,
+        db_url: String,
+        pool_size: u32,
+        config: DatabaseIoConfig,
+    ) -> Self {
+        assert!(
+            std::path::Path::new(&db_url).is_file(),
+            "existing SQLite test database must already exist"
+        );
+        let startup = StartupDatabaseConnection::establish(&db_url, config.sqlite_busy_timeout())
+            .expect("existing SQLite test startup database should establish");
+        drop(startup);
+        let runtime = Arc::new(
+            DatabaseRuntime::connect(&db_url, pool_size, config, Arc::clone(test_id_generator()))
+                .await
+                .expect("existing SQLite test database runtime should connect"),
+        );
+        Self {
+            inner: Arc::new(TestDatabaseInner {
+                _temp_dir: Some(temp_dir),
+                db_url,
+                runtime,
+                pool_size,
+            }),
+        }
+    }
+
     pub async fn new_sqlite_default(file_name: &str) -> Self {
         Self::new_sqlite(
             file_name,
@@ -941,6 +985,35 @@ impl TestDatabase {
         &self.inner.db_url
     }
 
+    /// Read small fixture counts without moving raw SQL into service tests.
+    /// Table identifiers are test-owned, never user input or SQL expressions.
+    pub fn fixture_row_counts(&self, tables: &[&str]) -> Vec<i64> {
+        let mut connection = self.startup_connection();
+        tables
+            .iter()
+            .map(|table| {
+                assert!(
+                    !table.is_empty()
+                        && table.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                        }),
+                    "fixture table must be a simple identifier"
+                );
+                let sql = format!("SELECT COUNT(*) AS count FROM \"{table}\"");
+                match connection.backend_mut() {
+                    StartupDatabaseBackend::Sqlite(connection) => {
+                        diesel::sql_query(sql).get_result::<FixtureCountRow>(connection)
+                    }
+                    StartupDatabaseBackend::Postgres(connection) => {
+                        diesel::sql_query(sql).get_result::<FixtureCountRow>(connection)
+                    }
+                }
+                .expect("fixture table count should query")
+                .count
+            })
+            .collect()
+    }
+
     pub fn startup_connection(&self) -> StartupDatabaseConnection {
         StartupDatabaseConnection::establish(
             &self.inner.db_url,
@@ -951,114 +1024,177 @@ impl TestDatabase {
 
     pub async fn execute_unbounded_fixture_batch(&self, statement: impl Into<String>) {
         let database_url = self.inner.db_url.clone();
+        let backend = self.inner.runtime.backend();
         let statement = statement.into();
-        tokio::task::spawn_blocking(move || {
-            let mut connection = StartupDatabaseConnection::establish(
-                &database_url,
-                DatabaseIoConfig::default().sqlite_busy_timeout(),
-            )
-            .expect("scale fixture startup connection should establish");
-            match connection.backend_mut() {
-                StartupDatabaseBackend::Postgres(connection) => connection
-                    .batch_execute(&statement)
-                    .expect("PostgreSQL scale fixture should load"),
-                StartupDatabaseBackend::Sqlite(connection) => connection
-                    .batch_execute(&statement)
-                    .expect("SQLite scale fixture should load"),
+        tokio::task::spawn_blocking(move || match backend {
+            DatabaseBackendKind::Postgres => PgConnection::establish(&database_url)
+                .expect("PostgreSQL scale fixture connection should establish")
+                .batch_execute(&statement)
+                .expect("PostgreSQL scale fixture should load"),
+            DatabaseBackendKind::Sqlite => {
+                let mut connection = SqliteConnection::establish(&database_url)
+                    .expect("SQLite scale fixture connection should establish");
+                connection
+                    .batch_execute(&format!(
+                        "PRAGMA busy_timeout = {};{statement}",
+                        DatabaseIoConfig::default()
+                            .sqlite_busy_timeout()
+                            .as_millis()
+                    ))
+                    .expect("SQLite scale fixture should load");
             }
         })
         .await
         .expect("scale fixture blocking task should join");
     }
 
+    /// Corrupt one immutable Provider Version inside an isolated test database,
+    /// restoring the production immutability trigger in the same transaction.
+    pub async fn replace_provider_version_config_json_for_test(
+        &self,
+        provider_version_id: i64,
+        config_json: &str,
+    ) {
+        assert!(
+            provider_version_id > 0,
+            "Provider Version ID must be positive"
+        );
+        let escaped = config_json.replace('\'', "''");
+        let statement = match self.inner.runtime.backend() {
+            super::runtime::DatabaseBackendKind::Sqlite => format!(
+                "BEGIN;\
+                 DROP TRIGGER trg_immutable_provider_version_update;\
+                 UPDATE provider_version SET config_json = '{escaped}' WHERE id = {provider_version_id};\
+                 CREATE TRIGGER trg_immutable_provider_version_update BEFORE UPDATE ON provider_version \
+                 BEGIN SELECT RAISE(ABORT, 'provider_version is immutable'); END;\
+                 COMMIT;"
+            ),
+            super::runtime::DatabaseBackendKind::Postgres => format!(
+                "BEGIN;\
+                 DROP TRIGGER trg_immutable_provider_version ON provider_version;\
+                 UPDATE provider_version SET config_json = '{escaped}' WHERE id = {provider_version_id};\
+                 CREATE TRIGGER trg_immutable_provider_version BEFORE UPDATE OR DELETE ON provider_version \
+                 FOR EACH ROW EXECUTE FUNCTION r101_reject_mutation();\
+                 COMMIT;"
+            ),
+        };
+        self.execute_unbounded_fixture_batch(statement).await;
+    }
+
+    /// Replace the type and config of one immutable Provider Version inside an
+    /// isolated test database, restoring the production immutability trigger in
+    /// the same transaction.
+    pub async fn replace_provider_version_channel_for_test(
+        &self,
+        provider_version_id: i64,
+        channel_type: &str,
+        config_json: &str,
+    ) {
+        assert!(
+            provider_version_id > 0,
+            "Provider Version ID must be positive"
+        );
+        let escaped_type = channel_type.replace('\'', "''");
+        let escaped_config = config_json.replace('\'', "''");
+        let statement = match self.inner.runtime.backend() {
+            super::runtime::DatabaseBackendKind::Sqlite => format!(
+                "BEGIN;\
+                 DROP TRIGGER trg_immutable_provider_version_update;\
+                 UPDATE provider_version SET channel_type = '{escaped_type}', config_json = '{escaped_config}' WHERE id = {provider_version_id};\
+                 CREATE TRIGGER trg_immutable_provider_version_update BEFORE UPDATE ON provider_version \
+                 BEGIN SELECT RAISE(ABORT, 'provider_version is immutable'); END;\
+                 COMMIT;"
+            ),
+            super::runtime::DatabaseBackendKind::Postgres => format!(
+                "BEGIN;\
+                 DROP TRIGGER trg_immutable_provider_version ON provider_version;\
+                 UPDATE provider_version SET channel_type = '{escaped_type}', config_json = '{escaped_config}' WHERE id = {provider_version_id};\
+                 CREATE TRIGGER trg_immutable_provider_version BEFORE UPDATE OR DELETE ON provider_version \
+                 FOR EACH ROW EXECUTE FUNCTION r101_reject_mutation();\
+                 COMMIT;"
+            ),
+        };
+        match self.inner.runtime.backend() {
+            super::runtime::DatabaseBackendKind::Sqlite => self
+                .execute_sqlite_batch(statement)
+                .await
+                .expect("SQLite Provider-channel fixture mutation should succeed"),
+            super::runtime::DatabaseBackendKind::Postgres => {
+                self.execute_unbounded_fixture_batch(statement).await;
+            }
+        }
+    }
+
+    /// Replace one immutable Model kind inside an isolated test database while
+    /// restoring the production identity trigger in the same transaction.
+    pub async fn replace_model_kind_for_test(&self, model_id: i64, model_kind: &str) {
+        assert!(model_id > 0, "Model ID must be positive");
+        let escaped_kind = model_kind.replace('\'', "''");
+        let statement = match self.inner.runtime.backend() {
+            super::runtime::DatabaseBackendKind::Sqlite => format!(
+                "BEGIN;\
+                 DROP TRIGGER trg_model_identity;\
+                 UPDATE model SET model_kind = '{escaped_kind}' WHERE id = {model_id};\
+                 CREATE TRIGGER trg_model_identity BEFORE UPDATE ON model \
+                 WHEN NEW.id <> OLD.id OR NEW.provider_id <> OLD.provider_id OR NEW.model_kind <> OLD.model_kind \
+                 OR NEW.created_at <> OLD.created_at OR NEW.revision < OLD.revision \
+                 BEGIN SELECT RAISE(ABORT, 'Model identity is immutable'); END;\
+                 COMMIT;"
+            ),
+            super::runtime::DatabaseBackendKind::Postgres => format!(
+                "BEGIN;\
+                 DROP TRIGGER trg_model_identity ON model;\
+                 UPDATE model SET model_kind = '{escaped_kind}' WHERE id = {model_id};\
+                 CREATE TRIGGER trg_model_identity BEFORE UPDATE ON model FOR EACH ROW \
+                 EXECUTE FUNCTION r101_allow_only_columns('current_version_id', 'current_public_name', 'billing_mode', 'current_rate_card_id', 'revision', 'deleted_at', 'updated_at');\
+                 COMMIT;"
+            ),
+        };
+        match self.inner.runtime.backend() {
+            super::runtime::DatabaseBackendKind::Sqlite => self
+                .execute_sqlite_batch(statement)
+                .await
+                .expect("SQLite Model-kind fixture mutation should succeed"),
+            super::runtime::DatabaseBackendKind::Postgres => {
+                self.execute_unbounded_fixture_batch(statement).await;
+            }
+        }
+    }
+
     /// Seed the immutable identities referenced by the shared terminal Evidence fixture.
     /// The fixture remains deliberately small and uses the same Root/Version ownership
     /// graph on SQLite and PostgreSQL.
     pub async fn seed_terminal_evidence_identity_fixture(&self) {
+        // SQL-only persistence identities: these dummy Secret bytes are not an
+        // authentication or cryptography fixture.
         let binary_literal = match self.inner.runtime.backend() {
             super::runtime::DatabaseBackendKind::Postgres => "decode('01020304', 'hex')",
             super::runtime::DatabaseBackendKind::Sqlite => "X'01020304'",
         };
         self.execute_unbounded_fixture_batch(format!(
-            "BEGIN;
-             INSERT INTO provider (
-                 id, current_version_id, provider_key, current_name, revision,
-                 deleted_at, created_at, updated_at
-             ) VALUES (201, 202, 'provider-key', 'deleted-later-provider', 0, NULL, 1, 1);
-             INSERT INTO upstream_source (
-                 id, provider_id, current_version_id, wire_family, profile_type,
-                 revision, deleted_at, created_at, updated_at
-             ) VALUES (401, 201, 402, 'OPENAI', 'OPENAI', 0, NULL, 1, 1);
-             INSERT INTO provider_version (
-                 id, provider_id, version_no, name, is_enabled,
-                 credential_selection_mode, default_source_id, created_at
-             ) VALUES (202, 201, 1, 'deleted-later-provider', TRUE, 'QUEUE', 401, 1);
-             INSERT INTO upstream_source_version (
-                 id, source_id, version_no, is_enabled, reported_cost_profile,
-                 base_url, use_proxy, chat_completions_enabled,
-                 chat_completions_path_override, embeddings_enabled,
-                 embeddings_path_override, rerank_enabled, rerank_path_override, created_at
-             ) VALUES (
-                 402, 401, 1, TRUE, 'NONE', 'https://upstream.example/v1', FALSE,
-                 TRUE, '/chat/completions', NULL, NULL, NULL, NULL, 1
-             );
-             INSERT INTO provider_credential (
-                 id, provider_id, description, key_prefix, key_last4,
-                 secret_ciphertext, secret_nonce, secret_format_version,
-                 secret_key_fingerprint, secret_hmac, is_enabled, deleted_at,
-                 created_at, updated_at
-             ) VALUES (
-                 501, 201, NULL, 'sk-test', 'test', {binary_literal}, {binary_literal}, 1,
-                 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
-                 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
-                 TRUE, NULL, 1, 1
-             );
-             INSERT INTO model (
-                 id, provider_id, current_version_id, current_public_name, model_kind,
-                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
-             ) VALUES (301, 201, 302, 'gateway-model', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
-             INSERT INTO model_version (
-                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                 source_selection_mode, is_enabled, direct_access_enabled, created_at
-             ) VALUES (
-                 302, 301, 201, 1, 'gateway-model', 'upstream-model',
-                 'EXPLICIT', TRUE, TRUE, 1
-             );
-             INSERT INTO model_version_source_binding (
-                 model_version_id, provider_id, source_id, is_default
-             ) VALUES (302, 201, 401, TRUE);
-             INSERT INTO logical_model (
-                 id, current_version_id, current_public_name, model_kind,
-                 description, revision, deleted_at, created_at, updated_at
-             ) VALUES (601, 602, 'public-model', 'CHAT', NULL, 0, NULL, 1, 1);
-             INSERT INTO logical_model_version (
-                 id, logical_model_id, version_no, public_name,
-                 target_model_id, is_enabled, created_at
-             ) VALUES (602, 601, 7, 'public-model', 301, TRUE, 1);
-             INSERT INTO api_key (
-                 id, current_version_id, current_name, description, revision,
-                 deleted_at, created_at, updated_at
-             ) VALUES (101, 102, 'deleted-later-api-key', NULL, 0, NULL, 1, 1);
-             INSERT INTO api_key_version (
-                 id, api_key_id, version_no, name, is_enabled, expires_at,
-                 default_action, rate_limit_rpm, max_concurrent_requests,
-                 quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at
-             ) VALUES (
-                 102, 101, 1, 'deleted-later-api-key', TRUE, NULL,
-                 'ALLOW', NULL, NULL, NULL, NULL, NULL, 1
-             );
-             INSERT INTO api_key_credential (
-                 id, api_key_id, api_key_hash, key_prefix, key_last4,
-                 secret_ciphertext, secret_nonce, secret_format_version,
-                 secret_key_fingerprint, created_at, revoked_at
-             ) VALUES (
-                 103, 101,
-                 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
-                 'cyde', 'last', NULL, NULL, NULL, NULL, 1, NULL
-             );
-             COMMIT;"
-        ))
-        .await;
+            r#"BEGIN;
+             INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,deleted_at,created_at,updated_at)
+                VALUES(201,202,'provider-key','deleted-later-provider',0,NULL,1,1);
+             INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
+                VALUES(202,201,1,'deleted-later-provider',TRUE,'QUEUE','OPENAI',1,'{{"base_url_override":null,"use_proxy":false}}',1);
+             INSERT INTO provider_credential(id,provider_id,credential_form,description,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,deleted_at,created_at,updated_at)
+                VALUES(501,201,'API_KEY',NULL,'sk-test','test',{binary_literal},{binary_literal},1,'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',TRUE,NULL,1,1);
+             INSERT INTO model(id,provider_id,current_version_id,current_public_name,model_kind,billing_mode,current_rate_card_id,revision,deleted_at,created_at,updated_at)
+                VALUES(301,201,302,'gateway-model','CHAT','FREE',NULL,0,NULL,1,1);
+             INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+                VALUES(302,301,201,1,'gateway-model','upstream-model',TRUE,TRUE,1);
+             INSERT INTO logical_model(id,current_version_id,current_public_name,model_kind,description,revision,deleted_at,created_at,updated_at)
+                VALUES(601,602,'public-model','CHAT',NULL,0,NULL,1,1);
+             INSERT INTO logical_model_version(id,logical_model_id,version_no,public_name,target_model_id,is_enabled,created_at)
+                VALUES(602,601,7,'public-model',301,TRUE,1);
+             INSERT INTO api_key(id,current_version_id,current_name,description,revision,deleted_at,created_at,updated_at)
+                VALUES(101,102,'deleted-later-api-key',NULL,0,NULL,1,1);
+             INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,expires_at,default_action,rate_limit_rpm,max_concurrent_requests,quota_daily_requests,quota_daily_tokens,quota_monthly_tokens,created_at)
+                VALUES(102,101,1,'deleted-later-api-key',TRUE,NULL,'ALLOW',NULL,NULL,NULL,NULL,NULL,1);
+             INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at,revoked_at)
+                VALUES(103,101,'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','cyde','last',NULL,NULL,NULL,NULL,1,NULL);
+             COMMIT;"#
+        )).await;
     }
 
     pub async fn execute_sqlite_batch(&self, statement: impl Into<String>) -> crate::DbResult<()> {
@@ -1196,5 +1332,94 @@ impl std::ops::Deref for TestDatabase {
 
     fn deref(&self) -> &Self::Target {
         self.inner.runtime.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod current_diagnostic_view_tests {
+    use super::*;
+    use cyder_domain::{
+        channel::{ApiRequestContractId, ChannelApiId, ChannelType},
+        request_evidence::{DiagnosticCollectorV4, RequestRecordId},
+    };
+
+    #[test]
+    fn timeline2_views_preserve_frozen_channel_and_patch_contract_without_source() {
+        let id = RequestRecordId::parse("cbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c").unwrap();
+        let timeline = DiagnosticTimelineV2::from_final_events(
+            id.clone(),
+            DiagnosticCollectorV4::full_contract_for_test(id, "safe.target").into_events(),
+        )
+        .unwrap();
+        let rows = TestRequestDiagnosticRows::try_from_terminal_store(TestRequestDiagnostic {
+            request_record_id: 7,
+            payload_schema_version: 2,
+            timeline_payload: timeline.canonical_payload().to_owned(),
+        })
+        .unwrap();
+        assert!(
+            rows.events
+                .iter()
+                .all(|event| event.event_schema_version == 4)
+        );
+        let selected = rows.channel_apis.iter().find(|api| api.selected).unwrap();
+        let identity = selected.identity.unwrap();
+        assert_eq!(selected.provider_id, identity.provider_id());
+        assert_eq!(selected.channel_type, ChannelType::Openai);
+        assert_eq!(identity.api().api_id, ChannelApiId::Responses);
+        assert!(selected.selection_reason.is_some());
+        assert!(selected.selection_failure.is_none());
+        assert_eq!(rows.patch_evaluations[0].provider_id, 1);
+        assert_eq!(
+            rows.patch_evaluations[0].request_contract,
+            ApiRequestContractId::Responses
+        );
+        assert_eq!(rows.transform_segments.len(), 2);
+        assert_eq!(rows.transform_issues.len(), 64);
+    }
+
+    #[test]
+    fn failed_api_plan_view_has_no_invented_selected_identity() {
+        use cyder_domain::{
+            enums::RequestOperation,
+            request_evidence::{ChannelApiPlanningFailedDetailV2, ChannelApiPlanningFailureV2},
+        };
+        let id = RequestRecordId::parse("dbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c").unwrap();
+        let mut collector = DiagnosticCollectorV4::new(id.clone());
+        collector
+            .try_record(
+                ExecutionStage::Capability,
+                1,
+                DiagnosticDetailV4::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV2 {
+                    provider_id: 1,
+                    channel_type: ChannelType::Openai,
+                    operation: RequestOperation::Generation,
+                    downstream_protocol: DownstreamProtocol::Openai,
+                    failure: ChannelApiPlanningFailureV2::NoLegalApi,
+                    total_count: 3,
+                    eligible_count: 0,
+                    protocol_match_count: 0,
+                }),
+            )
+            .unwrap();
+        let timeline =
+            DiagnosticTimelineV2::from_final_events(id, collector.into_events()).unwrap();
+        let rows = TestRequestDiagnosticRows::try_from_terminal_store(TestRequestDiagnostic {
+            request_record_id: 7,
+            payload_schema_version: 2,
+            timeline_payload: timeline.canonical_payload().to_owned(),
+        })
+        .unwrap();
+        assert_eq!(rows.channel_apis.len(), 1);
+        let failed = &rows.channel_apis[0];
+        assert!(!failed.selected);
+        assert!(failed.identity.is_none());
+        assert!(failed.selection_reason.is_none());
+        assert_eq!(
+            failed.selection_failure,
+            Some(ChannelApiPlanningFailureV2::NoLegalApi)
+        );
+        assert_eq!(failed.provider_id, 1);
+        assert_eq!(failed.operation, RequestOperation::Generation);
     }
 }

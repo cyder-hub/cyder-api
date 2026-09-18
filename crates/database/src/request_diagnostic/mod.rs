@@ -8,8 +8,8 @@ use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, UpstreamProtocol,
 };
 use cyder_domain::request_evidence::{
-    DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1, DiagnosticDetailV3, DiagnosticEventV3,
-    DiagnosticScopeV3, DiagnosticTimelineError, DiagnosticTimelineV1,
+    DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2, DiagnosticDetailV4, DiagnosticEventV4,
+    DiagnosticScopeV4, DiagnosticTimelineError, DiagnosticTimelineV2,
 };
 
 use crate::db_object_no_default;
@@ -120,18 +120,18 @@ pub struct RequestDiagnosticTimeline {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconstructedRequestDiagnosticEvent {
     pub sequence: u16,
-    pub scope: DiagnosticScopeV3,
+    pub scope: DiagnosticScopeV4,
     pub stage: ExecutionStage,
     pub event_schema_version: u16,
     pub occurred_after_ms: i64,
     pub summary: String,
     pub summary_truncated: bool,
     pub summary_original_bytes: u64,
-    pub detail: DiagnosticDetailV3,
+    pub detail: DiagnosticDetailV4,
 }
 
-impl From<&DiagnosticEventV3> for ReconstructedRequestDiagnosticEvent {
-    fn from(event: &DiagnosticEventV3) -> Self {
+impl From<&DiagnosticEventV4> for ReconstructedRequestDiagnosticEvent {
+    fn from(event: &DiagnosticEventV4) -> Self {
         Self {
             sequence: event.sequence(),
             scope: event.scope(),
@@ -149,7 +149,7 @@ impl From<&DiagnosticEventV3> for ReconstructedRequestDiagnosticEvent {
 impl MappedRequestDiagnostic {
     pub(crate) fn try_from_timeline(
         request_record_id: i64,
-        timeline: &DiagnosticTimelineV1,
+        timeline: &DiagnosticTimelineV2,
     ) -> Result<Self, RequestDiagnosticMappingError> {
         if request_record_id <= 0 {
             return Err(RequestDiagnosticMappingError::InvalidRequestRecordId);
@@ -198,15 +198,15 @@ impl MappedRequestDiagnostic {
 }
 
 impl RequestDiagnosticRow {
-    pub fn decode_timeline(&self) -> Result<DiagnosticTimelineV1, RequestDiagnosticMappingError> {
+    pub fn decode_timeline(&self) -> Result<DiagnosticTimelineV2, RequestDiagnosticMappingError> {
         let schema_version = u32::try_from(self.payload_schema_version)
             .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?;
-        DiagnosticTimelineV1::decode(schema_version, &self.timeline_payload).map_err(Into::into)
+        DiagnosticTimelineV2::decode(schema_version, &self.timeline_payload).map_err(Into::into)
     }
 
     pub fn requires_supported_decoder(&self) -> Result<(), RequestDiagnosticMappingError> {
         if self.payload_schema_version
-            != i32::try_from(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1)
+            != i32::try_from(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2)
                 .expect("Timeline schema version fits i32")
         {
             return Err(RequestDiagnosticMappingError::Timeline(
@@ -230,7 +230,7 @@ impl RequestDiagnosticTimeline {
         let has_truncation = timeline
             .events()
             .iter()
-            .any(|event| matches!(event.detail(), DiagnosticDetailV3::CollectionTruncated(_)));
+            .any(|event| matches!(event.detail(), DiagnosticDetailV4::CollectionTruncated(_)));
         Ok(Self {
             request_id: selected_request_id.to_string(),
             record_context,

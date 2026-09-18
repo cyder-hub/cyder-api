@@ -26,15 +26,19 @@ use crate::{
 use cyder_database::{
     TestDatabase,
     api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload},
-    provider::{NewProvider, NewUpstreamSource},
+    provider::NewProvider,
     request_patch::RequestPatchVariantRepository,
 };
 use cyder_domain::{
     api_key::ApiKeyAclRuleInput,
+    channel::{
+        ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType,
+        KnownApiRootConfig,
+    },
     credit::AccountCurrency,
     enums::{
         Action, BillingMode, ModelKind, ProviderApiKeyMode, RequestPatchOperation,
-        RequestPatchPlacement, RuleScope, UpstreamProfileType,
+        RequestPatchPlacement, RuleScope,
     },
     request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
 };
@@ -51,19 +55,13 @@ async fn seed_target(database: &TestDatabase) -> i64 {
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id: provider_id + 1,
-            provider_id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://controller-logical.example/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://controller-logical.example/v1".to_string()),
+                use_proxy: false,
+            }),
         },
     )
     .await
@@ -440,7 +438,8 @@ async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_
     RequestPatchVariantRepository::create(
         &database,
         &RequestPatchVariantInput {
-            source_id: 87_002,
+            provider_id: 87_001,
+            request_contract: ApiRequestContractId::ChatCompletions,
             model_id: None,
             suffix: Some("fast".to_string()),
             enabled: true,
@@ -516,9 +515,9 @@ async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_
             assert_eq!(cell["key"]["downstream_protocol"], protocol);
             assert_eq!(cell["key"]["operation"], operation);
             let trace = cell["trace"].as_array().unwrap();
-            assert_eq!(trace.len(), 9);
+            assert_eq!(trace.len(), 7);
             assert_eq!(trace[0]["stage"], "LOGICAL_MODEL_STATE");
-            assert_eq!(trace[8]["stage"], "REQUEST_PATCH");
+            assert_eq!(trace[6]["stage"], "REQUEST_PATCH");
             assert!(cell["request_usable"].is_null());
         }
     }
@@ -805,10 +804,11 @@ async fn r54_availability_fails_closed_for_catalog_states_and_logs_safe_invarian
             87_001,
             crate::service::admin::provider::ProviderUpdateInput {
                 expected_revision: provider.root.revision,
-                name: provider.current.name,
-                is_enabled: Some(false),
-                provider_api_key_mode: None,
-                default_source_id: None,
+                name: provider.current.name.clone(),
+                is_enabled: false,
+                credential_selection_mode: provider.current.credential_selection_mode.clone(),
+                channel_type: provider.current.channel_type,
+                channel_config: provider.current.channel_config.clone(),
                 balance_query_config: None,
             },
         )
@@ -978,7 +978,6 @@ fn r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and
     assert_eq!(
         dependent_kinds,
         vec![
-            "PROVIDER_SOURCE",
             "PROVIDER_CREDENTIAL",
             "REQUEST_PATCH_VARIANT",
             "REQUEST_PATCH_RULE",
@@ -1043,7 +1042,7 @@ fn r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and
         "AvailabilityStageDecision",
         "AvailabilityApiKeySnapshot",
         "AvailabilityAclSnapshot",
-        "AvailabilitySelectedSource",
+        "AvailabilityChannelApi",
         "ModelsCatalogUnavailableError",
         "ModelAvailabilityInvariantError",
     ] {
@@ -1079,12 +1078,12 @@ fn r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and
     assert_eq!(
         document["components"]["schemas"]["LifecycleApplyRequest"]["properties"]["contract_version"]
             ["const"],
-        2
+        3
     );
     assert_eq!(
-        document["components"]["schemas"]["LogicalPublicNameImpactV1"]["properties"]["contract_version"]
+        document["components"]["schemas"]["LogicalPublicNameImpactV2"]["properties"]["contract_version"]
             ["const"],
-        1
+        2
     );
     assert_eq!(
         document["components"]["schemas"]["LogicalPublicNameConflictError"]["properties"]["symbol"]
@@ -1124,9 +1123,7 @@ fn r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and
             "LOGICAL_ACL",
             "TARGET_RESOLUTION",
             "OPERATION_CAPABILITY",
-            "SOURCE_SELECTION",
-            "UPSTREAM_OPERATION",
-            "PROTOCOL_BRIDGE",
+            "CHANNEL_API_AVAILABILITY",
             "REQUEST_PATCH",
         ]
     );
@@ -1135,15 +1132,15 @@ fn r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and
             .as_sequence()
             .unwrap()
             .len(),
-        34
+        29
     );
     assert_eq!(
         document["components"]["schemas"]["AvailabilityCell"]["properties"]["trace"]["minItems"],
-        9
+        7
     );
     assert_eq!(
         document["components"]["schemas"]["AvailabilityCell"]["properties"]["trace"]["maxItems"],
-        9
+        7
     );
     assert_eq!(
         document["components"]["schemas"]["ModelsCatalogUnavailableError"]["properties"]["code"]["const"],
@@ -1154,4 +1151,20 @@ fn r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and
             ["const"],
         1221
     );
+    let serialized = serde_yaml::to_string(&document).unwrap();
+    for retired in [
+        "selected_source",
+        "declared_source_ids",
+        "affected_source_ids",
+        "MODEL_SOURCE",
+        "PROVIDER_SOURCE",
+        "LogicalPublicNameImpactV1",
+    ] {
+        assert!(
+            !serialized.contains(retired),
+            "retired Logical Model contract leaked: {retired}"
+        );
+    }
+    let json_serialized = serde_json::to_string(&document).unwrap();
+    assert!(!json_serialized.contains("\"source_id\""));
 }

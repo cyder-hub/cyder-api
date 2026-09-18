@@ -171,13 +171,13 @@ impl From<OpenAiResponse> for UnifiedResponse {
                     // Clear text parts as they are consumed
                     content.retain(|p| !matches!(p, UnifiedContentPart::Text { .. }));
 
-                    content.push(UnifiedContentPart::ToolResult(
-                        UnifiedToolResult::from_legacy_content(
-                            tool_call_id,
-                            choice.message.name,
-                            result_content,
-                        ),
-                    ));
+                    content.push(UnifiedContentPart::ToolResult(UnifiedToolResult {
+                        tool_call_id,
+                        name: choice.message.name,
+                        output: UnifiedToolResultOutput::Text {
+                            text: result_content,
+                        },
+                    }));
                 }
 
                 let message = UnifiedMessage {

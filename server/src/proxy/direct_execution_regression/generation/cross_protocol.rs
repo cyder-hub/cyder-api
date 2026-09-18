@@ -7,9 +7,9 @@ fn direct_execution_regression_fixtures_define_four_complete_protocols() {
     for (name, fixture) in fixtures {
         validate_fixture(name, &fixture);
         assert_eq!(
-            fixture.profile_type,
-            UpstreamProfileType::Openai,
-            "{name}: R3.16 baseline evidence must execute against OpenAI Chat Completions"
+            fixture.channel_type,
+            ChannelType::OpenaiCompatible,
+            "{name}: baseline evidence must execute against the single Chat Completions API"
         );
     }
 }
@@ -60,7 +60,7 @@ fn same_wire_non_stream_normal_response_remains_sparse() {
 }
 
 #[test]
-fn retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata() {
+fn cross_wire_minor_loss_drops_private_metadata_and_persists_response_diagnostics() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "anthropic")
@@ -122,8 +122,8 @@ fn retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata(
         );
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(
-            log.source_selection_reason.as_deref(),
-            Some("provider_default_transform")
+            log.channel_api_selection_reason_for_test(),
+            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi)
         );
         assert!(log.error_code.is_none());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -136,19 +136,15 @@ fn retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata(
             .transform_segments
             .iter()
             .find(|segment| segment.segment == "REQUEST")
-            .expect("cross-wire controlled loss should persist a Request summary");
+            .expect("Channel planning should persist the audited request loss");
         assert_eq!(request_summary.highest_outcome, "CONTROLLED_LOSS_MINOR");
-        assert_eq!(request_summary.issue_group_retained_count, 1);
-        let request_issues = diagnostics
-            .transform_issues
-            .iter()
-            .filter(|issue| issue.segment == "REQUEST")
-            .collect::<Vec<_>>();
-        assert_eq!(request_issues.len(), 1);
-        assert_eq!(request_issues[0].outcome, "CONTROLLED_LOSS_MINOR");
-        assert_eq!(request_issues[0].semantic_unit, "METADATA");
-        assert_eq!(request_issues[0].action, "DROP");
-        assert_eq!(request_issues[0].failure_origin, None);
+        assert!(diagnostics.transform_issues.iter().any(|issue| {
+            issue.segment == "REQUEST"
+                && issue.semantic_unit == "METADATA"
+                && issue.outcome == "CONTROLLED_LOSS_MINOR"
+                && issue.action == "DROP"
+                && issue.failure_origin.is_none()
+        }));
         let response_summary = diagnostics
             .transform_segments
             .iter()
@@ -212,178 +208,83 @@ fn four_public_downstream_generation_paths_call_upstream_at_most_once() {
 }
 
 #[test]
-fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_public_downstreams() {
+fn provider_channel_switch_keeps_one_dispatch_and_freezes_the_selected_api() {
     for (name, fixture) in fixtures() {
         run_case(name, move |context| async move {
-            let alternate_profile = match fixture.protocol {
-                DownstreamProtocol::Openai => UpstreamProfileType::Responses,
-                DownstreamProtocol::Responses => UpstreamProfileType::Anthropic,
-                DownstreamProtocol::Anthropic => UpstreamProfileType::Responses,
-                DownstreamProtocol::Gemini => UpstreamProfileType::Openai,
+            let alternate_channel = match fixture.protocol {
+                DownstreamProtocol::Openai => ChannelType::ResponsesCompatible,
+                DownstreamProtocol::Responses => ChannelType::Anthropic,
+                DownstreamProtocol::Anthropic => ChannelType::ResponsesCompatible,
+                DownstreamProtocol::Gemini => ChannelType::Openai,
             };
-            let (alternate_path, alternate_response) = match alternate_profile {
-                UpstreamProfileType::Openai => (
-                    "/v1/chat/completions".to_string(),
-                    fixtures()
-                        .into_iter()
-                        .find(|(fixture_name, _)| *fixture_name == "openai")
-                        .map(|(_, fixture)| fixture.non_stream.upstream_response)
-                        .expect("OpenAI response fixture"),
-                ),
-                UpstreamProfileType::Responses => (
-                    "/v1/responses".to_string(),
-                    responses_target_golden().non_stream_response,
-                ),
-                UpstreamProfileType::Anthropic => (
-                    "/v1/messages".to_string(),
-                    anthropic_target_golden().non_stream_response,
-                ),
-                _ => unreachable!("the DeepSeek regression uses four-wire alternates"),
+            let alternate_path = match alternate_channel {
+                ChannelType::Openai => "/v1/chat/completions",
+                ChannelType::ResponsesCompatible => "/v1/responses",
+                ChannelType::Anthropic => "/v1/messages",
+                _ => unreachable!(),
+            };
+            let alternate_path = if fixture.protocol == DownstreamProtocol::Gemini {
+                "/v1/responses"
+            } else {
+                alternate_path
+            };
+            let alternate_response = match alternate_channel {
+                ChannelType::Openai => fixtures()
+                    .into_iter()
+                    .find(|(fixture_name, _)| *fixture_name == "openai")
+                    .map(|(_, fixture)| fixture.non_stream.upstream_response)
+                    .unwrap(),
+                ChannelType::ResponsesCompatible => responses_target_golden().non_stream_response,
+                ChannelType::Anthropic => anthropic_target_golden().non_stream_response,
+                _ => unreachable!(),
+            };
+            let alternate_response = if fixture.protocol == DownstreamProtocol::Gemini {
+                responses_target_golden().non_stream_response
+            } else {
+                alternate_response
             };
             let upstream = TestUpstream::spawn(ScriptedReply::JsonByPath {
                 status: StatusCode::OK,
                 default_body: fixture.non_stream.upstream_response.clone(),
-                path_bodies: BTreeMap::from([(alternate_path, alternate_response)]),
+                path_bodies: BTreeMap::from([(alternate_path.to_string(), alternate_response)]),
             })
             .await;
             let router = RouterFixture::new_deepseek(context, &fixture, &upstream.base_url).await;
-            let alternate_endpoint = match alternate_profile {
-                UpstreamProfileType::Openai
-                | UpstreamProfileType::Responses
-                | UpstreamProfileType::Anthropic => {
-                    format!("{}/v1", upstream.base_url)
-                }
-                _ => unreachable!("the DeepSeek regression uses four-wire alternates"),
-            };
-            let alternate_source = router
-                .app_state
-                .admin()
-                .provider
-                .create_source(
-                    router.provider_id,
-                    UpstreamSourceCreateInput {
-                        profile_type: alternate_profile.clone(),
-                        reported_cost_profile: ReportedCostProfile::None,
-                        base_url: Some(alternate_endpoint),
-                        use_proxy: false,
-                        chat_completions_enabled: None,
-                        chat_completions_path_override: None,
-                        embeddings_enabled: None,
-                        embeddings_path_override: None,
-                        rerank_enabled: None,
-                        rerank_path_override: None,
-                        is_enabled: true,
-                        is_default: false,
-                    },
-                )
-                .await
-                .expect("DeepSeek alternate Source should publish through Admin");
-
-            let exact_or_default = router
+            let first = router
                 .send(&fixture, false, &fixture.request.downstream)
                 .await;
-            assert_eq!(exact_or_default.status(), StatusCode::OK, "{name}");
-            axum::body::to_bytes(exact_or_default.into_body(), usize::MAX)
+            assert_eq!(first.status(), StatusCode::OK, "{name}");
+            axum::body::to_bytes(first.into_body(), usize::MAX)
                 .await
-                .expect("exact/default response should be consumed");
-            let first_requests = upstream.requests().await;
+                .unwrap();
             assert_eq!(
-                first_requests.len(),
-                1,
-                "{name}: first selection must call once"
+                router
+                    .wait_for_record(RequestRecordStatus::Success)
+                    .await
+                    .provider_id,
+                Some(router.provider_id)
             );
-            let first_log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(first_log.source_id, Some(router.source_id));
-            let expected_first_reason = match fixture.protocol {
-                DownstreamProtocol::Openai | DownstreamProtocol::Gemini => "protocol_match",
-                DownstreamProtocol::Responses | DownstreamProtocol::Anthropic => {
-                    "provider_default_transform"
-                }
-            };
-            assert_eq!(
-                first_log.source_selection_reason.as_deref(),
-                Some(expected_first_reason),
-                "{name}: the first selection must persist its shared selector reason"
-            );
-
             router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    base_url: None,
-                    use_proxy: None,
-                    is_enabled: Some(false),
-                    is_default: Some(false),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
+                .replace_channel_type(&upstream.base_url, alternate_channel)
                 .await;
-            router
-                .app_state
-                .admin()
-                .provider
-                .update_source(
-                    router.provider_id,
-                    alternate_source.id,
-                    UpstreamSourceUpdateInput {
-                        expected_revision: router
-                            .current_source_revision(alternate_source.id)
-                            .await,
-                        reported_cost_profile: None,
-                        base_url: None,
-                        use_proxy: None,
-                        chat_completions_enabled: None,
-                        chat_completions_path_override: None,
-                        embeddings_enabled: None,
-                        embeddings_path_override: None,
-                        rerank_enabled: None,
-                        rerank_path_override: None,
-                        is_enabled: Some(true),
-                    },
-                )
-                .await
-                .expect("the alternate Source should become default through Admin");
-            router
-                .set_provider_default_source(alternate_source.id)
-                .await;
-
-            let default_transform = router
+            let second = router
                 .send(&fixture, false, &fixture.request.downstream)
                 .await;
-            assert_eq!(default_transform.status(), StatusCode::OK, "{name}");
-            axum::body::to_bytes(default_transform.into_body(), usize::MAX)
+            assert_eq!(second.status(), StatusCode::OK, "{name}");
+            axum::body::to_bytes(second.into_body(), usize::MAX)
                 .await
-                .expect("default transform response should be consumed");
+                .unwrap();
             let requests = upstream.requests().await;
             assert_eq!(
                 requests.len(),
                 2,
-                "{name}: default selection must call once"
+                "{name}: each request dispatches exactly once"
             );
-            match alternate_profile {
-                UpstreamProfileType::Openai => {
-                    assert_eq!(requests[1].path, "/v1/chat/completions", "{name}");
-                }
-                UpstreamProfileType::Responses => {
-                    assert_eq!(requests[1].path, "/v1/responses", "{name}");
-                }
-                UpstreamProfileType::Anthropic => {
-                    assert_eq!(requests[1].path, "/v1/messages", "{name}");
-                }
-                _ => unreachable!(),
-            }
+            assert_eq!(requests[1].path, alternate_path, "{name}");
             let second_log = router
-                .wait_for_record_for_source(alternate_source.id, RequestRecordStatus::Success)
+                .wait_for_record_for_provider(router.provider_id, RequestRecordStatus::Success)
                 .await;
-            assert_eq!(second_log.source_id, Some(alternate_source.id));
-            assert_eq!(
-                second_log.source_profile_type,
-                Some(alternate_profile),
-                "{name}: RequestRecord must retain the selected Source profile"
-            );
-            assert_eq!(
-                second_log.source_selection_reason.as_deref(),
-                Some("provider_default_transform"),
-                "{name}: RequestRecord must persist the provider default selection reason"
-            );
+            assert_eq!(second_log.channel_type_for_test(), Some(alternate_channel));
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -416,14 +317,16 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
             assert!(router.provider_name.starts_with("Zen Provider"));
             assert!(router.model_name.starts_with("zen-chat-"));
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            let expected_reason = match fixture.protocol {
-                DownstreamProtocol::Openai | DownstreamProtocol::Gemini => "protocol_match",
-                DownstreamProtocol::Responses | DownstreamProtocol::Anthropic => {
-                    "provider_default_transform"
-                }
-            };
+            let expected_reason = fixture_selection_reason(&fixture);
+            let same_wire = fixture_upstream_protocol(&fixture)
+                == match fixture.protocol {
+                    DownstreamProtocol::Openai => UpstreamProtocol::Openai,
+                    DownstreamProtocol::Responses => UpstreamProtocol::Responses,
+                    DownstreamProtocol::Anthropic => UpstreamProtocol::Anthropic,
+                    DownstreamProtocol::Gemini => UpstreamProtocol::Gemini,
+                };
             assert_eq!(
-                log.source_selection_reason.as_deref(),
+                log.channel_api_selection_reason_for_test(),
                 Some(expected_reason),
                 "{name}: Zen fixture should use the shared selector"
             );
@@ -435,31 +338,28 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
             .expect("successful Source diagnostics should persist");
             let expected_events = match fixture.protocol {
                 DownstreamProtocol::Openai | DownstreamProtocol::Gemini => vec![
-                    (1, "ACL_ALLOWED"),
-                    (2, "SOURCE_SELECTED"),
+                    (1, "CHANNEL_API_SELECTED"),
+                    (2, "PROVIDER_KEY_SELECTED"),
                     (3, "GOVERNANCE_ADMITTED"),
-                    (4, "PROVIDER_KEY_SELECTED"),
-                    (5, "BILLING_DECISION"),
+                    (4, "BILLING_DECISION"),
                 ],
                 DownstreamProtocol::Responses => vec![
-                    (1, "ACL_ALLOWED"),
-                    (2, "SOURCE_SELECTED"),
-                    (3, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (1, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (2, "CHANNEL_API_SELECTED"),
+                    (3, "PROVIDER_KEY_SELECTED"),
                     (4, "GOVERNANCE_ADMITTED"),
-                    (5, "PROVIDER_KEY_SELECTED"),
-                    (6, "BILLING_DECISION"),
-                    (7, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (5, "BILLING_DECISION"),
+                    (6, "TRANSFORM_SEGMENT_SUMMARIZED"),
                 ],
                 DownstreamProtocol::Anthropic => vec![
-                    (1, "ACL_ALLOWED"),
-                    (2, "SOURCE_SELECTED"),
-                    (3, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (1, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (2, "CHANNEL_API_SELECTED"),
+                    (3, "PROVIDER_KEY_SELECTED"),
                     (4, "GOVERNANCE_ADMITTED"),
-                    (5, "PROVIDER_KEY_SELECTED"),
-                    (6, "BILLING_DECISION"),
+                    (5, "BILLING_DECISION"),
+                    (6, "TRANSFORM_ISSUE_GROUPED"),
                     (7, "TRANSFORM_ISSUE_GROUPED"),
-                    (8, "TRANSFORM_ISSUE_GROUPED"),
-                    (9, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (8, "TRANSFORM_SEGMENT_SUMMARIZED"),
                 ],
             };
             let core_events = diagnostics
@@ -486,11 +386,7 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
             );
             assert_eq!(
                 diagnostics.transform_segments.len(),
-                if expected_reason == "protocol_match" {
-                    0
-                } else {
-                    2
-                },
+                if same_wire { 0 } else { 2 },
                 "{name}: same-Wire remains sparse and cross-Wire records both segments"
             );
             assert_eq!(
@@ -511,24 +407,34 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
                         && issue.reason_code == "UPSTREAM_USAGE_MISSING"
                 }));
             }
-            assert_eq!(diagnostics.acls.len(), 1, "{name}");
-            assert!(diagnostics.acls[0].allowed, "{name}");
-            assert_eq!(diagnostics.sources.len(), 1, "{name}");
-            assert!(diagnostics.sources[0].selected, "{name}");
+            assert!(diagnostics.acls.is_empty(), "{name}");
+            assert_eq!(diagnostics.channel_apis.len(), 1, "{name}");
+            assert!(diagnostics.channel_apis[0].selected, "{name}");
             assert_eq!(
-                diagnostics.sources[0].downstream_protocol, fixture.protocol,
+                diagnostics.channel_apis[0].downstream_protocol, fixture.protocol,
                 "{name}"
             );
-            assert_eq!(diagnostics.sources[0].source_id, Some(router.source_id));
-            assert_eq!(diagnostics.sources[0].total_count, 1, "{name}");
-            assert_eq!(diagnostics.sources[0].eligible_count, 1, "{name}");
+            assert_eq!(diagnostics.channel_apis[0].provider_id, router.provider_id);
+            let expected_total_count =
+                i64::try_from(fixture.channel_type.definition().apis.len()).unwrap();
+            let expected_eligible_count = match fixture.channel_type {
+                ChannelType::Openai | ChannelType::Gemini => 2,
+                _ => 1,
+            };
             assert_eq!(
-                diagnostics.sources[0].protocol_match_count,
-                if expected_reason == "protocol_match" {
-                    1
-                } else {
-                    0
-                },
+                diagnostics.channel_apis[0].total_count, expected_total_count,
+                "{name}"
+            );
+            assert_eq!(
+                diagnostics.channel_apis[0].eligible_count, expected_eligible_count,
+                "{name}"
+            );
+            assert_eq!(
+                diagnostics.channel_apis[0].protocol_match_count,
+                i64::from(
+                    expected_reason
+                        == cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
+                ),
                 "{name}"
             );
             assert_eq!(diagnostics.governance.len(), 1, "{name}");
@@ -552,11 +458,11 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
 }
 
 #[test]
-fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
+fn direct_execution_channel_switch_and_disabled_provider_have_stable_call_counts() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
-        .expect("openai fixture");
+        .unwrap();
     run_case(name, move |context| async move {
         let upstream = TestUpstream::spawn(ScriptedReply::JsonByPath {
             status: StatusCode::OK,
@@ -568,379 +474,131 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-
-        let response = router
+        let first = router
             .send(&fixture, false, &fixture.request.downstream)
             .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        axum::body::to_bytes(response.into_body(), usize::MAX)
+        assert_eq!(first.status(), StatusCode::OK);
+        axum::body::to_bytes(first.into_body(), usize::MAX)
             .await
-            .expect("exact Source response should be consumed");
-        assert_eq!(upstream.requests().await.len(), 1);
-        router.wait_for_record(RequestRecordStatus::Success).await;
-        router.wait_for_api_key_lease_release().await;
-
+            .unwrap();
         router
-            .update_source_operation(UpdateUpstreamSourceData {
-                base_url: None,
-                use_proxy: None,
-                is_enabled: Some(false),
-                is_default: Some(false),
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .replace_channel_type(&upstream.base_url, ChannelType::ResponsesCompatible)
             .await;
-        let default_source = router
-            .app_state
-            .admin()
-            .provider
-            .create_source(
-                router.provider_id,
-                UpstreamSourceCreateInput {
-                    profile_type: UpstreamProfileType::Responses,
-                    reported_cost_profile: ReportedCostProfile::None,
-                    base_url: Some(format!("{}/v1", upstream.base_url)),
-                    use_proxy: false,
-                    chat_completions_enabled: None,
-                    chat_completions_path_override: None,
-                    embeddings_enabled: None,
-                    embeddings_path_override: None,
-                    rerank_enabled: None,
-                    rerank_path_override: None,
-                    is_enabled: true,
-                    is_default: false,
-                },
-            )
-            .await
-            .expect("default fallback Source should publish through Admin");
-        router.set_provider_default_source(default_source.id).await;
-
-        let response = router
+        let second = router
             .send(&fixture, false, &fixture.request.downstream)
             .await;
-        axum::body::to_bytes(response.into_body(), usize::MAX)
+        assert_eq!(second.status(), StatusCode::OK);
+        axum::body::to_bytes(second.into_body(), usize::MAX)
             .await
-            .expect("default Source response should be consumed");
-        let requests = upstream.requests().await;
-        assert_eq!(
-            requests.len(),
-            2,
-            "default fallback should still issue exactly one request"
-        );
-        assert_eq!(requests[1].path, "/v1/responses");
-        assert_eq!(
-            requests[1]
-                .headers
-                .get("authorization")
-                .and_then(|value| value.to_str().ok()),
-            Some(format!("Bearer {PROVIDER_SECRET}").as_str())
-        );
-        router.wait_for_api_key_lease_release().await;
-
-        for (source_id, description) in [
-            (router.source_id, "exact Source"),
-            (default_source.id, "default Source"),
-        ] {
-            let preview = router
-                .app_state
-                .admin()
-                .provider
-                .preview_source_impact(router.provider_id, source_id, SourceImpactAction::Delete)
-                .await
-                .unwrap_or_else(|error| panic!("{description} deletion should preview: {error}"));
-            let contract_version = preview
-                .public_name_impact
-                .as_ref()
-                .expect("Source deletion preview must include public-name impact")
-                .contract_version();
-            let state_fingerprint = preview
-                .state_fingerprint
-                .expect("Source deletion preview must include a fingerprint");
-            router
-                .app_state
-                .admin()
-                .provider
-                .apply_source_deletion(
-                    router.provider_id,
-                    source_id,
-                    contract_version,
-                    state_fingerprint,
-                )
-                .await
-                .unwrap_or_else(|error| panic!("{description} should be deleted: {error}"));
-        }
-
-        let response = router
+            .unwrap();
+        assert_eq!(upstream.requests().await.len(), 2);
+        router.set_provider_enabled(false).await;
+        let rejected = router
             .send(&fixture, false, &fixture.request.downstream)
             .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        axum::body::to_bytes(rejected.into_body(), usize::MAX)
             .await
-            .expect("zero-source response should be consumed");
-        let body: Value = serde_json::from_slice(&body).expect("zero-source error should be JSON");
-        assert_eq!(
-            downstream_error_code(&body, fixture.protocol),
-            Some("provider_configuration_error")
-        );
+            .unwrap();
         assert_eq!(upstream.requests().await.len(), 2);
         upstream.shutdown().await;
     });
 }
 
 #[test]
-fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
+fn request_patch_suffix_selects_a_contract_scoped_api_without_cross_application() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
-        .expect("openai fixture");
+        .unwrap();
     run_case(name, move |context| async move {
-        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+        let upstream = TestUpstream::spawn(ScriptedReply::JsonByPath {
             status: StatusCode::OK,
-            body: fixture.non_stream.upstream_response.clone(),
+            default_body: fixture.non_stream.upstream_response.clone(),
+            path_bodies: BTreeMap::from([(
+                "/v1/responses".to_string(),
+                responses_target_golden().non_stream_response,
+            )]),
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let alternate_source = router
-            .app_state
-            .admin()
-            .provider
-            .create_source(
-                router.provider_id,
-                UpstreamSourceCreateInput {
-                    profile_type: UpstreamProfileType::Responses,
-                    reported_cost_profile: ReportedCostProfile::None,
-                    base_url: Some(format!("{}/v1", upstream.base_url)),
-                    use_proxy: false,
-                    chat_completions_enabled: None,
-                    chat_completions_path_override: None,
-                    embeddings_enabled: None,
-                    embeddings_path_override: None,
-                    rerank_enabled: None,
-                    rerank_path_override: None,
-                    is_enabled: true,
-                    is_default: false,
-                },
-            )
-            .await
-            .expect("alternate Source should publish through Admin");
-
-        let assert_configuration_failure = |response: Response<Body>| async {
-            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-            let request_id = canonical_request_id(&response);
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .expect("configuration failure body should be readable");
-            let body: Value =
-                serde_json::from_slice(&body).expect("configuration failure should be JSON");
-            assert_eq!(
-                downstream_error_code(&body, fixture.protocol),
-                Some("provider_configuration_error")
-            );
-            request_id
+        let patch = |request_contract| RequestPatchVariantInput {
+            provider_id: router.provider_id,
+            request_contract,
+            model_id: None,
+            suffix: Some("isolated".to_string()),
+            enabled: true,
+            expose_in_models: true,
+            rules: vec![RequestPatchRuleInput {
+                placement: RequestPatchPlacement::Body,
+                target: "/temperature".to_string(),
+                operation: RequestPatchOperation::Set,
+                value_json: Some(Some(json!(0.25))),
+                description: Some("contract isolation regression".to_string()),
+            }],
         };
-
-        let source_config = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-            source_id: alternate_source.id,
-            is_default: false,
-        }]);
-        let source_config_preview = router
-            .app_state
-            .admin()
-            .model
-            .preview_model_source_config_replacement(router.model_id, source_config.clone())
-            .await
-            .expect("singleton explicit Source should preview through Admin");
         router
             .app_state
             .admin()
-            .model
-            .apply_model_source_config_replacement(
-                router.model_id,
-                source_config,
-                source_config_preview.public_name_impact.contract_version(),
-                source_config_preview.state_fingerprint,
-            )
-            .await
-            .expect("singleton explicit Source should apply through Admin");
-        let request_id = assert_configuration_failure(
-            router
-                .send(&fixture, false, &fixture.request.downstream)
-                .await,
-        )
-        .await;
-        router.app_state.flush_request_records().await;
-        RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
-            .await
-            .expect("singleton explicit Source failure should persist by canonical request ID");
-        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
-            &router.app_state.database(),
-            &request_id,
-        )
-        .await
-        .expect("explicit Source failure diagnostics should persist");
-        assert_eq!(
-            diagnostics
-                .events
-                .iter()
-                .map(|event| (event.sequence, event.kind.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(1, "ACL_ALLOWED"), (2, "SOURCE_SELECTION_FAILED")]
-        );
-        assert_eq!(diagnostics.acls.len(), 1);
-        assert!(diagnostics.acls[0].allowed);
-        assert_eq!(diagnostics.acls[0].decision_origin, "DEFAULT");
-        assert_eq!(diagnostics.acls[0].effect, "ALLOW");
-        assert_eq!(diagnostics.sources.len(), 1);
-        assert!(!diagnostics.sources[0].selected);
-        assert_eq!(diagnostics.sources[0].selection_mode, "EXPLICIT");
-        assert_eq!(
-            diagnostics.sources[0].selection_failure.as_deref(),
-            Some("MODEL_DEFAULT_MISSING")
-        );
-        assert_eq!(diagnostics.sources[0].source_id, None);
-        assert_eq!(diagnostics.sources[0].total_count, 1);
-        assert_eq!(diagnostics.sources[0].eligible_count, 1);
-        assert_eq!(diagnostics.sources[0].protocol_match_count, 0);
-
-        let empty_config = ModelSourceConfig::explicit(Vec::new());
-        let empty_preview = router
-            .app_state
-            .admin()
-            .model
-            .preview_model_source_config_replacement(router.model_id, empty_config.clone())
-            .await
-            .expect("explicit empty Source Config should preview through Admin");
-        router
-            .app_state
-            .admin()
-            .model
-            .apply_model_source_config_replacement(
-                router.model_id,
-                empty_config,
-                empty_preview.public_name_impact.contract_version(),
-                empty_preview.state_fingerprint,
-            )
-            .await
-            .expect("explicit empty Source Config should publish through Admin");
-        let request_id = assert_configuration_failure(
-            router
-                .send(&fixture, false, &fixture.request.downstream)
-                .await,
-        )
-        .await;
-        router.app_state.flush_request_records().await;
-        RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
-            .await
-            .expect("empty explicit Source failure should persist by canonical request ID");
-
-        let source_config = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-            source_id: alternate_source.id,
-            is_default: true,
-        }]);
-        let source_config_preview = router
-            .app_state
-            .admin()
-            .model
-            .preview_model_source_config_replacement(router.model_id, source_config.clone())
-            .await
-            .expect("explicit default Source should preview through Admin");
-        router
-            .app_state
-            .admin()
-            .model
-            .apply_model_source_config_replacement(
-                router.model_id,
-                source_config,
-                source_config_preview.public_name_impact.contract_version(),
-                source_config_preview.state_fingerprint,
-            )
-            .await
-            .expect("explicit default Source should apply through Admin");
-        let source_revision = router.current_source_revision(alternate_source.id).await;
-        router
-            .app_state
-            .admin()
-            .provider
-            .update_source(
+            .request_patch
+            .create_variant(
                 router.provider_id,
-                alternate_source.id,
-                UpstreamSourceUpdateInput {
-                    expected_revision: source_revision,
-                    reported_cost_profile: None,
-                    base_url: None,
-                    use_proxy: None,
-                    chat_completions_enabled: None,
-                    chat_completions_path_override: None,
-                    embeddings_enabled: None,
-                    embeddings_path_override: None,
-                    rerank_enabled: None,
-                    rerank_path_override: None,
-                    is_enabled: Some(false),
-                },
+                None,
+                patch(ApiRequestContractId::Responses),
             )
             .await
-            .expect("explicit default Source should disable through Admin");
-        let request_id = assert_configuration_failure(
-            router
-                .send(&fixture, false, &fixture.request.downstream)
-                .await,
-        )
-        .await;
-        router.app_state.flush_request_records().await;
-        RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
+            .unwrap();
+        let requested_model = format!("{}-isolated", router.requested_model());
+        let response = router
+            .send_raw_post(
+                fixture
+                    .downstream_path
+                    .replace("$REQUESTED_MODEL", &requested_model),
+                render_value(&fixture.request.downstream, &requested_model),
+                fixture.downstream_auth,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .expect("disabled explicit Source failure should persist by canonical request ID");
+            .unwrap();
+        let first_requests = upstream.requests().await;
+        assert_eq!(first_requests.len(), 1);
+        assert_eq!(first_requests[0].path, "/v1/responses");
 
-        let source_delete = router
-            .app_state
-            .admin()
-            .provider
-            .preview_source_impact(
-                router.provider_id,
-                alternate_source.id,
-                SourceImpactAction::Delete,
-            )
-            .await
-            .expect("alternate Source deletion should preview");
         router
             .app_state
             .admin()
-            .provider
-            .apply_source_deletion(
+            .request_patch
+            .create_variant(
                 router.provider_id,
-                alternate_source.id,
-                source_delete
-                    .public_name_impact
-                    .as_ref()
-                    .expect("Source deletion preview must include public-name impact")
-                    .contract_version(),
-                source_delete
-                    .state_fingerprint
-                    .expect("Source deletion preview must include a fingerprint"),
+                None,
+                patch(ApiRequestContractId::ChatCompletions),
             )
             .await
-            .expect("alternate Source should delete through Admin");
-        let request_id = assert_configuration_failure(
-            router
-                .send(&fixture, false, &fixture.request.downstream)
-                .await,
-        )
-        .await;
-        router.app_state.flush_request_records().await;
-        RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
+            .unwrap();
+        let response = router
+            .send_raw_post(
+                fixture
+                    .downstream_path
+                    .replace("$REQUESTED_MODEL", &requested_model),
+                render_value(&fixture.request.downstream, &requested_model),
+                fixture.downstream_auth,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .expect("deleted explicit Source failure should persist by canonical request ID");
-
-        assert!(
-            upstream.requests().await.is_empty(),
-            "explicit scope failures must never penetrate the Provider default or retry"
-        );
+            .unwrap();
+        let requests = upstream.requests().await;
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].path, "/v1/chat/completions");
         upstream.shutdown().await;
     });
 }
 
 #[test]
-fn unconsumed_transform_terminal_times_out_after_snapshot_without_double_finish() {
+fn unconsumed_terminal_times_out_without_double_finish() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -964,7 +622,7 @@ fn unconsumed_transform_terminal_times_out_after_snapshot_without_double_finish(
         .await;
         let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let source_id = router
-            .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Gemini)
+            .replace_channel_type(&upstream.base_url, ChannelType::GeminiCompatible)
             .await;
         router.replace_proxy_request_config_for_timeout_test(
             terminal_delivery_timeout_proxy_config(),
@@ -987,7 +645,7 @@ fn unconsumed_transform_terminal_times_out_after_snapshot_without_double_finish(
         dropped.wait().await;
 
         let log = router
-            .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
+            .wait_for_record_for_provider(source_id, RequestRecordStatus::Error)
             .await;
         assert_eq!(log.request_id, request_id);
         assert_eq!(log.error_code.as_deref(), Some("upstream_timeout_error"));
@@ -997,22 +655,18 @@ fn unconsumed_transform_terminal_times_out_after_snapshot_without_double_finish(
             &request_id,
         )
         .await
-        .expect("unconsumed transform terminal diagnostics should query");
-        let stream_summary = diagnostics
-            .transform_segments
-            .iter()
-            .find(|segment| segment.segment == "STREAM_RESPONSE")
-            .expect("transform rejection snapshot must precede terminal delivery");
-        assert_eq!(stream_summary.highest_outcome, "EXPLICIT_REJECT");
-        let stream_issues = diagnostics
-            .transform_issues
-            .iter()
-            .filter(|issue| issue.segment == "STREAM_RESPONSE")
-            .collect::<Vec<_>>();
-        assert_eq!(stream_issues.len(), 1);
-        assert_eq!(
-            stream_issues[0].failure_origin.as_deref(),
-            Some("TARGET_CAPABILITY")
+        .expect("unconsumed terminal diagnostics should query");
+        assert!(
+            diagnostics
+                .transform_segments
+                .iter()
+                .all(|segment| segment.segment != "NON_STREAM_RESPONSE")
+        );
+        assert!(
+            diagnostics
+                .transform_segments
+                .iter()
+                .any(|segment| segment.segment == "STREAM_RESPONSE")
         );
         assert_single_persisted_terminal_fact(
             &persisted_sink,
@@ -1037,8 +691,8 @@ fn unconsumed_transform_terminal_times_out_after_snapshot_without_double_finish(
         let produced_events = parse_downstream_events(fixture.protocol, &produced_terminal);
         assert_eq!(produced_events.len(), 1);
         assert_eq!(
-            produced_events[0].data["error"]["code"],
-            "unsupported_capability_error"
+            produced_events[0].data["error"]["code"], "unsupported_capability_error",
+            "{produced_events:?}"
         );
         assert_eq!(produced_events[0].data["request_id"], request_id);
         router.wait_for_api_key_lease_release().await;
@@ -1375,8 +1029,8 @@ fn explicit_upstream_statuses_preserve_json_text_binary_empty_and_truncated_bodi
                 case.name
             );
             assert_eq!(
-                log.source_id,
-                Some(router.source_id),
+                log.provider_id,
+                Some(router.provider_id),
                 "{}: no source switch",
                 case.name
             );
@@ -1400,7 +1054,7 @@ fn explicit_upstream_statuses_preserve_json_text_binary_empty_and_truncated_bodi
 }
 
 #[test]
-fn direct_execution_source_endpoint_is_normalized_at_terminal_write_before_request() {
+fn direct_execution_channel_root_with_trailing_slash_resolves_request() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -1412,22 +1066,11 @@ fn direct_execution_source_endpoint_is_normalized_at_terminal_write_before_reque
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let legacy_endpoint = format!(
-            "  {}/v1///  ",
-            upstream.base_url.replacen("http://", "HTTP://", 1)
-        );
+        let configured_endpoint = format!("{}/v1/", upstream.base_url);
         router
-            .update_source_operation(UpdateUpstreamSourceData {
-                base_url: Some(legacy_endpoint.clone()),
-                use_proxy: None,
-                is_enabled: None,
-                is_default: None,
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .update_channel_connection(Some(configured_endpoint.clone()), None)
             .await;
 
-        let normalized_endpoint = format!("{}/v1", upstream.base_url);
         assert_eq!(
             cyder_database::provider::ProviderRepository::get_by_id(
                 &router.app_state.database(),
@@ -1435,9 +1078,9 @@ fn direct_execution_source_endpoint_is_normalized_at_terminal_write_before_reque
             )
             .await
             .expect("provider should remain persisted")
-            .upstream_sources[0]
-                .base_url,
-            normalized_endpoint
+            .channel_config
+            .explicit_base_url(),
+            Some(configured_endpoint.as_str())
         );
 
         let response = router

@@ -8,7 +8,7 @@ use diesel::{
 
 use crate::{
     DatabaseInitError, DbType, ensure_sqlite_db_file, parse_db_type, run_postgres_migrations,
-    run_sqlite_migrations,
+    run_sqlite_migrations, validate_sqlite_schema,
 };
 
 pub struct StartupDatabaseConnection {
@@ -60,6 +60,14 @@ impl StartupDatabaseConnection {
                 let mut connection = SqliteConnection::establish(db_url).map_err(|source| {
                     DatabaseInitError::SqliteConnection {
                         path: path.clone(),
+                        source: source.to_string(),
+                    }
+                })?;
+                // journal_mode=WAL changes the database header, even if no
+                // migration is applied. Reject unsupported schemas before it.
+                validate_sqlite_schema(&mut connection).map_err(|source| {
+                    DatabaseInitError::Migration {
+                        backend: "sqlite",
                         source: source.to_string(),
                     }
                 })?;

@@ -51,8 +51,8 @@ fn ollama_openai_compatible_recipe_targets_v1_chat_with_placeholder_bearer() {
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.upstream_protocol, Some(UpstreamProtocol::Openai));
         assert_eq!(
-            log.source_profile_type,
-            Some(UpstreamProfileType::OpenaiCompatible)
+            log.channel_type_for_test(),
+            Some(ChannelType::OpenaiCompatible)
         );
         assert_eq!(log.model_kind, Some(ModelKind::Chat));
         let serialized_log = serde_json::to_string(&log).expect("RequestRecord should serialize");
@@ -126,8 +126,8 @@ fn ollama_openai_compatible_recipe_streams_v1_chat_once() {
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.upstream_protocol, Some(UpstreamProtocol::Openai));
             assert_eq!(
-                log.source_profile_type,
-                Some(UpstreamProfileType::OpenaiCompatible)
+                log.channel_type_for_test(),
+                Some(ChannelType::OpenaiCompatible)
             );
             assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
             let serialized_log = serde_json::to_string(&log).expect("stream log should serialize");
@@ -155,9 +155,9 @@ fn all_public_downstream_reasoning_controls_reach_the_openai_target() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if fixture.profile_type != UpstreamProfileType::Openai {
+            if fixture.channel_type != ChannelType::OpenaiCompatible {
                 router
-                    .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                    .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                     .await;
             }
 
@@ -231,9 +231,9 @@ fn all_public_downstream_multimodal_inputs_reach_the_openai_target() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if fixture.profile_type != UpstreamProfileType::Openai {
+            if fixture.channel_type != ChannelType::OpenaiCompatible {
                 router
-                    .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                    .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                     .await;
             }
 
@@ -330,9 +330,9 @@ fn all_public_downstream_structured_outputs_reach_the_openai_target() {
         run_case(name, move |context| async move {
             let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_response).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if fixture.profile_type != UpstreamProfileType::Openai {
+            if fixture.channel_type != ChannelType::OpenaiCompatible {
                 router
-                    .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                    .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                     .await;
             }
 
@@ -416,7 +416,7 @@ fn all_public_downstream_structured_outputs_reach_the_openai_target() {
 }
 
 #[test]
-fn all_public_downstream_portable_tool_lifecycles_reach_the_openai_target() {
+fn portable_tool_lifecycles_reach_openai_and_gemini_json_result_rejects() {
     let openai_response = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -428,9 +428,9 @@ fn all_public_downstream_portable_tool_lifecycles_reach_the_openai_target() {
         run_case(name, move |context| async move {
             let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_response).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if fixture.profile_type != UpstreamProfileType::Openai {
+            if fixture.channel_type != ChannelType::OpenaiCompatible {
                 router
-                    .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                    .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                     .await;
             }
 
@@ -454,7 +454,7 @@ fn all_public_downstream_portable_tool_lifecycles_reach_the_openai_target() {
                 DownstreamProtocol::Responses => {
                     request["input"] = json!([
                         {"type":"function_call","call_id":"call_lookup","name":"lookup","arguments":"{\"city\":\"Paris\"}"},
-                        {"type":"function_call_output","call_id":"call_lookup","output":{"ok":true}}
+                        {"type":"function_call_output","call_id":"call_lookup","output":"{\"ok\":true}"}
                     ]);
                     request["tools"] = json!([{
                         "type":"function","name":"lookup","parameters":{"type":"object"},"strict":true
@@ -465,7 +465,7 @@ fn all_public_downstream_portable_tool_lifecycles_reach_the_openai_target() {
                 DownstreamProtocol::Anthropic => {
                     request["messages"] = json!([
                         {"role":"assistant","content":[{"type":"tool_use","id":"call_lookup","name":"lookup","input":{"city":"Paris"}}]},
-                        {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_lookup","content":{"ok":true}}]}
+                        {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_lookup","content":"{\"ok\":true}"}]}
                     ]);
                     request["tools"] = json!([{
                         "name":"lookup","input_schema":{"type":"object"},"strict":true
@@ -483,16 +483,35 @@ fn all_public_downstream_portable_tool_lifecycles_reach_the_openai_target() {
                         "name":"lookup","parameters":{"type":"object"}
                     }]}]);
                     request["toolConfig"] = json!({"functionCallingConfig":{
-                        "mode":"ANY","allowedFunctionNames":["lookup"]
+                        "mode":"VALIDATED","allowedFunctionNames":["lookup"]
                     }});
                 }
             }
 
             let response = router.send(&fixture, false, &request).await;
-            assert_eq!(response.status(), StatusCode::OK, "{name}");
-            axum::body::to_bytes(response.into_body(), usize::MAX)
+            let status = response.status();
+            let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("tool lifecycle response should complete");
+            if fixture.protocol == DownstreamProtocol::Gemini {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+                assert!(String::from_utf8_lossy(&response_body).contains("invalid_request_error"));
+                assert!(
+                    upstream.requests().await.is_empty(),
+                    "major-loss Gemini tool results must stop before dispatch"
+                );
+                let record = router.wait_for_record(RequestRecordStatus::Error).await;
+                assert_eq!(record.terminal_stage, ExecutionStage::Transform);
+                router.wait_for_api_key_lease_release().await;
+                upstream.shutdown().await;
+                return;
+            }
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{name}: {}",
+                String::from_utf8_lossy(&response_body)
+            );
             let captured = upstream.requests().await;
             assert_eq!(captured.len(), 1, "{name}: exactly one generation call");
             let body: Value = serde_json::from_slice(&captured[0].body)

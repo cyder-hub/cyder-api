@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { normalizeError } from "../utils/error.ts";
-import type { ProviderSummaryItem, UpstreamSource } from "../services/types/index.ts";
+import type { ProviderSummaryItem } from "../services/types/index.ts";
 import {
   buildProviderNameById,
   buildProviderOptions,
@@ -12,7 +12,6 @@ import {
 
 export const useProviderStore = defineStore("provider", () => {
   const providers = ref<ProviderSummaryItem[]>([]);
-  const sources = ref<UpstreamSource[]>([]);
   const loading = ref(false);
   const error = ref<string | null>(null);
   const balanceConfigurationEpoch = ref(0);
@@ -36,21 +35,6 @@ export const useProviderStore = defineStore("provider", () => {
     }
   }
 
-  async function fetchProviderSources() {
-    try {
-      const providerService = await import("../services/providers.ts");
-      const details = await providerService.getProviderDetailList();
-      sources.value = details.flatMap((item) => item.provider.upstream_sources);
-      return sources.value;
-    } catch (err) {
-      const normalizedError = normalizeError(err);
-      console.error("Failed to fetch provider sources:", normalizedError);
-      sources.value = [];
-      error.value = normalizedError.message;
-      throw normalizedError;
-    }
-  }
-
   const providerOptions = computed(() =>
     buildProviderOptions(providers.value),
   );
@@ -69,7 +53,6 @@ export const useProviderStore = defineStore("provider", () => {
 
   return {
     providers,
-    sources,
     loading,
     error,
     balanceConfigurationEpoch,
@@ -78,7 +61,6 @@ export const useProviderStore = defineStore("provider", () => {
     providerNameById,
     getProviderById,
     fetchProviders,
-    fetchProviderSources,
     notifyBalanceConfigurationChanged,
   };
 });

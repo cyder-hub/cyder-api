@@ -13,7 +13,11 @@ mod tests {
     fn canonical_matrix_is_valid_and_deterministic() {
         let matrix = canonical_matrix();
         validate_matrix(&matrix).expect("canonical matrix should validate");
-        assert_eq!(render_markdown(&matrix), render_markdown(&matrix));
+        let rendered = render_markdown(&matrix);
+        assert_eq!(rendered, render_markdown(&matrix));
+        assert!(rendered.contains(
+            "Source/Profile terminology inside those rows describes the contract proved at that release"
+        ));
     }
 
     #[test]
@@ -48,12 +52,12 @@ mod tests {
         );
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&invalid_upstream).is_err());
 
-        let invalid_profile = CANONICAL_SOURCE.replacen(
-            "  - profile_type: OPENAI\n    upstream_protocol: OPENAI",
-            "  - profile_type: OLLAMA\n    upstream_protocol: OPENAI",
+        let invalid_channel = CANONICAL_SOURCE.replacen(
+            "  - channel_type: OPENAI\n    rules_version: 1",
+            "  - channel_type: OLLAMA\n    rules_version: 1",
             1,
         );
-        assert!(serde_yaml::from_str::<CompatibilityMatrix>(&invalid_profile).is_err());
+        assert!(serde_yaml::from_str::<CompatibilityMatrix>(&invalid_channel).is_err());
 
         let invalid_cell = CANONICAL_SOURCE.replacen(
             "  - downstream: OPENAI\n    upstream: OPENAI",
@@ -170,8 +174,8 @@ mod tests {
         assert_eq!(matrix.usage_fact_contract.fields.len(), 10);
         assert_eq!(matrix.generation_usage_cells.len(), 32);
         assert_eq!(matrix.usage_fact_contract.schema_version, 1);
-        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 13);
-        assert_eq!(matrix.usage_fact_contract.diagnostic_schema_version, 3);
+        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 15);
+        assert_eq!(matrix.usage_fact_contract.diagnostic_schema_version, 4);
 
         let mut matrix = canonical_matrix();
         matrix.usage_fact_contract.fields[0].key = "token.custom".to_string();
@@ -346,32 +350,32 @@ mod tests {
     }
 
     #[test]
-    fn upstream_source_profile_drift_is_rejected() {
+    fn channel_definition_field_drift_is_rejected() {
         let mut matrix = canonical_matrix();
-        matrix.upstream_source_profiles[0].auth = "wrong".to_string();
+        matrix.channels[0].apis[0].auth = "WRONG".to_string();
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("differs from upstream_runtime_profile")
+                .contains("exactly mirror all eight")
         );
     }
 
     #[test]
-    fn openai_wire_profile_contract_and_count_drift_are_rejected() {
+    fn channel_definition_count_drift_is_rejected() {
         let mut matrix = canonical_matrix();
-        matrix.openai_wire_profiles[0].base_url_customizable = false;
+        matrix.channels[0].allows_base_url_override = false;
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("openai_wire_profiles must exactly pin")
+                .contains("exactly mirror all eight")
         );
 
         let mut matrix = canonical_matrix();
-        matrix.openai_wire_profiles.pop();
+        matrix.channels.pop();
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("openai_wire_profiles must exactly pin")
+                .contains("exactly mirror all eight")
         );
     }
 
@@ -690,55 +694,51 @@ mod tests {
         );
 
         let mut matrix = canonical_matrix();
-        matrix.gemini_wire_contract.profiles[0].auth = "bearer".to_string();
+        matrix.channels[2].apis[0].auth = "BEARER_API_KEY".to_string();
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("gemini_wire_contract must exactly pin")
+                .contains("exactly mirror all eight")
         );
 
         let mut matrix = canonical_matrix();
-        matrix
-            .gemini_wire_contract
-            .downstream_surface
-            .prohibited
-            .pop();
+        matrix.channels[2].apis.pop();
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("gemini_wire_contract must exactly pin")
+                .contains("exactly mirror all eight")
         );
     }
 
     #[test]
-    fn r3_10_source_contract_drift_is_rejected() {
+    fn r10_1_channel_contract_drift_is_rejected() {
         let mut matrix = canonical_matrix();
-        matrix.upstream_source_contract.source_cardinality = "exactly_one".to_string();
+        matrix.channel_contract.api_owner = "database_rows".to_string();
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("zero-to-many Source")
+                .contains("code-owned API")
         );
     }
 
     #[test]
-    fn r3_10_source_contract_requires_new_evidence_and_owner_chain() {
+    fn r10_1_channel_contract_requires_current_evidence_and_owner() {
         let mut matrix = canonical_matrix();
         matrix
             .evidence
-            .retain(|item| item.id != "r3-10-source-selector");
+            .retain(|item| item.id != "r10-1-channel-planner");
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("r3-10-source-selector")
+                .contains("r10-1-channel-planner")
         );
 
         let mut matrix = canonical_matrix();
-        matrix.upstream_source_contract.config_owner = "R3.13".to_string();
+        matrix.channel_contract.owner = "R10.2".to_string();
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("zero-to-many Source")
+                .contains("R10.1 Provider instance")
         );
     }
 
@@ -762,15 +762,15 @@ mod tests {
     }
 
     #[test]
-    fn schema_v6_and_provider_profile_fields_are_not_accepted() {
-        let v6 = CANONICAL_SOURCE.replacen("schema_version: 7", "schema_version: 6", 1);
-        let matrix = serde_yaml::from_str::<CompatibilityMatrix>(&v6)
+    fn schema_v7_and_retired_profile_fields_are_not_accepted() {
+        let v7 = CANONICAL_SOURCE.replacen("schema_version: 8", "schema_version: 7", 1);
+        let matrix = serde_yaml::from_str::<CompatibilityMatrix>(&v7)
             .expect("schema number should parse before validation");
-        assert!(validate_matrix(&matrix).unwrap_err().contains("must be 7"));
+        assert!(validate_matrix(&matrix).unwrap_err().contains("must be 8"));
 
         let legacy = CANONICAL_SOURCE
-            .replacen("upstream_source_profiles:", "provider_profiles:", 1)
-            .replacen("profile_type:", "provider_type:", 1);
+            .replacen("channels:", "upstream_source_profiles:", 1)
+            .replacen("channel_type:", "profile_type:", 1);
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&legacy).is_err());
     }
 

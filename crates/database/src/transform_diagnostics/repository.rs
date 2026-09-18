@@ -5,6 +5,7 @@ use diesel::{
 use serde::Serialize;
 
 use cyder_domain::{
+    channel::ChannelApiIdentity,
     enums::{DownstreamProtocol, UpstreamProtocol},
     request_evidence::{
         TransformAction, TransformFailureOrigin, TransformProjectionOutcome, TransformReasonCode,
@@ -20,7 +21,7 @@ use crate::{
 };
 
 pub const TRANSFORM_DIAGNOSTICS_GLOBAL_DATA_QUERY_COUNT: usize = 2;
-pub const TRANSFORM_DIAGNOSTICS_SOURCE_DATA_QUERY_COUNT: usize = 1;
+pub const TRANSFORM_DIAGNOSTICS_PROVIDER_API_DATA_QUERY_COUNT: usize = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TransformOutcomeBucket {
@@ -51,8 +52,9 @@ pub struct TransformDiagnosticsGlobalSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TransformSourceDiagnosticsSignal {
-    pub source_id: i64,
+pub struct TransformProviderApiDiagnosticsSignal {
+    pub provider_id: i64,
+    pub channel_api: ChannelApiIdentity,
     pub scope_request_count: i64,
     pub classified_request_count: i64,
     pub not_reached_request_count: i64,
@@ -100,9 +102,13 @@ struct IssueAggregateRow {
 }
 
 #[derive(QueryableByName)]
-struct SourceSignalRow {
+struct ProviderApiSignalRow {
     #[diesel(sql_type = BigInt)]
-    source_id: i64,
+    provider_id: i64,
+    #[diesel(sql_type = Text)]
+    channel_type: String,
+    #[diesel(sql_type = Text)]
+    api_id: String,
     #[diesel(sql_type = BigInt)]
     scope_request_count: i64,
     #[diesel(sql_type = BigInt)]
@@ -192,28 +198,33 @@ fn parse_projected_outcome(value: &str) -> DbResult<TransformProjectionOutcome> 
     }
 }
 
-fn classified_cte(window_start: i64, window_end: i64, source_only: bool) -> String {
-    let source_predicate = if source_only {
-        " AND r84_record.source_id IS NOT NULL"
+fn classified_cte(window_start: i64, window_end: i64, provider_api_only: bool) -> String {
+    let api_predicate = if provider_api_only {
+        " AND r101_api.request_record_id IS NOT NULL"
     } else {
         ""
     };
     format!(
-        "r84_classified AS MATERIALIZED (
-            SELECT r84_record.record_id,
-                   r84_record.source_id,
-                   MAX(CASE r84_segment.highest_outcome
+        "r101_classified AS MATERIALIZED (
+            SELECT r101_record.record_id,
+                   r101_api.provider_id,
+                   r101_api.channel_type,
+                   r101_api.api_id,
+                   MAX(CASE r101_segment.highest_outcome
                            WHEN 'EXACT' THEN 0
                            WHEN 'LOSSY' THEN 1
                            WHEN 'FAILED' THEN 2
                            ELSE NULL
                        END) AS severity
-              FROM request_record AS r84_record
-              LEFT JOIN request_transform_segment_projection AS r84_segment
-                ON r84_segment.request_record_id = r84_record.record_id
-             WHERE r84_record.received_at >= {window_start}
-               AND r84_record.received_at < {window_end}{source_predicate}
-             GROUP BY r84_record.record_id, r84_record.source_id
+              FROM request_record AS r101_record
+              LEFT JOIN request_channel_api_snapshot AS r101_api
+                ON r101_api.request_record_id = r101_record.channel_snapshot_record_id
+              LEFT JOIN request_transform_segment_projection AS r101_segment
+                ON r101_segment.request_record_id = r101_record.record_id
+             WHERE r101_record.received_at >= {window_start}
+               AND r101_record.received_at < {window_end}{api_predicate}
+             GROUP BY r101_record.record_id,
+                      r101_api.provider_id, r101_api.channel_type, r101_api.api_id
         )"
     )
 }
@@ -238,7 +249,7 @@ pub(crate) fn global_summary_sql(window_start: i64, window_end: i64) -> String {
                 COALESCE(SUM(CASE WHEN severity BETWEEN 1 AND 2 THEN 1 ELSE 0 END), 0)
                     AS attention_request_count,
                 {severity_counts}
-           FROM r84_classified"
+           FROM r101_classified"
     )
 }
 
@@ -280,12 +291,12 @@ pub(crate) fn top_issues_sql(window_start: i64, window_end: i64) -> String {
     )
 }
 
-pub(crate) fn source_signals_sql(window_start: i64, window_end: i64) -> String {
+pub(crate) fn provider_api_signals_sql(window_start: i64, window_end: i64) -> String {
     let classified = classified_cte(window_start, window_end, true);
     format!(
         "WITH {classified},
-         r84_source_summary AS (
-            SELECT source_id,
+         r101_provider_api_summary AS (
+            SELECT provider_id, channel_type, api_id,
                    COUNT(*) AS scope_request_count,
                    COALESCE(SUM(CASE WHEN severity IS NOT NULL THEN 1 ELSE 0 END), 0)
                        AS classified_request_count,
@@ -296,29 +307,33 @@ pub(crate) fn source_signals_sql(window_start: i64, window_end: i64) -> String {
                    CAST(MAX(
                        CASE WHEN severity BETWEEN 1 AND 2 THEN severity ELSE NULL END
                    ) AS BIGINT) AS highest_attention_severity
-              FROM r84_classified
-             GROUP BY source_id
+              FROM r101_classified
+             GROUP BY provider_id, channel_type, api_id
          )
-         SELECT r84_summary.source_id,
+         SELECT r84_summary.provider_id,
+                CAST(r84_summary.channel_type AS TEXT) AS channel_type,
+                r84_summary.api_id,
                 r84_summary.scope_request_count,
                 r84_summary.classified_request_count,
                 r84_summary.not_reached_request_count,
                 r84_summary.attention_request_count,
                 r84_summary.highest_attention_severity,
                 COALESCE(SUM(
-                    CASE WHEN r84_classified.severity = r84_summary.highest_attention_severity
+                    CASE WHEN r101_classified.severity = r84_summary.highest_attention_severity
                          THEN 1 ELSE 0 END
                 ), 0) AS highest_attention_request_count
-           FROM r84_source_summary AS r84_summary
-           JOIN r84_classified
-             ON r84_classified.source_id = r84_summary.source_id
-          GROUP BY r84_summary.source_id,
+           FROM r101_provider_api_summary AS r84_summary
+           JOIN r101_classified
+             ON r101_classified.provider_id = r84_summary.provider_id
+            AND r101_classified.channel_type = r84_summary.channel_type
+            AND r101_classified.api_id = r84_summary.api_id
+          GROUP BY r84_summary.provider_id, r84_summary.channel_type, r84_summary.api_id,
                    r84_summary.scope_request_count,
                    r84_summary.classified_request_count,
                    r84_summary.not_reached_request_count,
                    r84_summary.attention_request_count,
                    r84_summary.highest_attention_severity
-          ORDER BY r84_summary.source_id ASC"
+          ORDER BY r84_summary.provider_id ASC, r84_summary.channel_type ASC, r84_summary.api_id ASC"
     )
 }
 
@@ -406,37 +421,45 @@ impl IssueAggregateRow {
     }
 }
 
-impl SourceSignalRow {
-    fn try_into_signal(self) -> DbResult<TransformSourceDiagnosticsSignal> {
-        if self.source_id <= 0 {
-            return Err(integrity("invalid Transform diagnostics source id"));
+impl ProviderApiSignalRow {
+    fn try_into_signal(self) -> DbResult<TransformProviderApiDiagnosticsSignal> {
+        if self.provider_id <= 0 {
+            return Err(integrity("invalid Transform diagnostics provider id"));
         }
+        let channel_api: ChannelApiIdentity = serde_json::from_value(serde_json::json!({
+            "channel_type": self.channel_type,
+            "api_id": self.api_id,
+        }))
+        .map_err(|_| integrity("invalid Transform diagnostics channel API"))?;
+        channel_api
+            .definition()
+            .map_err(|_| integrity("invalid Transform diagnostics channel API pair"))?;
         let scope_request_count =
-            checked_non_negative(self.scope_request_count, "source scope request count")?;
+            checked_non_negative(self.scope_request_count, "provider API scope request count")?;
         let classified_request_count = checked_non_negative(
             self.classified_request_count,
-            "source classified request count",
+            "provider API classified request count",
         )?;
         let not_reached_request_count = checked_non_negative(
             self.not_reached_request_count,
-            "source not-reached request count",
+            "provider API not-reached request count",
         )?;
         let attention_request_count = checked_non_negative(
             self.attention_request_count,
-            "source attention request count",
+            "provider API attention request count",
         )?;
         let highest_attention_request_count = checked_non_negative(
             self.highest_attention_request_count,
-            "source highest-attention request count",
+            "provider API highest-attention request count",
         )?;
         if classified_request_count
             .checked_add(not_reached_request_count)
-            .ok_or_else(|| integrity("Transform diagnostics source scope count overflow"))?
+            .ok_or_else(|| integrity("Transform diagnostics provider API scope count overflow"))?
             != scope_request_count
             || attention_request_count > classified_request_count
         {
             return Err(integrity(
-                "inconsistent Transform diagnostics source counts",
+                "inconsistent Transform diagnostics provider API counts",
             ));
         }
         let highest_attention_outcome = self
@@ -444,6 +467,7 @@ impl SourceSignalRow {
             .map(outcome_from_severity)
             .transpose()?;
         if highest_attention_outcome.is_some_and(|outcome| !outcome.is_attention())
+            || highest_attention_request_count > attention_request_count
             || (highest_attention_outcome.is_none() && highest_attention_request_count != 0)
             || (highest_attention_outcome.is_some() && highest_attention_request_count == 0)
         {
@@ -451,8 +475,9 @@ impl SourceSignalRow {
                 "inconsistent Transform diagnostics highest-attention counts",
             ));
         }
-        Ok(TransformSourceDiagnosticsSignal {
-            source_id: self.source_id,
+        Ok(TransformProviderApiDiagnosticsSignal {
+            provider_id: self.provider_id,
+            channel_api,
             scope_request_count,
             classified_request_count,
             not_reached_request_count,
@@ -516,25 +541,25 @@ impl TransformDiagnosticsRepository {
             .await
     }
 
-    pub async fn source_signals(
+    pub async fn provider_api_signals(
         database: &DatabaseRuntime,
         window_start: i64,
         window_end: i64,
-    ) -> DbResult<Vec<TransformSourceDiagnosticsSignal>> {
+    ) -> DbResult<Vec<TransformProviderApiDiagnosticsSignal>> {
         validate_window(window_start, window_end)?;
-        let sql = source_signals_sql(window_start, window_end);
+        let sql = provider_api_signals_sql(window_start, window_end);
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, no_models, {
-                        diesel_async::RunQueryDsl::load::<SourceSignalRow>(
+                        diesel_async::RunQueryDsl::load::<ProviderApiSignalRow>(
                             diesel::sql_query(sql),
                             &mut **conn,
                         )
                         .await
                         .map_err(PersistenceError::from)?
                         .into_iter()
-                        .map(SourceSignalRow::try_into_signal)
+                        .map(ProviderApiSignalRow::try_into_signal)
                         .collect()
                     })
                 })
@@ -547,14 +572,148 @@ impl TransformDiagnosticsRepository {
 mod tests {
     use super::*;
 
+    fn signal_row(channel_type: &str, api_id: &str) -> ProviderApiSignalRow {
+        ProviderApiSignalRow {
+            provider_id: 201,
+            channel_type: channel_type.into(),
+            api_id: api_id.into(),
+            scope_request_count: 3,
+            classified_request_count: 2,
+            not_reached_request_count: 1,
+            attention_request_count: 1,
+            highest_attention_severity: Some(2),
+            highest_attention_request_count: 1,
+        }
+    }
+
+    #[test]
+    fn provider_api_signal_mapping_is_closed_and_checks_attention_counts() {
+        use cyder_domain::channel::{ChannelApiId, ChannelType};
+        let valid = signal_row("OPENAI", "chat_completions")
+            .try_into_signal()
+            .unwrap();
+        assert_eq!(valid.provider_id, 201);
+        assert_eq!(
+            valid.channel_api,
+            ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            }
+        );
+        assert_eq!(
+            valid.highest_attention_outcome,
+            Some(TransformProjectionOutcome::Failed)
+        );
+        for (channel, api) in [
+            ("OPENAI", "messages"),
+            ("UNKNOWN", "responses"),
+            ("OPENAI", "unknown"),
+        ] {
+            assert!(signal_row(channel, api).try_into_signal().is_err());
+        }
+        let mut invalid = signal_row("OPENAI", "responses");
+        invalid.provider_id = 0;
+        assert!(invalid.try_into_signal().is_err());
+        let mut invalid = signal_row("OPENAI", "responses");
+        invalid.highest_attention_request_count = 2;
+        assert!(invalid.try_into_signal().is_err());
+    }
+
+    #[tokio::test]
+    async fn transform_summaries_read_frozen_provider_api_after_switch_and_owned_delete() {
+        use crate::request_record::{
+            RequestRecordRepository, models_list_record_fixture, success_record_fixture,
+        };
+        use cyder_domain::request_evidence::{
+            DiagnosticCollectorV4, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input,
+        };
+        let database = crate::TestDatabase::new_sqlite_default("transform-frozen-api.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
+        let record = success_record_fixture("cbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_000);
+        let base = crate::request_record::terminal_envelope_fixture(record.clone()).unwrap();
+        let diagnostics = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+            &record,
+            "diagnostic-target",
+        )
+        .into_events();
+        let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+            request_record: record,
+            usage_fact: base.usage_fact().cloned(),
+            billing_context: base.billing_context().cloned(),
+            rating_context: None,
+            initial_cost_fact: base.initial_cost_fact().cloned(),
+            usd_initial_capture: None,
+            terminal_credit: None,
+            diagnostic_events: diagnostics,
+            artifact_initial_manifests: vec![],
+        })
+        .unwrap();
+        RequestRecordRepository::persist_envelope(&database, &envelope)
+            .await
+            .unwrap();
+        RequestRecordRepository::insert(
+            &database,
+            &success_record_fixture("dbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_001),
+        )
+        .await
+        .unwrap();
+        RequestRecordRepository::insert(
+            &database,
+            &models_list_record_fixture("ebd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_002),
+        )
+        .await
+        .unwrap();
+        let global = TransformDiagnosticsRepository::global_summary(&database, 0, 10_000)
+            .await
+            .unwrap();
+        let apis = TransformDiagnosticsRepository::provider_api_signals(&database, 0, 10_000)
+            .await
+            .unwrap();
+        assert_eq!(global.scope_request_count, 3);
+        assert_eq!(global.classified_request_count, 1);
+        assert_eq!(global.not_reached_request_count, 2);
+        assert!(!global.top_issues.is_empty());
+        assert_eq!(apis.len(), 1);
+        assert_eq!(apis[0].provider_id, 201);
+        assert_eq!(
+            apis[0].channel_api,
+            signal_row("OPENAI", "chat_completions")
+                .try_into_signal()
+                .unwrap()
+                .channel_api
+        );
+        assert_eq!(apis[0].scope_request_count, 2);
+        assert_eq!(apis[0].classified_request_count, 1);
+        assert_eq!(apis[0].not_reached_request_count, 1);
+        database.execute_batch(
+            "BEGIN;INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
+             VALUES(203,201,2,'new-channel',TRUE,'QUEUE','GEMINI',1,'{\"base_url_override\":null,\"use_proxy\":false}',2);
+             UPDATE provider SET current_version_id=203,current_name='new-channel',revision=revision+1,deleted_at=2,updated_at=2 WHERE id=201;
+             UPDATE model SET deleted_at=2,revision=revision+1,updated_at=2 WHERE id=301;
+             UPDATE provider_credential SET secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL,is_enabled=FALSE,deleted_at=2,updated_at=2 WHERE id=501;COMMIT;"
+        ).await.unwrap();
+        assert_eq!(
+            TransformDiagnosticsRepository::global_summary(&database, 0, 10_000)
+                .await
+                .unwrap(),
+            global
+        );
+        assert_eq!(
+            TransformDiagnosticsRepository::provider_api_signals(&database, 0, 10_000)
+                .await
+                .unwrap(),
+            apis
+        );
+    }
+
     #[test]
     fn transform_diagnostics_aggregation_sql_is_bounded_and_uses_shared_classifier() {
         let global = global_summary_sql(100, 200);
-        assert!(global.contains("r84_classified AS MATERIALIZED"));
+        assert!(global.contains("r101_classified AS MATERIALIZED"));
         assert!(global.contains("received_at >= 100"));
         assert!(global.contains("received_at < 200"));
         assert_eq!(
-            global.matches("FROM request_record AS r84_record").count(),
+            global.matches("FROM request_record AS r101_record").count(),
             1
         );
         assert!(global.contains("request_transform_segment_projection"));
@@ -571,13 +730,25 @@ mod tests {
         );
         assert!(issues.contains("CASE WHEN r84_issue.failure_origin IS NULL THEN 1 ELSE 0 END"));
 
-        let sources = source_signals_sql(100, 200);
+        let apis = provider_api_signals_sql(100, 200);
         assert_eq!(
-            sources.matches("FROM request_record AS r84_record").count(),
+            apis.matches("FROM request_record AS r101_record").count(),
             1
         );
-        assert!(sources.contains("r84_record.source_id IS NOT NULL"));
-        assert!(sources.contains("GROUP BY source_id"));
+        assert!(apis.contains("r101_api.request_record_id IS NOT NULL"));
+        assert!(apis.contains("GROUP BY provider_id, channel_type, api_id"));
+        assert!(apis.contains("request_channel_api_snapshot"));
+        for retired in [
+            "source_id",
+            "provider_version",
+            "provider_credential",
+            "is_deleted",
+        ] {
+            assert!(
+                !apis.contains(retired),
+                "must not read current configuration: {retired}"
+            );
+        }
     }
 
     #[test]

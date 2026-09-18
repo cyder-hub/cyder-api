@@ -1,10 +1,8 @@
 mod context;
-mod reported_cost;
 mod sse;
 mod transform;
 
 pub use context::TransformContext;
-pub use reported_cost::{ReportedCostStreamReducer, observe_non_stream_body};
 pub use sse::SseEvent;
 pub use transform::diagnostics::{
     TransformDiagnosticCollector, TransformDiagnosticFact, TransformFailure, TransformIssueGroup,
@@ -18,6 +16,7 @@ pub use transform::facade::{
     transform_result_with_usage, transform_result_with_usage_and_public_model_identity,
     validate_final_generation_request, validate_final_generation_request_for_downstream,
 };
+pub use transform::policy::GenerationParameterAction;
 pub use transform::protocols_share_wire_format;
 pub use transform::providers::anthropic::observe_anthropic_response_usage_bytes;
 pub use transform::providers::gemini::observe_gemini_usage_bytes;
@@ -28,6 +27,9 @@ pub use transform::providers::openai::{
 pub use transform::providers::responses::observe_responses_usage_bytes;
 pub use transform::quality;
 pub use transform::request::FinalRequestValidationError;
+pub use transform::request::{
+    GenerationLossLevel, GenerationRequestAssessment, assess_generation_request,
+};
 pub use transform::response::materialized_response_output_image_count;
 pub use transform::stream::error::{
     FatalStreamEncodeError, FatalStreamErrorFact, encode_fatal_stream_error,

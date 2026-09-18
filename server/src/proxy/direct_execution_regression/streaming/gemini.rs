@@ -27,10 +27,12 @@ fn r3_19_four_downstreams_materialize_native_gemini_nonstream_and_stream_once() 
                     .app_state
                     .admin()
                     .request_patch
-                    .create_source_variant(
-                        router.source_id,
+                    .create_variant(
+                        router.provider_id,
+                        None,
                         RequestPatchVariantInput {
-                            source_id: router.source_id,
+                            provider_id: router.provider_id,
+                            request_contract: router.request_contract,
                             model_id: None,
                             suffix: None,
                             enabled: true,
@@ -174,8 +176,11 @@ fn r3_19_four_downstreams_materialize_native_gemini_nonstream_and_stream_once() 
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 };
                 assert_request_record_common(&router, &fixture, &log);
-                assert_eq!(log.source_id, Some(router.source_id));
-                assert_eq!(log.source_profile_type, Some(UpstreamProfileType::Gemini));
+                assert_eq!(log.provider_id, Some(router.provider_id));
+                assert_eq!(
+                    log.channel_type_for_test(),
+                    Some(ChannelType::GeminiCompatible)
+                );
                 upstream.shutdown().await;
             });
         }
@@ -947,22 +952,22 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
         .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Gemini)
         .expect("native Gemini profile-equivalence fixture");
 
-    for (profile_type, profile_name, access_token) in [
-        (UpstreamProfileType::Gemini, "gemini", PROVIDER_SECRET),
+    for (channel_type, profile_name, access_token) in [
+        (ChannelType::Gemini, "gemini", PROVIDER_SECRET),
         (
-            UpstreamProfileType::Vertex,
+            ChannelType::VertexAi,
             "vertex",
             "vertex-profile-equivalence-token",
         ),
     ] {
         for is_stream in [false, true] {
             let mut fixture = native_fixture.clone();
-            fixture.profile_type = profile_type.clone();
-            fixture.upstream_headers = match profile_type {
-                UpstreamProfileType::Gemini => {
+            fixture.channel_type = channel_type.clone();
+            fixture.upstream_headers = match channel_type {
+                ChannelType::Gemini => {
                     BTreeMap::from([("x-goog-api-key".to_string(), PROVIDER_SECRET.to_string())])
                 }
-                UpstreamProfileType::Vertex => BTreeMap::from([(
+                ChannelType::VertexAi => BTreeMap::from([(
                     "authorization".to_string(),
                     format!("Bearer {access_token}"),
                 )]),
@@ -988,27 +993,26 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                 };
                 let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
                 let (runtime_source_id, runtime_provider_key_id) =
-                    if profile_type == UpstreamProfileType::Vertex {
+                    if channel_type == ChannelType::VertexAi {
                         let source_id = router
-                            .replace_default_gemini_profile_in_place(
-                                &upstream.base_url,
-                                UpstreamProfileType::Vertex,
-                            )
+                            .replace_channel_type(&upstream.base_url, ChannelType::VertexAi)
                             .await;
                         let provider_key_id =
                             router.prepare_cached_vertex_credential(access_token).await;
                         (source_id, provider_key_id)
                     } else {
-                        (router.source_id, router.provider_key_id)
+                        (router.provider_id, router.provider_key_id)
                     };
                 router
                     .app_state
                     .admin()
                     .request_patch
-                    .create_source_variant(
+                    .create_variant(
                         runtime_source_id,
+                        None,
                         RequestPatchVariantInput {
-                            source_id: runtime_source_id,
+                            provider_id: runtime_source_id,
+                            request_contract: router.request_contract,
                             model_id: None,
                             suffix: None,
                             enabled: true,
@@ -1064,7 +1068,16 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
 
                 let response = router.send(&fixture, is_stream, request).await;
 
-                assert_eq!(response.status(), StatusCode::OK, "{case_name}");
+                if response.status() != StatusCode::OK {
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                        .await
+                        .expect("profile-equivalence failure response should complete");
+                    panic!(
+                        "{case_name}: expected 200, got {status}; body={}",
+                        String::from_utf8_lossy(&body)
+                    );
+                }
                 assert_no_public_transform_diagnostics(&response);
                 let request_id = assert_downstream_request_identity(&response);
                 let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -1092,17 +1105,17 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                 assert_eq!(request.method, Method::POST, "{case_name}");
                 assert_eq!(
                     request.path,
-                    match (profile_type.clone(), is_stream) {
-                        (UpstreamProfileType::Gemini, false) => {
+                    match (channel_type.clone(), is_stream) {
+                        (ChannelType::Gemini, false) => {
                             format!("/v1beta/models/{UPSTREAM_MODEL}:generateContent")
                         }
-                        (UpstreamProfileType::Gemini, true) => {
+                        (ChannelType::Gemini, true) => {
                             format!("/v1beta/models/{UPSTREAM_MODEL}:streamGenerateContent")
                         }
-                        (UpstreamProfileType::Vertex, false) => format!(
+                        (ChannelType::VertexAi, false) => format!(
                             "/v1/projects/project-fixture/locations/us-central1/publishers/google/models/{UPSTREAM_MODEL}:generateContent"
                         ),
-                        (UpstreamProfileType::Vertex, true) => format!(
+                        (ChannelType::VertexAi, true) => format!(
                             "/v1/projects/project-fixture/locations/us-central1/publishers/google/models/{UPSTREAM_MODEL}:streamGenerateContent"
                         ),
                         _ => unreachable!(),
@@ -1128,8 +1141,8 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                     Some("equivalent"),
                     "{case_name}"
                 );
-                match profile_type {
-                    UpstreamProfileType::Gemini => {
+                match channel_type {
+                    ChannelType::Gemini => {
                         assert_eq!(
                             request
                                 .headers
@@ -1140,7 +1153,7 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                         );
                         assert!(!request.headers.contains_key("authorization"));
                     }
-                    UpstreamProfileType::Vertex => {
+                    ChannelType::VertexAi => {
                         assert_eq!(
                             request
                                 .headers
@@ -1198,8 +1211,9 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                     &log,
                     runtime_provider_key_id,
                     runtime_source_id,
+                    cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi,
                 );
-                assert_eq!(log.source_profile_type, Some(profile_type));
+                assert_eq!(log.channel_type_for_test(), Some(channel_type));
                 assert_gemini_usage_fact(&router, &log, is_stream, &case_name).await;
                 assert!(log.error_code.is_none(), "{case_name}");
                 router.wait_for_api_key_lease_release().await;
@@ -1249,7 +1263,7 @@ fn gemini_stream_preserves_openai_reasoning_as_native_thought_parts() {
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let source_id = router
-            .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+            .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
             .await;
 
         let response = router
@@ -1276,7 +1290,7 @@ fn gemini_stream_preserves_openai_reasoning_as_native_thought_parts() {
             event.data.pointer("/candidates/0/content/parts/0/text") == Some(&json!("baseline "))
         }));
         router
-            .wait_for_record_for_source(source_id, RequestRecordStatus::Success)
+            .wait_for_record_for_provider(source_id, RequestRecordStatus::Success)
             .await;
         upstream.shutdown().await;
     });

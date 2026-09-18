@@ -274,17 +274,7 @@ fn compatible_rerank_errors_and_success_body_limits_are_bounded_single_calls() {
             )
             .await;
             router
-                .replace_default_openai_profile_in_place(
-                    &upstream.base_url,
-                    UpstreamProfileType::OpenaiCompatible,
-                )
-                .await;
-            router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    rerank_enabled: Some(true),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
+                .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                 .await;
             if upstream_status.is_success() {
                 router

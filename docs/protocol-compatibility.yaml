@@ -1,4 +1,4 @@
-schema_version: 7
+schema_version: 8
 
 downstream_protocols:
   - OPENAI
@@ -51,6 +51,22 @@ downstream_error_contracts:
       evidence: [error-contract-unit, error-contract-golden, error-contract-router, billing-error-contract, billing-preflight-error-direct, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
 
 evidence:
+  - id: r10-1-channel-definitions
+    kind: test
+    reference: "channel::tests::eight_stable_channels_have_unique_apis_and_one_generation_default"
+    summary: "Pins all eight code-owned channel definitions, their stable API identities, credential/config forms, and exactly one generation default per channel."
+  - id: r10-1-channel-planner
+    kind: test
+    reference: "service::channel_planner::tests::lowest_loss_precedes_same_protocol_and_channel_default"
+    summary: "Pins deterministic request-semantic, controlled-loss, same-protocol, and channel-default selection without retry or fallback."
+  - id: r10-1-generation-matrix
+    kind: test
+    reference: "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell"
+    summary: "Executes all sixteen public-downstream to upstream-wire generation cells and freezes one selected Channel API target per request."
+  - id: r10-1-in-place-upgrade
+    kind: test
+    reference: "migration_smoke_tests::sqlite_complete_terminal_legacy_schema_upgrades_in_place_and_preserves_unrelated_domains"
+    summary: "Upgrades the exact terminal R9.9 schema in place, preserves unrelated Manager, API Key, Rate Card, FX, and Credit domains, and removes retired Channel-owned graphs."
   - id: error-contract-unit
     kind: test
     reference: "proxy::error::response::tests::protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations"
@@ -110,11 +126,11 @@ evidence:
   - id: direct-call-count
     kind: test
     reference: "proxy::direct_execution_regression::four_public_downstream_generation_paths_call_upstream_at_most_once"
-    summary: "Pins each of the four public downstream generation paths to one frozen OpenAI Source and exactly one real Chat Completions request."
+    summary: "Pins each of the four public downstream generation paths to one frozen OpenAI Channel API and exactly one real Chat Completions request."
   - id: logical-model-generation-32-cells
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::logical_generation_matrix_covers_four_downstreams_and_four_upstream_wires"
-    summary: "Executes Logical Model resolution through all 4x4 downstream/upstream generation cells in finite and stream modes, preserving the public alias, one physical upstream target, Evidence V13, and one upstream call."
+    summary: "Executes Logical Model resolution through all 4x4 downstream/upstream generation cells in finite and stream modes, preserving the public alias, one physical Channel API target, Evidence V15, and one upstream call."
   - id: logical-model-utilities
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::logical_utilities_resolve_one_physical_target_without_inventing_public_identity"
@@ -122,7 +138,7 @@ evidence:
   - id: logical-model-fault-matrix
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls"
-    summary: "Pins Logical kind, disabled-target, Source, invariant, and catalog failure ordering to safe public errors, frozen evidence at the last valid boundary, and zero upstream calls."
+    summary: "Pins Logical kind, disabled-target, Channel API, invariant, and catalog failure ordering to safe public errors, frozen evidence at the last valid boundary, and zero upstream calls."
   - id: r5-3-public-name-domain
     kind: test
     reference: "logical_model::public_name::tests::r53_public_name_conflicts_cover_base_and_derived_without_case_folding"
@@ -146,7 +162,7 @@ evidence:
   - id: r5-3-logical-derived-evidence
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::r53_logical_suffix_execution_freezes_public_and_physical_evidence"
-    summary: "Freezes the full/base/suffix Logical identity, physical Model, Selected Source, and final Patch plan into the current Evidence V13 contract."
+    summary: "Freezes the full/base/suffix Logical identity, physical Model, selected Channel API, and final Patch plan into the current Evidence V15 contract."
   - id: r5-2-direct-access-four-protocol
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::closed_direct_access_blocks_four_protocol_base_and_suffix_before_upstream_but_logical_runs"
@@ -182,23 +198,23 @@ evidence:
   - id: r5-3-manager-logical-openapi
     kind: test
     reference: "controller::logical_model::tests::r53_logical_suffix_manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors"
-    summary: "Pins the DB-backed Registry report plus Logical rename and Lifecycle V2 Preview/Apply routes, strict DTOs, no-store responses, and typed conflicts."
+    summary: "Historical R5.3 Manager evidence retained only as a release label; current Logical Registry, Lifecycle V3, Impact V2, Availability, and Channel API contracts are owned by R10.1 tests and OpenAPI."
   - id: r5-3-manager-provider-openapi
     kind: test
     reference: "controller::provider::tests::queries::r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_and_errors"
-    summary: "Pins Source Config and Source deletion public-name Preview/Apply routes, safe impacts, committed-failure receipts, and removal of direct destructive aliases."
+    summary: "Historical R5.3 Manager evidence retained only as a release label; current Provider Channel and deletion contracts are owned by R10.1 tests and OpenAPI."
   - id: r5-3-manager-patch-openapi
     kind: test
     reference: "controller::request_patch::tests::r53_logical_suffix_request_patch_openapi_matches_mutation_routes_and_current_detail_shapes"
-    summary: "Pins tagged Source/Model Patch CREATE/REPLACE/DELETE Preview/Apply, stale fingerprints, and the absence of retired direct variant mutation routes."
+    summary: "Pins Provider/Model request-contract Patch CREATE/REPLACE/DELETE Preview/Apply, stale fingerprints, and the absence of retired direct variant mutation routes."
   - id: r5-3-manager-ui-browser
     kind: test
-    reference: "node front/tests/browser/r5-3-logical-suffix-smoke.mjs"
-    summary: "Exercises the production frontend in English and Chinese at desktop and mobile widths, including Registry, rename, Patch, Source Config, Source deletion, stale/committed recovery, focus, overflow, and temporary-resource cleanup."
+    reference: "task/r5.3-logical-model-suffix-governance.md"
+    summary: "Historical R5.3 browser evidence retained only as a release label; current Channel/Patch UI coverage is owned by R10.1 frontend tests."
   - id: r5-4-availability-kernel
     kind: test
     reference: "service::model_availability::tests::r54_model_availability_kernel_is_repeatable_static_and_ignores_direct_access"
-    summary: "Pins the side-effect-free Availability kernel to deterministic Logical state, optional API-key ACL, target, Source, Patch, operation, and bridge decisions without Provider credentials, governance, persistence, or network access."
+    summary: "Pins the side-effect-free Availability kernel to deterministic Logical state, optional API-key ACL, target, Channel API, Patch, operation, and bridge decisions without Provider credentials, governance, persistence, or network access."
   - id: r5-4-availability-resolver-directory-parity
     kind: test
     reference: "proxy::runtime::route_resolver::tests::r54_logical_plan_is_built_from_one_shared_availability_evaluation"
@@ -246,11 +262,11 @@ evidence:
   - id: r4-4-diagnostic-domain
     kind: test
     reference: "domain::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128"
-    summary: "Pins the sealed Diagnostic V3 collector to deterministic priority, contiguous sequence, typed Usage degradation, bounded Patch and Transform detail, and the 128-event hard limit."
+    summary: "Pins the current Diagnostic V4 collector to deterministic priority, contiguous sequence, typed Usage degradation, bounded Patch and Transform detail, and the 128-event hard limit."
   - id: r4-4-relational-security
     kind: test
     reference: "proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed"
-    summary: "Pins the active Evidence V11 and Diagnostic V3 relational model, validates the historical R4.4 receipt boundary and cascade deletion, and preserves a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts."
+    summary: "Pins the current V15/V4 relational projections while retaining the historical R4.4 receipt test label and the payload/hash/raw-error-free diagnostic boundary."
   - id: r4-4-sqlite-migration
     kind: test
     reference: "database::r4_4_migration_tests::sqlite_r44_clean_populated_constraints_cascade_and_up_down_up_are_exact"
@@ -262,7 +278,7 @@ evidence:
   - id: r4-4-envelope-transaction
     kind: test
     reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Executes the preserved Evidence V11 RequestRecord/Diagnostic V3/UsageFact/CostFact/reported-cost/Artifact/receipt compatibility transaction, including canonical idempotency, rollback, and first-writer-wins races while the current writer uses Evidence V13."
+    summary: "Historical R4.4 transaction label retained for frozen codec evidence; the current V15 writer persists RequestRecord, Diagnostic V4, Usage, Cost, Credit, USD, and Artifact facts without reported-cost input."
   - id: r4-4-writer-runtime
     kind: test
     reference: "service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract"
@@ -270,15 +286,15 @@ evidence:
   - id: r4-3-four-protocol-success
     kind: test
     reference: "proxy::direct_execution_regression::request_record_generation_routes_persist_typed_metadata_for_every_protocol_and_alias"
-    summary: "Executes every public generation protocol and alias with one RequestRecord, the ordered ACL/Source/Governance/Provider Credential decision set, and exactly one upstream call."
+    summary: "Executes every public generation protocol and alias with one RequestRecord, the ordered ACL/Channel/Governance/Provider Credential decision set, and exactly one upstream call."
   - id: r4-3-four-protocol-acl-deny
     kind: test
     reference: "proxy::direct_execution_regression::typed_acl_denial_is_protocol_stable_and_never_selects_a_source"
-    summary: "Executes typed ACL denial through all four downstream envelopes with one ACL event, no Source/Governance/Provider Credential event, and zero upstream calls."
+    summary: "Executes typed ACL denial through all four downstream envelopes with one ACL event, no Channel planning/Governance/Provider Credential event, and zero upstream calls."
   - id: r4-3-four-protocol-source-failure
     kind: test
     reference: "proxy::direct_execution_regression::typed_source_failure_is_protocol_stable_and_never_calls_upstream"
-    summary: "Executes Source selection failure through all four downstream envelopes with ordered ACL/failure facts and zero Provider credential or upstream use."
+    summary: "Historical test name retained; current behavior executes Channel planning failure through all four downstream envelopes with ordered ACL/failure facts and zero Provider credential or upstream use."
   - id: r4-3-four-protocol-governance
     kind: test
     reference: "proxy::error_contract_regression::retry_after_uses_exact_producer_facts"
@@ -322,7 +338,7 @@ evidence:
   - id: r4-4-manager-diagnostics
     kind: test
     reference: "controller::request_record::tests::http_diagnostics_returns_bounded_ordered_typed_and_safe_union"
-    summary: "Executes Diagnostic V3 over the complete typed union, 128 ordered events, Usage and Transform context, omission counts, and the payload/hash/raw-error-free response boundary."
+    summary: "Executes current Diagnostic V4 over the complete typed union, 128 ordered events, Usage and Transform context, omission counts, and the payload/hash/raw-error-free response boundary."
   - id: r4-4-record-transform-workbench
     kind: test
     reference: "node --test front/tests/record-diagnostics-state.test.mjs front/tests/record-diagnostics-view.test.mjs front/tests/record-workbench.test.mjs"
@@ -342,7 +358,7 @@ evidence:
   - id: r4-5-envelope-artifact-transaction
     kind: test
     reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the preserved Evidence V11, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 compatibility envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while the current writer uses Evidence V13."
+    summary: "Historical R4.5 transaction label retained for frozen codec evidence; the current V15 writer atomically persists Diagnostic V4, Usage, Cost, Credit, USD, and Artifact facts without reported-cost input."
   - id: r4-5-local-path-safety
     kind: test
     reference: "local::store::tests::production_local_backend_uses_only_nofollow_dirfd_primitives"
@@ -398,7 +414,7 @@ evidence:
   - id: r4-6-envelope-artifact-transaction
     kind: test
     reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the preserved Evidence V11 actual-response and Artifact V4 compatibility facts to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races while the current writer uses Evidence V13."
+    summary: "Historical R4.6 transaction label retained for frozen codec evidence; the current V15 writer atomically persists actual-response and Artifact V4 facts."
   - id: r4-6-plaintext-reservation
     kind: test
     reference: "service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting"
@@ -430,7 +446,7 @@ evidence:
   - id: r4-6-manager-openapi
     kind: test
     reference: "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts"
-    summary: "Pins the living Manager OpenAPI to UsageFact V1, Diagnostic V3, Artifact V4, four kind paths, actual response facts, safe filenames, and typed numeric errors."
+    summary: "Pins the living Manager OpenAPI to UsageFact V1, Diagnostic V4, Artifact V4, four kind paths, actual response facts, safe filenames, and typed numeric errors."
   - id: r4-6-record-payload-workbench
     kind: test
     reference: "node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs"
@@ -454,7 +470,7 @@ evidence:
   - id: r4-7-envelope-artifact-transaction
     kind: test
     reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the preserved Evidence V11 PARTIAL Artifact compatibility facts to one atomic PostgreSQL transaction while the current writer uses Evidence V13."
+    summary: "Historical R4.7 transaction label retained for frozen codec evidence; the current V15 writer atomically persists partial Artifact compatibility facts."
   - id: r4-7-incremental-single-member
     kind: test
     reference: "service::artifact::local::writer::tests::incremental_stream_is_byte_identical_to_one_shot_single_member_gzip"
@@ -1190,7 +1206,7 @@ evidence:
   - id: r3-11-model-source-config
     kind: test
     reference: "controller::model::tests::source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_entities"
-    summary: "Pins atomic Model creation with Source Config, complete replacement, summary shape, four-protocol Explain, and disabled entity diagnostics."
+    summary: "Historical R3.11 test label retained; current Model creation inherits its Provider Channel and exposes the Channel summary and disabled-state diagnostics."
   - id: r3-11-source-impact-and-check
     kind: test
     reference: "controller::provider::tests::source_impact_http_preview_covers_all_actions_without_side_effects"
@@ -1306,11 +1322,11 @@ evidence:
   - id: r7-2-evidence-v11
     kind: test
     reference: "service::request_evidence::envelope_tests::canonical_v11_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
-    summary: "Pins UsageFact presence, quantity, source, and status into the preserved Evidence V11 canonical digest independently from the current Evidence V13 contract."
+    summary: "Pins UsageFact presence, quantity, producer, and status in the frozen Evidence V11 codec independently from the current Evidence V15 contract."
   - id: r7-2-diagnostic-v3
     kind: test
     reference: "domain::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping"
-    summary: "Pins Diagnostic V3 Usage scope and typed observation-degraded details to one sealed mapping."
+    summary: "Historical evidence ID retained; the referenced current Diagnostic V4 test pins Usage scope and typed observation-degraded details to one sealed mapping."
   - id: r7-2-manager-usage-contract
     kind: test
     reference: "controller::request_record::tests::http_usage_fact_contract_and_known_lower_bound_filter_are_exact"
@@ -1318,7 +1334,7 @@ evidence:
   - id: r7-2-manager-openapi
     kind: test
     reference: "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts"
-    summary: "Pins the living Manager Request OpenAPI to UsageFact V1, Diagnostic V3, and the current Artifact contract."
+    summary: "Pins the living Manager Request OpenAPI to UsageFact V1, Diagnostic V4, and the current Artifact contract."
   - id: r7-2-sqlite-migration
     kind: test
     reference: "crates/database/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows"
@@ -1332,14 +1348,14 @@ transform_runtime_contract:
   owner: R3.15
   same_wire_behavior: byte_preserving_passthrough
   same_wire_observation_failure: observation_degraded
-  cross_wire_pipeline: [source_decode, unified_ir, target_encode]
+  cross_wire_pipeline: [input_decode, unified_ir, target_encode]
   cross_wire_failure_behavior: fail_closed
   unknown_field_policy:
     ordinary_object_fields: serde_default_silent_ignore
     unknown_tagged_semantics: pre_send_explicit_reject
     registered_conflicts: targeted_borrowed_value_check
     full_second_schema_audit: false
-    strict_target_profile_exception: gemini_openai_recursive_closed_allowlist
+    strict_target_contract_exception: gemini_openai_recursive_closed_allowlist
   loss_policy:
     minor: controlled_loss_with_internal_fact
     major: explicit_reject
@@ -1361,114 +1377,100 @@ transform_runtime_contract:
   final_matrix_owner: R3.21
   evidence: [r3-15-transform-quality-contract, r3-15-transform-payload-free-contract, r3-15-same-wire-passthrough, r3-15-minor-loss-runtime, r3-15-four-protocol-stream-failure, r3-15-target-stream-failure, r4-4-non-stream-transform-runtime]
 
-upstream_source_contract:
-  owner: R3.12
-  source_cardinality: zero_to_many
-  source_identity: source_id_only
-  aggregate_field: upstream_sources
-  source_state: explicit_enabled_and_default
-  default_semantics: optional
-  profile_mutability: create_only
-  family_uniqueness: one_active_source_per_wire_family
-  disabled_source_reserves_family: true
-  deleted_source_releases_family: true
-  selection_order: [protocol_match, inherit_all_provider_default_transform, explicit_model_default_transform]
-  no_fallback_after_selection: true
+channel_contract:
+  owner: R10.1
+  instance_owner: provider_version
+  api_owner: code_owned_channel_definition
+  api_mutability: none
+  selection_order: [request_semantics, lowest_controlled_loss, same_protocol, channel_default]
+  no_retry_or_fallback: true
   credential_scope: provider
   credential_representation: opaque
-  model_scope: model_source_selection_mode_and_visible_bindings
-  model_owner: R3.11
-  request_patch_scope: source_bound_variant
-  reasoning_scope: protocol_transform_only
-  config_owner: R3.12
-  evidence: [r3-10-source-aggregate, r3-10-source-repository, r3-10-source-selector, r3-10-manager-source-contract, r3-10-runtime-source-contract, r3-10-migration-contract, r3-11-source-selector, r3-11-model-source-config, r3-11-source-impact-and-check, r3-11-request-record-reason, r3-12-request-patch-contract, r3-12-request-patch-execution, r3-12-request-patch-migration]
+  model_scope: provider_owned_model
+  request_patch_scope: provider_and_optional_model_per_request_contract
+  portable_state: disabled
+  evidence: [r10-1-channel-definitions, r10-1-channel-planner, r10-1-generation-matrix, r10-1-in-place-upgrade]
 
-upstream_source_profiles:
-  - profile_type: OPENAI
-    upstream_protocol: OPENAI
-    dialect: standard
-    auth: bearer_api_key
-    endpoint: base_url
-  - profile_type: GEMINI
-    upstream_protocol: GEMINI
-    dialect: standard
-    auth: gemini_api_key
-    endpoint: base_url
-  - profile_type: VERTEX
-    upstream_protocol: GEMINI
-    dialect: standard
-    auth: vertex_oauth
-    endpoint: vertex_gemini
-  - profile_type: OPENAI_COMPATIBLE
-    upstream_protocol: OPENAI
-    dialect: standard
-    auth: bearer_api_key
-    endpoint: base_url
-  - profile_type: ANTHROPIC
-    upstream_protocol: ANTHROPIC
-    dialect: standard
-    auth: anthropic_api_key
-    endpoint: base_url
-  - profile_type: RESPONSES
-    upstream_protocol: RESPONSES
-    dialect: standard
-    auth: bearer_api_key
-    endpoint: base_url
-  - profile_type: GEMINI_OPENAI
-    upstream_protocol: OPENAI
-    dialect: gemini_openai_compatibility
-    auth: bearer_api_key
-    endpoint: base_url
-
-openai_wire_profiles:
-  - profile_type: OPENAI
-    base_url_requirement: optional_with_default
+channels:
+  - channel_type: OPENAI
+    rules_version: 1
+    credential_form: API_KEY
+    config_shape: KNOWN_API_ROOT
     default_base_url: https://api.openai.com/v1
-    base_url_customizable: true
-    auth: bearer_api_key
-    chat: { availability: configurable, default_enabled: true, field_policy: official_fields_validated_unknown_extensions_passthrough }
-    embeddings: { availability: configurable, default_enabled: true, field_policy: official_fields_validated_unknown_extensions_passthrough }
-    rerank: { availability: unsupported, default_enabled: false, field_policy: unsupported }
-    evidence: [r3-16-profile-field-policy, r3-16-profile-source-contract, r3-16-embeddings-direct, r3-16-rerank-profile-guard]
-  - profile_type: OPENAI_COMPATIBLE
-    base_url_requirement: required
+    allows_base_url_override: true
+    apis:
+      - { api_id: responses, request_contract: RESPONSES, operation: GENERATION, upstream_protocol: RESPONSES, supports_streaming: true, default_generation: true, auth: BEARER_API_KEY, endpoint: RESPONSES, constraint_policy: OPENAI, response_adapter: RESPONSES }
+      - { api_id: chat_completions, request_contract: CHAT_COMPLETIONS, operation: GENERATION, upstream_protocol: OPENAI, supports_streaming: true, default_generation: false, auth: BEARER_API_KEY, endpoint: CHAT_COMPLETIONS, constraint_policy: OPENAI, response_adapter: OPENAI_CHAT_COMPLETIONS }
+      - { api_id: embeddings, request_contract: OPENAI_EMBEDDINGS, operation: EMBEDDING, upstream_protocol: OPENAI, supports_streaming: false, default_generation: false, auth: BEARER_API_KEY, endpoint: EMBEDDINGS, constraint_policy: OPENAI, response_adapter: OPENAI_EMBEDDINGS }
+  - channel_type: ANTHROPIC
+    rules_version: 1
+    credential_form: API_KEY
+    config_shape: KNOWN_API_ROOT
+    default_base_url: https://api.anthropic.com/v1
+    allows_base_url_override: true
+    apis:
+      - { api_id: messages, request_contract: ANTHROPIC_MESSAGES, operation: GENERATION, upstream_protocol: ANTHROPIC, supports_streaming: true, default_generation: true, auth: ANTHROPIC_API_KEY, endpoint: MESSAGES, constraint_policy: ANTHROPIC, response_adapter: ANTHROPIC_MESSAGES }
+  - channel_type: GEMINI
+    rules_version: 1
+    credential_form: API_KEY
+    config_shape: KNOWN_API_ROOT
+    default_base_url: https://generativelanguage.googleapis.com/v1beta
+    allows_base_url_override: true
+    apis:
+      - { api_id: generate_content, request_contract: GEMINI_GENERATE_CONTENT, operation: GENERATION, upstream_protocol: GEMINI, supports_streaming: true, default_generation: true, auth: GEMINI_API_KEY, endpoint: GEMINI_GENERATE_CONTENT, constraint_policy: GEMINI_NATIVE, response_adapter: GEMINI_GENERATE_CONTENT }
+      - { api_id: count_tokens, request_contract: GEMINI_COUNT_TOKENS, operation: COUNT_TOKENS, upstream_protocol: GEMINI, supports_streaming: false, default_generation: false, auth: GEMINI_API_KEY, endpoint: GEMINI_COUNT_TOKENS, constraint_policy: GEMINI_NATIVE, response_adapter: GEMINI_COUNT_TOKENS }
+      - { api_id: openai_chat, request_contract: CHAT_COMPLETIONS, operation: GENERATION, upstream_protocol: OPENAI, supports_streaming: true, default_generation: false, auth: BEARER_API_KEY, endpoint: GEMINI_OPENAI_CHAT, constraint_policy: GEMINI_OPENAI, response_adapter: OPENAI_CHAT_COMPLETIONS }
+      - { api_id: openai_embeddings, request_contract: OPENAI_EMBEDDINGS, operation: EMBEDDING, upstream_protocol: OPENAI, supports_streaming: false, default_generation: false, auth: BEARER_API_KEY, endpoint: GEMINI_OPENAI_EMBEDDINGS, constraint_policy: GEMINI_OPENAI, response_adapter: OPENAI_EMBEDDINGS }
+  - channel_type: VERTEX_AI
+    rules_version: 1
+    credential_form: VERTEX_SERVICE_ACCOUNT
+    config_shape: VERTEX_DEPLOYMENT
     default_base_url: null
-    base_url_customizable: true
-    auth: bearer_api_key
-    chat: { availability: configurable, default_enabled: true, field_policy: core_fields_validated_vendor_extensions_passthrough }
-    embeddings: { availability: configurable, default_enabled: false, field_policy: core_fields_validated_vendor_extensions_passthrough }
-    rerank: { availability: configurable, default_enabled: false, field_policy: opaque_envelope_passthrough }
-    evidence: [r3-16-profile-field-policy, r3-16-profile-source-contract, r3-16-embeddings-direct, r3-16-rerank-direct, r3-20-openai-compatible-chat, r3-20-openai-compatible-stream, r3-20-openai-compatible-embeddings]
-  - profile_type: GEMINI_OPENAI
-    base_url_requirement: optional_with_default
-    default_base_url: https://generativelanguage.googleapis.com/v1beta/openai
-    base_url_customizable: true
-    auth: bearer_api_key
-    chat: { availability: configurable, default_enabled: true, field_policy: recursive_closed_allowlist }
-    embeddings: { availability: configurable, default_enabled: true, field_policy: model_input_closed_contract }
-    rerank: { availability: unsupported, default_enabled: false, field_policy: unsupported }
-    evidence: [r3-16-profile-field-policy, r3-16-profile-source-contract, r3-16-gemini-openai-closed-policy, r3-16-embeddings-direct, r3-16-rerank-profile-guard]
-
-gemini_wire_contract:
-  profiles:
-    - { profile_type: GEMINI, auth: x_goog_api_key, endpoint: normalized_model_collection }
-    - { profile_type: VERTEX, auth: oauth_bearer, endpoint: vertex_publisher_model_collection }
-  operations:
-    - { action: generate_content, suffix: ":generateContent", query: null }
-    - { action: stream_generate_content, suffix: ":streamGenerateContent", query: "alt=sse" }
-    - { action: count_tokens, suffix: ":countTokens", query: null }
-  downstream_surface:
-    exposed: [models, generate_content, stream_generate_content, count_tokens]
-    prohibited: [interactions, live, batch, files, caching, embeddings, media_generation, remote_model_discovery]
-    models_execution: local_catalog
-    count_tokens_allowed_upstreams: [GEMINI]
-  evidence: [r3-19-profile-equivalence, r3-19-profile-registry, r3-19-source-check, r3-19-route-boundary, r3-19-count-tokens, r3-19-count-tokens-reject]
+    allows_base_url_override: false
+    apis:
+      - { api_id: generate_content, request_contract: GEMINI_GENERATE_CONTENT, operation: GENERATION, upstream_protocol: GEMINI, supports_streaming: true, default_generation: true, auth: VERTEX_OAUTH_BEARER, endpoint: VERTEX_GENERATE_CONTENT, constraint_policy: VERTEX_GEMINI, response_adapter: GEMINI_GENERATE_CONTENT }
+      - { api_id: count_tokens, request_contract: GEMINI_COUNT_TOKENS, operation: COUNT_TOKENS, upstream_protocol: GEMINI, supports_streaming: false, default_generation: false, auth: VERTEX_OAUTH_BEARER, endpoint: VERTEX_COUNT_TOKENS, constraint_policy: VERTEX_GEMINI, response_adapter: GEMINI_COUNT_TOKENS }
+  - channel_type: OPENAI_COMPATIBLE
+    rules_version: 1
+    credential_form: API_KEY
+    config_shape: COMPATIBLE_API_ROOT
+    default_base_url: null
+    allows_base_url_override: true
+    apis:
+      - { api_id: chat_completions, request_contract: CHAT_COMPLETIONS, operation: GENERATION, upstream_protocol: OPENAI, supports_streaming: true, default_generation: true, auth: BEARER_API_KEY, endpoint: CHAT_COMPLETIONS, constraint_policy: OPENAI_COMPATIBLE, response_adapter: OPENAI_CHAT_COMPLETIONS }
+      - { api_id: embeddings, request_contract: OPENAI_EMBEDDINGS, operation: EMBEDDING, upstream_protocol: OPENAI, supports_streaming: false, default_generation: false, auth: BEARER_API_KEY, endpoint: EMBEDDINGS, constraint_policy: OPENAI_COMPATIBLE, response_adapter: OPENAI_EMBEDDINGS }
+      - { api_id: rerank, request_contract: COMPATIBLE_RERANK, operation: RERANK, upstream_protocol: OPENAI, supports_streaming: false, default_generation: false, auth: BEARER_API_KEY, endpoint: RERANK, constraint_policy: OPENAI_COMPATIBLE, response_adapter: COMPATIBLE_RERANK }
+  - channel_type: RESPONSES_COMPATIBLE
+    rules_version: 1
+    credential_form: API_KEY
+    config_shape: COMPATIBLE_API_ROOT
+    default_base_url: null
+    allows_base_url_override: true
+    apis:
+      - { api_id: responses, request_contract: RESPONSES, operation: GENERATION, upstream_protocol: RESPONSES, supports_streaming: true, default_generation: true, auth: BEARER_API_KEY, endpoint: RESPONSES, constraint_policy: RESPONSES_COMPATIBLE, response_adapter: RESPONSES }
+  - channel_type: ANTHROPIC_COMPATIBLE
+    rules_version: 1
+    credential_form: API_KEY
+    config_shape: COMPATIBLE_API_ROOT
+    default_base_url: null
+    allows_base_url_override: true
+    apis:
+      - { api_id: messages, request_contract: ANTHROPIC_MESSAGES, operation: GENERATION, upstream_protocol: ANTHROPIC, supports_streaming: true, default_generation: true, auth: ANTHROPIC_API_KEY, endpoint: MESSAGES, constraint_policy: ANTHROPIC_COMPATIBLE, response_adapter: ANTHROPIC_MESSAGES }
+  - channel_type: GEMINI_COMPATIBLE
+    rules_version: 1
+    credential_form: API_KEY
+    config_shape: COMPATIBLE_API_ROOT
+    default_base_url: null
+    allows_base_url_override: true
+    apis:
+      - { api_id: generate_content, request_contract: GEMINI_GENERATE_CONTENT, operation: GENERATION, upstream_protocol: GEMINI, supports_streaming: true, default_generation: true, auth: GEMINI_API_KEY, endpoint: GEMINI_GENERATE_CONTENT, constraint_policy: GEMINI_COMPATIBLE, response_adapter: GEMINI_GENERATE_CONTENT }
+      - { api_id: count_tokens, request_contract: GEMINI_COUNT_TOKENS, operation: COUNT_TOKENS, upstream_protocol: GEMINI, supports_streaming: false, default_generation: false, auth: GEMINI_API_KEY, endpoint: GEMINI_COUNT_TOKENS, constraint_policy: GEMINI_COMPATIBLE, response_adapter: GEMINI_COUNT_TOKENS }
 
 usage_fact_contract:
   owner: R7.2
   schema_version: 1
-  evidence_schema_version: 13
-  diagnostic_schema_version: 3
+  evidence_schema_version: 15
+  diagnostic_schema_version: 4
   storage: request_record_shared_primary_key_wide_row
   fact_source: upstream_wire_observation_only
   lifecycle:

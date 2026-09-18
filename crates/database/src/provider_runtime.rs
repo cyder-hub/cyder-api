@@ -9,13 +9,21 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
     usage_fact::UsageFactRepository,
 };
+use cyder_domain::channel::ChannelApiIdentity;
 use cyder_domain::enums::{RequestRecordStatus, RequestStreamMode};
+
+mod _postgres_model {
+    pub(super) use crate::request_record::_postgres_model::*;
+}
+mod _sqlite_model {
+    pub(super) use crate::request_record::_sqlite_model::*;
+}
 
 #[derive(Queryable, Debug, Clone)]
 pub struct RequestRecordEntryForProviderRuntime {
     pub record_id: i64,
     pub provider_id: i64,
-    pub source_id: i64,
+    pub channel_api: ChannelApiIdentity,
     pub received_at: i64,
     pub upstream_request_sent_after_ms: Option<i64>,
     pub first_response_body_after_ms: Option<i64>,
@@ -36,7 +44,7 @@ pub struct ProviderRuntimeStatusCodeCount {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ProviderRuntimeAggregate {
     pub provider_id: i64,
-    pub source_id: i64,
+    pub channel_api: ChannelApiIdentity,
     pub request_count: i64,
     pub success_count: i64,
     pub error_count: i64,
@@ -72,7 +80,11 @@ struct ProviderRuntimeAccumulator {
 }
 
 impl ProviderRuntimeAccumulator {
-    fn into_aggregate(self, provider_id: i64, source_id: i64) -> ProviderRuntimeAggregate {
+    fn into_aggregate(
+        self,
+        provider_id: i64,
+        channel_api: ChannelApiIdentity,
+    ) -> ProviderRuntimeAggregate {
         let mut status_code_breakdown = self
             .status_code_breakdown
             .into_iter()
@@ -86,7 +98,7 @@ impl ProviderRuntimeAccumulator {
 
         ProviderRuntimeAggregate {
             provider_id,
-            source_id,
+            channel_api,
             request_count: self.request_count,
             success_count: self.success_count,
             error_count: self.error_count,
@@ -143,13 +155,13 @@ fn positive_duration_ms(start_ms: Option<i64>, end_ms: Option<i64>) -> Option<i6
 pub fn aggregate_provider_runtime_entries(
     entries: Vec<RequestRecordEntryForProviderRuntime>,
 ) -> DbResult<Vec<ProviderRuntimeAggregate>> {
-    let mut by_source: HashMap<(i64, i64), ProviderRuntimeAccumulator> = HashMap::new();
+    let mut by_api: HashMap<(i64, ChannelApiIdentity), ProviderRuntimeAccumulator> = HashMap::new();
 
     for entry in entries {
         let RequestRecordEntryForProviderRuntime {
             record_id: _,
             provider_id,
-            source_id,
+            channel_api,
             received_at,
             upstream_request_sent_after_ms,
             first_response_body_after_ms,
@@ -161,7 +173,12 @@ pub fn aggregate_provider_runtime_entries(
             usage,
         } = entry;
 
-        let item = by_source.entry((provider_id, source_id)).or_default();
+        if provider_id <= 0 || channel_api.definition().is_err() {
+            return Err(crate::error::PersistenceError::ParamInvalid(Some(
+                "invalid provider runtime API identity".into(),
+            )));
+        }
+        let item = by_api.entry((provider_id, channel_api)).or_default();
         item.request_count += 1;
         item.usage.checked_add_assign(&usage)?;
         update_latest(&mut item.last_request_at, received_at);
@@ -203,11 +220,11 @@ pub fn aggregate_provider_runtime_entries(
         }
     }
 
-    let mut result = by_source
+    let mut result = by_api
         .into_iter()
-        .map(|((provider_id, source_id), item)| item.into_aggregate(provider_id, source_id))
+        .map(|((provider_id, channel_api), item)| item.into_aggregate(provider_id, channel_api))
         .collect::<Vec<_>>();
-    result.sort_by_key(|item| (item.provider_id, item.source_id));
+    result.sort_by_key(|item| (item.provider_id, item.channel_api));
     Ok(result)
 }
 
@@ -220,69 +237,92 @@ pub async fn get_provider_runtime_aggregates_in_range(
     let mut entries = database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
-                async_db_execute!(connection as conn, no_models, {
-                    let mut query = request_record::table
-                        .inner_join(request_record_detail::table)
-                        .filter(request_record::dsl::received_at.ge(start_time_ms))
-                        .filter(request_record::dsl::received_at.lt(end_time_ms))
-                        .filter(request_record::dsl::provider_id.is_not_null())
-                        .filter(request_record::dsl::source_id.is_not_null())
-                        .filter(request_record::dsl::upstream_request_sent_after_ms.is_not_null())
-                        .into_boxed();
-                    if let Some(provider_id) = provider_id_filter {
-                        query =
-                            query.filter(request_record::dsl::provider_id.eq(Some(provider_id)));
-                    }
-                    let query = query
-                        .select((
-                            request_record::dsl::record_id,
-                            request_record::dsl::provider_id,
-                            request_record::dsl::source_id,
-                            request_record::dsl::received_at,
-                            request_record::dsl::upstream_request_sent_after_ms,
-                            request_record::dsl::first_response_body_after_ms,
-                            request_record::dsl::first_token_after_ms,
-                            request_record::dsl::stream_mode,
-                            request_record::dsl::total_duration_ms,
-                            request_record::dsl::status,
-                            request_record_detail::dsl::upstream_http_status,
-                        ))
-                        .order(request_record::dsl::received_at.asc());
-                    let rows = diesel_async::RunQueryDsl::load::<(
-                        i64,
-                        Option<i64>,
-                        Option<i64>,
-                        i64,
-                        Option<i64>,
-                        Option<i64>,
-                        Option<i64>,
-                        DbRequestStreamMode,
-                        i64,
-                        DbRequestRecordStatus,
-                        Option<i32>,
-                    )>(query, &mut **conn)
-                    .await?;
-                    Ok(rows
-                        .into_iter()
-                        .filter_map(
-                            |(
-                                record_id,
-                                provider_id,
-                                source_id,
-                                received_at,
-                                upstream_request_sent_after_ms,
-                                first_response_body_after_ms,
-                                first_token_after_ms,
-                                stream_mode,
-                                total_duration_ms,
-                                status,
-                                upstream_http_status,
-                            )| {
-                                provider_id.zip(source_id).map(|(provider_id, source_id)| {
-                                    RequestRecordEntryForProviderRuntime {
+                async_db_execute!(
+                    connection as conn,
+                    models(_postgres_model, _sqlite_model),
+                    {
+                        let mut query = request_record::table
+                            .inner_join(request_record_detail::table)
+                            .inner_join(
+                                request_channel_api_snapshot::table
+                                    .on(request_channel_api_snapshot::dsl::request_record_id
+                                        .eq(request_record::dsl::record_id)),
+                            )
+                            .filter(request_record::dsl::received_at.ge(start_time_ms))
+                            .filter(request_record::dsl::received_at.lt(end_time_ms))
+                            .filter(request_record::dsl::provider_id.is_not_null())
+                            .filter(
+                                request_record::dsl::upstream_request_sent_after_ms.is_not_null(),
+                            )
+                            .into_boxed();
+                        if let Some(provider_id) = provider_id_filter {
+                            query = query
+                                .filter(request_record::dsl::provider_id.eq(Some(provider_id)));
+                        }
+                        let rows = diesel_async::RunQueryDsl::load::<(
+                            (
+                                i64,
+                                Option<i64>,
+                                i64,
+                                Option<i64>,
+                                Option<i64>,
+                                Option<i64>,
+                                DbRequestStreamMode,
+                                i64,
+                                DbRequestRecordStatus,
+                                Option<i32>,
+                            ),
+                            RequestChannelApiSnapshotRowDb,
+                        )>(
+                            query
+                                .select((
+                                    (
+                                        request_record::dsl::record_id,
+                                        request_record::dsl::provider_id,
+                                        request_record::dsl::received_at,
+                                        request_record::dsl::upstream_request_sent_after_ms,
+                                        request_record::dsl::first_response_body_after_ms,
+                                        request_record::dsl::first_token_after_ms,
+                                        request_record::dsl::stream_mode,
+                                        request_record::dsl::total_duration_ms,
+                                        request_record::dsl::status,
+                                        request_record_detail::dsl::upstream_http_status,
+                                    ),
+                                    RequestChannelApiSnapshotRowDb::as_select(),
+                                ))
+                                .order(request_record::dsl::received_at.asc()),
+                            &mut **conn,
+                        )
+                        .await?;
+                        rows.into_iter()
+                            .map(
+                                |(
+                                    (
                                         record_id,
                                         provider_id,
-                                        source_id,
+                                        received_at,
+                                        upstream_request_sent_after_ms,
+                                        first_response_body_after_ms,
+                                        first_token_after_ms,
+                                        stream_mode,
+                                        total_duration_ms,
+                                        status,
+                                        upstream_http_status,
+                                    ),
+                                    snapshot,
+                                )| {
+                                    let snapshot = crate::request_record::decode_channel_snapshot(
+                                        RequestChannelApiSnapshotRowDb::from_db(snapshot),
+                                    )?;
+                                    if provider_id != Some(snapshot.identity.provider_id()) {
+                                        return Err(crate::error::PersistenceError::DatabaseFatal(
+                                            Some("frozen runtime API owner mismatch".into()),
+                                        ));
+                                    }
+                                    Ok(RequestRecordEntryForProviderRuntime {
+                                        record_id,
+                                        provider_id: snapshot.identity.provider_id(),
+                                        channel_api: snapshot.identity.api(),
                                         received_at,
                                         upstream_request_sent_after_ms,
                                         first_response_body_after_ms,
@@ -292,12 +332,12 @@ pub async fn get_provider_runtime_aggregates_in_range(
                                         status: status.into(),
                                         upstream_http_status,
                                         usage: MetricUsageAggregate::default(),
-                                    }
-                                })
-                            },
-                        )
-                        .collect::<Vec<_>>())
-                })
+                                    })
+                                },
+                            )
+                            .collect::<DbResult<Vec<_>>>()
+                    }
+                )
             })
         })
         .await?;
@@ -319,6 +359,7 @@ mod tests {
         get_provider_runtime_aggregates_in_range,
     };
     use crate::metrics::MetricUsageAggregate;
+    use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
     use cyder_domain::enums::{RequestRecordStatus, RequestStreamMode};
 
     fn entry(
@@ -332,7 +373,10 @@ mod tests {
         RequestRecordEntryForProviderRuntime {
             record_id: received_at,
             provider_id,
-            source_id: provider_id + 100,
+            channel_api: ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
             received_at,
             upstream_request_sent_after_ms: Some(upstream_request_sent_after_ms),
             first_response_body_after_ms: first_chunk_after_ms,
@@ -378,25 +422,51 @@ mod tests {
     }
 
     #[test]
-    fn provider_runtime_aggregate_keeps_same_provider_sources_isolated() {
+    fn provider_runtime_aggregate_keeps_same_provider_apis_isolated() {
         let first = entry(7, 1_000, 0, Some(50), 200, RequestRecordStatus::Success);
         let mut second = entry(7, 2_000, 0, Some(100), 400, RequestRecordStatus::Error);
-        second.source_id = 702;
+        second.channel_api.api_id = ChannelApiId::Responses;
 
-        let mut result =
-            aggregate_provider_runtime_entries(vec![first, second]).expect("aggregate");
-        result.sort_by_key(|item| item.source_id);
+        let result = aggregate_provider_runtime_entries(vec![first, second]).expect("aggregate");
 
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].provider_id, 7);
-        assert_eq!(result[0].source_id, 107);
+        assert_eq!(result[0].channel_api.api_id, ChannelApiId::Responses);
         assert_eq!(result[0].request_count, 1);
-        assert_eq!(result[0].success_count, 1);
-        assert_eq!(result[0].error_count, 0);
-        assert_eq!(result[1].source_id, 702);
+        assert_eq!(result[0].success_count, 0);
+        assert_eq!(result[0].error_count, 1);
+        assert_eq!(result[1].channel_api.api_id, ChannelApiId::ChatCompletions);
         assert_eq!(result[1].request_count, 1);
-        assert_eq!(result[1].success_count, 0);
+        assert_eq!(result[1].success_count, 1);
+        assert_eq!(result[1].error_count, 0);
+    }
+
+    #[test]
+    fn provider_runtime_aggregate_keeps_same_api_on_different_channels_isolated() {
+        let mut first = entry(7, 1_000, 0, Some(50), 200, RequestRecordStatus::Success);
+        first.channel_api = ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        };
+        let mut second = entry(7, 2_000, 0, Some(100), 400, RequestRecordStatus::Error);
+        second.channel_api = ChannelApiIdentity {
+            channel_type: ChannelType::AnthropicCompatible,
+            api_id: ChannelApiId::Messages,
+        };
+        let expected = [first.channel_api, second.channel_api];
+        let result = aggregate_provider_runtime_entries(vec![first, second]).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].channel_api, expected[0]);
+        assert_eq!(result[1].channel_api, expected[1]);
+        assert_eq!(result[0].success_count, 1);
         assert_eq!(result[1].error_count, 1);
+    }
+
+    #[test]
+    fn provider_runtime_aggregate_rejects_an_api_outside_its_channel() {
+        let mut invalid = entry(7, 1_000, 0, Some(50), 200, RequestRecordStatus::Success);
+        invalid.channel_api.api_id = ChannelApiId::Messages;
+        assert!(aggregate_provider_runtime_entries(vec![invalid]).is_err());
     }
 
     #[test]
@@ -511,5 +581,67 @@ mod tests {
         .await
         .expect("query should succeed");
         assert!(result.is_empty());
+    }
+
+    #[tokio::test]
+    async fn provider_runtime_reads_frozen_api_after_channel_switch_and_owned_delete() {
+        use crate::request_record::{
+            RequestRecordRepository, models_list_record_fixture, success_record_fixture,
+        };
+        let database =
+            crate::TestDatabase::new_sqlite_default("provider-runtime-frozen.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
+        RequestRecordRepository::insert(
+            &database,
+            &success_record_fixture("9bd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_000),
+        )
+        .await
+        .unwrap();
+        RequestRecordRepository::insert(
+            &database,
+            &models_list_record_fixture("abd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_001),
+        )
+        .await
+        .unwrap();
+        let before = get_provider_runtime_aggregates_in_range(&database, 0, 10_000, Some(201))
+            .await
+            .unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].provider_id, 201);
+        assert_eq!(
+            before[0].channel_api,
+            ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions
+            }
+        );
+        assert_eq!(
+            before[0].request_count, 1,
+            "local directory never enters dispatched runtime aggregates"
+        );
+        assert_eq!(before[0].usage.usage_fact_count, 1);
+        assert_eq!(
+            before[0].usage.token_output.known_count, 0,
+            "unobserved output is not a known zero"
+        );
+        assert_eq!(before[0].avg_time_to_first_response_body_ms, Some(20.0));
+        assert_eq!(before[0].avg_total_latency_ms, Some(40.0));
+        database.execute_batch(
+            "BEGIN;INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
+             VALUES(203,201,2,'new-channel',TRUE,'QUEUE','GEMINI',1,'{\"base_url_override\":null,\"use_proxy\":false}',2);
+             UPDATE provider SET current_version_id=203,current_name='new-channel',revision=revision+1,deleted_at=2,updated_at=2 WHERE id=201;
+             UPDATE model SET deleted_at=2,revision=revision+1,updated_at=2 WHERE id=301;
+             UPDATE provider_credential SET secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL,is_enabled=FALSE,deleted_at=2,updated_at=2 WHERE id=501;COMMIT;"
+        ).await.unwrap();
+        let after = get_provider_runtime_aggregates_in_range(&database, 0, 10_000, Some(201))
+            .await
+            .unwrap();
+        assert_eq!(after, before);
+        assert!(
+            get_provider_runtime_aggregates_in_range(&database, 0, 10_000, Some(999))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

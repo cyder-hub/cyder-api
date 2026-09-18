@@ -4,34 +4,36 @@ use crate::{enums::ExecutionStage, request_evidence::RequestRecordId};
 
 use super::{
     contract::{
-        DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticEventKindV3, DiagnosticScopeV3,
-        DiagnosticSummaryV1, DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V3, invalid,
+        DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4, DiagnosticEventKindV4, DiagnosticScopeV4,
+        DiagnosticSummaryV1, DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V4, invalid,
     },
-    detail::DiagnosticDetailV3,
+    detail::DiagnosticDetailV4,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiagnosticEventV3 {
+#[serde(deny_unknown_fields)]
+pub struct DiagnosticEventV4 {
     request_id: RequestRecordId,
     sequence: u16,
-    scope: DiagnosticScopeV3,
+    scope: DiagnosticScopeV4,
     stage: ExecutionStage,
-    kind: DiagnosticEventKindV3,
+    kind: DiagnosticEventKindV4,
     event_schema_version: u16,
     occurred_after_ms: i64,
     summary: DiagnosticSummaryV1,
-    detail: DiagnosticDetailV3,
+    detail: DiagnosticDetailV4,
 }
 
-impl DiagnosticEventV3 {
+impl DiagnosticEventV4 {
     pub(super) fn try_new(
         request_id: RequestRecordId,
         sequence: usize,
         stage: ExecutionStage,
         occurred_after_ms: i64,
-        detail: DiagnosticDetailV3,
+        detail: DiagnosticDetailV4,
     ) -> Result<Self, DiagnosticValidationError> {
-        if !(1..=MAX_DIAGNOSTIC_EVENTS_V3).contains(&sequence) {
+        validate_request_id(&request_id)?;
+        if !(1..=MAX_DIAGNOSTIC_EVENTS_V4).contains(&sequence) {
             return Err(invalid("event.sequence", "must be in 1..=128"));
         }
         if occurred_after_ms < 0 {
@@ -47,7 +49,7 @@ impl DiagnosticEventV3 {
             scope,
             stage,
             kind,
-            event_schema_version: DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3,
+            event_schema_version: DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4,
             occurred_after_ms,
             summary,
             detail,
@@ -62,7 +64,7 @@ impl DiagnosticEventV3 {
         self.sequence
     }
 
-    pub const fn scope(&self) -> DiagnosticScopeV3 {
+    pub const fn scope(&self) -> DiagnosticScopeV4 {
         self.scope
     }
 
@@ -70,7 +72,7 @@ impl DiagnosticEventV3 {
         self.stage
     }
 
-    pub const fn kind(&self) -> DiagnosticEventKindV3 {
+    pub const fn kind(&self) -> DiagnosticEventKindV4 {
         self.kind
     }
 
@@ -86,7 +88,7 @@ impl DiagnosticEventV3 {
         &self.summary
     }
 
-    pub fn detail(&self) -> &DiagnosticDetailV3 {
+    pub fn detail(&self) -> &DiagnosticDetailV4 {
         &self.detail
     }
 
@@ -95,13 +97,14 @@ impl DiagnosticEventV3 {
         request_id: &RequestRecordId,
         expected_sequence: usize,
     ) -> Result<(), DiagnosticValidationError> {
+        validate_request_id(request_id)?;
         if &self.request_id != request_id {
             return Err(invalid("event.request_id", "does not match the Timeline"));
         }
         if usize::from(self.sequence) != expected_sequence {
             return Err(invalid("event.sequence", "must be contiguous from one"));
         }
-        if self.event_schema_version != DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3 {
+        if self.event_schema_version != DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4 {
             return Err(invalid("event.schema_version", "is unsupported"));
         }
         if self.occurred_after_ms < 0 {
@@ -131,7 +134,7 @@ impl DiagnosticEventV3 {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_scope_for_test(&mut self, scope: DiagnosticScopeV3) {
+    pub fn set_scope_for_test(&mut self, scope: DiagnosticScopeV4) {
         self.scope = scope;
     }
 
@@ -139,4 +142,10 @@ impl DiagnosticEventV3 {
     pub fn set_schema_version_for_test(&mut self, schema_version: u16) {
         self.event_schema_version = schema_version;
     }
+}
+
+fn validate_request_id(request_id: &RequestRecordId) -> Result<(), DiagnosticValidationError> {
+    RequestRecordId::parse(request_id.as_str())
+        .map(|_| ())
+        .map_err(|_| invalid("event.request_id", "must be a canonical UUID"))
 }

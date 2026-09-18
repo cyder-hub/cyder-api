@@ -27,7 +27,7 @@ fn expected_transform_runtime_contract() -> TransformRuntimeContract {
         same_wire_behavior: "byte_preserving_passthrough".to_string(),
         same_wire_observation_failure: "observation_degraded".to_string(),
         cross_wire_pipeline: vec![
-            "source_decode".to_string(),
+            "input_decode".to_string(),
             "unified_ir".to_string(),
             "target_encode".to_string(),
         ],
@@ -37,7 +37,7 @@ fn expected_transform_runtime_contract() -> TransformRuntimeContract {
             unknown_tagged_semantics: "pre_send_explicit_reject".to_string(),
             registered_conflicts: "targeted_borrowed_value_check".to_string(),
             full_second_schema_audit: false,
-            strict_target_profile_exception: "gemini_openai_recursive_closed_allowlist".to_string(),
+            strict_target_contract_exception: "gemini_openai_recursive_closed_allowlist".to_string(),
         },
         loss_policy: TransformLossPolicy {
             minor: "controlled_loss_with_internal_fact".to_string(),
@@ -265,316 +265,101 @@ fn validate_evidence(items: &[Evidence]) -> Result<HashMap<&str, &Evidence>, Str
     Ok(indexed)
 }
 
-fn validate_upstream_source_contract(
-    contract: &UpstreamSourceContract,
+fn validate_channel_contract(
+    contract: &ChannelContract,
     evidence: &HashMap<&str, &Evidence>,
 ) -> Result<(), String> {
-    const REQUIRED_EVIDENCE: [&str; 10] = [
-        "r3-10-source-aggregate",
-        "r3-10-source-repository",
-        "r3-10-source-selector",
-        "r3-10-manager-source-contract",
-        "r3-10-runtime-source-contract",
-        "r3-10-migration-contract",
-        "r3-11-source-selector",
-        "r3-11-model-source-config",
-        "r3-11-source-impact-and-check",
-        "r3-11-request-record-reason",
+    const REQUIRED_EVIDENCE: [&str; 4] = [
+        "r10-1-channel-definitions",
+        "r10-1-channel-planner",
+        "r10-1-generation-matrix",
+        "r10-1-in-place-upgrade",
     ];
-    const REQUIRED_R312_EVIDENCE: [&str; 3] = [
-        "r3-12-request-patch-contract",
-        "r3-12-request-patch-execution",
-        "r3-12-request-patch-migration",
-    ];
-    if contract.owner != "R3.12"
-        || contract.source_cardinality != "zero_to_many"
-        || contract.source_identity != "source_id_only"
-        || contract.aggregate_field != "upstream_sources"
-        || contract.source_state != "explicit_enabled_and_default"
-        || contract.default_semantics != "optional"
-        || contract.profile_mutability != "create_only"
-        || contract.family_uniqueness != "one_active_source_per_wire_family"
-        || !contract.disabled_source_reserves_family
-        || !contract.deleted_source_releases_family
+    if contract.owner != "R10.1"
+        || contract.instance_owner != "provider_version"
+        || contract.api_owner != "code_owned_channel_definition"
+        || contract.api_mutability != "none"
         || contract.selection_order
             != [
-                "protocol_match".to_string(),
-                "inherit_all_provider_default_transform".to_string(),
-                "explicit_model_default_transform".to_string(),
+                "request_semantics".to_string(),
+                "lowest_controlled_loss".to_string(),
+                "same_protocol".to_string(),
+                "channel_default".to_string(),
             ]
-        || !contract.no_fallback_after_selection
+        || !contract.no_retry_or_fallback
         || contract.credential_scope != "provider"
         || contract.credential_representation != "opaque"
-        || contract.model_scope != "model_source_selection_mode_and_visible_bindings"
-        || contract.model_owner != "R3.11"
-        || contract.request_patch_scope != "source_bound_variant"
-        || contract.reasoning_scope != "protocol_transform_only"
-        || contract.config_owner != "R3.12"
-        || contract.evidence.len() != REQUIRED_EVIDENCE.len() + REQUIRED_R312_EVIDENCE.len()
-        || contract.evidence[..REQUIRED_EVIDENCE.len()] != REQUIRED_EVIDENCE
-        || contract.evidence[REQUIRED_EVIDENCE.len()..] != REQUIRED_R312_EVIDENCE
+        || contract.model_scope != "provider_owned_model"
+        || contract.request_patch_scope != "provider_and_optional_model_per_request_contract"
+        || contract.portable_state != "disabled"
+        || contract.evidence != REQUIRED_EVIDENCE
     {
         return Err(
-            "upstream_source_contract must pin the R3.12 Source-bound Variant scope while preserving the R3.10 zero-to-many Source and R3.11 model-scoped selector boundary"
+            "channel_contract must pin the R10.1 Provider instance, code-owned API, selection, credential, model, Patch, and Portable boundaries"
                 .to_string(),
         );
     }
     for id in REQUIRED_EVIDENCE {
-        if !evidence.contains_key(id) {
-            return Err(format!("upstream_source_contract requires evidence '{id}'"));
-        }
-    }
-    Ok(())
-}
-
-fn validate_upstream_source_profiles(
-    profiles: &[UpstreamSourceProfileContract],
-) -> Result<(), String> {
-    if profiles.len() != UpstreamProfileType::ALL.len() {
-        return Err(format!(
-            "upstream_source_profiles must contain {} entries, found {}",
-            UpstreamProfileType::ALL.len(),
-            profiles.len()
-        ));
-    }
-    let mut seen = HashSet::new();
-    for profile in profiles {
-        if !seen.insert(profile.profile_type) {
-            return Err(format!(
-                "duplicate upstream Source profile for {:?}",
-                profile.profile_type
-            ));
-        }
-        let runtime = upstream_runtime_profile(&profile.profile_type);
-        if profile.upstream_protocol != runtime.upstream_protocol
-            || profile.dialect != runtime.dialect.as_key()
-            || profile.auth != runtime.auth.as_key()
-            || profile.endpoint != runtime.endpoint.as_key()
-        {
-            return Err(format!(
-                "upstream Source profile for {:?} differs from upstream_runtime_profile",
-                profile.profile_type
-            ));
-        }
-    }
-    if seen != UpstreamProfileType::ALL.into_iter().collect() {
-        return Err("upstream_source_profiles do not exhaust UpstreamProfileType::ALL".to_string());
-    }
-    Ok(())
-}
-
-fn validate_openai_wire_profiles(
-    profiles: &[OpenAiWireProfileContract],
-    evidence: &HashMap<&str, &Evidence>,
-) -> Result<(), String> {
-    let expected = expected_openai_wire_profiles();
-    if profiles != expected {
-        return Err(
-            "openai_wire_profiles must exactly pin OPENAI, OPENAI_COMPATIBLE, and GEMINI_OPENAI Base URL, auth, operation availability/defaults, and field policies"
-                .to_string(),
-        );
-    }
-    for profile in profiles {
-        for id in &profile.evidence {
-            let item = evidence.get(id.as_str()).ok_or_else(|| {
-                format!(
-                    "OpenAI-wire Profile {:?} references unknown evidence '{id}'",
-                    profile.profile_type
-                )
-            })?;
-            if item.kind != EvidenceKind::Test {
-                return Err(format!(
-                    "OpenAI-wire Profile {:?} evidence '{id}' must be an executable test",
-                    profile.profile_type
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn expected_openai_wire_profiles() -> Vec<OpenAiWireProfileContract> {
-    vec![
-        OpenAiWireProfileContract {
-            profile_type: UpstreamProfileType::Openai,
-            base_url_requirement: BaseUrlRequirement::OptionalWithDefault,
-            default_base_url: Some("https://api.openai.com/v1".to_string()),
-            base_url_customizable: true,
-            auth: "bearer_api_key".to_string(),
-            chat: openai_wire_operation(
-                OperationAvailability::Configurable,
-                true,
-                "official_fields_validated_unknown_extensions_passthrough",
-            ),
-            embeddings: openai_wire_operation(
-                OperationAvailability::Configurable,
-                true,
-                "official_fields_validated_unknown_extensions_passthrough",
-            ),
-            rerank: openai_wire_operation(OperationAvailability::Unsupported, false, "unsupported"),
-            evidence: vec![
-                "r3-16-profile-field-policy".to_string(),
-                "r3-16-profile-source-contract".to_string(),
-                "r3-16-embeddings-direct".to_string(),
-                "r3-16-rerank-profile-guard".to_string(),
-            ],
-        },
-        OpenAiWireProfileContract {
-            profile_type: UpstreamProfileType::OpenaiCompatible,
-            base_url_requirement: BaseUrlRequirement::Required,
-            default_base_url: None,
-            base_url_customizable: true,
-            auth: "bearer_api_key".to_string(),
-            chat: openai_wire_operation(
-                OperationAvailability::Configurable,
-                true,
-                "core_fields_validated_vendor_extensions_passthrough",
-            ),
-            embeddings: openai_wire_operation(
-                OperationAvailability::Configurable,
-                false,
-                "core_fields_validated_vendor_extensions_passthrough",
-            ),
-            rerank: openai_wire_operation(
-                OperationAvailability::Configurable,
-                false,
-                "opaque_envelope_passthrough",
-            ),
-            evidence: vec![
-                "r3-16-profile-field-policy".to_string(),
-                "r3-16-profile-source-contract".to_string(),
-                "r3-16-embeddings-direct".to_string(),
-                "r3-16-rerank-direct".to_string(),
-                "r3-20-openai-compatible-chat".to_string(),
-                "r3-20-openai-compatible-stream".to_string(),
-                "r3-20-openai-compatible-embeddings".to_string(),
-            ],
-        },
-        OpenAiWireProfileContract {
-            profile_type: UpstreamProfileType::GeminiOpenai,
-            base_url_requirement: BaseUrlRequirement::OptionalWithDefault,
-            default_base_url: Some(
-                "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
-            ),
-            base_url_customizable: true,
-            auth: "bearer_api_key".to_string(),
-            chat: openai_wire_operation(
-                OperationAvailability::Configurable,
-                true,
-                "recursive_closed_allowlist",
-            ),
-            embeddings: openai_wire_operation(
-                OperationAvailability::Configurable,
-                true,
-                "model_input_closed_contract",
-            ),
-            rerank: openai_wire_operation(OperationAvailability::Unsupported, false, "unsupported"),
-            evidence: vec![
-                "r3-16-profile-field-policy".to_string(),
-                "r3-16-profile-source-contract".to_string(),
-                "r3-16-gemini-openai-closed-policy".to_string(),
-                "r3-16-embeddings-direct".to_string(),
-                "r3-16-rerank-profile-guard".to_string(),
-            ],
-        },
-    ]
-}
-
-fn openai_wire_operation(
-    availability: OperationAvailability,
-    default_enabled: bool,
-    field_policy: &str,
-) -> OpenAiWireOperationContract {
-    OpenAiWireOperationContract {
-        availability,
-        default_enabled,
-        field_policy: field_policy.to_string(),
-    }
-}
-
-fn validate_gemini_wire_contract(
-    contract: &GeminiWireContract,
-    evidence: &HashMap<&str, &Evidence>,
-) -> Result<(), String> {
-    if contract != &expected_gemini_wire_contract() {
-        return Err(
-            "gemini_wire_contract must exactly pin GEMINI/VERTEX profiles, model operations, downstream surface, prohibited products, local Models, and Gemini-only countTokens"
-                .to_string(),
-        );
-    }
-    for id in &contract.evidence {
         let item = evidence
-            .get(id.as_str())
-            .ok_or_else(|| format!("Gemini-wire contract references unknown evidence '{id}'"))?;
+            .get(id)
+            .ok_or_else(|| format!("channel_contract requires evidence '{id}'"))?;
         if item.kind != EvidenceKind::Test {
-            return Err(format!(
-                "Gemini-wire contract evidence '{id}' must be an executable test"
-            ));
+            return Err(format!("channel_contract evidence '{id}' must be an executable test"));
         }
     }
     Ok(())
 }
 
-fn expected_gemini_wire_contract() -> GeminiWireContract {
-    GeminiWireContract {
-        profiles: vec![
-            GeminiWireProfileContract {
-                profile_type: UpstreamProfileType::Gemini,
-                auth: "x_goog_api_key".to_string(),
-                endpoint: "normalized_model_collection".to_string(),
-            },
-            GeminiWireProfileContract {
-                profile_type: UpstreamProfileType::Vertex,
-                auth: "oauth_bearer".to_string(),
-                endpoint: "vertex_publisher_model_collection".to_string(),
-            },
-        ],
-        operations: vec![
-            GeminiWireOperationContract {
-                action: "generate_content".to_string(),
-                suffix: ":generateContent".to_string(),
-                query: None,
-            },
-            GeminiWireOperationContract {
-                action: "stream_generate_content".to_string(),
-                suffix: ":streamGenerateContent".to_string(),
-                query: Some("alt=sse".to_string()),
-            },
-            GeminiWireOperationContract {
-                action: "count_tokens".to_string(),
-                suffix: ":countTokens".to_string(),
-                query: None,
-            },
-        ],
-        downstream_surface: GeminiDownstreamSurfaceContract {
-            exposed: vec![
-                "models".to_string(),
-                "generate_content".to_string(),
-                "stream_generate_content".to_string(),
-                "count_tokens".to_string(),
-            ],
-            prohibited: vec![
-                "interactions".to_string(),
-                "live".to_string(),
-                "batch".to_string(),
-                "files".to_string(),
-                "caching".to_string(),
-                "embeddings".to_string(),
-                "media_generation".to_string(),
-                "remote_model_discovery".to_string(),
-            ],
-            models_execution: "local_catalog".to_string(),
-            count_tokens_allowed_upstreams: vec![UpstreamProtocol::Gemini],
-        },
-        evidence: vec![
-            "r3-19-profile-equivalence".to_string(),
-            "r3-19-profile-registry".to_string(),
-            "r3-19-source-check".to_string(),
-            "r3-19-route-boundary".to_string(),
-            "r3-19-count-tokens".to_string(),
-            "r3-19-count-tokens-reject".to_string(),
-        ],
+fn serialized_label(value: impl serde::Serialize) -> String {
+    serde_json::to_value(value)
+        .expect("code-owned channel labels serialize")
+        .as_str()
+        .expect("code-owned channel labels are strings")
+        .to_string()
+}
+
+fn expected_channels() -> Vec<ChannelCompatibilityContract> {
+    ChannelType::ALL
+        .into_iter()
+        .map(|channel_type| {
+            let definition = channel_type.definition();
+            ChannelCompatibilityContract {
+                channel_type,
+                rules_version: definition.rules_version.0,
+                credential_form: serialized_label(definition.credential_form),
+                config_shape: serialized_label(definition.config_shape),
+                default_base_url: definition.default_base_url.map(str::to_owned),
+                allows_base_url_override: definition.allows_base_url_override,
+                apis: definition
+                    .apis
+                    .iter()
+                    .map(|api| ChannelApiCompatibilityContract {
+                        api_id: api.id,
+                        request_contract: serialized_label(api.request_contract),
+                        operation: api.operation,
+                        upstream_protocol: api.request_contract.wire_protocol(),
+                        supports_streaming: api.supports_streaming,
+                        default_generation: api.is_default_generation,
+                        auth: serialized_label(api.auth),
+                        endpoint: serialized_label(api.endpoint),
+                        constraint_policy: serialized_label(api.constraint_policy),
+                        response_adapter: serialized_label(api.response_adapter),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn validate_channels(channels: &[ChannelCompatibilityContract]) -> Result<(), String> {
+    let expected = expected_channels();
+    if channels != expected {
+        return Err(
+            "channels must exactly mirror all eight code-owned ChannelType definitions and their 17 APIs"
+                .to_string(),
+        );
     }
+    Ok(())
 }
 
 fn validate_routes(routes: &[RouteContract]) -> Result<(), String> {

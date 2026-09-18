@@ -27,11 +27,19 @@ use crate::{
     },
 };
 use cyder_database::TestDatabase;
+use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
 use cyder_domain::enums::{
     DownstreamProtocol, ExecutionStage, RequestOperation, RequestRecordStatus, UpstreamProtocol,
 };
 
 const SECRET: &str = "prometheus-secret-marker-1234567890";
+
+const fn openai_chat_api() -> ChannelApiIdentity {
+    ChannelApiIdentity {
+        channel_type: ChannelType::Openai,
+        api_id: ChannelApiId::ChatCompletions,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum StaticOutcome {
@@ -312,7 +320,7 @@ async fn http_exposition_honors_4096_entity_budget_and_sticky_family_disable() {
         error_code: None,
     };
     for id in 1..=4_096 {
-        metrics.record_proxy_completion(&facts, Some((id, id)));
+        metrics.record_proxy_completion(&facts, Some((id, openai_chat_api())));
     }
     let exporter = Arc::new(
         PrometheusExporter::from_process_metrics(&metrics)
@@ -328,7 +336,7 @@ async fn http_exposition_honors_4096_entity_budget_and_sticky_family_disable() {
     assert_eq!(at_limit.status(), StatusCode::OK);
     let at_limit = body(at_limit).await;
     assert_eq!(
-        sample_count(&at_limit, "cyder_api_provider_source_requests_total"),
+        sample_count(&at_limit, "cyder_api_provider_channel_api_requests_total"),
         4_096
     );
     assert!(
@@ -337,16 +345,16 @@ async fn http_exposition_honors_4096_entity_budget_and_sticky_family_disable() {
     assert!(
         at_limit.contains("cyder_api_prometheus_entity_budget_exceeded{family=\"duration\"} 1")
     );
-    assert!(!at_limit.contains("cyder_api_provider_source_request_duration_seconds"));
+    assert!(!at_limit.contains("cyder_api_provider_channel_api_request_duration_seconds"));
 
-    metrics.record_proxy_completion(&facts, Some((4_097, 4_097)));
+    metrics.record_proxy_completion(&facts, Some((4_097, openai_chat_api())));
     let overflowed = app
         .oneshot(request("/metrics"))
         .await
         .expect("overflow scrape should respond");
     assert_eq!(overflowed.status(), StatusCode::OK);
     let overflowed = body(overflowed).await;
-    assert!(!overflowed.contains("cyder_api_provider_source_requests_total{"));
+    assert!(!overflowed.contains("cyder_api_provider_channel_api_requests_total{"));
     assert!(
         overflowed.contains("cyder_api_prometheus_entity_budget_exceeded{family=\"requests\"} 1")
     );

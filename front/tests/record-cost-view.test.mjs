@@ -17,7 +17,7 @@ const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
 const translate = (key) => key;
 
 const runtime = (overrides = {}) => ({
-  evidence_schema_version: 12,
+  evidence_schema_version: 15,
   lifecycle: "OPEN",
   accepting: true,
   degraded: false,
@@ -48,14 +48,8 @@ const costView = (requestId, withLocal = true) => ({
         },
       }
     : null,
-  reported: null,
-  comparison: {
-    state: "INCOMPARABLE",
-    difference_picos: null,
-    difference_ratio: null,
-    reason: "REPORTED_EVIDENCE_MISSING",
-  },
   settlement: null,
+  usd: { status: "MISSING", fact: null, initial: null },
 });
 
 const deferred = () => {
@@ -186,7 +180,7 @@ test("Record overview loads one server CostFact and merges it with positive usag
   assert.doesNotMatch(state, /getRequestEvidenceRuntime|rerate|revision|history/i);
 });
 
-test("every active CostFact enum is localized in both languages", async () => {
+test("every active CostFact and settlement enum is localized in both languages", async () => {
   const locales = await Promise.all(
     ["en", "zh"].map((locale) =>
       readSource(`src/i18n/locales/${locale}/messages.json`).then(JSON.parse),
@@ -197,21 +191,16 @@ test("every active CostFact enum is localized in both languages", async () => {
     for (const status of ["RATED", "PARTIALLY_RATED", "UNRATED", "RATING_FAILED", "NOT_BILLABLE"]) {
       assert.ok(messages.recordPage.cost.status[status]);
     }
-    for (const state of ["ABSENT", "REPORTED", "INVALID", "MISSING"]) {
-      assert.ok(messages.recordPage.cost.reportedState[state]);
-    }
-    for (const state of ["COMPARABLE", "DIFFERENCE_ONLY", "INCOMPARABLE"]) {
-      assert.ok(messages.recordPage.cost.comparison.state[state]);
+    for (const status of ["SETTLED", "PARTIALLY_SETTLED", "UNSETTLED"]) {
+      assert.ok(messages.recordPage.cost.settlement.status[status]);
     }
     for (const reason of [
-      "LOCAL_ZERO",
-      "LOCAL_NOT_RATED",
-      "REPORTED_EVIDENCE_MISSING",
-      "REPORTED_ABSENT",
-      "REPORTED_INVALID",
-      "CURRENCY_MISMATCH",
+      "MISSING_SOURCE_COST",
+      "MISSING_FX",
+      "FX_LOOKUP_FAILED",
+      "CONVERSION_OVERFLOW",
     ]) {
-      assert.ok(messages.recordPage.cost.comparison.reason[reason]);
+      assert.ok(messages.recordPage.cost.money.usdUnavailable[reason]);
     }
   }
 });

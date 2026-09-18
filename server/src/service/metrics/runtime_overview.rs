@@ -283,7 +283,7 @@ fn runtime_level_priority(level: ProviderRuntimeLevel) -> u8 {
 mod tests {
     use super::*;
     use crate::service::metrics::provider_runtime::ProviderRuntimeStatusCodeStat;
-    use cyder_domain::enums::UpstreamProfileType;
+    use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
 
     #[test]
     fn dashboard_runtime_overview_is_stateless_and_sorted() {
@@ -314,21 +314,20 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_provider_views_aggregate_source_rows_before_ranking() {
-        let mut degraded_source = runtime_item(7, ProviderRuntimeLevel::Degraded, 10, 4);
-        degraded_source.source_id = 71;
-        degraded_source.last_error_at = Some(100);
-        degraded_source.last_error_summary = Some("source 71 failed".to_string());
+    fn dashboard_provider_views_aggregate_channel_api_rows_before_ranking() {
+        let mut degraded_api = runtime_item(7, ProviderRuntimeLevel::Degraded, 10, 4);
+        degraded_api.channel_api.api_id = ChannelApiId::Responses;
+        degraded_api.last_error_at = Some(100);
+        degraded_api.last_error_summary = Some("Responses API failed".to_string());
 
-        let mut healthy_source = runtime_item(7, ProviderRuntimeLevel::Healthy, 30, 1);
-        healthy_source.source_id = 72;
-        healthy_source.source_is_default = false;
-        healthy_source.avg_total_latency_ms = Some(500.0);
-        healthy_source.last_error_at = Some(200);
-        healthy_source.last_error_summary = Some("source 72 failed".to_string());
+        let mut healthy_api = runtime_item(7, ProviderRuntimeLevel::Healthy, 30, 1);
+        healthy_api.channel_api.api_id = ChannelApiId::ChatCompletions;
+        healthy_api.avg_total_latency_ms = Some(500.0);
+        healthy_api.last_error_at = Some(200);
+        healthy_api.last_error_summary = Some("Chat Completions API failed".to_string());
 
-        let signals = operational_signals_from_runtime_items(&[degraded_source, healthy_source])
-            .expect("signals");
+        let signals =
+            operational_signals_from_runtime_items(&[degraded_api, healthy_api]).expect("signals");
         assert_eq!(signals.degraded_providers.len(), 1);
         assert_eq!(signals.degraded_providers[0].provider_id, 7);
         assert_eq!(signals.degraded_providers[0].request_count, 40);
@@ -336,7 +335,7 @@ mod tests {
         assert_eq!(signals.degraded_providers[0].last_error_at, Some(200));
         assert_eq!(
             signals.degraded_providers[0].last_error_summary.as_deref(),
-            Some("source 72 failed")
+            Some("Chat Completions API failed")
         );
         let top = top_providers_from_runtime_items(&[
             runtime_item(7, ProviderRuntimeLevel::Degraded, 10, 4),
@@ -361,12 +360,12 @@ mod tests {
             provider_key: format!("p{provider_id}"),
             provider_name: format!("Provider {provider_id}"),
             provider_is_enabled: true,
-            source_id: provider_id * 10 + 1,
-            source_profile_type: UpstreamProfileType::Openai,
-            source_base_url: "https://api.example.com/v1".to_string(),
-            source_use_proxy: false,
-            source_is_enabled: true,
-            source_is_default: true,
+            channel_api: ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+            },
+            channel_api_root: "https://api.example.com/v1".to_string(),
+            channel_use_proxy: false,
             enabled_model_count: 1,
             enabled_provider_credential_count: 1,
             runtime_level,

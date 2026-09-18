@@ -77,10 +77,6 @@ where
         log_shutdown_readiness();
         return readiness_response_for_status(false);
     }
-    if app_state.portable_config_runtime().restart_required() {
-        log_portable_config_restart_readiness();
-        return readiness_response_for_status(false);
-    }
 
     let database_ready = match readiness_probe(Arc::clone(&app_state)).await {
         Ok(()) => true,
@@ -97,10 +93,6 @@ where
         log_shutdown_readiness();
         return readiness_response_for_status(false);
     }
-    if app_state.portable_config_runtime().restart_required() {
-        log_portable_config_restart_readiness();
-        return readiness_response_for_status(false);
-    }
 
     let evidence_writer_lifecycle = app_state.evidence_writer().snapshot().lifecycle;
     if !evidence_writer_lifecycle.accepting() {
@@ -111,11 +103,6 @@ where
         );
     }
 
-    if app_state.portable_config_runtime().restart_required() {
-        log_portable_config_restart_readiness();
-        return readiness_response_for_status(false);
-    }
-
     readiness_response(database_ready, evidence_writer_lifecycle)
 }
 
@@ -124,14 +111,6 @@ fn log_shutdown_readiness() {
         "system.readiness_degraded",
         component = "lifecycle",
         reason = "shutdown_in_progress",
-    );
-}
-
-fn log_portable_config_restart_readiness() {
-    crate::warn_event!(
-        "system.readiness_degraded",
-        component = "portable_config",
-        reason = "restart_required",
     );
 }
 
@@ -162,19 +141,19 @@ mod tests {
         runtime::RuntimeStateBackendBundle,
     };
     use cyder_database::error::PersistenceError;
-    use cyder_database::request_record::success_record_fixture;
+    use cyder_database::request_record::{success_record_fixture, terminal_envelope_fixture};
     use cyder_database::runtime::DatabaseWorkload;
     use cyder_database::{DatabaseIoConfig, TestDatabase};
-    use cyder_domain::request_evidence::{EvidenceEnvelopeV11, EvidenceWriterLifecycle};
+    use cyder_domain::request_evidence::EvidenceWriterLifecycle;
 
     use super::{
         dependencies_ready, health_handler, readiness_response, readiness_status, ready_handler,
         ready_handler_with_probe,
     };
 
-    const POSTGRES_READINESS_URL_ENV: &str = "CYDER_R322_POSTGRES_SMOKE_URL";
-    const POSTGRES_READINESS_DATABASE: &str = "cyder_r322_async_boundary";
-    const POSTGRES_READINESS_USER: &str = "cyder_r322";
+    const POSTGRES_READINESS_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const POSTGRES_READINESS_DATABASE: &str = "cyder_schema_test";
+    const POSTGRES_READINESS_USER: &str = "postgres";
 
     async fn assert_status_response(
         response: Response,
@@ -291,62 +270,6 @@ mod tests {
                 app_state.advance_shutdown_phase(*next).unwrap();
             }
         }
-    }
-
-    #[tokio::test]
-    async fn portable_config_restart_latch_fails_ready_before_and_after_the_probe() {
-        let app_state = create_test_app_state(
-            TestDatabase::new_sqlite_default("system-ready-portable-config-restart.sqlite").await,
-        )
-        .await;
-        app_state.portable_config_runtime().mark_restart_required();
-        let probe_calls = Arc::new(AtomicUsize::new(0));
-
-        let response = ready_handler_with_probe(Arc::clone(&app_state), {
-            let probe_calls = Arc::clone(&probe_calls);
-            move |_| async move {
-                probe_calls.fetch_add(1, Ordering::AcqRel);
-                Ok::<(), PersistenceError>(())
-            }
-        })
-        .await
-        .into_response();
-        assert_status_response(
-            response,
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"status": "error"}),
-        )
-        .await;
-        assert_eq!(probe_calls.load(Ordering::Acquire), 0);
-        assert_status_response(
-            health_handler().await.into_response(),
-            StatusCode::OK,
-            json!({"status": "ok"}),
-        )
-        .await;
-
-        let app_state = create_test_app_state(
-            TestDatabase::new_sqlite_default("system-ready-portable-config-race.sqlite").await,
-        )
-        .await;
-        let probe_calls = Arc::new(AtomicUsize::new(0));
-        let response = ready_handler_with_probe(Arc::clone(&app_state), {
-            let probe_calls = Arc::clone(&probe_calls);
-            move |app_state| async move {
-                probe_calls.fetch_add(1, Ordering::AcqRel);
-                app_state.portable_config_runtime().mark_restart_required();
-                Ok::<(), PersistenceError>(())
-            }
-        })
-        .await
-        .into_response();
-        assert_status_response(
-            response,
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"status": "error"}),
-        )
-        .await;
-        assert_eq!(probe_calls.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test]
@@ -520,8 +443,7 @@ mod tests {
         let record =
             success_record_fixture("88300000-0000-4000-8000-000000000001", 1_788_288_000_000);
         let envelope =
-            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-                .expect("readiness Evidence fixture should freeze");
+            terminal_envelope_fixture(record).expect("readiness Evidence fixture should freeze");
         assert!(
             app_state
                 .evidence_writer()

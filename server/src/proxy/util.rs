@@ -1,11 +1,5 @@
 use serde_json::Value;
 
-use {
-    crate::service::cache::types::CacheUpstreamSource,
-    crate::service::upstream_profile::upstream_runtime_profile,
-    cyder_domain::enums::UpstreamProtocol,
-};
-
 pub(super) fn top_level_json_field_count(value: &Value) -> usize {
     match value {
         Value::Object(map) => map.len(),
@@ -21,52 +15,10 @@ pub(super) fn json_top_level_field_count_from_bytes(body: impl AsRef<[u8]>) -> O
         .map(|value| top_level_json_field_count(&value))
 }
 
-pub(crate) fn determine_upstream_protocol(source: &CacheUpstreamSource) -> UpstreamProtocol {
-    upstream_runtime_profile(&source.profile_type).upstream_protocol
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        determine_upstream_protocol, json_top_level_field_count_from_bytes,
-        top_level_json_field_count,
-    };
-    use crate::service::cache::types::{CacheProvider, CacheUpstreamSource};
-    use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
+    use super::{json_top_level_field_count_from_bytes, top_level_json_field_count};
     use serde_json::Value;
-
-    #[test]
-    fn determine_upstream_protocol_maps_gemini_openai_to_openai_wire_protocol() {
-        let provider = CacheProvider {
-            id: 1,
-            version_id: 10,
-            provider_key: "provider".to_string(),
-            name: "provider".to_string(),
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-            is_enabled: true,
-            upstream_sources: vec![CacheUpstreamSource {
-                id: 2,
-                version_id: 20,
-                profile_type: UpstreamProfileType::GeminiOpenai,
-                reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
-                base_url: "https://example.com".to_string(),
-                use_proxy: false,
-                chat_completions_enabled: Some(true),
-                chat_completions_path_override: None,
-                embeddings_enabled: Some(true),
-                embeddings_path_override: None,
-                rerank_enabled: Some(false),
-                rerank_path_override: None,
-                is_enabled: true,
-                is_default: true,
-            }],
-        };
-
-        assert_eq!(
-            determine_upstream_protocol(&provider.upstream_sources[0]),
-            cyder_domain::enums::UpstreamProtocol::Openai
-        );
-    }
 
     #[test]
     fn json_top_level_field_count_helpers_handle_objects_arrays_and_scalars() {

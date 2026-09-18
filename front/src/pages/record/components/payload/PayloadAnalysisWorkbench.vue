@@ -91,7 +91,7 @@
       </p>
       <p class="text-gray-600">
         {{ t("recordPage.payload.workbench.upstreamWire") }}:
-        <span class="font-mono text-gray-900">{{ record?.target?.source?.upstream_protocol ?? "/" }}</span>
+        <span class="font-mono text-gray-900">{{ record?.upstream.protocol ?? "/" }}</span>
       </p>
       <p class="sm:col-span-2 text-gray-500">
         {{ compareHint }}
@@ -297,7 +297,7 @@ const errorText = computed(() => {
 });
 const compareHint = computed(() => {
   const downstream = props.record?.request.downstream_protocol;
-  const upstream = props.record?.target?.source?.upstream_protocol;
+  const upstream = props.record?.upstream.protocol;
   return downstream && upstream && downstream !== upstream
     ? t("recordPage.payload.workbench.crossWireHint")
     : t("recordPage.payload.workbench.sameWireHint");

@@ -72,7 +72,7 @@
               </TableCell>
               <TableCell>
                 <p class="text-sm font-medium">{{ record.target?.provider.name || t("recordPage.value.notFormed") }}</p>
-                <p v-if="record.target" class="mt-1 text-xs text-muted-foreground">{{ record.target.model.public_name }}</p>
+                <p v-if="record.target" class="mt-1 text-xs text-muted-foreground">{{ record.target.model.public_name }}<span v-if="record.target.channel_api"> · {{ record.target.channel_api.identity.api.api_id }}</span></p>
               </TableCell>
               <TableCell class="max-w-40 truncate text-sm">{{ record.api_key.name }}</TableCell>
               <TableCell>

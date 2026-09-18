@@ -10,7 +10,11 @@ export function costLogicalBucketKey(bucket: CostAnalysisLogicalBucket): string 
 }
 
 export function costTopRowKey(row: CostAnalysisTopRow): string {
-  return row.dimension === "LOGICAL_MODEL"
-    ? `LOGICAL_MODEL:${costLogicalBucketKey(row.bucket)}`
-    : `${row.dimension}:${row.id}`;
+  if (row.dimension === "LOGICAL_MODEL") {
+    return `LOGICAL_MODEL:${costLogicalBucketKey(row.bucket)}`;
+  }
+  if (row.dimension === "CHANNEL_API") {
+    return `CHANNEL_API:${row.provider_id}:${row.channel_type}:${row.api_id}`;
+  }
+  return `${row.dimension}:${row.id}`;
 }

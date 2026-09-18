@@ -94,7 +94,10 @@ fn anthropic_structured_output_combines_with_tools_thinking_and_stream() {
         &transformed.value,
         DownstreamProtocol::Openai,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        },
     )
     .expect("combined Anthropic target must pass final validation");
 
@@ -238,7 +241,10 @@ fn three_cross_wire_structured_outputs_use_only_gemini_response_json_schema() {
             &transformed.value,
             source,
             UpstreamProtocol::Gemini,
-            &UpstreamProfileType::Gemini,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Gemini,
+                api_id: ChannelApiId::GenerateContent,
+            },
         )
         .expect("structured Gemini body must pass final validation");
         let config = &transformed.value["generationConfig"];
@@ -334,7 +340,7 @@ fn gemini_structured_target_rejects_unknown_outer_metadata_and_legacy_forms() {
 
 #[test]
 fn missing_tool_call_ids_are_stable_and_structured_results_are_canonical_text() {
-    let request = json!({
+    let mut request = json!({
         "model": "claude-sonnet",
         "max_tokens": 64,
         "messages": [
@@ -350,6 +356,26 @@ fn missing_tool_call_ids_are_stable_and_structured_results_are_canonical_text() 
             }]}
         ]
     });
+    let explicit_error = transform_request_data(
+        &crate::test_transform_context(),
+        request.clone(),
+        DownstreamProtocol::Anthropic,
+        UpstreamProtocol::Openai,
+        false,
+    )
+    .expect_err("synthesized IDs must not hide unmapped explicit error state");
+    assert_eq!(
+        explicit_error.reason_code,
+        TransformReasonCode::UnsupportedContent
+    );
+    assert!(
+        explicit_error
+            .summary
+            .facts
+            .iter()
+            .any(|fact| fact.reason_code == TransformReasonCode::SyntheticCorrelationId)
+    );
+    request["messages"][1]["content"][0]["is_error"] = json!(false);
     let first = transform_request_data(
         &crate::test_transform_context(),
         request.clone(),
@@ -372,10 +398,7 @@ fn missing_tool_call_ids_are_stable_and_structured_results_are_canonical_text() 
         .expect("synthesized call id");
     assert_eq!(first.value["messages"][1]["tool_call_id"], call_id);
     assert_eq!(first.value, second.value);
-    assert_eq!(
-        first.value["messages"][1]["content"],
-        "{\"error\":{\"a\":2,\"z\":1}}"
-    );
+    assert_eq!(first.value["messages"][1]["content"], "{\"a\":2,\"z\":1}");
     assert!(first.summary.facts.iter().any(|fact| {
         fact.semantic_unit == TransformSemanticUnit::ToolResult
             && fact.outcome == TransformOutcomeKind::ControlledLossMajor

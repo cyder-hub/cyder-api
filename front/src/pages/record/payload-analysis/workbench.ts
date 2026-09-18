@@ -118,7 +118,7 @@ export function payloadModeUnavailableReason(input: {
     return "inspect-content-type";
   }
   if (input.mode === "compare") {
-    if (!input.record?.target?.source?.upstream_protocol) {
+    if (!input.record?.upstream.protocol) {
       return "upstream-wire-unavailable";
     }
     const pair = compareKinds(input.stage).map((kind) =>

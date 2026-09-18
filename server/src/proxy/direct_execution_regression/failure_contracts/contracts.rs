@@ -6,7 +6,7 @@ fn anthropic_target_fixtures_define_four_complete_protocols_and_reject_bad_overl
     let fixtures = anthropic_target_fixtures();
 
     assert_eq!(target.base_url, "/v1");
-    assert_eq!(target.profile_type, UpstreamProfileType::Anthropic);
+    assert_eq!(target.channel_type, ChannelType::Anthropic);
     assert_eq!(target.upstream_path, "/v1/messages");
     assert_eq!(
         fixtures.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
@@ -16,11 +16,7 @@ fn anthropic_target_fixtures_define_four_complete_protocols_and_reject_bad_overl
 
     for (name, fixture) in fixtures {
         validate_fixture(name, &fixture);
-        assert_eq!(
-            fixture.profile_type,
-            UpstreamProfileType::Anthropic,
-            "{name}"
-        );
+        assert_eq!(fixture.channel_type, ChannelType::Anthropic, "{name}");
         assert_eq!(fixture.request.upstream_path, "/v1/messages", "{name}");
         assert_eq!(fixture.stream.upstream_path, "/v1/messages", "{name}");
         assert_eq!(fixture.cancellation.upstream_path, "/v1/messages", "{name}");
@@ -710,26 +706,13 @@ fn typed_source_failure_is_protocol_stable_and_never_calls_upstream() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    base_url: None,
-                    use_proxy: None,
-                    is_enabled: Some(false),
-                    is_default: None,
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
-                .await;
+            router.set_provider_enabled(false).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
                 .await;
 
-            assert_eq!(
-                response.status(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{name}"
-            );
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
             let request_id = assert_downstream_request_identity(&response);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -738,7 +721,7 @@ fn typed_source_failure_is_protocol_stable_and_never_calls_upstream() {
                 .expect("Source failure should use the downstream protocol envelope");
             assert_eq!(
                 downstream_error_code(&body, fixture.protocol),
-                Some("provider_configuration_error"),
+                Some("unsupported_capability_error"),
                 "{name}"
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
@@ -749,9 +732,7 @@ fn typed_source_failure_is_protocol_stable_and_never_calls_upstream() {
             )
             .await
             .expect("Source failure should persist one RequestRecord");
-            assert_eq!(record.provider_id, Some(router.provider_id), "{name}");
-            assert_eq!(record.model_id, Some(router.model_id), "{name}");
-            assert!(record.source_id.is_none(), "{name}");
+            assert!(record.provider_id.is_none(), "{name}");
             assert_eq!(record.terminal_stage, ExecutionStage::Capability, "{name}");
             assert_pre_dispatch_has_no_cost_evidence(&router.app_state, &record, name).await;
 
@@ -761,25 +742,8 @@ fn typed_source_failure_is_protocol_stable_and_never_calls_upstream() {
             )
             .await
             .expect("Source failure diagnostics should persist");
-            assert_eq!(
-                diagnostics
-                    .events
-                    .iter()
-                    .map(|event| event.kind.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["ACL_ALLOWED", "SOURCE_SELECTION_FAILED"],
-                "{name}"
-            );
-            assert_eq!(diagnostics.sources.len(), 1, "{name}");
-            assert!(!diagnostics.sources[0].selected, "{name}");
-            assert_eq!(
-                diagnostics.sources[0].selection_failure.as_deref(),
-                Some("PROVIDER_DEFAULT_MISSING"),
-                "{name}"
-            );
-            assert_eq!(diagnostics.sources[0].total_count, 1, "{name}");
-            assert_eq!(diagnostics.sources[0].eligible_count, 0, "{name}");
-            assert_eq!(diagnostics.sources[0].protocol_match_count, 0, "{name}");
+            assert!(diagnostics.events.is_empty(), "{name}");
+            assert!(diagnostics.channel_apis.is_empty(), "{name}");
             upstream.shutdown().await;
         });
     }
@@ -917,7 +881,7 @@ fn four_public_downstream_metered_missing_binding_fails_before_upstream_send() {
                 .expect("billing diagnostic should persist");
                 assert!(timeline.events.iter().any(|event| matches!(
                     &event.detail,
-                    cyder_domain::request_evidence::DiagnosticDetailV3::BillingDecision(
+                    cyder_domain::request_evidence::DiagnosticDetailV4::BillingDecision(
                         cyder_domain::request_evidence::BillingDecisionDetailV1 {
                             reason: cyder_domain::request_evidence::BillingDiagnosticReasonV1::RateCardNotReady,
                         }
@@ -1559,28 +1523,25 @@ fn generation_model_kind_mismatch_is_rejected_for_all_downstream_protocols_befor
             )
             .await
             .expect("model kind rejection should persist RequestRecord");
-            assert_eq!(record.model_kind, Some(ModelKind::Embedding));
+            assert_eq!(record.model_kind, None);
             assert_eq!(
                 record.error_code.as_deref(),
                 Some("unsupported_capability_error")
             );
             assert_eq!(record.terminal_stage, ExecutionStage::Capability);
-            assert_eq!(record.provider_id, Some(router.provider_id));
-            assert_eq!(record.model_id, Some(router.model_id));
-            assert!(record.source_id.is_none());
+            assert!(record.provider_id.is_none());
+            assert!(record.model_id.is_none());
             assert!(record.provider_key_id.is_none());
-            assert!(record.upstream_request_target.is_none());
+            assert!(record.actual_upstream_url_for_test().is_none());
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database(),
                 &request_id,
             )
             .await
             .expect("model kind rejection diagnostics should persist");
-            assert_eq!(diagnostics.events.len(), 1, "{name}");
-            assert_eq!(diagnostics.events[0].kind, "ACL_ALLOWED", "{name}");
-            assert_eq!(diagnostics.acls.len(), 1, "{name}");
-            assert!(diagnostics.acls[0].allowed, "{name}");
-            assert!(diagnostics.sources.is_empty(), "{name}");
+            assert!(diagnostics.events.is_empty(), "{name}");
+            assert!(diagnostics.acls.is_empty(), "{name}");
+            assert!(diagnostics.channel_apis.is_empty(), "{name}");
             upstream.shutdown().await;
         });
     }
@@ -1600,14 +1561,7 @@ fn direct_execution_invalid_base_url_is_rejected_by_terminal_catalog() {
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         router
-            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
-                base_url: Some("http://user:secret@127.0.0.1:1/v1".to_string()),
-                use_proxy: None,
-                is_enabled: None,
-                is_default: None,
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .corrupt_channel_base_url_for_test("http://user:secret@127.0.0.1:1/v1".to_string())
             .await;
         router
             .app_state
@@ -1672,13 +1626,13 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router.retire_default_source_for_test().await;
+        router.set_provider_enabled(false).await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
             .await;
 
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let request_id = assert_downstream_request_identity(&response);
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -1694,33 +1648,19 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
         assert_eq!(record.visibility, ResponseVisibility::NotVisible);
         assert_eq!(
             record.error_code.as_deref(),
-            Some("provider_configuration_error")
+            Some("unsupported_capability_error")
         );
-        assert_eq!(record.provider_id, Some(router.provider_id));
-        assert_eq!(record.model_id, Some(router.model_id));
-        assert!(record.source_id.is_none());
+        assert!(record.provider_id.is_none());
         assert!(record.provider_key_id.is_none());
-        assert!(record.upstream_request_target.is_none());
+        assert!(record.actual_upstream_url_for_test().is_none());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database(),
             &request_id,
         )
         .await
         .expect("missing Source diagnostics should persist");
-        assert_eq!(
-            diagnostics
-                .events
-                .iter()
-                .map(|event| event.kind.as_str())
-                .collect::<Vec<_>>(),
-            vec!["ACL_ALLOWED", "SOURCE_SELECTION_FAILED"]
-        );
-        assert_eq!(diagnostics.sources.len(), 1);
-        assert!(!diagnostics.sources[0].selected);
-        assert_eq!(
-            diagnostics.sources[0].selection_failure.as_deref(),
-            Some("PROVIDER_DEFAULT_MISSING")
-        );
+        assert!(diagnostics.events.is_empty());
+        assert!(diagnostics.channel_apis.is_empty());
         upstream.shutdown().await;
     });
 }
@@ -1748,16 +1688,7 @@ fn direct_execution_proxy_requirement_without_configuration_fails_closed() {
             .await,
         );
         router.app_state = Arc::new(app_state);
-        router
-            .update_source_operation(UpdateUpstreamSourceData {
-                base_url: None,
-                use_proxy: Some(true),
-                is_enabled: None,
-                is_default: None,
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
-            .await;
+        router.update_channel_connection(None, Some(true)).await;
         router
             .app_state
             .secret_encryption()

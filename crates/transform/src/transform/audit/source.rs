@@ -387,6 +387,15 @@ pub(in crate::transform) fn validate_downstream_request(
                             TransformSemanticUnit::RequestEnvelope,
                         ));
                     }
+                    if block
+                        .get("cache_control")
+                        .is_some_and(|value| !value.is_null())
+                    {
+                        record_minor_drop(
+                            TransformPhase::RequestDecode,
+                            TransformSemanticUnit::Metadata,
+                        );
+                    }
                 }
             }
             if data.get("system").and_then(Value::as_str) == Some("") {

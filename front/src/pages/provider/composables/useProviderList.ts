@@ -7,7 +7,7 @@ import * as providerRuntimeService from "@/services/providerRuntime";
 import * as providerService from "@/services/providers";
 import { useProviderStore } from "@/store/providerStore";
 import { useProviderBalanceStore } from "@/store/providerBalanceStore";
-import type { ProviderRuntimeLevel, ProviderSummaryItem, UpstreamSource } from "@/services/types";
+import type { ProviderRuntimeLevel, ProviderSummaryItem } from "@/services/types";
 import type { ProviderRuntimeLevelMap, ProviderSummaryCard } from "../types";
 import { aggregateProviderRuntimeLevels } from "./providerRuntimeAggregation";
 import { useLifecycleDialog } from "@/composables/useLifecycleDialog";
@@ -25,16 +25,6 @@ export function useProviderList() {
   const providerRuntimeLevelMap = ref<ProviderRuntimeLevelMap>({});
 
   const providers = computed(() => store.providers);
-  const sourcesByProviderId = computed(() => {
-    const result = new Map<number, UpstreamSource[]>();
-    for (const source of store.sources) {
-      const entries = result.get(source.provider_id) ?? [];
-      entries.push(source);
-      result.set(source.provider_id, entries);
-    }
-    return result;
-  });
-
   const summaryCards = computed<ProviderSummaryCard[]>(() => {
     const total = store.providers.length;
     const enabled = store.providers.filter((item) => item.is_enabled).length;
@@ -92,7 +82,6 @@ export function useProviderList() {
     try {
       await Promise.all([
         store.fetchProviders(),
-        store.fetchProviderSources(),
         loadRuntimeLevels(),
       ]);
     } catch (err: unknown) {
@@ -127,7 +116,6 @@ export function useProviderList() {
 
   return {
     providers,
-    sourcesByProviderId,
     isLoading,
     error,
     providerRuntimeLevelMap,

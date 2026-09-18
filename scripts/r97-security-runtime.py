@@ -59,7 +59,7 @@ MC_IMAGE = (
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SQLITE_BASELINE = ROOT / "crates/database/migrations/sqlite_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"
 POSTGRES_BASELINE = ROOT / "crates/database/migrations/postgres_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"
-RESOURCE_V1_FIXTURE = ROOT / "server/src/service/admin/portable_config/fixtures/r9_4_v1_package.hex"
+RESOURCE_V1_FIXTURE = ROOT / "crates/database/tests/fixtures/r99_schema/r9_4_v1_package.hex"
 
 
 class HarnessError(RuntimeError):
@@ -1171,25 +1171,20 @@ class RuntimeHarness:
             "POST",
             "/ai/manager/api/provider/bootstrap",
             json_body={
-                "initial_source": {
-                    "profile_type": "OPENAI_COMPATIBLE",
-                    "base_url": upstream_base,
-                    "use_proxy": False,
-                    "is_enabled": True,
-                    "is_default": True,
-                    "chat_completions_enabled": True,
-                    "embeddings_enabled": False,
-                    "rerank_enabled": False,
+                "channel_type": "OPENAI_COMPATIBLE",
+                "channel_config": {
+                    "channel_type": "OPENAI_COMPATIBLE",
+                    "config": {"base_url": upstream_base, "use_proxy": False},
                 },
-                "credential_secret": instance.secrets["provider_secret"],
+                "credential": instance.secrets["provider_secret"],
                 "credential_description": "R9.7 isolated runtime fixture",
-                "public_name": f"r97-{instance.layout}-model",
+                "model_name": f"r97-{instance.layout}-model",
                 "name": f"R9.7 {instance.layout} provider",
-                "key": f"r97-{instance.layout}-provider",
-                "upstream_model_name": "r97-upstream-model",
+                "provider_key": f"r97-{instance.layout}-provider",
+                "real_model_name": "r97-upstream-model",
                 "model_kind": "CHAT",
                 "billing_mode": "FREE",
-                "save_and_test": False,
+                "perform_check": False,
             },
             authenticated=True,
         )

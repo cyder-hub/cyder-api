@@ -553,6 +553,38 @@ mod tests {
     }
 
     #[test]
+    fn unrestricted_policy_preserves_absolute_expiry_and_verifier_only_identity() {
+        let mut aggregate = aggregate();
+        aggregate.root.revision = 0;
+        aggregate.current.version_no = 1;
+        aggregate.current.is_enabled = true;
+        aggregate.current.expires_at = Some(123456);
+        aggregate.current.default_action = Action::Allow;
+        aggregate.current.rate_limit_rpm = None;
+        aggregate.current.max_concurrent_requests = None;
+        aggregate.current.quota_daily_requests = None;
+        aggregate.current.quota_daily_tokens = None;
+        aggregate.current.quota_monthly_tokens = None;
+        aggregate.acl.clear();
+        aggregate.credentials = vec![credential(100, false)];
+        aggregate.validate().unwrap();
+        assert_eq!(aggregate.current.expires_at, Some(123456));
+        assert_eq!(aggregate.active_credential().unwrap().id, 100);
+        assert_eq!(
+            aggregate
+                .active_credential()
+                .unwrap()
+                .api_key_hash
+                .as_deref(),
+            Some("hash-100")
+        );
+        assert_eq!(
+            aggregate.active_credential().unwrap().revealable_secret(),
+            Err(VersionedApiKeyError::CredentialNotRevealable)
+        );
+    }
+
+    #[test]
     fn rotation_keeps_root_and_rejects_old_cache_identity() {
         let aggregate = aggregate();
         let previous = aggregate.current_auth_cache_identity().unwrap();

@@ -55,7 +55,7 @@
   "utility_rejections": {
     "countTokens": {
       "status": 400,
-      "body": {"error":{"code":400,"message":"Action 'countTokens' is only supported for Gemini-compatible providers.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNSUPPORTED_CAPABILITY_ERROR","domain":"cyder.gateway","metadata":{"request_id":"$REQUEST_ID","cyder_code":"unsupported_capability_error"}}]}},
+      "body": {"error":{"code":400,"message":"Channel API planning failed: unsupported_operation.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNSUPPORTED_CAPABILITY_ERROR","domain":"cyder.gateway","metadata":{"request_id":"$REQUEST_ID","cyder_code":"unsupported_capability_error"}}]}},
       "cors": true
     }
   }

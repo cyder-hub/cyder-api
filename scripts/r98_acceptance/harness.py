@@ -292,18 +292,21 @@ def bootstrap_configuration(
     provider = manager.expect(
         "POST", "/ai/manager/api/provider/bootstrap",
         json_body={
-            "initial_source": {
-                "profile_type": "OPENAI_COMPATIBLE",
-                "base_url": f"http://host.docker.internal:{upstream_port}/{upstream_token}/v1",
-                "use_proxy": False, "is_enabled": True, "is_default": True,
-                "chat_completions_enabled": True, "embeddings_enabled": False, "rerank_enabled": False,
+            "channel_type": "OPENAI_COMPATIBLE",
+            "channel_config": {
+                "channel_type": "OPENAI_COMPATIBLE",
+                "config": {
+                    "base_url": f"http://host.docker.internal:{upstream_port}/{upstream_token}/v1",
+                    "use_proxy": False,
+                },
             },
-            "credential_secret": instance.secrets["provider_secret"],
+            "credential": instance.secrets["provider_secret"],
             "credential_description": "R9.8 isolated deterministic upstream",
-            "public_name": f"r98-{instance.layout}-model",
-            "name": f"R9.8 {instance.layout} provider", "key": f"r98-{instance.layout}-provider",
-            "upstream_model_name": "r98-upstream-model", "model_kind": "CHAT",
-            "billing_mode": "FREE", "save_and_test": False,
+            "model_name": f"r98-{instance.layout}-model",
+            "name": f"R9.8 {instance.layout} provider",
+            "provider_key": f"r98-{instance.layout}-provider",
+            "real_model_name": "r98-upstream-model", "model_kind": "CHAT",
+            "billing_mode": "FREE", "perform_check": False,
         },
         authenticated=True,
     )

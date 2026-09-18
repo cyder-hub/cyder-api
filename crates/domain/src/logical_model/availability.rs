@@ -165,22 +165,18 @@ pub enum AvailabilityStage {
     LogicalAcl,
     TargetResolution,
     OperationCapability,
-    SourceSelection,
-    UpstreamOperation,
-    ProtocolBridge,
+    ChannelApiAvailability,
     RequestPatch,
 }
 
 impl AvailabilityStage {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 7] = [
         Self::LogicalModelState,
         Self::ApiKeyState,
         Self::LogicalAcl,
         Self::TargetResolution,
         Self::OperationCapability,
-        Self::SourceSelection,
-        Self::UpstreamOperation,
-        Self::ProtocolBridge,
+        Self::ChannelApiAvailability,
         Self::RequestPatch,
     ];
 
@@ -191,10 +187,8 @@ impl AvailabilityStage {
             Self::LogicalAcl => 2,
             Self::TargetResolution => 3,
             Self::OperationCapability => 4,
-            Self::SourceSelection => 5,
-            Self::UpstreamOperation => 6,
-            Self::ProtocolBridge => 7,
-            Self::RequestPatch => 8,
+            Self::ChannelApiAvailability => 5,
+            Self::RequestPatch => 6,
         }
     }
 }
@@ -240,14 +234,9 @@ pub enum AvailabilityReasonCode {
     OperationSupported,
     OperationModelKindMismatch,
     SuffixOperationNotApplicable,
-    SourceSelected,
-    SourceSelectionUnavailable,
-    SourceSelectionInvariant,
-    UpstreamOperationSupported,
-    UpstreamOperationUnsupported,
-    UpstreamProfileInvariant,
-    ProtocolBridgeSupported,
-    ProtocolBridgeUnsupported,
+    ChannelConfigInvalid,
+    ChannelApiAvailable,
+    ChannelApiUnavailable,
     PatchPlanExecutable,
     PatchSuffixUnavailable,
     PatchConfigurationConflict,
@@ -257,7 +246,7 @@ pub enum AvailabilityReasonCode {
 }
 
 impl AvailabilityReasonCode {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 29] = [
         Self::LogicalModelEnabled,
         Self::LogicalModelDisabled,
         Self::ApiKeyNotSelected,
@@ -278,14 +267,9 @@ impl AvailabilityReasonCode {
         Self::OperationSupported,
         Self::OperationModelKindMismatch,
         Self::SuffixOperationNotApplicable,
-        Self::SourceSelected,
-        Self::SourceSelectionUnavailable,
-        Self::SourceSelectionInvariant,
-        Self::UpstreamOperationSupported,
-        Self::UpstreamOperationUnsupported,
-        Self::UpstreamProfileInvariant,
-        Self::ProtocolBridgeSupported,
-        Self::ProtocolBridgeUnsupported,
+        Self::ChannelConfigInvalid,
+        Self::ChannelApiAvailable,
+        Self::ChannelApiUnavailable,
         Self::PatchPlanExecutable,
         Self::PatchSuffixUnavailable,
         Self::PatchConfigurationConflict,
@@ -419,7 +403,7 @@ mod tests {
                 .iter()
                 .map(|stage| stage.canonical_order())
                 .collect::<Vec<_>>(),
-            (0_u8..9).collect::<Vec<_>>()
+            (0_u8..7).collect::<Vec<_>>()
         );
         assert_eq!(
             serde_json::to_value(AvailabilityStage::ALL).unwrap(),
@@ -429,13 +413,11 @@ mod tests {
                 "LOGICAL_ACL",
                 "TARGET_RESOLUTION",
                 "OPERATION_CAPABILITY",
-                "SOURCE_SELECTION",
-                "UPSTREAM_OPERATION",
-                "PROTOCOL_BRIDGE",
+                "CHANNEL_API_AVAILABILITY",
                 "REQUEST_PATCH"
             ])
         );
-        assert_eq!(AvailabilityReasonCode::ALL.len(), 34);
+        assert_eq!(AvailabilityReasonCode::ALL.len(), 29);
         assert_eq!(
             serde_json::to_value(AvailabilityReasonCode::ALL.as_slice()).unwrap(),
             serde_json::json!([
@@ -459,14 +441,9 @@ mod tests {
                 "OPERATION_SUPPORTED",
                 "OPERATION_MODEL_KIND_MISMATCH",
                 "SUFFIX_OPERATION_NOT_APPLICABLE",
-                "SOURCE_SELECTED",
-                "SOURCE_SELECTION_UNAVAILABLE",
-                "SOURCE_SELECTION_INVARIANT",
-                "UPSTREAM_OPERATION_SUPPORTED",
-                "UPSTREAM_OPERATION_UNSUPPORTED",
-                "UPSTREAM_PROFILE_INVARIANT",
-                "PROTOCOL_BRIDGE_SUPPORTED",
-                "PROTOCOL_BRIDGE_UNSUPPORTED",
+                "CHANNEL_CONFIG_INVALID",
+                "CHANNEL_API_AVAILABLE",
+                "CHANNEL_API_UNAVAILABLE",
                 "PATCH_PLAN_EXECUTABLE",
                 "PATCH_SUFFIX_UNAVAILABLE",
                 "PATCH_CONFIGURATION_CONFLICT",

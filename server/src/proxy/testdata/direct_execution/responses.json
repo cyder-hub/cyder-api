@@ -1,6 +1,6 @@
 {
   "protocol":"RESPONSES",
-  "profile_type":"OPENAI",
+  "channel_type":"OPENAI_COMPATIBLE",
   "downstream_path":"/responses/v1/responses",
   "downstream_stream_path":"/responses/v1/responses",
   "downstream_auth":"bearer",

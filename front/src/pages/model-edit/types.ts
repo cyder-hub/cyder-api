@@ -1,9 +1,9 @@
 import type {
   BillingMode,
   ModelBillingReadiness,
+  ModelChannelSummary,
   ModelKind,
   ModelRateCardSummary,
-  ModelSourceConfigSummary,
 } from "@/services/types";
 
 export interface EditingModelData {
@@ -18,5 +18,5 @@ export interface EditingModelData {
   rate_card?: ModelRateCardSummary | null;
   is_enabled: boolean;
   direct_access_enabled: boolean;
-  source_config?: ModelSourceConfigSummary;
+  channel?: ModelChannelSummary;
 }

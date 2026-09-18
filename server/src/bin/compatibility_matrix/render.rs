@@ -16,6 +16,11 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
         "\nUnversioned downstream routes are compatibility aliases for the current `/v1` semantics. They are not a protocol-version claim; a future `/v2` may become the alias target without removing the unversioned route."
     )
     .unwrap();
+    writeln!(
+        output,
+        "\nEvidence rows with R1—R9 release IDs are frozen historical labels. Source/Profile terminology inside those rows describes the contract proved at that release and is not a current configuration authority; current execution is owned by the R10.1 Channel contract below."
+    )
+    .unwrap();
 
     writeln!(output, "\n## Protocol boundaries\n").unwrap();
     writeln!(output, "- Matrix schema: v{}", matrix.schema_version).unwrap();
@@ -139,7 +144,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
             .full_second_schema_audit,
         transform_contract
             .unknown_field_policy
-            .strict_target_profile_exception
+            .strict_target_contract_exception
     )
     .unwrap();
     writeln!(
@@ -197,163 +202,80 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     )
     .unwrap();
 
-    let source_contract = &matrix.upstream_source_contract;
-    writeln!(output, "\n## Upstream Source contract\n").unwrap();
+    let channel_contract = &matrix.channel_contract;
+    writeln!(output, "\n## Channel contract\n").unwrap();
     writeln!(
         output,
-        "- Owner: `{}`; aggregate field `{}` has `{}` cardinality and `{}` identity. Source state is `{}`, default semantics are `{}`, and Profile mutability is `{}`.",
-        source_contract.owner,
-        source_contract.aggregate_field,
-        source_contract.source_cardinality,
-        source_contract.source_identity,
-        source_contract.source_state,
-        source_contract.default_semantics,
-        source_contract.profile_mutability
+        "- Owner: `{}`; instances are `{}` owned; APIs are `{}` and their mutability is `{}`.",
+        channel_contract.owner,
+        channel_contract.instance_owner,
+        channel_contract.api_owner,
+        channel_contract.api_mutability,
     )
     .unwrap();
     writeln!(
         output,
-        "- Family uniqueness is `{}`; disabled Sources reserve family capacity: `{}`; deleted Sources release it: `{}`.",
-        source_contract.family_uniqueness,
-        source_contract.disabled_source_reserves_family,
-        source_contract.deleted_source_releases_family
+        "- Selection order: `{}`; retry or fallback is absent: `{}`. Credentials remain `{}` scoped and `{}`; models are `{}`.",
+        channel_contract.selection_order.join(" -> "),
+        channel_contract.no_retry_or_fallback,
+        channel_contract.credential_scope,
+        channel_contract.credential_representation,
+        channel_contract.model_scope,
     )
     .unwrap();
     writeln!(
         output,
-        "- Selection order: `{}`; no fallback after selection: `{}`. Credentials remain `{}` scoped and `{}` representation; models use `{}`.",
-        source_contract.selection_order.join(" -> "),
-        source_contract.no_fallback_after_selection,
-        source_contract.credential_scope,
-        source_contract.credential_representation,
-        source_contract.model_scope
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "- Model owner: `{}`; Request Patch scope: `{}`; Reasoning scope: `{}`; configuration owner: `{}`.",
-        source_contract.model_owner,
-        source_contract.request_patch_scope,
-        source_contract.reasoning_scope,
-        source_contract.config_owner
+        "- Request Patch scope: `{}`; ordinary Portable state: `{}`.",
+        channel_contract.request_patch_scope,
+        channel_contract.portable_state,
     )
     .unwrap();
     writeln!(
         output,
         "- Evidence: {}.",
-        source_contract.evidence.join(", ")
+        channel_contract.evidence.join(", ")
     )
     .unwrap();
 
-    writeln!(output, "\n## Upstream Source profiles\n").unwrap();
+    writeln!(output, "\n## Code-owned channels and APIs\n").unwrap();
     writeln!(
         output,
-        "| Profile type | Upstream protocol | Dialect | Auth | Endpoint |"
+        "| Channel | Rules | Credential | Config | Default API root | Override | API | Request contract | Operation | Wire | Stream | Default generation | Auth | Endpoint | Constraint | Response adapter |"
     )
     .unwrap();
-    writeln!(output, "| --- | --- | --- | --- | --- |").unwrap();
-    for profile in &matrix.upstream_source_profiles {
-        writeln!(
-            output,
-            "| {} | {} | `{}` | `{}` | `{}` |",
-            profile_label(profile.profile_type),
-            upstream_label(profile.upstream_protocol),
-            profile.dialect,
-            profile.auth,
-            profile.endpoint
-        )
-        .unwrap();
+    writeln!(
+        output,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    )
+    .unwrap();
+    for channel in &matrix.channels {
+        for api in &channel.apis {
+            writeln!(
+                output,
+                "| {} | `{}` | `{}` | `{}` | {} | `{}` | `{}` | `{}` | `{}` | {} | `{}` | `{}` | `{}` | `{}` | `{}` | `{}` |",
+                channel_label(channel.channel_type),
+                channel.rules_version,
+                channel.credential_form,
+                channel.config_shape,
+                channel
+                    .default_base_url
+                    .as_deref()
+                    .unwrap_or("required explicit / deployment"),
+                channel.allows_base_url_override,
+                api.api_id.as_str(),
+                api.request_contract,
+                api.operation.as_str(),
+                upstream_label(api.upstream_protocol),
+                api.supports_streaming,
+                api.default_generation,
+                api.auth,
+                api.endpoint,
+                api.constraint_policy,
+                api.response_adapter,
+            )
+            .unwrap();
+        }
     }
-
-    writeln!(output, "\n## OpenAI-wire Profile contracts\n").unwrap();
-    writeln!(
-        output,
-        "| Profile | Base URL requirement | Default Base URL | Customizable | Auth | Chat | Chat field policy | Embeddings | Embeddings field policy | Rerank | Rerank field policy | Evidence |"
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
-    )
-    .unwrap();
-    for profile in &matrix.openai_wire_profiles {
-        writeln!(
-            output,
-            "| {} | `{}` | {} | `{}` | `{}` | {} | `{}` | {} | `{}` | {} | `{}` | {} |",
-            profile_label(profile.profile_type),
-            profile.base_url_requirement.label(),
-            profile.default_base_url.as_deref().unwrap_or("—"),
-            profile.base_url_customizable,
-            profile.auth,
-            operation_contract_label(&profile.chat),
-            profile.chat.field_policy,
-            operation_contract_label(&profile.embeddings),
-            profile.embeddings.field_policy,
-            operation_contract_label(&profile.rerank),
-            profile.rerank.field_policy,
-            profile.evidence.join(", ")
-        )
-        .unwrap();
-    }
-
-    let gemini_contract = &matrix.gemini_wire_contract;
-    writeln!(output, "\n## Gemini-wire Profile and surface contract\n").unwrap();
-    writeln!(
-        output,
-        "| Profile | Auth | Model collection |\n| --- | --- | --- |"
-    )
-    .unwrap();
-    for profile in &gemini_contract.profiles {
-        writeln!(
-            output,
-            "| {} | `{}` | `{}` |",
-            profile_label(profile.profile_type),
-            profile.auth,
-            profile.endpoint
-        )
-        .unwrap();
-    }
-    writeln!(output, "\n### Model operations\n").unwrap();
-    writeln!(output, "| Action | Suffix | Query |\n| --- | --- | --- |").unwrap();
-    for operation in &gemini_contract.operations {
-        writeln!(
-            output,
-            "| `{}` | `{}` | `{}` |",
-            operation.action,
-            operation.suffix,
-            operation.query.as_deref().unwrap_or("—")
-        )
-        .unwrap();
-    }
-    writeln!(
-        output,
-        "\n- Exposed Gemini downstream surface: {}.",
-        gemini_contract.downstream_surface.exposed.join(", ")
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "- Prohibited Gemini downstream products: {}.",
-        gemini_contract.downstream_surface.prohibited.join(", ")
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "- Models execution: `{}`; countTokens allowed upstreams: {}.",
-        gemini_contract.downstream_surface.models_execution,
-        join_upstream(
-            &gemini_contract
-                .downstream_surface
-                .count_tokens_allowed_upstreams
-        )
-    )
-    .unwrap();
-    writeln!(
-        output,
-        "- Evidence: {}.",
-        gemini_contract.evidence.join(", ")
-    )
-    .unwrap();
 
     let usage_contract = &matrix.usage_fact_contract;
     writeln!(output, "\n## UsageFact contract\n").unwrap();
@@ -566,6 +488,11 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     }
 
     writeln!(output, "\n## Evidence registry\n").unwrap();
+    writeln!(
+        output,
+        "R3–R9 IDs and test references are frozen historical release labels. Words such as `source` or `profile` inside those identifiers do not describe a current runtime authority; current routing and execution authority is the R10.1 Channel contract above.\n"
+    )
+    .unwrap();
     writeln!(output, "| ID | Kind | Reference | Summary |").unwrap();
     writeln!(output, "| --- | --- | --- | --- |").unwrap();
     for item in &matrix.evidence {
@@ -676,15 +603,16 @@ const fn upstream_label(value: UpstreamProtocol) -> &'static str {
     }
 }
 
-const fn profile_label(value: UpstreamProfileType) -> &'static str {
+const fn channel_label(value: ChannelType) -> &'static str {
     match value {
-        UpstreamProfileType::Openai => "OpenAI",
-        UpstreamProfileType::Gemini => "Gemini",
-        UpstreamProfileType::Vertex => "Vertex",
-        UpstreamProfileType::OpenaiCompatible => "OpenAICompatible",
-        UpstreamProfileType::Anthropic => "Anthropic",
-        UpstreamProfileType::Responses => "Responses",
-        UpstreamProfileType::GeminiOpenai => "GeminiOpenAI",
+        ChannelType::Openai => "OpenAI",
+        ChannelType::Anthropic => "Anthropic",
+        ChannelType::Gemini => "Gemini",
+        ChannelType::VertexAi => "VertexAI",
+        ChannelType::OpenaiCompatible => "OpenAICompatible",
+        ChannelType::ResponsesCompatible => "ResponsesCompatible",
+        ChannelType::AnthropicCompatible => "AnthropicCompatible",
+        ChannelType::GeminiCompatible => "GeminiCompatible",
     }
 }
 
@@ -708,18 +636,6 @@ const fn incompatible_behavior_label(value: IncompatibleUpstreamBehavior) -> &'s
         IncompatibleUpstreamBehavior::NotApplicable => "not_applicable",
         IncompatibleUpstreamBehavior::PreSendReject => "pre_send_reject",
     }
-}
-
-fn operation_contract_label(operation: &OpenAiWireOperationContract) -> String {
-    format!(
-        "{} (default {})",
-        operation.availability.label(),
-        if operation.default_enabled {
-            "enabled"
-        } else {
-            "disabled"
-        }
-    )
 }
 
 const fn evidence_kind_label(value: EvidenceKind) -> &'static str {
@@ -752,4 +668,3 @@ fn verify_rendered(expected: &str, actual: &str) -> Result<(), String> {
         ))
     }
 }
-

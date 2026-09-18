@@ -27,9 +27,6 @@ pub enum CostAnalysisGapCodeV1 {
     Overflow,
     ContextResolutionFailed,
     InternalRatingFailure,
-    ReportedCostMissing,
-    ReportedCostInvalid,
-    ReportedCurrencyMismatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -79,16 +79,9 @@
       "limitModel": "Limit Model",
       "models": "Models",
       "apiKeys": "API Keys",
-      "sources": "Sources",
+      "channel": "Channel",
       "balance": "Balance",
       "status": "Status"
-    },
-    "sources": {
-      "count": "{count} sources",
-      "enabled": "{count} enabled",
-      "default": "Default",
-      "noDefault": "No default source",
-      "manage": "Manage Sources"
     },
     "confirmDelete": "Are you sure you want to delete the provider '{name}'?",
     "deleteFailed": "Failed to delete provider: {error}"
@@ -169,7 +162,7 @@
     },
     "deleteProvider": {
       "title": "Delete Provider {name}?",
-      "description": "The Provider and all owned Models, Sources, credentials, Logical Models, ACL rules, patches, and bindings shown below will be handled atomically. Historical evidence remains.",
+      "description": "The Provider and all owned Models, credentials, Logical Models, ACL rules, and Request Patches shown below will be handled atomically. Historical evidence remains.",
       "confirm": "Delete Provider"
     }
   },
@@ -204,13 +197,10 @@
     },
     "diagnostic": {
       "invalid_base_name": "Invalid Logical base name",
-      "invalid_source_selection_mode": "Invalid Source selection mode",
       "invalid_suffix": "Invalid Request Patch suffix",
       "invalid_public_name": "Invalid derived public name",
       "public_name_conflict": "Public name has multiple Logical owners",
-      "missing_target_model": "Logical target Model is missing",
-      "missing_declared_source": "Declared Source is missing",
-      "invalid_source_binding": "Model Source binding is invalid"
+      "missing_target_model": "Logical target Model is missing"
     }
   },
   "dashboard": {
@@ -259,7 +249,7 @@
       "loadFailed": "Period data is temporarily unavailable"
     },
     "latestFx": { "title": "Latest FX rates" },
-    "activeRuntime": { "title": "Active providers in the last hour", "provider": "Provider / Source", "requests": "Requests", "successRate": "Success rate", "latency": "Latency", "lastRequest": "Last request" },
+    "activeRuntime": { "title": "Active providers in the last hour", "provider": "Provider / Channel API", "requests": "Requests", "successRate": "Success rate", "latency": "Latency", "lastRequest": "Last request" },
     "sections": {
       "resources": {
         "title": "Resources"
@@ -317,8 +307,8 @@
     },
     "runtime": {
       "providers": "Runtime Providers",
-      "sources": "Runtime Sources",
-      "enabledSources": "Enabled Sources",
+      "channelApis": "Runtime Channel APIs",
+      "enabledChannelApis": "Enabled Channel APIs",
       "windowDetail": "Window: {window}",
       "degradedHint": "Observed latency or error-rate degradation",
       "noTrafficHint": "No traffic in this window",
@@ -528,235 +518,9 @@
   },
   "portableConfigPage": {
     "title": "Portable Config",
-    "description": "Move the gateway's portable configuration between clean instances with an encrypted, reviewed package.",
-    "notBackup": "This is not a backup. It does not include runtime facts, request evidence, artifacts, Manager credentials, ACLs, balances, limits, or transaction history.",
-    "scope": {
-      "title": "Migration scope",
-      "included": "Included",
-      "includedDescription": "Provider connectivity, physical and Logical Models, Request Patch variants, current and scheduled Rate Card versions, Pricing Adjustment intervals, and eligible downstream API Key authentication material.",
-      "excluded": "Always excluded",
-      "excludedDescription": "Database identity, revisions, runtime history, Manager authentication, ACL rules, limits, balances, credit facts, and external connectivity checks.",
-      "keyRule": "Downstream API Key rule",
-      "keyRuleDescription": "Only enabled, non-deleted, non-expired keys with valid authentication material are exported. The same presented string can authenticate after import; verifier-only keys cannot be revealed.",
-      "resetRule": "Imported keys are enabled with ALLOW and no limits. ACL and Credit state are rebuilt by policy; new METERED keys start with zero credit and may need an administrator top-up."
-    },
-    "status": {
-      "title": "Portable Config status",
-      "loading": "Loading Portable Config status...",
-      "unavailable": "Portable Config status is temporarily unavailable.",
-      "lastImportAt": "Applied at {date}",
-      "activation": {
-        "NO_IMPORT": "No import recorded",
-        "ACTIVE": "Imported configuration active",
-        "RESTART_REQUIRED": "Restart required"
-      },
-      "eligibility": {
-        "CLEAN": "Configuration target is clean",
-        "NON_EMPTY": "Configuration target is not empty"
-      },
-      "lastImport": "Last committed import",
-      "noImport": "No committed import receipt"
-    },
-    "export": {
-      "title": "Export a package",
-      "description": "Create one encrypted Container V1 / Resource V2 package. Keep the passphrase separate from the Manager password and store it only in your password manager.",
-      "passphrase": "Package passphrase",
-      "passphrasePlaceholder": "15–128 characters",
-      "confirm": "Confirm package passphrase",
-      "confirmPlaceholder": "Enter the same passphrase again",
-      "mismatch": "The package passphrases do not match.",
-      "passphraseLength": "Use 15–128 Unicode characters without trimming.",
-      "submit": "Create encrypted package",
-      "working": "Creating package...",
-      "success": "Package created and downloaded.",
-      "keys": "Exported keys: {count}",
-      "skippedDisabled": "Disabled keys skipped: {count}",
-      "skippedDeleted": "Deleted keys skipped: {count}",
-      "skippedExpired": "Expired keys skipped: {count}",
-      "skippedInvalidCredential": "Invalid credentials skipped: {count}"
-    },
-    "import": {
-      "title": "Import a package",
-      "description": "Inspect the outer metadata, review the server-owned Resource V2 Preview, then confirm the complete Apply. The target configuration domain must be clean.",
-      "chooseFile": "Choose a .cyderpc package",
-      "chooseFileHint": "The file stays in this tab's memory and is cleared when it changes, when you cancel, or after Apply.",
-      "noFile": "No package selected",
-      "selectedFile": "Selected package",
-      "passphrase": "Package passphrase",
-      "passphrasePlaceholder": "Enter the package passphrase",
-      "confirmPassphrase": "Confirm package passphrase",
-      "confirmPassphrasePlaceholder": "Enter the same passphrase again",
-      "mismatch": "The package passphrases do not match.",
-      "passphraseLength": "Use 15–128 Unicode characters without trimming.",
-      "stepsLabel": "Portable Config import steps",
-      "inspect": "Inspect metadata",
-      "inspecting": "Inspecting...",
-      "preview": "Load server Preview",
-      "previewing": "Loading Preview...",
-      "apply": "Apply after restart review",
-      "applying": "Applying...",
-      "cancel": "Clear import",
-      "confirmation": "I understand this import creates fresh target identities, resets governance state, and requires a process restart before the configuration becomes active.",
-      "confirmationDescription": "Apply is disabled until a valid Preview is present and this confirmation is checked.",
-      "restartRequired": "Apply has committed the package. Wait for the operator to restart the process before using imported runtime configuration."
-    },
-    "inspect": {
-      "warningTitle": "Untrusted metadata",
-      "warningDescription": "Inspect validates only bounded outer metadata and transport integrity. It does not decrypt the package or prove its business contents.",
-      "verified": "Outer structure and transport digest are valid.",
-      "fileSize": "File size",
-      "ciphertext": "Ciphertext length",
-      "modules": "Module entries",
-      "schema": "Resource schema",
-      "exportedAt": "Package timestamp: {date}"
-    },
-    "preview": {
-      "title": "Server-owned Preview",
-      "ready": "READY_TO_APPLY",
-      "target": "Target eligibility",
-      "modulesTitle": "Resources to import",
-      "detailsTitle": "Safe resource details",
-      "detailsDescription": "Names, states, dependencies, and bounded credential hints are shown for review; URLs, patch content, IDs, Secrets, and verifier digests remain hidden.",
-      "providersTitle": "Providers",
-      "sourcesTitle": "Sources",
-      "credentialsTitle": "Provider credentials",
-      "enabled": "Enabled",
-      "disabled": "Disabled",
-      "default": "Default",
-      "sourceDependencies": "Model dependencies: {physical}; Patch dependencies: {patches}",
-      "modelsTitle": "Physical Models",
-      "modelDependencies": "Source bindings: {selections}; defaults: {defaults}",
-      "logicalModelsTitle": "Logical Models",
-      "targetModel": "Target: {target}",
-      "patchTitle": "Patch variants",
-      "ruleCount": "{count} rules",
-      "costTitle": "Rate Cards and versions",
-      "versionCount": "{count} versions",
-      "rateParts": "Bands: {bands}; items: {items}; windows: {windows}",
-      "bindingsTitle": "Model Rate Card bindings",
-      "pricingAdjustmentsTitle": "Pricing Adjustments",
-      "downstreamKeysTitle": "Downstream API Keys",
-      "keysTitle": "Downstream API Key plan",
-      "dependencies": "The server validates resource relationships and compatibility before Apply. No package identity or sensitive value is shown here.",
-      "willImportLabel": "Will import",
-      "skippedExistingLabel": "Existing verifier skipped",
-      "skippedExpiredLabel": "Expired at Preview time",
-      "plaintextLabel": "Plaintext credentials",
-      "verifierOnlyLabel": "Verifier-only credentials",
-      "willImport": "Will import: {count}",
-      "skippedExisting": "Existing verifier skipped: {count}",
-      "skippedExpired": "Expired at Preview time: {count}",
-      "plaintext": "Plaintext credentials: {count}",
-      "verifierOnly": "Verifier-only credentials: {count}",
-      "resetTitle": "Governance reset warnings",
-      "resetGovernance": "New keys use enabled, ALLOW, and no limits.",
-      "zeroCredit": "New Credit Accounts start at zero; METERED usage may require a top-up.",
-      "noReveal": "Verifier-only keys preserve authentication but cannot be revealed.",
-      "dispositionsTitle": "Compatibility dispositions",
-      "none": "No additional compatibility warnings."
-    },
-    "steps": {
-      "inspect": "Inspect",
-      "preview": "Preview",
-      "apply": "Apply",
-      "restart": "Restart"
-    },
-    "modules": {
-      "PROVIDER_CONNECTIVITY": "Provider connectivity",
-      "PHYSICAL_MODEL": "Physical Model",
-      "LOGICAL_MODEL": "Logical Model",
-      "REQUEST_PATCH": "Request Patch",
-      "COST_CONFIGURATION": "Cost configuration",
-      "DOWNSTREAM_API_KEY": "Downstream API Keys"
-    },
-    "compatibility": {
-      "provider_connectivity": "Provider connectivity",
-      "physical_model": "Physical Model",
-      "logical_model": "Logical Model",
-      "request_patch": "Request Patch",
-      "cost_configuration": "Cost configuration",
-      "downstream_api_key.credential": "Downstream key authentication",
-      "downstream_api_key.governance": "Downstream key governance",
-      "provider_connectivity.source_credential_ref": "Source credential binding",
-      "database_identity": "Target identity",
-      "unknown": "Compatibility field",
-      "PRESERVED": "Preserved",
-      "MAPPED": "Mapped",
-      "RESET_WITH_WARNING": "Reset with warning",
-      "BLOCKED": "Blocked",
-      "dispositionDescription": "The server has reviewed this compatibility boundary."
-    },
-    "counts": {
-      "providers": "Providers",
-      "sources": "Sources",
-      "provider_credentials": "Provider credentials",
-      "physical_models": "Physical Models",
-      "source_bindings": "Source bindings",
-      "logical_models": "Logical Models",
-      "patch_variants": "Patch variants",
-      "patch_rules": "Patch rules",
-      "rate_cards": "Rate Cards",
-      "rate_versions": "Rate Card versions",
-      "price_bands": "Price bands",
-      "price_items": "Price items",
-      "time_windows": "Time windows",
-      "model_rate_card_bindings": "Model Rate Card bindings",
-      "pricing_adjustments": "Pricing Adjustments",
-      "api_keys": "API Keys"
-    },
-    "target": {
-      "providerConnectivity": "Provider connectivity",
-      "physicalModel": "Physical Model",
-      "logicalModel": "Logical Model",
-      "requestPatch": "Request Patch",
-      "costConfiguration": "Cost configuration"
-    },
-    "receipt": {
-      "title": "Committed receipt",
-      "outcome": "Outcome: {outcome}",
-      "appliedAt": "Applied at {date}",
-      "resourcesTitle": "Committed resource summary",
-      "inserted": "Inserted API Keys: {count}",
-      "skippedExisting": "Existing keys skipped: {count}",
-      "skippedExpired": "Expired keys skipped: {count}"
-    },
-    "restart": {
-      "title": "Restart required before activation",
-      "description": "The import is committed and the current process is intentionally blocked from observing the new configuration. Health remains available, while readiness, proxy traffic, and unrelated Manager operations stay fail-closed.",
-      "nextStep": "Restart the Cyder process through your deployment procedure. This page does not restart it for you.",
-      "noAction": "No automatic restart is available."
-    },
-    "errors": {
-      "unknown": "The Portable Config operation could not be completed.",
-      "packageTooLarge": "The package is larger than the allowed limit.",
-      "invalidMagic": "The selected file is not a Portable Config package.",
-      "invalidMetadata": "The package metadata is invalid.",
-      "unsupportedVersion": "This package version is not supported. Only Container V1 / Resource V2 packages can be imported.",
-      "unsupportedCrypto": "The package cryptography parameters are not supported.",
-      "invalidLength": "The package length is invalid.",
-      "digestMismatch": "The package transport digest does not match.",
-      "cryptoBusy": "Portable Config cryptography is busy. Retry when the operation is available.",
-      "nothingToExport": "There are no exportable resources.",
-      "authenticationFailed": "The package passphrase or authentication data is invalid.",
-      "manifestInvalid": "The package manifest is invalid.",
-      "dependencyInvalid": "The package dependency graph is invalid.",
-      "domainInvalid": "The package contains invalid domain values.",
-      "targetNotEmpty": "The target configuration domain is not empty.",
-      "previewMismatch": "The Preview no longer matches this package. Load a fresh Preview.",
-      "targetChanged": "The target changed after Preview. Load a fresh Preview.",
-      "applyConflict": "Another import or target change won the Apply race. Load a fresh Preview.",
-      "operationUnavailable": "Portable Config is temporarily unavailable.",
-      "restartRequired": "The process must restart before another package can be applied.",
-      "secretUnavailable": "A required provider credential is unavailable.",
-      "invalidRequest": "The Portable Config request is invalid.",
-      "semanticUnsupported": "A package semantic cannot be mapped safely by this version. Keep the file and resolve the compatibility issue before retrying.",
-      "passphraseTooShort": "The passphrase must contain at least 15 Unicode characters.",
-      "passphraseTooLong": "The passphrase must contain at most 128 Unicode characters.",
-      "inspectFirst": "Inspect the selected package before Preview.",
-      "previewFirst": "Load a fresh Preview before Apply.",
-      "confirmationRequired": "Check the confirmation before Apply.",
-      "browserSaveFailed": "The browser could not save the package."
-    }
+    "unavailable": "Import and export are unavailable during channel development. Portable Config will be rebuilt in R10.10; old packages cannot be imported.",
+    "export": "Export",
+    "import": "Import"
   },
   "fxRatePage": {
     "title": "FX Rates",
@@ -961,7 +725,8 @@
       "apiKey": "API Key",
       "provider": "Provider",
       "model": "Model",
-      "source": "Source",
+      "channelType": "Channel type",
+      "channelApi": "Channel API",
       "logicalModel": "Logical Model",
       "requestedNamespace": "Requested namespace",
       "requestedVariant": "Requested variant",
@@ -1033,29 +798,6 @@
       "billable": "Billable",
       "notBillable": "Not billable"
     },
-    "reportedProfile": {
-      "none": "Not configured",
-      "openRouterUsd": "OpenRouter usage cost (USD)"
-    },
-    "reportedState": {
-      "absent": "Absent",
-      "reported": "Reported",
-      "invalid": "Invalid"
-    },
-    "comparisonState": {
-      "notConfigured": "Not configured",
-      "notComparable": "Not comparable",
-      "comparable": "Comparable"
-    },
-    "comparisonReason": {
-      "producerNotConfigured": "Producer not configured",
-      "reportedCostMissing": "Reported cost missing",
-      "reportedCostInvalid": "Reported cost invalid",
-      "localCostNotRated": "Local cost is not fully rated",
-      "localCurrencyUnavailable": "Local currency unavailable",
-      "currencyMismatch": "Currency mismatch",
-      "comparable": "Comparable"
-    },
     "projection": {
       "title": "Projection freshness",
       "description": "Analysis reads the active immutable projection derived from finalized request evidence.",
@@ -1115,7 +857,7 @@
       "confirm": "Confirm and download",
       "browserSaveFailed": "The browser could not save the generated CSV. Retry the download.",
       "identityTitle": "Identity columns and active scope",
-      "identityDescription": "Every exported row includes request-time requested identity, immutable Logical snapshot/current existence, and actual physical Provider/Model/Source columns.",
+      "identityDescription": "Every exported row includes request-time requested identity, immutable Logical snapshot/current existence, and actual physical Provider/Model/Channel API columns.",
       "requestedIdentity": "Requested identity",
       "logicalIdentity": "Logical identity",
       "physicalIdentity": "Physical identity"
@@ -1182,7 +924,7 @@
       "provider": "Top providers",
       "model": "Top models",
       "apiKey": "Top API Keys",
-      "source": "Top Sources",
+      "channelApi": "Top Channel APIs",
       "logicalModel": "Top requested Logical identity",
       "empty": "No ranked rows in this scope."
     },
@@ -1207,23 +949,7 @@
       "OVERFLOW": "Amount overflow",
       "CONTEXT_RESOLUTION_FAILED": "Rating context resolution failed",
       "INTERNAL_RATING_FAILURE": "Internal rating failure",
-      "REPORTED_COST_MISSING": "Reported cost missing",
-      "REPORTED_COST_INVALID": "Reported cost invalid",
-      "REPORTED_CURRENCY_MISMATCH": "Reported currency mismatch",
       "PROJECTION_INTEGRITY": "Projection integrity issue"
-    },
-    "reported": {
-      "title": "Reported-cost comparison",
-      "configured": "Producer configured",
-      "valid": "Valid reported",
-      "missing": "Reported missing",
-      "invalid": "Reported invalid",
-      "comparable": "Comparable",
-      "mismatch": "Difference observed",
-      "local": "Local cost",
-      "upstream": "Reported cost",
-      "difference": "Difference",
-      "relative": "Relative difference"
     },
     "requests": {
       "title": "Request evidence",
@@ -1263,10 +989,6 @@
       "contextState": "Rating context",
       "rateCard": "Rate Card / version",
       "pricingAdjustment": "Pricing adjustment",
-      "reportedProfile": "Reported producer",
-      "reportedState": "Reported state",
-      "reportedAmount": "Reported amount",
-      "comparison": "Comparison state / reason",
       "snapshotEvidence": "Historical snapshot evidence; current resource data is not substituted.",
       "contextUnavailable": "Historical context unavailable",
       "openRecord": "Open Request Record",
@@ -1291,13 +1013,13 @@
     "editProvider": "Edit Provider",
     "viewRecords": "View Records",
     "activeOnly": "Enabled providers only",
-    "searchPlaceholder": "Search Provider or Source Profile, ID, or base URL",
+    "searchPlaceholder": "Search Provider, Channel API, or API root",
     "empty": "No providers match the current filters.",
     "noData": "No provider runtime data is available yet.",
     "summary": {
       "total": "Total Providers",
-      "totalSources": "Total Sources",
-      "enabledSources": "Enabled Sources",
+      "totalChannelApis": "Total Channel APIs",
+      "enabledChannelApis": "Enabled Channel APIs",
       "healthy": "Healthy",
       "degraded": "Degraded",
       "noTraffic": "No Traffic"
@@ -1352,7 +1074,7 @@
     "table": {
       "provider": "Provider",
       "health": "Health",
-      "source": "Source",
+      "channelApi": "Channel API",
       "runtime": "Runtime",
       "transform": "Transform"
     },
@@ -1368,7 +1090,7 @@
       "viewRecords": "View {count} records with {outcome}"
     },
     "source": {
-      "title": "Source"
+      "title": "Channel API"
     },
     "detail": {
       "statusCode": "Status code",
@@ -1465,7 +1187,8 @@
       "modelIdLabel": "Model",
       "allModels": "All providers and models",
       "allProviderModels": "All {provider} models",
-      "sourceIdLabel": "Source",
+      "channelTypeLabel": "Channel type",
+      "apiIdLabel": "Channel API",
       "providerCredentialIdLabel": "Provider credential",
       "logicalModelIdLabel": "Logical Model",
       "requestedNamespaceLabel": "Requested namespace",
@@ -1685,33 +1408,6 @@
           "UNSETTLED": "Unsettled"
         }
       },
-      "reported": {
-        "title": "Upstream-reported cost",
-        "description": "Reported evidence is independent from local rating and is never used to replace or recalculate a local CostFact.",
-        "details": "Bounded reported evidence details"
-      },
-      "comparison": {
-        "title": "Server comparison",
-        "state": {
-          "COMPARABLE": "Comparable",
-          "DIFFERENCE_ONLY": "Difference only",
-          "INCOMPARABLE": "Incomparable"
-        },
-        "reason": {
-          "LOCAL_ZERO": "Local rated amount is zero, so no ratio is defined",
-          "LOCAL_NOT_RATED": "The local CostFact is not fully rated",
-          "REPORTED_EVIDENCE_MISSING": "No reported evidence was persisted",
-          "REPORTED_ABSENT": "The configured producer observed no reported amount",
-          "REPORTED_INVALID": "The configured producer observed an invalid reported amount",
-          "CURRENCY_MISMATCH": "Local and reported currencies differ"
-        }
-      },
-      "reportedState": {
-        "MISSING": "No evidence",
-        "ABSENT": "Absent",
-        "REPORTED": "Reported",
-        "INVALID": "Invalid"
-      },
       "status": {
         "RATED": "Rated",
         "PARTIALLY_RATED": "Partially rated",
@@ -1786,7 +1482,6 @@
         "pricingAt": "Pricing time",
         "providerId": "Provider ID",
         "modelId": "Model ID",
-        "sourceId": "Source ID",
         "rateCardId": "Rate Card ID",
         "versionId": "Version ID",
         "versionNumber": "Version number",
@@ -1815,12 +1510,6 @@
         "chargeTrigger": "Charge trigger",
         "triggerMatched": "Trigger matched",
         "meter": "Meter",
-        "profile": "Reported producer",
-        "reportedAmount": "Reported amount",
-        "comparisonState": "Comparison state",
-        "difference": "Reported minus local",
-        "differenceRatio": "Server difference ratio",
-        "comparisonReason": "Incomparable reason",
         "rawScalar": "Raw scalar",
         "jsonPath": "JSON path",
         "errorCode": "Evidence error code",
@@ -1862,8 +1551,8 @@
         "no": "No"
       },
       "kinds": {
-        "SOURCE_SELECTED": "Source selected",
-        "SOURCE_SELECTION_FAILED": "Source selection failed",
+        "CHANNEL_API_SELECTED": "Channel API selected",
+        "CHANNEL_API_PLANNING_FAILED": "Channel API planning failed",
         "ACL_ALLOWED": "API Key ACL allowed",
         "ACL_DENIED": "API Key ACL denied",
         "GOVERNANCE_ADMITTED": "Governance admitted",
@@ -1883,10 +1572,15 @@
         "COLLECTION_TRUNCATED": "Evidence collection truncated"
       },
       "fields": {
-        "mode": "Selection mode",
         "downstreamProtocol": "Downstream protocol",
         "reason": "Selection reason",
-        "sourceId": "Source ID",
+        "providerId": "Provider ID",
+        "modelId": "Model ID",
+        "channelType": "Channel type",
+        "apiId": "Channel API",
+        "operation": "Operation",
+        "requestContract": "Request contract",
+        "applicability": "Patch applicability",
         "totalCount": "Total candidates",
         "eligibleCount": "Eligible candidates",
         "protocolMatchCount": "Protocol matches",
@@ -1974,7 +1668,7 @@
         "affectedFields": "Affected usage fields"
       },
       "enum": {
-        "SOURCE": "Source",
+        "CHANNEL_API": "Channel API",
         "API_KEY_ACL": "API Key ACL",
         "API_KEY_GOVERNANCE": "API Key governance",
         "PROVIDER_KEY": "Provider Key",
@@ -2008,23 +1702,24 @@
         "RESPONSES": "Responses",
         "ANTHROPIC": "Anthropic",
         "GEMINI": "Gemini",
-        "INHERIT_ALL": "Inherit all",
-        "EXPLICIT": "Explicit",
+        "GENERATION": "Generation",
+        "responses": "Responses API",
+        "chat_completions": "Chat Completions API",
+        "openai_chat": "OpenAI-compatible Chat API",
+        "ONLY_LEGAL_API": "Only legal API",
+        "LOWEST_LOSS": "Lowest semantic loss",
+        "CHANNEL_DEFAULT": "Channel default",
         "PROTOCOL_MATCH": "Protocol match",
         "PROVIDER_DEFAULT_TRANSFORM": "Provider default transform",
         "MODEL_DEFAULT_TRANSFORM": "Model default transform",
-        "INVALID_MODE_BINDING_STATE": "Invalid mode or binding state",
-        "BINDING_PROVIDER_MISMATCH": "Binding provider mismatch",
-        "BINDING_SOURCE_MISSING": "Bound Source missing",
-        "DUPLICATE_SOURCE": "Duplicate Source",
-        "DUPLICATE_DEFAULT": "Duplicate default",
-        "EXPLICIT_EMPTY": "Explicit selection is empty",
-        "NO_ENABLED_SOURCE": "No enabled Source",
-        "NO_PROTOCOL_MATCH": "No protocol match",
-        "PROVIDER_DEFAULT_MISSING": "Provider default missing",
-        "PROVIDER_DEFAULT_UNAVAILABLE": "Provider default unavailable",
-        "MODEL_DEFAULT_MISSING": "Model default missing",
-        "MODEL_DEFAULT_UNAVAILABLE": "Model default unavailable",
+        "INSTANCE_UNAVAILABLE": "Channel instance unavailable",
+        "UNSUPPORTED_OPERATION": "Unsupported operation",
+        "NO_LEGAL_API": "No legal Channel API",
+        "AMBIGUOUS_API": "Ambiguous Channel API",
+        "UNSUPPORTED_REQUEST_CONTRACT": "Unsupported request contract",
+        "INVALID_PATCH": "Invalid Request Patch",
+        "UNSUPPORTED_CONTROL_FIELD": "Unsupported control field",
+        "CRITICAL_SEMANTIC_MISMATCH": "Critical semantic mismatch",
         "RULE": "Rule",
         "DEFAULT": "Default",
         "ALLOW": "Allow",
@@ -2040,9 +1735,11 @@
         "QUEUE": "Queue",
         "RANDOM": "Random",
         "NO_ENABLED_KEY": "No enabled Provider Key",
-        "SOURCE_BASE": "Source base",
+        "SUPPORTED": "Supported",
+        "RESERVED_NOT_EXPOSED": "Reserved, not exposed",
+        "PROVIDER_BASE": "Provider base",
         "MODEL_BASE": "Model base",
-        "SOURCE_SUFFIX": "Source suffix",
+        "PROVIDER_SUFFIX": "Provider suffix",
         "MODEL_SUFFIX": "Model suffix",
         "EFFECTIVE": "Effective",
         "OVERRIDDEN": "Overridden",
@@ -2585,13 +2282,17 @@
         "providerKey": "Provider identity key",
         "model": "Model",
         "realModel": "Real model",
+        "channelApi": "Frozen Channel API",
+        "requestContract": "Request contract",
+        "providerCredential": "Frozen Provider credential",
+        "requestPatch": "Request Patch executable",
+        "hasConflicts": "has conflicts",
+        "noConflicts": "no conflicts",
         "modelKind": "Model kind",
-        "source": "Source",
         "upstreamProtocol": "Upstream protocol",
         "selectionReason": "Selection reason",
         "tokenFlow": "Input → output tokens",
         "tokenDetails": "Show token details",
-        "sourceUrl": "Source base URL",
         "providerCredentialId": "Provider Credential ID",
         "providerCredentialMask": "Provider Credential mask",
         "httpStatus": "HTTP status",
@@ -2921,7 +2622,6 @@
     "noMappedModel": "Unmapped model",
     "testSuccess": "Model {name} passed the test",
     "testFailed": "Model {name} failed the test",
-    "testUnavailable": "This model has no testable source",
     "searchPlaceholder": "Search by provider, provider key, model name, or real model name",
     "summary": {
       "total": "Total Models",
@@ -2935,7 +2635,7 @@
       "kind": "Kind",
       "realModel": "Real Model",
       "billing": "Billing",
-      "sourceConfig": "Source Config",
+      "channel": "Channel",
       "rateCard": "Rate Card",
       "enabled": "Enabled"
     },
@@ -2943,16 +2643,14 @@
       "provider": "Provider",
       "kind": "Kind",
       "billing": "Billing",
-      "source": "Upstream source type",
+      "channel": "Channel",
       "enabled": "Enabled"
     },
     "billingStatus": {
       "noRateCard": "Metered · No Rate Card",
       "tiers": "{count} additional pricing tiers"
     },
-    "logicalNames": "Logical models",
-    "allSources": "All sources",
-    "sourceWarnings": "{count} warning(s)"
+    "logicalNames": "Logical models"
   },
   "logicalModelPage": {
     "title": "Logical Models",
@@ -3001,7 +2699,7 @@
       "empty": "No public-name cells were returned.",
       "primaryBlocker": "Primary blocker",
       "noBlocker": "No blocker",
-      "selectedSource": "Selected Source",
+      "candidateApis": "Candidate Channel APIs",
       "trace": "Decision trace",
       "unknownReason": "Unknown server reason",
       "flags": {
@@ -3032,9 +2730,7 @@
         "LOGICAL_ACL": "Logical ACL",
         "TARGET_RESOLUTION": "Target resolution",
         "OPERATION_CAPABILITY": "Operation capability",
-        "SOURCE_SELECTION": "Source selection",
-        "UPSTREAM_OPERATION": "Upstream operation",
-        "PROTOCOL_BRIDGE": "Protocol bridge",
+        "CHANNEL_API_AVAILABILITY": "Channel API availability",
         "REQUEST_PATCH": "Request Patch"
       },
       "reasons": {
@@ -3058,14 +2754,9 @@
         "OPERATION_SUPPORTED": "Operation is supported by this Model kind",
         "OPERATION_MODEL_KIND_MISMATCH": "Operation does not apply to this Model kind",
         "SUFFIX_OPERATION_NOT_APPLICABLE": "This suffix does not apply to the operation",
-        "SOURCE_SELECTED": "A Source was selected",
-        "SOURCE_SELECTION_UNAVAILABLE": "No eligible Source is available",
-        "SOURCE_SELECTION_INVARIANT": "Source selection configuration is inconsistent",
-        "UPSTREAM_OPERATION_SUPPORTED": "Selected Source supports the upstream operation",
-        "UPSTREAM_OPERATION_UNSUPPORTED": "Selected Source does not support the upstream operation",
-        "UPSTREAM_PROFILE_INVARIANT": "Selected Source profile is inconsistent",
-        "PROTOCOL_BRIDGE_SUPPORTED": "Protocol bridge is supported",
-        "PROTOCOL_BRIDGE_UNSUPPORTED": "Protocol bridge is unsupported",
+        "CHANNEL_CONFIG_INVALID": "Provider Channel configuration is invalid",
+        "CHANNEL_API_AVAILABLE": "One or more Channel APIs can serve this operation",
+        "CHANNEL_API_UNAVAILABLE": "No Channel API can serve this operation",
         "PATCH_PLAN_EXECUTABLE": "Request Patch plan is executable",
         "PATCH_SUFFIX_UNAVAILABLE": "Request Patch suffix is unavailable",
         "PATCH_CONFIGURATION_CONFLICT": "Request Patch configuration conflicts",
@@ -3080,7 +2771,7 @@
       "loading": "Loading Registry report...",
       "loadFailed": "Failed to load the public-name Registry report.",
       "untrusted": "The Registry contains diagnostics. Proxy model resolution remains fail-closed until the owning roots are repaired.",
-      "sourceCount": "{count} declared Sources",
+      "contractCount": "{count} request contracts",
       "nameCount": "{count} public names",
       "counts": {
         "families": "Families",
@@ -3236,85 +2927,15 @@
     "EMBEDDING": "Embedding",
     "RERANK": "Rerank"
   },
-  "modelSourceConfig": {
-    "title": "Source Config",
-    "helpLabel": "Source Config help",
-    "description": "Choose whether this model follows every visible Source or an explicit, closed Source set. Source selection is deterministic and does not retry another Source after execution starts.",
-    "modeLabel": "Selection mode",
-    "modePlaceholder": "Select a Source selection mode",
-    "modes": {
-      "inheritAll": {
-        "label": "Inherit all Sources"
-      },
-      "explicit": {
-        "label": "Explicit Source set"
-      }
-    },
-    "modeHint": {
-      "inheritAll": "New visible Sources become available automatically. The Provider default is the only fallback after an exact protocol match is unavailable.",
-      "explicit": "Only the checked Sources are available. The model default is the only fallback; an empty set is a valid fail-closed state."
-    },
-    "inheritAllFutureSources": "INHERIT_ALL keeps future non-deleted Sources in scope. Disabled Sources remain visible for governance but are ignored by runtime selection until enabled.",
-    "explicitSourcesTitle": "Declared Sources",
-    "explicitSourcesDescription": "Select Sources and optionally mark one selected Source as the model default. Disabled Sources may remain declared and will be ignored until re-enabled.",
-    "sourceCount": "{count} declared",
-    "selectSource": "Select Source {id}",
-    "enabled": "Enabled",
-    "disabled": "Disabled",
-    "selected": "Declared for this model",
-    "notSelected": "Not declared",
-    "default": "Model default",
-    "makeDefault": "Make default",
-    "clearDefault": "Clear default",
-    "noSources": "No visible Sources are available for this Provider.",
-    "actions": {
-      "explain": "Explain selection"
-    },
-    "warnings": {
-      "invalid_mode_binding_state": "Invalid config",
-      "invalid_mode_binding_stateDescription": "The saved mode and binding state disagree. Review and save a complete Source Config.",
-      "explicit_empty": "Explicit empty",
-      "explicit_emptyDescription": "No Source is declared. Requests for this model fail closed before credentials or network access.",
-      "no_visible_source": "No visible Source",
-      "no_visible_sourceDescription": "The Provider currently has no non-deleted Source visible to this model.",
-      "no_enabled_source": "No enabled Source",
-      "no_enabled_sourceDescription": "Declared Sources exist, but none are enabled for runtime selection.",
-      "model_default_unavailable": "Default unavailable",
-      "model_default_unavailableDescription": "The model default is declared but currently disabled. It will become usable if the Source is enabled again."
-    },
-    "explain": {
-      "title": "Selection explain",
-      "selected": "Selected before runtime validation",
-      "unselectable": "No Source can be selected",
-      "transformRequired": "Transform required",
-      "executionStatus": "Execution diagnostic",
-      "executionReason": "Execution diagnostic reason",
-      "yes": "yes",
-      "no": "no"
-    },
-    "modeConfirm": {
-      "title": "Change Source selection mode?",
-      "toExplicit": "The current visible Sources will be copied into the explicit draft. Future Sources will not be included automatically.",
-      "toInheritAll": "The explicit bindings will be cleared from the draft. All future visible Sources will be included after saving.",
-      "confirm": "Apply mode change"
-    },
-    "impact": {
-      "title": "Replace Source Config?",
-      "description": "This Source selection change removes one or more public names. Review the complete server-owned family impact before applying.",
-      "confirm": "Replace Source Config"
-    },
-    "alert": {
-      "saveSuccess": "Source Config saved successfully.",
-      "saveFailed": "Failed to save Source Config: {error}",
-      "explainFailed": "Failed to explain Source selection: {error}"
-    }
-  },
   "requestPatchVariant": {
     "title": "Request Patches",
-    "description": "Review Source-bound base and suffix Variants, four-layer evaluation, and model overrides.",
+    "description": "Review Provider and Model base/suffix Variants grouped by API request contract, including applicability and conflicts.",
+    "providerTitle": "Provider Request Patches",
+    "modelTitle": "Model Request Patches",
     "actions": {
       "addRule": "Add Rule",
       "addVariant": "Add Variant",
+      "addSuffix": "Add Suffix",
       "addModelRule": "Add Model Rule",
       "addModelSuffix": "Add Model Suffix",
       "allowModel": "Allow this model",
@@ -3339,21 +2960,15 @@
       "title": "Delete Request Patch Variant?",
       "description": "Delete Variant {variant}? Its rules and exposure metadata will no longer be active."
     },
-    "restore": {
-      "title": "Restore Request Patch inheritance?",
-      "description": "Remove the disabled zero-rule override for Variant {variant} and allow the Source suffix to inherit again.",
-      "confirm": "Restore inheritance"
-    },
     "impact": {
       "title": "Apply Request Patch identity change?",
-      "description": "This Variant mutation removes public names. Review the affected owner bases, suffixes, Sources, and Variants before applying.",
+      "description": "Review affected public names, Providers, request contracts, suffixes, and Variants before applying this fingerprint-bound mutation.",
       "confirm": "Apply Variant change"
     },
     "editor": {
       "addTitle": "Add Request Patch Variant",
       "editTitle": "Edit Request Patch Variant",
       "description": "Save the Variant and all of its Rules together. Preview checks conflicts and sensitive targets before persistence.",
-      "readOnlyDescription": "Source Rules are shown as read-only evidence. Model Rules remain independently editable.",
       "suffixPlaceholder": "for example: reasoning",
       "suffixHelp": "Leave empty for the base Variant. Suffixes use lowercase letters, digits, and single hyphens.",
       "enabledHelp": "Disabled suffix Variants can act as model tombstones.",
@@ -3395,29 +3010,20 @@
       "target": "Target",
       "value": "Value",
       "variant": "Variant"
+      ,"requestContract": "API request contract"
     },
     "manager": {
-      "eyebrow": "Source-bound Request Patches",
-      "description": "Manage base and suffix Variants for this Source. Rules, exposure, and runtime evidence stay in the same scope.",
       "loading": "Loading Request Patch Variants...",
       "empty": "No Variants configured.",
-      "emptyDescription": "Add a base or suffix Variant to start documenting this Source's request transformation.",
       "totalVariants": "Variants",
       "totalRules": "Rules",
       "suffixVariants": "Suffix Variants",
       "ruleCount": "{count} Rules"
     },
-    "model": {
-      "noSources": "No Provider Sources are available for this model.",
-      "sourceSummary": "{variants} Variant(s) in this Source scope",
-      "baseDescription": "Base layers resolve Source Base and Model Base configuration.",
-      "suffixDescription": "Suffix layers resolve Source Suffix and Model Suffix configuration.",
-      "sourceRulesReadOnly": "Source Rules (read-only)"
-    },
     "origins": {
-      "SourceBase": "Source Base",
+      "ProviderBase": "Provider Base",
       "ModelBase": "Model Base",
-      "SourceSuffix": "Source Suffix",
+      "ProviderSuffix": "Provider Suffix",
       "ModelSuffix": "Model Suffix"
     },
     "operations": {
@@ -3447,20 +3053,24 @@
       "layers": "Four-layer evaluation",
       "effective": "Effective Rules",
       "conflictTitle": "Request Patch conflicts detected",
-      "conflictDescription": "{count} conflict(s) are present in the Source/model evaluation. Runtime execution fails closed until they are resolved."
+      "conflictDescription": "{count} conflict(s) are present in the Provider/Model evaluation. Runtime execution fails closed until they are resolved."
     },
     "states": {
       "base": "Base",
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "sourceVariant": "Source",
       "modelOverride": "Model override",
       "metadataOverride": "Metadata override",
       "metadataOverrideDescription": "Enabled with no Model Rules. The inherited effective set currently contains {count} Rule(s).",
       "tombstone": "Disabled tombstone",
       "tombstoneDescription": "This disabled zero-rule Variant masks the inherited suffix. Restore deletes the tombstone.",
-      "sourceDisabled": "Source disabled",
-      "unboundDormant": "Unbound / dormant"
+      "unboundDormant": "Unbound / dormant",
+      "contractSupported": "Supported by current channel",
+      "contractDormant": "Not applicable to current channel",
+      "contractDormantDescription": "The Variant is preserved unchanged and can become applicable again after a channel switch.",
+      "executable": "Executable",
+      "notExecutable": "Not executable",
+      "reservedNotExposed": "This suffix still reserves its public-name identity but is not currently exposed in model discovery."
     },
     "status": {
       "Effective": "Effective",
@@ -3468,6 +3078,31 @@
       "Conflicted": "Conflicted",
       "Masked": "Masked",
       "Dormant": "Dormant"
+    },
+    "contracts": {
+      "CHAT_COMPLETIONS": "Chat Completions",
+      "RESPONSES": "Responses",
+      "ANTHROPIC_MESSAGES": "Anthropic Messages",
+      "GEMINI_GENERATE_CONTENT": "Gemini GenerateContent",
+      "GEMINI_COUNT_TOKENS": "Gemini CountTokens",
+      "OPENAI_EMBEDDINGS": "OpenAI Embeddings",
+      "COMPATIBLE_RERANK": "Compatible Rerank"
+    },
+    "applicability": {
+      "APPLICABLE": "Applicable",
+      "UNSUPPORTED_REQUEST_CONTRACT": "Unsupported by channel",
+      "DUPLICATE_SCOPE": "Duplicate scope",
+      "INVALID_RULES": "Invalid for channel"
+    },
+    "violations": {
+      "TemperatureRange": "{target}: temperature is outside the accepted range",
+      "ProbabilityRange": "{target}: probability is outside the accepted range",
+      "PositiveInteger": "{target}: a positive integer is required",
+      "NonNegativeInteger": "{target}: a non-negative integer is required",
+      "GeminiOpenaiTokenBiasUnsupported": "{target}: Gemini OpenAI token bias is unsupported",
+      "InvalidRuleJson": "{target}: the stored JSON is invalid",
+      "RuleBudget": "{target}: the rule budget is exceeded",
+      "KnownParameterShape": "{target}: the known parameter shape is invalid"
     }
   },
   "apiKeyPage": {
@@ -3861,9 +3496,9 @@
   "providerEditPage": {
     "tabs": {
       "base": "Basic",
-      "sources": "Sources",
       "models": "Models",
       "credentials": "Credentials",
+      "patch": "Request Patches",
       "advanced": "Advanced"
     },
     "title": "New Provider",
@@ -3876,12 +3511,13 @@
     "alert": {
       "fetchDetailFailed": "Failed to fetch provider detail for ID {providerId}",
       "loadDataFailed": "Failed to load provider data.",
+      "channelDefinitionsFailed": "Failed to load the server-owned channel definitions.",
+      "channelDefinitionsEmpty": "The server returned no channel definitions.",
       "providerTypeRequired": "Provider Type cannot be empty.",
-      "profileTypeRequired": "Initial Source Profile cannot be empty.",
       "nameRequired": "Name cannot be empty.",
       "providerKeyRequired": "Provider Key cannot be empty.",
-      "baseUrlRequired": "Base URL cannot be empty for this profile.",
       "apiKeyRequired": "API Key cannot be empty.",
+      "credentialRequired": "The channel credential cannot be empty.",
       "modelNameRequired": "Model Name cannot be empty.",
       "baseInfoUpdateSuccess": "Provider base information updated successfully.",
       "createSuccess": "Provider created successfully. You can now add models and API Keys.",
@@ -3910,8 +3546,8 @@
       "providerNotSavedForCheck": "Provider must be saved before a check can be performed.",
       "noApiKeyForCheck": "At least one API Key must be saved to perform a model check.",
       "noModelForCheck": "At least one enabled CHAT model or draft is required for this check.",
-      "noSourceForCheck": "At least one Source must be saved before a check can be performed.",
-      "sourceCheckChatOnly": "Source Check currently supports CHAT models only.",
+      "checkChatOnly": "The simple default check supports enabled CHAT models only.",
+      "credentialIncompatible": "This credential belongs to a different channel credential form.",
       "checkSuccess": "Check successful. The connection is valid.",
       "checkFailed": "Check failed: {error}",
       "apiKeyNameFallback": "Key ending in ...{lastKeyChars}"
@@ -3925,13 +3561,9 @@
         "identityTitle": "Provider Identity",
         "identityDescription": "The provider name and key can still be adjusted after bootstrap."
       },
-      "logicalProvider": {
-        "title": "Logical Provider",
-        "description": "Owns identity, models, credentials, and Source-bound configuration."
-      },
-      "initialSource": {
-        "title": "Initial Source",
-        "description": "The first Source is created with the provider. Add and manage additional Sources from the Sources tab."
+      "provider": {
+        "title": "Provider configuration",
+        "description": "Edit the Provider identity, code-owned channel connection, and independent balance query."
       },
       "advanced": {
         "title": "Advanced",
@@ -3939,11 +3571,21 @@
       },
       "modelsDescription": "Use the list to review and test models. Make configuration changes in the shared model editor."
     },
-    "modelSourceConfig": {
-      "title": "Source Config",
-      "warningCount": "{count} warning(s)",
-      "explicit": "Selected Sources",
-      "selectedCount": "{count} selected"
+    "modelChannel": {
+      "title": "Channel execution",
+      "executable": "Executable",
+      "unavailable": "Unavailable",
+      "failures": {
+        "instance_unavailable": "Provider or model is disabled",
+        "unsupported_operation": "This channel does not support the model operation",
+        "credential_unavailable": "No applicable enabled credential",
+        "no_legal_api": "No legal channel API",
+        "ambiguous_api": "Channel API selection is ambiguous",
+        "unsupported_request_contract": "Request contract is unsupported",
+        "invalid_patch": "An applicable Patch is invalid",
+        "unsupported_control_field": "A request control is unsupported",
+        "critical_semantic_mismatch": "Critical semantics cannot be preserved"
+      }
     },
     "linkedLogical": {
       "title": "Associated Logical Models",
@@ -3960,6 +3602,70 @@
       "providerName": "Provider Name",
       "providerKey": "Provider Key"
     },
+    "channel": {
+      "title": "Channel connection",
+      "type": "Channel type",
+      "typePlaceholder": "Select a channel type",
+      "apiRoot": "API root",
+      "apiRootPlaceholder": "https://gateway.example/v1",
+      "knownRootHelp": "Leave empty to use the server-owned official root; an override replaces only that root.",
+      "compatibleRootHelp": "Enter the complete compatibility root, including its API prefix such as /v1.",
+      "project": "Google Cloud project",
+      "location": "Vertex location",
+      "proxyHelp": "Use the configured global proxy for this channel's upstream requests.",
+      "credentialForm": "Credential form",
+      "defaultCheckApi": "Default simple-check API",
+      "availableApis": "Code-owned APIs",
+      "secretLocalOnly": "Plaintext remains only in this field until submission and is cleared afterward.",
+      "switchTitle": "Channel switch impact",
+      "switchPreserves": "Models, credentials, and Patch versions are preserved. Preview shows items that will not execute on the target channel.",
+      "previewSwitch": "Preview switch",
+      "previewRequired": "Preview the current channel type switch before saving.",
+      "previewFailed": "Channel switch preview failed: {error}",
+      "modelsPreserved": "{count} models preserved",
+      "credentialsPreserved": "{count} credentials preserved",
+      "credentialsIncompatible": "{count} credentials need the target form",
+      "clearedFields": "Connection fields not carried forward: {fields}",
+      "notExecutable": "Not executable on the target channel",
+      "fields": {
+        "BASE_URL": "API root",
+        "PROJECT": "project",
+        "LOCATION": "location"
+      },
+      "credentials": {
+        "API_KEY": "API key",
+        "VERTEX_SERVICE_ACCOUNT": "Vertex service-account JSON"
+      },
+      "types": {
+        "OPENAI": "OpenAI",
+        "ANTHROPIC": "Anthropic",
+        "GEMINI": "Gemini",
+        "VERTEX_AI": "Vertex AI",
+        "OPENAI_COMPATIBLE": "OpenAI-compatible",
+        "RESPONSES_COMPATIBLE": "Responses-compatible",
+        "ANTHROPIC_COMPATIBLE": "Anthropic-compatible",
+        "GEMINI_COMPATIBLE": "Gemini-compatible"
+      },
+      "apis": {
+        "responses": "Responses",
+        "chat_completions": "Chat Completions",
+        "embeddings": "Embeddings",
+        "messages": "Messages",
+        "generate_content": "Generate Content",
+        "count_tokens": "Count Tokens",
+        "openai_chat": "OpenAI Chat",
+        "openai_embeddings": "OpenAI Embeddings",
+        "rerank": "Rerank"
+      },
+      "validation": {
+        "BASE_URL_REQUIRED": "A compatibility API root is required.",
+        "BASE_URL_INVALID": "The API root must be a complete HTTP(S) URL without credentials, query, or fragment.",
+        "PROJECT_REQUIRED": "Google Cloud project is required.",
+        "PROJECT_INVALID": "Project must be a lowercase resource segment using letters, digits, or hyphens.",
+        "LOCATION_REQUIRED": "Vertex location is required.",
+        "LOCATION_INVALID": "Location must be a lowercase resource segment of at most 63 characters."
+      }
+    },
     "quickStart": {
       "labelApiKey": "API Key",
       "labelModelName": "Model Name",
@@ -3970,19 +3676,19 @@
     },
     "balanceQuery": {
       "title": "Balance Query",
-      "description": "Configure this Provider's own balance lookup. It is independent of Sources and query results are never saved.",
+      "description": "Configure this Provider's own balance lookup. It is independent of the channel API root and query results are never saved.",
       "optionsLoading": "Loading authentication and currency options…",
       "optionsFailed": "The complete authentication and currency options could not be loaded. This configuration cannot be saved.",
       "saveOnlyHelp": "Saving does not contact the upstream service. Balances are queried manually from the Provider list.",
       "url": "Query URL",
       "urlPlaceholder": "https://api.example.com/account/balance",
-      "urlHelp": "Enter the complete HTTP(S) GET URL. It is never joined to a Source base URL.",
+      "urlHelp": "Enter the complete HTTP(S) GET URL. It is never joined to the channel API root.",
       "authType": "Authentication",
       "authTypePlaceholder": "Select authentication",
       "currency": "Currency",
       "currencyPlaceholder": "Select currency",
       "useProxy": "Use Global Proxy",
-      "useProxyHelp": "Applies only to balance queries and never inherits a Source proxy setting.",
+      "useProxyHelp": "Applies only to balance queries and is independent of the Channel connection proxy setting.",
       "expression": "Amount Expression",
       "expressionPlaceholder": "num(\"/balance\")",
       "expressionHelp": "Supports only num(JSON Pointer), decimal constants, arithmetic, parentheses, and unary signs.",
@@ -4026,7 +3732,7 @@
       "revealTitle": "Revealed Provider Credential",
       "revealConfirm": "Confirm this plaintext reveal. When authenticator verification is enabled, submit a fresh code before decryption.",
       "secretLocalOnly": "The plaintext is kept only in this dialog and is cleared when it closes.",
-      "providerOwnership": "Credentials belong to the Logical Provider. Every Source for this Provider uses this shared credential pool; Source-level credentials are not supported before 1.0.",
+      "providerOwnership": "Credentials belong to the Provider and are selected from one shared pool for its Channel. Per-API credentials are not supported.",
       "mutationSuccess": "Provider credential updated.",
       "mutationFailed": "The credential operation failed: {error}. The saved state was refreshed because runtime activation may have failed after persistence.",
       "revealFailed": "Failed to reveal provider credential: {error}"
@@ -4034,14 +3740,12 @@
     "labelName": "Name",
     "labelProviderKey": "Provider Key",
     "labelProviderType": "Provider Type",
-    "labelProfileType": "Upstream Profile",
     "labelBaseUrl": "Base URL",
     "labelUseProxy": "Use Proxy",
     "labelEnabled": "Enabled",
     "labelApiKeyMode": "API Key Mode",
     "labelLimitModel": "Limit Model",
     "placeholderProviderType": "Select Provider Type",
-    "placeholderProfileType": "Select Upstream Profile",
     "placeholderApiKeyMode": "Select API Key Mode",
     "apiKeyModes": {
       "QUEUE": "Queue",
@@ -4064,89 +3768,9 @@
     "buttonSaveThisKey": "Save This Key",
     "buttonAddApiKey": "Add API Key",
     "buttonBackToList": "Back to List",
-    "sources": {
-      "title": "Provider Sources",
-      "description": "Manage the base URL, operation availability, reported-cost producer, and persistent enabled/default state for every upstream Source owned by this Provider.",
-      "add": "Add Source",
-      "addTitle": "Add Source",
-      "editTitle": "Edit Source",
-      "drawerDescription": "Source profile is fixed after creation. Update its reported-cost producer, base URL, supported operations, proxy, and runtime flags.",
-      "createHint": "Save the Provider from the Basic tab first. The initial Source is submitted with the bootstrap form.",
-      "zeroWarning": "This Provider has no Sources.",
-      "zeroDescription": "Requests cannot execute until an enabled Source is available. You can add one now; deleting the last Source is allowed.",
-      "profile": "Upstream Profile",
-      "profilePlaceholder": "Select Upstream Profile",
-      "baseUrl": "Base URL",
-      "officialDefault": "Official default",
-      "officialDefaultPlaceholder": "Leave blank to use the official base URL",
-      "officialDefaultHelp": "An empty value uses and persists the profile's official base URL. Enter a custom URL for a proxy or transparent relay.",
-      "reportedCost": {
-        "label": "Reported-cost producer",
-        "help": "OpenRouter reads the terminal upstream usage.cost value as reported USD evidence. This setting does not change the downstream response or local Rate Card pricing.",
-        "compatibleOnly": "Only an OpenAI-compatible Source can select the OpenRouter producer; every other profile is fixed to None.",
-        "options": {
-          "NONE": "None",
-          "OPENROUTER_USAGE_COST_USD": "OpenRouter usage.cost (USD)"
-        }
-      },
-      "operationPathOverride": "Path override",
-      "operationPathPlaceholder": "Optional, for example /v1/embeddings",
-      "operations": {
-        "chatCompletions": {
-          "label": "Chat completions",
-          "help": "Allow this Source to serve the OpenAI-compatible chat completions operation."
-        },
-        "embeddings": {
-          "label": "Embeddings",
-          "help": "Allow this Source to serve embedding models."
-        },
-        "rerank": {
-          "label": "Rerank",
-          "help": "Allow this Source to serve rerank models through its configured path."
-        }
-      },
-      "enabled": "Enabled",
-      "disabled": "Disabled",
-      "default": "Default",
-      "defaultHint": "Only one enabled Source can be the Provider default.",
-      "table": {
-        "profile": "Profile",
-        "baseUrl": "Base URL",
-        "reportedCost": "Reported cost",
-        "state": "State"
-      },
-      "editAction": "Edit Source",
-      "requestPatchAction": "Request Patch",
-      "checkAction": "Check Source",
-      "enableAction": "Enable Source",
-      "disableAction": "Disable Source",
-      "setDefaultAction": "Set Default Source",
-      "unsetDefaultAction": "Unset Default Source",
-      "deleteAction": "Delete Source",
-      "confirmDelete": "Delete Source {target}? The last Source may also be deleted.",
-      "baseUrlRequired": "Base URL cannot be empty for this profile.",
-      "createSuccess": "Source created successfully.",
-      "updateSuccess": "Source updated successfully.",
-      "deleteSuccess": "Source deleted successfully.",
-      "saveFailed": "Failed to save Source: {error}",
-      "deleteFailed": "Failed to delete Source: {error}",
-      "impactUnavailable": "Source impact preview failed: {error}.",
-      "impactDescription": "{changed} protocol selection(s) change; {unselectable} become unselectable. INHERIT_ALL models: {inheritAll}; explicit binding models: {explicit}; explicit defaults: {defaults}. Per protocol changed/unselectable: {protocols}",
-      "deleteImpactDescription": "Deletion requires a fresh server fingerprint. Review removed public names and their Logical, Source, and Variant owners; a failed preview cannot fall back to an ungoverned delete.",
-      "deletePreviewInvalid": "The Source deletion preview did not include the required public-name impact and fingerprint.",
-      "confirmDisable": "Disable Source {target}?",
-      "confirmDisableFallback": "Disabling this Source may make some models unavailable.",
-      "confirmSetDefault": "Set Source {target} as the Provider default?",
-      "confirmSetDefaultFallback": "This changes the Provider default used by INHERIT_ALL models.",
-      "confirmUnsetDefault": "Unset the Provider default for Source {target}?",
-      "confirmUnsetDefaultFallback": "INHERIT_ALL models may become unavailable when no default can satisfy a request.",
-      "confirmDeleteFallback": "Deleting this Source hides it from runtime selection and may affect model availability."
-    },
     "checkDialog": {
       "title": "Choose check targets",
-      "description": "Only enabled Sources, models, and credentials are selected automatically. The row you opened remains the fixed target, even when disabled.",
-      "sourceLabel": "Source",
-      "sourcePlaceholder": "Select an enabled Source",
+      "description": "The saved or draft Channel uses its code-owned default generation API. Choose one enabled model and an applicable credential.",
       "modelLabel": "Model",
       "modelPlaceholder": "Select an enabled saved model",
       "apiKeyLabel": "Provider Key",
@@ -4414,55 +4038,11 @@
       "deleted": "Future Pricing Adjustment deleted."
     }
   },
-  "costFact": {
-    "title": "CostFact",
-    "knownSubtotal": "Known subtotal",
-    "reported": "Reported cost",
-    "status": {
-      "RATED": "Rated",
-      "PARTIALLY_RATED": "Partially rated",
-      "UNRATED": "Unrated",
-      "RATING_FAILED": "Rating failed",
-      "NOT_BILLABLE": "Not billable"
-    },
-    "reportedState": {
-      "ABSENT": "Absent",
-      "REPORTED": "Reported",
-      "INVALID": "Invalid"
-    },
-    "comparisonState": {
-      "COMPARABLE": "Comparable",
-      "DIFFERENCE_ONLY": "Difference only",
-      "INCOMPARABLE": "Incomparable"
-    },
-    "comparisonReason": {
-      "LOCAL_ZERO": "Local amount is zero",
-      "LOCAL_NOT_RATED": "Local CostFact is not fully rated",
-      "REPORTED_EVIDENCE_MISSING": "Reported-cost evidence is missing",
-      "REPORTED_ABSENT": "No reported cost was present",
-      "REPORTED_INVALID": "Reported cost was invalid",
-      "CURRENCY_MISMATCH": "Currencies do not match"
-    },
-    "issue": {
-      "MISSING_BINDING": "Rate Card binding is missing",
-      "MISSING_EFFECTIVE_VERSION": "Effective Rate Card Version is missing",
-      "MISSING_USAGE": "Usage is missing",
-      "MISSING_PRICE": "Price is missing",
-      "TIER_BASIS_UNAVAILABLE": "Tier basis is unavailable",
-      "OVERFLOW": "Rating overflow",
-      "CONTEXT_RESOLUTION_FAILED": "Rating context resolution failed",
-      "INTERNAL_RATING_FAILURE": "Internal rating failure"
-    },
-    "profile": {
-      "NONE": "None",
-      "OPENROUTER_USAGE_COST_USD": "OpenRouter usage.cost (USD)"
-    }
-  },
   "modelEditPage": {
     "title": "Edit Model",
     "buttonViewPricingAdjustments": "Add Price Adjustment",
     "createTitle": "Create Model",
-    "createDescription": "Create the model and its Source Config together. You can refine either part independently later.",
+    "createDescription": "Create a Model under the selected Provider. It executes through that Provider's Channel and code-owned APIs.",
     "loading": "Loading model data...",
     "buttonBackToModels": "Back to Model Library",
     "buttonBackToProviders": "View Providers",
@@ -4471,7 +4051,7 @@
       "unknown": "Unknown Provider",
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "description": "This model belongs to the provider above. Basic fields, Source Config, and Source-bound Request Patches are managed here."
+      "description": "This Model belongs to the Provider above. Manage its basic fields and request-contract Patch variants here; Channel configuration remains Provider-owned."
     },
     "labelModelName": "Model Name",
     "labelRealModelName": "Real Model Name",

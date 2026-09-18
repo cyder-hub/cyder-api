@@ -40,7 +40,10 @@ fn qualitative_reasoning_controls_from_all_public_wires_reach_anthropic_with_exp
             &materialized,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Anthropic,
-            &UpstreamProfileType::Anthropic,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Anthropic,
+                api_id: ChannelApiId::Messages,
+            },
         )
         .expect("mapped OpenAI reasoning must pass final Anthropic validation");
     }
@@ -144,7 +147,10 @@ fn anthropic_target_encodes_images_pdfs_and_text_documents_natively() {
         &openai.value,
         DownstreamProtocol::Openai,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        },
     )
     .expect("encoded OpenAI media must pass the Anthropic final boundary");
     let openai_blocks = openai.value["messages"][0]["content"]
@@ -198,7 +204,10 @@ fn anthropic_target_encodes_images_pdfs_and_text_documents_natively() {
         &responses.value,
         DownstreamProtocol::Responses,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        },
     )
     .expect("encoded Responses documents must pass the Anthropic final boundary");
     let response_blocks = responses.value["messages"][0]["content"]
@@ -242,7 +251,10 @@ fn anthropic_target_encodes_images_pdfs_and_text_documents_natively() {
         &gemini.value,
         DownstreamProtocol::Gemini,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        },
     )
     .expect("encoded Gemini media must pass the Anthropic final boundary");
     let gemini_blocks = gemini.value["messages"][0]["content"]
@@ -446,7 +458,10 @@ fn portable_structured_outputs_from_all_public_wires_reach_anthropic_with_expect
             &transformed.value,
             protocol,
             UpstreamProtocol::Anthropic,
-            &UpstreamProfileType::Anthropic,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Anthropic,
+                api_id: ChannelApiId::Messages,
+            },
         )
         .expect("Anthropic structured target must pass final validation");
 
@@ -578,7 +593,10 @@ fn anthropic_target_rejects_non_schema_conflicts_and_invalid_structured_shapes()
         &invalid_native.value,
         DownstreamProtocol::Anthropic,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        },
     )
     .expect_err("invalid native schema must fail final validation");
 
@@ -593,7 +611,10 @@ fn anthropic_target_rejects_non_schema_conflicts_and_invalid_structured_shapes()
         &patched_cross,
         DownstreamProtocol::Openai,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        },
     )
     .expect_err("cross-wire Patch must not add unsupported structured metadata");
 }
@@ -667,7 +688,10 @@ fn portable_tool_choices_to_anthropic_preserve_none_named_allowed_and_parallel_s
             &materialized,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Anthropic,
-            &UpstreamProfileType::Anthropic,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Anthropic,
+                api_id: ChannelApiId::Messages,
+            },
         )
         .expect("Anthropic portable tool target must pass final validation");
     }
@@ -799,7 +823,10 @@ fn portable_tool_lifecycles_from_all_public_wires_reach_anthropic_with_stable_pa
             &materialized,
             protocol,
             UpstreamProtocol::Anthropic,
-            &UpstreamProfileType::Anthropic,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Anthropic,
+                api_id: ChannelApiId::Messages,
+            },
         )
         .expect("portable tool lifecycle must pass final Anthropic validation");
         assert_eq!(transformed.value, repeated.value, "{protocol:?}");
@@ -851,6 +878,29 @@ fn portable_tool_lifecycles_from_all_public_wires_reach_anthropic_with_stable_pa
             assert_eq!(
                 final_user_blocks[2],
                 json!({"type":"text","text":"summarize"})
+            );
+        } else if protocol == DownstreamProtocol::Responses {
+            assert_eq!(
+                transformed
+                    .summary
+                    .outcome_counts
+                    .get(&TransformOutcomeKind::ControlledLossMinor)
+                    .copied(),
+                Some(4)
+            );
+            assert_eq!(
+                transformed
+                    .summary
+                    .facts
+                    .iter()
+                    .filter(|fact| {
+                        fact.outcome == TransformOutcomeKind::ControlledLossMinor
+                            && fact.semantic_unit == TransformSemanticUnit::Metadata
+                            && fact.action == TransformAction::Drop
+                            && fact.reason_code == TransformReasonCode::UnsupportedContent
+                    })
+                    .count(),
+                4
             );
         } else {
             assert!(!transformed.summary.facts.iter().any(|fact| matches!(
@@ -911,7 +961,10 @@ fn anthropic_target_tool_references_and_result_order_are_strict() {
             &request,
             DownstreamProtocol::Anthropic,
             UpstreamProtocol::Anthropic,
-            &UpstreamProfileType::Anthropic,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Anthropic,
+                api_id: ChannelApiId::Messages,
+            },
         )
         .expect_err("invalid tool references must fail before transport");
     }

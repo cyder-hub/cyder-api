@@ -29,16 +29,7 @@ fn acl_rejection_precedes_missing_proxy_preflight() {
             .await,
         );
         router.app_state = Arc::new(app_state);
-        router
-            .update_source_operation(UpdateUpstreamSourceData {
-                base_url: None,
-                use_proxy: Some(true),
-                is_enabled: None,
-                is_default: None,
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
-            .await;
+        router.update_channel_connection(None, Some(true)).await;
         router
             .app_state
             .secret_encryption()

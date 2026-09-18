@@ -10,12 +10,16 @@ use cyder_database::rate_card::{
     PricingAdjustmentWriter, RateCardV1ReadError, RateCardV1Repository, RateCardV1WriteError,
     RateCardV1Writer,
 };
+use cyder_domain::channel::{
+    ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity, ChannelType,
+    FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+};
 use cyder_domain::cost::rate_card::{
     CurrencyCode, PricingAdjustmentV1, PricingPayloadV1, RateCardAggregateV1, RateCardRootV1,
     RateCardV1Error, RateCardVersionV1, RequestOutcome, ValidatedPricingPayloadV1,
 };
 use cyder_domain::cost::rating::{
-    CostFactDetailV1, RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
+    CostFactDetailV2, RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
     RatingContextState, RatingEngineInput, RatingIssueCode, RatingRequestOutcome, RatingStatus,
     SelectedPriceProfile, rate_cost_fact,
 };
@@ -628,11 +632,42 @@ impl RateCardAdminService {
             validated,
         )
         .map_err(preview_contract_error)?;
+        let (api, request_contract) = match model_kind {
+            ModelKind::Chat => (
+                ChannelApiIdentity {
+                    channel_type: ChannelType::Openai,
+                    api_id: ChannelApiId::Responses,
+                },
+                ApiRequestContractId::Responses,
+            ),
+            ModelKind::Embedding => (
+                ChannelApiIdentity {
+                    channel_type: ChannelType::Openai,
+                    api_id: ChannelApiId::Embeddings,
+                },
+                ApiRequestContractId::OpenaiEmbeddings,
+            ),
+            ModelKind::Rerank => (
+                ChannelApiIdentity {
+                    channel_type: ChannelType::OpenaiCompatible,
+                    api_id: ChannelApiId::Rerank,
+                },
+                ApiRequestContractId::CompatibleRerank,
+            ),
+        };
+        let channel_api = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+            provider_id: 1,
+            provider_version_id: 1,
+            model_id: 1,
+            model_version_id: 1,
+            api,
+            request_contract,
+            rules_version: CHANNEL_RULES_VERSION,
+        })
+        .map_err(preview_contract_error)?;
         let context = RatingContextSnapshot::try_new(
             pricing_at,
-            1,
-            1,
-            1,
+            channel_api,
             Some(
                 RateCardBindingSnapshot::try_new(1, 0, snapshot.rate_card_id())
                     .map_err(preview_contract_error)?,
@@ -1072,7 +1107,7 @@ fn project_pricing_preview(
     } else {
         PricingPreviewCoverage::RequestOnly
     };
-    let detail = CostFactDetailV1::try_from_fact(fact).map_err(preview_contract_error)?;
+    let detail = CostFactDetailV2::try_from_fact(fact).map_err(preview_contract_error)?;
     let selected_band = detail
         .selected_band()
         .map(|selected| PricingPreviewSelectedBand {

@@ -1,6 +1,7 @@
 import type { RuntimeStateBackendStatus } from "./shared";
-import type { TransformSourceDiagnosticsSignal } from "./records";
+import type { TransformProviderApiDiagnosticsSignal } from "./records";
 import type { UsageAggregate } from "./usage";
+import type { ChannelApiId, ChannelType } from "./providers";
 
 export type ProviderRuntimeWindow = "15m" | "1h" | "6h" | "24h";
 
@@ -33,12 +34,9 @@ export interface ProviderRuntimeItem {
   provider_key: string;
   provider_name: string;
   provider_is_enabled: boolean;
-  source_id: number;
-  source_profile_type: string;
-  source_base_url: string;
-  source_use_proxy: boolean;
-  source_is_enabled: boolean;
-  source_is_default: boolean;
+  channel_api: { channel_type: ChannelType; api_id: ChannelApiId };
+  channel_api_root: string;
+  channel_use_proxy: boolean;
   enabled_model_count: number;
   enabled_provider_credential_count: number;
   runtime_level: ProviderRuntimeLevel;
@@ -60,14 +58,14 @@ export interface ProviderRuntimeItem {
   last_error_at: number | null;
   last_error_summary: string | null;
   status_code_breakdown: ProviderRuntimeStatusCodeStat[];
-  transform_diagnostics: TransformSourceDiagnosticsSignal;
+  transform_diagnostics: TransformProviderApiDiagnosticsSignal;
 }
 
 export interface ProviderRuntimeSummary {
   total_provider_count: number;
   enabled_provider_count: number;
-  total_source_count: number;
-  enabled_source_count: number;
+  total_channel_api_count: number;
+  enabled_channel_api_count: number;
   healthy_count: number;
   degraded_count: number;
   no_traffic_count: number;

@@ -67,7 +67,7 @@ export interface RenameLogicalModelPreviewPayload {
 
 export interface RenameLogicalModelApplyPayload
   extends RenameLogicalModelPreviewPayload {
-  contract_version: 1;
+  contract_version: 2;
   state_fingerprint: string;
 }
 
@@ -92,9 +92,7 @@ export type AvailabilityStage =
   | "LOGICAL_ACL"
   | "TARGET_RESOLUTION"
   | "OPERATION_CAPABILITY"
-  | "SOURCE_SELECTION"
-  | "UPSTREAM_OPERATION"
-  | "PROTOCOL_BRIDGE"
+  | "CHANNEL_API_AVAILABILITY"
   | "REQUEST_PATCH";
 
 export type AvailabilityStageStatus =
@@ -124,14 +122,9 @@ export type AvailabilityReasonCode =
   | "OPERATION_SUPPORTED"
   | "OPERATION_MODEL_KIND_MISMATCH"
   | "SUFFIX_OPERATION_NOT_APPLICABLE"
-  | "SOURCE_SELECTED"
-  | "SOURCE_SELECTION_UNAVAILABLE"
-  | "SOURCE_SELECTION_INVARIANT"
-  | "UPSTREAM_OPERATION_SUPPORTED"
-  | "UPSTREAM_OPERATION_UNSUPPORTED"
-  | "UPSTREAM_PROFILE_INVARIANT"
-  | "PROTOCOL_BRIDGE_SUPPORTED"
-  | "PROTOCOL_BRIDGE_UNSUPPORTED"
+  | "CHANNEL_CONFIG_INVALID"
+  | "CHANNEL_API_AVAILABLE"
+  | "CHANNEL_API_UNAVAILABLE"
   | "PATCH_PLAN_EXECUTABLE"
   | "PATCH_SUFFIX_UNAVAILABLE"
   | "PATCH_CONFIGURATION_CONFLICT"
@@ -150,21 +143,24 @@ export type AvailabilityCellConclusion =
   | "BLOCKED"
   | "NOT_APPLICABLE";
 
-export interface AvailabilitySelectedSource {
-  id: number;
-  profile_type:
-    | "OPENAI"
-    | "OPENAI_COMPATIBLE"
-    | "GEMINI"
-    | "VERTEX"
-    | "ANTHROPIC"
-    | "RESPONSES"
-    | "GEMINI_OPENAI";
-  upstream_protocol: AvailabilityDownstreamProtocol;
-  selection_reason:
-    | "PROTOCOL_MATCH"
-    | "PROVIDER_DEFAULT_TRANSFORM"
-    | "MODEL_DEFAULT_TRANSFORM";
+export type AvailabilityChannelType =
+  | "OPENAI"
+  | "ANTHROPIC"
+  | "GEMINI"
+  | "VERTEX_AI"
+  | "OPENAI_COMPATIBLE"
+  | "RESPONSES_COMPATIBLE"
+  | "ANTHROPIC_COMPATIBLE"
+  | "GEMINI_COMPATIBLE";
+
+export interface AvailabilityChannelApi {
+  identity: {
+    channel_type: AvailabilityChannelType;
+    api_id: string;
+  };
+  request_contract: string;
+  patch_applicability: "APPLICABLE" | "UNSUPPORTED_REQUEST_CONTRACT" | "DUPLICATE_SCOPE" | "INVALID_RULES" | null;
+  patch_executable: boolean | null;
 }
 
 export interface AvailabilityCell {
@@ -179,7 +175,7 @@ export interface AvailabilityCell {
   directory_visible: boolean;
   request_usable: boolean | null;
   request_directory_visible: boolean | null;
-  selected_source: AvailabilitySelectedSource | null;
+  candidate_apis: AvailabilityChannelApi[];
 }
 
 export interface AvailabilityLogicalModelSnapshot {

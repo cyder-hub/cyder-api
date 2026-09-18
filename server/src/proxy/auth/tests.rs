@@ -7,7 +7,7 @@ use super::{
 use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use chrono::Utc;
 use cyder_domain::request_evidence::{
-    DiagnosticCollectorV3, DiagnosticDetailV3, GovernanceDimensionV1, RequestRecordId,
+    DiagnosticCollectorV4, DiagnosticDetailV4, GovernanceDimensionV1, RequestRecordId,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -261,7 +261,7 @@ fn governance_diagnostic_mapping_covers_all_dimensions_without_message_parsing()
 
     for (error, dimension, limit, observed, retry_after_ms) in cases {
         let mapped = governance_diagnostic_detail(&error);
-        let mut collector = DiagnosticCollectorV3::new(
+        let mut collector = DiagnosticCollectorV4::new(
             RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
                 .expect("test request ID should be valid"),
         );
@@ -270,7 +270,7 @@ fn governance_diagnostic_mapping_covers_all_dimensions_without_message_parsing()
                 .try_record(ExecutionStage::Governance, 0, mapped.clone())
                 .expect("mapped governance detail should satisfy the sealed contract")
         );
-        let DiagnosticDetailV3::GovernanceRejected(detail) = mapped else {
+        let DiagnosticDetailV4::GovernanceRejected(detail) = mapped else {
             panic!("admission rejection must map to GovernanceRejected")
         };
         assert_eq!(detail.dimension, dimension);
@@ -286,7 +286,7 @@ fn governance_internal_failure_maps_to_stable_kind_without_raw_message() {
     let detail = governance_diagnostic_detail(&ApiKeyGovernanceAdmissionError::Internal(
         PRIVATE_MESSAGE.to_string(),
     ));
-    let mut collector = DiagnosticCollectorV3::new(
+    let mut collector = DiagnosticCollectorV4::new(
         RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
             .expect("test request ID should be valid"),
     );
@@ -296,7 +296,7 @@ fn governance_internal_failure_maps_to_stable_kind_without_raw_message() {
             .expect("mapped governance failure should satisfy the sealed contract")
     );
 
-    assert!(matches!(detail, DiagnosticDetailV3::GovernanceFailed(_)));
+    assert!(matches!(detail, DiagnosticDetailV4::GovernanceFailed(_)));
     let serialized = serde_json::to_string(&detail).expect("diagnostic detail should serialize");
     assert!(!serialized.contains(PRIVATE_MESSAGE));
     assert!(serialized.contains("RUNTIME_STATE_UNAVAILABLE"));

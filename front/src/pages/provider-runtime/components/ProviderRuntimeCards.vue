@@ -6,7 +6,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ProviderRuntimeItem, ProviderRuntimeLevel } from "@/services/types";
 import type { ProviderRuntimeMetric } from "../types";
-import { formatSafeSourceBaseUrl } from "@/utils/sourceEvidence";
 import { providerTransformDiagnosticsView } from "../composables/transformDiagnosticsPresentation";
 
 const props = defineProps<{
@@ -18,7 +17,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  editProvider: [providerId: number, sourceId: number];
+  editProvider: [providerId: number];
   viewRecords: [item: ProviderRuntimeItem];
   viewTransformRecords: [item: ProviderRuntimeItem];
 }>();
@@ -38,7 +37,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
   <div class="grid grid-cols-1 gap-4 xl:hidden">
     <article
       v-for="item in props.items"
-      :key="item.source_id"
+      :key="`${item.provider_id}:${item.channel_api.api_id}`"
       class="rounded-xl border border-gray-200 bg-white"
     >
       <div class="flex flex-col gap-4 px-4 py-4 sm:px-5">
@@ -61,7 +60,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
               variant="ghost"
               size="sm"
               class="h-7 px-2 text-xs text-gray-500"
-              @click="emit('editProvider', item.provider_id, item.source_id)"
+              @click="emit('editProvider', item.provider_id)"
             >
               <Pencil class="mr-1 h-3.5 w-3.5" />
               {{ $t("providerRuntimePage.editProvider") }}
@@ -84,7 +83,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
             </Badge>
             <Badge variant="outline" class="bg-gray-50 text-[11px] text-gray-500">
               {{ $t("providerRuntimePage.metrics.proxy") }}:
-              {{ item.source_use_proxy ? $t("common.yes") : $t("common.no") }}
+              {{ item.channel_use_proxy ? $t("common.yes") : $t("common.no") }}
             </Badge>
           </div>
         </div>
@@ -94,14 +93,14 @@ const transformLabel = (item: ProviderRuntimeItem) => {
         <div class="rounded-lg border border-gray-200 bg-gray-50/60 px-3 py-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-[11px] font-medium uppercase tracking-wide text-gray-500">
-              {{ $t("providerRuntimePage.source.title") }}
+              {{ $t("providerRuntimePage.table.channelApi") }}
             </span>
             <Badge variant="outline" class="font-mono text-[10px]">
-              {{ item.source_profile_type }}
+              {{ item.channel_api.channel_type }} · {{ item.channel_api.api_id }}
             </Badge>
           </div>
-          <p class="mt-2 truncate font-mono text-xs text-gray-600" :title="formatSafeSourceBaseUrl(item.source_base_url, '-')">
-            {{ formatSafeSourceBaseUrl(item.source_base_url, "-") }}
+          <p class="mt-2 truncate font-mono text-xs text-gray-600" :title="item.channel_api_root">
+            {{ item.channel_api_root }}
           </p>
           <div class="mt-3 flex min-w-0 items-center justify-between gap-2 border-t border-gray-200 pt-3">
             <span class="shrink-0 text-[11px] font-medium uppercase tracking-wide text-gray-500">

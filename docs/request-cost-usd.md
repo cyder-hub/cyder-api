@@ -48,9 +48,9 @@ lookup is an independent best effort: a missing USD FX fact, a lookup failure,
 or a checked conversion overflow makes the USD result unavailable while the
 request can still execute when its normal account rules allow it.
 
-The terminal finalizer creates `EvidenceEnvelopeV14`. V14 preserves the
-closed V11, V12, and V13 canonical projections and adds the optional initial
-USD source/valuation capture. If the valuation was unavailable, its source
+The terminal finalizer creates `EvidenceEnvelopeV15`. V15 freezes the selected
+Channel API and request contract alongside the optional initial USD
+source/valuation capture. If the valuation was unavailable, its source
 amount and reason remain in the initial capture when they are known. The
 bounded Evidence writer persists the RequestRecord, UsageFact, original
 CostFact, USD initial payload, successful USD fact, credit settlement,

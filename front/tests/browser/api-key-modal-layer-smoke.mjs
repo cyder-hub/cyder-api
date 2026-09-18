@@ -78,10 +78,8 @@ const provider = {
   provider_key: "openai-main",
   name: "OpenAI Main",
   is_enabled: true,
-  source_count: 0,
-  enabled_source_count: 0,
-  default_source_id: null,
-  default_source_profile_type: null,
+  channel_type: "OPENAI",
+  balance_query_available: false,
 };
 
 const model = {
@@ -96,14 +94,17 @@ const model = {
   model_kind: "CHAT",
   billing_mode: "FREE",
   billing_readiness: "FREE",
-  source_selection_mode: "INHERIT",
-  source_config: {
-    source_selection_mode: "INHERIT",
-    bindings: [],
-    declared_source_count: 0,
-    enabled_source_count: 0,
-    model_default_source_id: null,
-    warnings: [],
+  channel: {
+    provider_id: 7,
+    channel_type: "OPENAI",
+    provider_enabled: true,
+    model_enabled: true,
+    direct_access_enabled: false,
+    model_kind: "CHAT",
+    operation: "GENERATION",
+    executable: true,
+    failure: null,
+    candidate_apis: [],
   },
   rate_card: null,
   is_enabled: true,

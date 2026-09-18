@@ -3,7 +3,7 @@
 use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, RequestOperation,
     RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase, UpstreamOutcome,
-    UpstreamProfileType, UpstreamProtocol,
+    UpstreamProtocol,
 };
 
 use crate::db_object_no_default;
@@ -26,8 +26,8 @@ db_object_no_default! {
         pub(crate) provider_version_id: Option<i64>,
         pub(crate) model_id: Option<i64>,
         pub(crate) model_version_id: Option<i64>,
-        pub(crate) source_id: Option<i64>,
-        pub(crate) source_version_id: Option<i64>,
+        pub(crate) provider_credential_id: Option<i64>,
+        pub(crate) channel_snapshot_record_id: Option<i64>,
         #[diesel(deserialize_as = crate::schema::db_enum::DbRequestOperation)]
         #[diesel(serialize_as = crate::schema::db_enum::DbRequestOperation)]
         pub(crate) operation: RequestOperation,
@@ -101,28 +101,19 @@ pub struct RequestModelHistory {
     pub model_kind: ModelKind,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RequestProviderCredentialHistory {
     pub id: i64,
+    pub credential_form: cyder_domain::channel::ChannelCredentialForm,
     pub key_prefix: String,
     pub key_last4: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct RequestSourceHistory {
-    pub id: i64,
-    pub version_id: i64,
-    pub version_no: i64,
-    pub profile_type: UpstreamProfileType,
-    pub upstream_protocol: UpstreamProtocol,
-    pub provider_credential: Option<RequestProviderCredentialHistory>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RequestTargetHistory {
     pub provider: RequestProviderHistory,
     pub model: RequestModelHistory,
-    pub source: Option<RequestSourceHistory>,
+    pub channel_api: Option<super::RequestChannelApiHistory>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,9 +155,6 @@ pub struct RequestRecordListRow {
     #[cfg(feature = "test-support")]
     #[serde(skip_serializing)]
     pub model_id: Option<i64>,
-    #[cfg(feature = "test-support")]
-    #[serde(skip_serializing)]
-    pub source_id: Option<i64>,
     #[cfg(feature = "test-support")]
     #[serde(skip_serializing)]
     pub provider_key_id: Option<i64>,
@@ -231,14 +219,9 @@ impl RequestRecordListRow {
             #[cfg(feature = "test-support")]
             model_id: test_target.as_ref().map(|value| value.model.id),
             #[cfg(feature = "test-support")]
-            source_id: test_target
-                .as_ref()
-                .and_then(|value| value.source.as_ref())
-                .map(|value| value.id),
-            #[cfg(feature = "test-support")]
             provider_key_id: test_target
                 .as_ref()
-                .and_then(|value| value.source.as_ref())
+                .and_then(|value| value.channel_api.as_ref())
                 .and_then(|value| value.provider_credential.as_ref())
                 .map(|value| value.id),
             #[cfg(feature = "test-support")]
@@ -335,12 +318,6 @@ pub struct RequestRecordRow {
     pub model_kind: Option<ModelKind>,
     #[cfg(feature = "test-support")]
     #[serde(skip_serializing)]
-    pub source_id: Option<i64>,
-    #[cfg(feature = "test-support")]
-    #[serde(skip_serializing)]
-    pub source_profile_type: Option<UpstreamProfileType>,
-    #[cfg(feature = "test-support")]
-    #[serde(skip_serializing)]
     pub provider_key_id: Option<i64>,
     #[cfg(feature = "test-support")]
     #[serde(skip_serializing)]
@@ -379,10 +356,6 @@ pub struct RequestRecordRow {
     pub downstream_route_id: String,
     pub base_requested_model_name: Option<String>,
     pub resolved_patch_suffix: Option<String>,
-    pub source_selection_reason: Option<String>,
-    pub upstream_request_target: Option<String>,
-    pub upstream_request_target_truncated: Option<bool>,
-    pub upstream_request_target_original_bytes: Option<i64>,
     pub upstream_outcome: UpstreamOutcome,
     pub actual_response_mode: ActualResponseMode,
     pub upstream_http_status: Option<i32>,
@@ -408,8 +381,8 @@ impl RequestRecordRow {
         let provider_credential = history
             .target
             .as_ref()
-            .and_then(|target| target.source.as_ref())
-            .and_then(|source| source.provider_credential.clone());
+            .and_then(|target| target.channel_api.as_ref())
+            .and_then(|api| api.provider_credential.clone());
         #[cfg(feature = "test-support")]
         let test_api_key = history.api_key.clone();
         #[cfg(feature = "test-support")]
@@ -457,16 +430,6 @@ impl RequestRecordRow {
             #[cfg(feature = "test-support")]
             model_kind: test_target.as_ref().map(|value| value.model.model_kind),
             #[cfg(feature = "test-support")]
-            source_id: test_target
-                .as_ref()
-                .and_then(|value| value.source.as_ref())
-                .map(|value| value.id),
-            #[cfg(feature = "test-support")]
-            source_profile_type: test_target
-                .as_ref()
-                .and_then(|value| value.source.as_ref())
-                .map(|value| value.profile_type),
-            #[cfg(feature = "test-support")]
             provider_key_id: provider_credential.as_ref().map(|value| value.id),
             #[cfg(feature = "test-support")]
             provider_key_prefix: provider_credential
@@ -506,10 +469,6 @@ impl RequestRecordRow {
             downstream_route_id: detail.downstream_route_id,
             base_requested_model_name: detail.base_requested_model_name,
             resolved_patch_suffix: detail.resolved_patch_suffix,
-            source_selection_reason: detail.source_selection_reason,
-            upstream_request_target: detail.upstream_request_target,
-            upstream_request_target_truncated: detail.upstream_request_target_truncated,
-            upstream_request_target_original_bytes: detail.upstream_request_target_original_bytes,
             upstream_outcome: detail.upstream_outcome,
             actual_response_mode: detail.actual_response_mode,
             upstream_http_status: detail.upstream_http_status,

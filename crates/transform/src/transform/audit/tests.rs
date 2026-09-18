@@ -217,7 +217,7 @@ fn adapter_audit_anthropic_covers_all_non_stream_outcome_classes() {
             && fact.semantic_unit == TransformSemanticUnit::Metadata
     }));
 
-    let preserved = transform_request_data(&crate::test_transform_context(),
+    let rejected_error_state = transform_request_data(&crate::test_transform_context(),
         json!({
             "model": "claude-sonnet",
             "max_tokens": 64,
@@ -230,10 +230,21 @@ fn adapter_audit_anthropic_covers_all_non_stream_outcome_classes() {
         UpstreamProtocol::Responses,
         false,
     )
-    .expect("Anthropic tool error semantics must survive in the Responses output");
+    .expect_err("Anthropic explicit error control has no equivalent Responses field");
     assert_eq!(
-        preserved.value["input"][0]["output"],
-        json!({"error": "bad"})
+        rejected_error_state.reason_code,
+        TransformReasonCode::UnsupportedContent
+    );
+    assert_eq!(
+        rejected_error_state.semantic_unit,
+        TransformSemanticUnit::ToolResult
+    );
+    assert!(
+        rejected_error_state
+            .summary
+            .facts
+            .iter()
+            .any(|fact| fact.outcome == TransformOutcomeKind::ExplicitReject)
     );
 
     let unknown = transform_request_data(

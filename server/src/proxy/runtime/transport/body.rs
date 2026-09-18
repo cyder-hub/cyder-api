@@ -357,6 +357,10 @@ impl Stream for GuardedBodyStream {
         if let Some(ack) = this.pending_ack.take() {
             let _ = ack.send(());
         }
+        if this.terminal_frame_delivered {
+            this.worker.take();
+            return Poll::Ready(None);
+        }
         if let Some(error) = this.poll_terminal_error() {
             return Poll::Ready(Some(Err(error)));
         }
@@ -368,6 +372,7 @@ impl Stream for GuardedBodyStream {
                 if frame.terminal {
                     this.terminal_frame_delivered = true;
                     this.completed = true;
+                    this.receiver.close();
                     if let Some(finalizer) = this.cancellation_finalizer.as_mut() {
                         finalizer.disarm();
                     }

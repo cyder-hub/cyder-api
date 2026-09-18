@@ -20,7 +20,7 @@ use reqwest::header::{ACCEPT, HeaderValue};
 use serde::Serialize;
 use tokio::{
     sync::watch,
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, timeout_at},
 };
 
 use crate::{
@@ -131,8 +131,6 @@ pub(crate) enum ProviderBalanceServiceError {
     PreparationFailed,
     #[error("Provider balance queries are unavailable while the service is shutting down")]
     ShuttingDown,
-    #[error("Provider balance queries require a process restart after Portable Config Apply")]
-    RestartRequired,
 }
 
 struct PreparedProvider {
@@ -155,8 +153,8 @@ impl ProviderBalanceService {
         let mut lifecycle = app_state.subscribe_lifecycle();
         let targets = tokio::select! {
             biased;
-            _ = wait_for_cancellation(app_state, &mut lifecycle) => {
-                return Err(self.unavailable_error(app_state));
+            _ = wait_for_lifecycle_stop(&mut lifecycle) => {
+                return Err(ProviderBalanceServiceError::ShuttingDown);
             }
             result = ProviderBalanceQueryRepository::list_targets(app_state.database()) => {
                 result.map_err(|_| ProviderBalanceServiceError::PreparationFailed)?
@@ -193,21 +191,10 @@ impl ProviderBalanceService {
     }
 
     fn ensure_available(&self, app_state: &AppState) -> Result<(), ProviderBalanceServiceError> {
-        if app_state.portable_config_runtime().restart_required() {
-            return Err(ProviderBalanceServiceError::RestartRequired);
-        }
         if app_state.lifecycle_snapshot().phase != ShutdownPhase::Running {
             return Err(ProviderBalanceServiceError::ShuttingDown);
         }
         Ok(())
-    }
-
-    fn unavailable_error(&self, app_state: &AppState) -> ProviderBalanceServiceError {
-        if app_state.portable_config_runtime().restart_required() {
-            ProviderBalanceServiceError::RestartRequired
-        } else {
-            ProviderBalanceServiceError::ShuttingDown
-        }
     }
 
     async fn query_provider(
@@ -246,7 +233,7 @@ impl ProviderBalanceService {
         let mut lifecycle = app_state.subscribe_lifecycle();
         let permit = tokio::select! {
             biased;
-            _ = wait_for_cancellation(&app_state, &mut lifecycle) => {
+            _ = wait_for_lifecycle_stop(&mut lifecycle) => {
                 return cancelled_key(credential);
             }
             permit = Arc::clone(&self.semaphore).acquire_owned() => {
@@ -260,9 +247,7 @@ impl ProviderBalanceService {
             }
         };
 
-        if app_state.portable_config_runtime().restart_required()
-            || app_state.lifecycle_snapshot().phase != ShutdownPhase::Running
-        {
+        if app_state.lifecycle_snapshot().phase != ShutdownPhase::Running {
             drop(permit);
             return cancelled_key(credential);
         }
@@ -273,7 +258,7 @@ impl ProviderBalanceService {
         let mut lifecycle = app_state.subscribe_lifecycle();
         let outcome = tokio::select! {
             biased;
-            _ = wait_for_cancellation(&app_state, &mut lifecycle) => {
+            _ = wait_for_lifecycle_stop(&mut lifecycle) => {
                 Err(ProviderBalanceQueryError::new(
                     ProviderBalanceQueryErrorCode::Cancelled,
                     "balance query was cancelled",
@@ -629,16 +614,6 @@ fn map_expression_error(error: ProviderBalanceExpressionError) -> ProviderBalanc
     }
 }
 
-async fn wait_for_cancellation(
-    app_state: &AppState,
-    lifecycle: &mut watch::Receiver<LifecycleSnapshot>,
-) {
-    tokio::select! {
-        _ = wait_for_lifecycle_stop(lifecycle) => {}
-        _ = wait_for_restart_required(app_state) => {}
-    }
-}
-
 async fn wait_for_lifecycle_stop(lifecycle: &mut watch::Receiver<LifecycleSnapshot>) {
     loop {
         if lifecycle.borrow().phase != ShutdownPhase::Running {
@@ -647,12 +622,6 @@ async fn wait_for_lifecycle_stop(lifecycle: &mut watch::Receiver<LifecycleSnapsh
         if lifecycle.changed().await.is_err() {
             return;
         }
-    }
-}
-
-async fn wait_for_restart_required(app_state: &AppState) {
-    while !app_state.portable_config_runtime().restart_required() {
-        sleep(Duration::from_millis(10)).await;
     }
 }
 

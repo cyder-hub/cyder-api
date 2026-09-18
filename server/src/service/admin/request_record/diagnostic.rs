@@ -1,5 +1,5 @@
 use cyder_domain::request_evidence::{
-    DiagnosticDetailV3, DiagnosticEventKindV3, DiagnosticScopeV3, MAX_DIAGNOSTIC_EVENTS_V3,
+    DiagnosticDetailV4, DiagnosticEventKindV4, DiagnosticScopeV4, MAX_DIAGNOSTIC_EVENTS_V4,
     TransformOutcomeKind, TransformSegmentV3,
 };
 use cyder_domain::transform_diagnostics::{
@@ -26,7 +26,7 @@ use {
 
 use super::RequestRecordReadError;
 
-pub(crate) const DIAGNOSTICS_API_SCHEMA_VERSION_V3: u16 = 3;
+pub(crate) const DIAGNOSTICS_API_SCHEMA_VERSION_V4: u16 = 4;
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestDiagnosticTimelineView {
@@ -103,10 +103,10 @@ impl TransformEventPresence {
         let mut presence = Self::default();
         for event in events {
             let (segment, summary_outcome, is_issue) = match &event.detail {
-                DiagnosticDetailV3::TransformSegmentSummarized(detail) => {
+                DiagnosticDetailV4::TransformSegmentSummarized(detail) => {
                     (detail.segment, Some(detail.highest_outcome), false)
                 }
-                DiagnosticDetailV3::TransformIssueGrouped(detail) => (detail.segment, None, true),
+                DiagnosticDetailV4::TransformIssueGrouped(detail) => (detail.segment, None, true),
                 _ => continue,
             };
             let evidence = match segment {
@@ -332,9 +332,9 @@ fn inconsistent_diagnostics() -> RequestRecordReadError {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestDiagnosticEventResponse {
     sequence: u16,
-    scope: DiagnosticScopeV3,
+    scope: DiagnosticScopeV4,
     stage: ExecutionStage,
-    kind: DiagnosticEventKindV3,
+    kind: DiagnosticEventKindV4,
     event_schema_version: u16,
     occurred_after_ms: i64,
     summary: String,
@@ -344,7 +344,7 @@ struct RequestDiagnosticEventResponse {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct RequestDiagnosticDetailResponse(pub(crate) DiagnosticDetailV3);
+pub(crate) struct RequestDiagnosticDetailResponse(pub(crate) DiagnosticDetailV4);
 
 #[derive(Serialize)]
 struct EmptyDiagnosticDetailResponse {}
@@ -357,7 +357,9 @@ struct UsageObservationDegradedDetailResponse {
 
 #[derive(Serialize)]
 struct PatchEvaluatedDetailResponse<'a> {
-    source_id: i64,
+    provider_id: i64,
+    request_contract: cyder_domain::channel::ApiRequestContractId,
+    applicability: cyder_domain::request_patch::RequestPatchApplicability,
     model_id: Option<i64>,
     suffix: Option<&'a str>,
     suffix_truncated: Option<bool>,
@@ -367,7 +369,7 @@ struct PatchEvaluatedDetailResponse<'a> {
     applied_count: u32,
     overridden_count: u32,
     conflict_count: u32,
-    failure: Option<cyder_domain::request_evidence::PatchEvaluationFailureKindV1>,
+    failure: Option<cyder_domain::request_evidence::PatchEvaluationFailureKindV2>,
 }
 
 #[derive(Serialize)]
@@ -375,7 +377,7 @@ struct PatchRuleAppliedDetailResponse<'a> {
     variant_id: i64,
     version_id: i64,
     rule_ordinal: u16,
-    origin: cyder_domain::request_evidence::PatchVariantOriginV1,
+    origin: cyder_domain::request_evidence::PatchVariantOriginV2,
     placement: cyder_domain::enums::RequestPatchPlacement,
     target: &'a str,
     target_truncated: bool,
@@ -389,7 +391,7 @@ struct PatchRuleOverriddenDetailResponse<'a> {
     variant_id: i64,
     version_id: i64,
     rule_ordinal: u16,
-    origin: cyder_domain::request_evidence::PatchVariantOriginV1,
+    origin: cyder_domain::request_evidence::PatchVariantOriginV2,
     placement: cyder_domain::enums::RequestPatchPlacement,
     target: &'a str,
     target_truncated: bool,
@@ -405,11 +407,11 @@ struct PatchConflictDetailResponse<'a> {
     lower_variant_id: i64,
     lower_version_id: i64,
     lower_rule_ordinal: u16,
-    lower_origin: cyder_domain::request_evidence::PatchVariantOriginV1,
+    lower_origin: cyder_domain::request_evidence::PatchVariantOriginV2,
     higher_variant_id: i64,
     higher_version_id: i64,
     higher_rule_ordinal: u16,
-    higher_origin: cyder_domain::request_evidence::PatchVariantOriginV1,
+    higher_origin: cyder_domain::request_evidence::PatchVariantOriginV2,
     placement: cyder_domain::enums::RequestPatchPlacement,
     lower_target: &'a str,
     lower_target_truncated: bool,
@@ -426,19 +428,21 @@ impl Serialize for RequestDiagnosticDetailResponse {
         S: Serializer,
     {
         match &self.0 {
-            DiagnosticDetailV3::SourceSelected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::SourceSelectionFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::AclAllowed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::AclDenied(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::GovernanceAdmitted => {
+            DiagnosticDetailV4::ChannelApiSelected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::ChannelApiPlanningFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::AclAllowed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::AclDenied(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::GovernanceAdmitted => {
                 EmptyDiagnosticDetailResponse {}.serialize(serializer)
             }
-            DiagnosticDetailV3::GovernanceRejected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::GovernanceFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::ProviderKeySelected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::ProviderKeySelectionFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::PatchEvaluated(detail) => PatchEvaluatedDetailResponse {
-                source_id: detail.source_id,
+            DiagnosticDetailV4::GovernanceRejected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::GovernanceFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::ProviderKeySelected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::ProviderKeySelectionFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::PatchEvaluated(detail) => PatchEvaluatedDetailResponse {
+                provider_id: detail.provider_id,
+                request_contract: detail.request_contract,
+                applicability: detail.applicability,
                 model_id: detail.model_id,
                 suffix: detail.suffix.as_ref().map(|suffix| suffix.value()),
                 suffix_truncated: detail.suffix.as_ref().map(|suffix| suffix.truncated()),
@@ -451,8 +455,8 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 failure: detail.failure,
             }
             .serialize(serializer),
-            DiagnosticDetailV3::PatchLayer(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::PatchRuleApplied(detail) => PatchRuleAppliedDetailResponse {
+            DiagnosticDetailV4::PatchLayer(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::PatchRuleApplied(detail) => PatchRuleAppliedDetailResponse {
                 variant_id: detail.variant_id,
                 version_id: detail.version_id,
                 rule_ordinal: detail.rule_ordinal,
@@ -465,7 +469,7 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 application_order: detail.application_order,
             }
             .serialize(serializer),
-            DiagnosticDetailV3::PatchRuleOverridden(detail) => PatchRuleOverriddenDetailResponse {
+            DiagnosticDetailV4::PatchRuleOverridden(detail) => PatchRuleOverriddenDetailResponse {
                 variant_id: detail.variant_id,
                 version_id: detail.version_id,
                 rule_ordinal: detail.rule_ordinal,
@@ -480,7 +484,7 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 effective_rule_ordinal: detail.effective_rule_ordinal,
             }
             .serialize(serializer),
-            DiagnosticDetailV3::PatchConflict(detail) => PatchConflictDetailResponse {
+            DiagnosticDetailV4::PatchConflict(detail) => PatchConflictDetailResponse {
                 lower_variant_id: detail.lower_variant_id,
                 lower_version_id: detail.lower_version_id,
                 lower_rule_ordinal: detail.lower_rule_ordinal,
@@ -499,9 +503,9 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 target_relation: detail.target_relation,
             }
             .serialize(serializer),
-            DiagnosticDetailV3::TransformSegmentSummarized(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::TransformIssueGrouped(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::UsageObservationDegraded(detail) => {
+            DiagnosticDetailV4::TransformSegmentSummarized(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::TransformIssueGrouped(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::UsageObservationDegraded(detail) => {
                 UsageObservationDegradedDetailResponse {
                     reason: detail.reason,
                     affected_fields: detail
@@ -512,8 +516,8 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 }
                 .serialize(serializer)
             }
-            DiagnosticDetailV3::BillingDecision(detail) => detail.serialize(serializer),
-            DiagnosticDetailV3::CollectionTruncated(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::BillingDecision(detail) => detail.serialize(serializer),
+            DiagnosticDetailV4::CollectionTruncated(detail) => detail.serialize(serializer),
         }
     }
 }
@@ -522,7 +526,7 @@ impl TryFrom<RequestDiagnosticTimeline> for RequestDiagnosticTimelineView {
     type Error = RequestRecordReadError;
 
     fn try_from(timeline: RequestDiagnosticTimeline) -> Result<Self, Self::Error> {
-        if timeline.events.len() > MAX_DIAGNOSTIC_EVENTS_V3 {
+        if timeline.events.len() > MAX_DIAGNOSTIC_EVENTS_V4 {
             return Err(RequestRecordReadError::InvalidPersistedData(Some(
                 "Request diagnostics exceed the public event limit".to_string(),
             )));
@@ -535,7 +539,7 @@ impl TryFrom<RequestDiagnosticTimeline> for RequestDiagnosticTimelineView {
         let transform_context =
             TransformContextResponse::try_new(&timeline.record_context, &timeline.events)?;
         Ok(Self {
-            diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V3,
+            diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V4,
             request_id: timeline.request_id,
             event_count,
             has_truncation: timeline.has_truncation,

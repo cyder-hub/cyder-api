@@ -6,7 +6,7 @@ fn responses_target_fixtures_define_four_complete_protocols_and_native_evidence(
     let fixtures = responses_target_fixtures();
 
     assert_eq!(target.base_url, "/v1");
-    assert_eq!(target.profile_type, UpstreamProfileType::Responses);
+    assert_eq!(target.channel_type, ChannelType::ResponsesCompatible);
     assert_eq!(target.upstream_path, "/v1/responses");
     assert_eq!(
         fixtures.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
@@ -17,8 +17,8 @@ fn responses_target_fixtures_define_four_complete_protocols_and_native_evidence(
     for (name, fixture) in fixtures {
         validate_fixture(name, &fixture);
         assert_eq!(
-            fixture.profile_type,
-            UpstreamProfileType::Responses,
+            fixture.channel_type,
+            ChannelType::ResponsesCompatible,
             "{name}"
         );
         assert_eq!(fixture.request.upstream_path, "/v1/responses", "{name}");
@@ -39,7 +39,11 @@ fn responses_target_fixtures_define_four_complete_protocols_and_native_evidence(
             assert_eq!(request["model"], "$UPSTREAM_MODEL", "{name}");
             assert_eq!(request["store"], false, "{name}");
         }
-        assert_eq!(fixture.request.upstream["stream"], false, "{name}");
+        if name == "responses" {
+            assert!(fixture.request.upstream.get("stream").is_none(), "{name}");
+        } else {
+            assert_eq!(fixture.request.upstream["stream"], false, "{name}");
+        }
         assert_eq!(fixture.stream.upstream_request["stream"], true, "{name}");
         assert_eq!(
             fixture.non_stream.upstream_response["status"], "completed",

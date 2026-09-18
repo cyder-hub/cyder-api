@@ -61,18 +61,6 @@ const ratingCoverage = computed<StatsStripItem[]>(() => {
   ];
 });
 
-const reportedCoverage = computed<StatsStripItem[]>(() => {
-  const value = props.query?.reported_coverage;
-  if (!value) return [];
-  return [
-    { key: "configured", label: t("costPage.reported.configured"), value: formatNumberValue(value.configured_request_count) },
-    { key: "valid", label: t("costPage.reported.valid"), value: formatNumberValue(value.valid_reported_request_count), tone: "success" },
-    { key: "missing", label: t("costPage.reported.missing"), value: formatNumberValue(value.missing_reported_request_count), tone: value.missing_reported_request_count > 0 ? "warning" : "default" },
-    { key: "invalid", label: t("costPage.reported.invalid"), value: formatNumberValue(value.invalid_reported_request_count), tone: value.invalid_reported_request_count > 0 ? "danger" : "default" },
-    { key: "comparable", label: t("costPage.reported.comparable"), value: formatNumberValue(value.comparable_request_count) },
-  ];
-});
-
 const moneyItems = computed<StatsStripItem[]>(() => {
   const money = props.query?.money;
   if (!money) return [];
@@ -111,7 +99,7 @@ const topDimensions: CostAnalysisTopDimension[] = [
   "PROVIDER",
   "MODEL",
   "API_KEY",
-  "SOURCE",
+  "CHANNEL_API",
   "LOGICAL_MODEL",
 ];
 
@@ -149,7 +137,7 @@ function topTitle(dimension: CostAnalysisTopDimension): string {
   if (dimension === "PROVIDER") return t("costPage.top.provider");
   if (dimension === "MODEL") return t("costPage.top.model");
   if (dimension === "API_KEY") return t("costPage.top.apiKey");
-  if (dimension === "SOURCE") return t("costPage.top.source");
+  if (dimension === "CHANNEL_API") return t("costPage.top.channelApi");
   return t("costPage.top.logicalModel");
 }
 
@@ -164,6 +152,9 @@ function topLabel(row: CostAnalysisTopRow): string {
 }
 
 function topMeta(row: CostAnalysisTopRow): string {
+  if (row.dimension === "CHANNEL_API") {
+    return `${row.channel_type} · ${row.api_id} · P#${row.provider_id}`;
+  }
   if (row.dimension !== "LOGICAL_MODEL") return `#${row.id}`;
   return row.bucket.kind === "LOGICAL_MODEL"
     ? `#${row.bucket.logical_model_id}`
@@ -294,7 +285,7 @@ function contributionClass(value: string): string {
         </div>
       </section>
 
-      <section class="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <section>
         <div class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
           <SectionHeader :title="t('costPage.gaps.title')" />
           <div v-if="query.gaps.length" class="mt-3 space-y-2">
@@ -309,19 +300,6 @@ function contributionClass(value: string): string {
           <p v-else class="mt-3 text-sm text-gray-500">{{ t("costPage.gaps.empty") }}</p>
         </div>
 
-        <div class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
-          <div class="flex flex-wrap items-center gap-2">
-            <SectionHeader :title="t('costPage.reported.title')" />
-            <Badge v-if="viewModel.reported_state === 'MISMATCH'" class="border-amber-200 bg-amber-50 text-amber-700">{{ t("costPage.reported.mismatch") }}</Badge>
-          </div>
-          <StatsStrip :items="reportedCoverage" grid-class="grid-cols-2 sm:grid-cols-3" class="mt-3" />
-          <dl v-if="query.reported_comparison && query.money" class="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-gray-50 p-3 text-sm">
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.reported.local") }}</dt><dd class="mt-1 font-mono text-xs">{{ formatCostMicros(query.reported_comparison.local_cost_micros, query.money.currency_code) }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.reported.upstream") }}</dt><dd class="mt-1 font-mono text-xs">{{ formatCostMicros(query.reported_comparison.reported_cost_micros, query.money.currency_code) }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.reported.difference") }}</dt><dd class="mt-1 font-mono text-xs">{{ formatCostMicros(query.reported_comparison.difference_micros, query.money.currency_code) }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.reported.relative") }}</dt><dd class="mt-1 font-mono text-xs">{{ query.reported_comparison.relative_difference_ppm === null ? t("common.notAvailable") : `${formatNumberValue(query.reported_comparison.relative_difference_ppm)} ppm` }}</dd></div>
-          </dl>
-        </div>
       </section>
     </template>
   </div>

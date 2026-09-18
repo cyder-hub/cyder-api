@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::controller::ManagerApiError;
 use crate::service::admin::transform_diagnostics::{
-    TransformSourceDiagnosticsSignal, TransformSourceDiagnosticsSnapshot,
+    TransformProviderApiDiagnosticsSignal, TransformProviderApiDiagnosticsSnapshot,
 };
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::service::metrics::provider_runtime::{
@@ -22,7 +22,7 @@ use crate::utils::HttpResult;
 struct ProviderRuntimeItemResponse {
     #[serde(flatten)]
     runtime: ProviderRuntimeItem,
-    transform_diagnostics: TransformSourceDiagnosticsSignal,
+    transform_diagnostics: TransformProviderApiDiagnosticsSignal,
 }
 
 #[derive(Debug, Serialize)]
@@ -33,22 +33,22 @@ struct ProviderRuntimeSnapshotResponse {
 
 fn merge_transform_diagnostics(
     items: Vec<ProviderRuntimeItem>,
-    diagnostics: TransformSourceDiagnosticsSnapshot,
+    diagnostics: TransformProviderApiDiagnosticsSnapshot,
 ) -> Vec<ProviderRuntimeItemResponse> {
     let mut signals = diagnostics
         .signals
         .into_iter()
-        .map(|signal| (signal.source_id, signal))
+        .map(|signal| ((signal.provider_id, signal.channel_api), signal))
         .collect::<HashMap<_, _>>();
     items
         .into_iter()
         .map(|runtime| {
-            let source_id = runtime.source_id;
+            let key = (runtime.provider_id, runtime.channel_api);
             ProviderRuntimeItemResponse {
                 runtime,
                 transform_diagnostics: signals
-                    .remove(&source_id)
-                    .unwrap_or_else(|| TransformSourceDiagnosticsSignal::empty(source_id)),
+                    .remove(&key)
+                    .unwrap_or_else(|| TransformProviderApiDiagnosticsSignal::empty(key.0, key.1)),
             }
         })
         .collect()
@@ -79,7 +79,7 @@ async fn provider_runtime_snapshot(
     let diagnostics = app_state
         .admin()
         .transform_diagnostics
-        .source_signals(window, evaluated_at)
+        .provider_api_signals(window, evaluated_at)
         .await?;
 
     if let Some(search) = params.search.as_ref().map(|value| value.trim()) {
@@ -120,20 +120,29 @@ mod tests {
     use crate::config::{CacheBackendType, MetricsConfig, RuntimeStateBackendType};
     use crate::service::app_state::{AppState, create_test_app_state};
     use crate::service::runtime::{RuntimeStateBackendHealth, RuntimeStateBackendStatus};
-    use cyder_database::provider::NewProvider;
-    use cyder_database::provider::NewUpstreamSource;
+    use cyder_database::provider::{NewProvider, NewProviderApiKey, ProviderApiKeyRepository};
     use cyder_database::{
-        TestDatabase,
+        StoredSecretEnvelope, TestDatabase,
         request_record::{RequestRecordRepository, success_record_fixture},
-        transform_diagnostics::TRANSFORM_DIAGNOSTICS_SOURCE_DATA_QUERY_COUNT,
+        transform_diagnostics::TRANSFORM_DIAGNOSTICS_PROVIDER_API_DATA_QUERY_COUNT,
     };
     use cyder_domain::{
-        enums::{DownstreamProtocol, ProviderApiKeyMode, UpstreamProfileType},
-        request_evidence::{
-            DiagnosticCollectorV3, DiagnosticDetailV3, EvidenceEnvelopeV11, TransformAction,
-            TransformIssueDetailV3, TransformOutcomeKind, TransformPhase, TransformReasonCode,
-            TransformSegmentSummaryDetailV3, TransformSegmentV3, TransformSemanticUnit,
+        channel::{
+            ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, CHANNEL_RULES_VERSION,
+            ChannelApiId, ChannelApiIdentity, ChannelConfig, ChannelCredentialForm, ChannelType,
+            FrozenChannelApiIdentity, FrozenChannelApiIdentityInput, KnownApiRootConfig,
         },
+        enums::{DownstreamProtocol, ProviderApiKeyMode},
+        provider::ProviderCredentialSummary,
+        request_evidence::{
+            ChannelApiSelectionReason, DiagnosticCollectorV4, DiagnosticDetailV4,
+            EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, FrozenRequestPatchSnapshot,
+            ModelSnapshot, ProviderSnapshot, RequestRecord, SelectedChannelApiSnapshot,
+            TargetSnapshot, TransformAction, TransformIssueDetailV3, TransformOutcomeKind,
+            TransformPhase, TransformReasonCode, TransformSegmentSummaryDetailV3,
+            TransformSegmentV3, TransformSemanticUnit,
+        },
+        request_patch::evaluate_request_patch_variants_for_channel,
     };
 
     fn with_metrics_config(
@@ -196,29 +205,40 @@ mod tests {
                 is_enabled,
                 created_at: 1,
                 updated_at: 1,
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
-            },
-            &NewUpstreamSource {
-                id: id * 10 + 1,
-                provider_id: id,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: "https://example.com/v1".to_string(),
-                use_proxy: false,
-                chat_completions_enabled: Some(true),
-                chat_completions_path_override: None,
-                embeddings_enabled: Some(true),
-                embeddings_path_override: None,
-                rerank_enabled: Some(false),
-                rerank_path_override: None,
-                is_enabled: true,
-                is_default: true,
-                created_at: 1,
-                updated_at: 1,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+                credential_selection_mode: ProviderApiKeyMode::Queue,
+                channel_type: ChannelType::Openai,
+                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                    base_url_override: Some("https://example.com/v1".to_string()),
+                    use_proxy: false,
+                }),
             },
         )
         .await
         .expect("provider should insert");
+        ProviderApiKeyRepository::insert(
+            database,
+            &NewProviderApiKey {
+                id: id * 10 + 1,
+                provider_id: id,
+                credential_form: ChannelCredentialForm::ApiKey,
+                description: Some("provider runtime fixture".to_string()),
+                key_prefix: "sk-test".to_string(),
+                key_last4: "test".to_string(),
+                encrypted_secret: StoredSecretEnvelope::new(
+                    vec![id as u8],
+                    vec![1; 24],
+                    1,
+                    "a".repeat(64),
+                ),
+                secret_hmac: "b".repeat(64),
+                is_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+            },
+        )
+        .await
+        .expect("provider runtime credential should insert");
         cyder_database::model::ModelRepository::create(
             database,
             id,
@@ -232,12 +252,12 @@ mod tests {
         .expect("provider runtime model should insert");
     }
 
-    async fn insert_provider_without_source(
+    async fn insert_provider_without_model(
         database: &cyder_database::runtime::DatabaseRuntime,
         id: i64,
         is_enabled: bool,
     ) {
-        cyder_database::provider::ProviderRepository::create_optional(
+        cyder_database::provider::ProviderRepository::create(
             database,
             &NewProvider {
                 id,
@@ -246,9 +266,14 @@ mod tests {
                 is_enabled,
                 created_at: 1,
                 updated_at: 1,
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
+                credential_selection_mode: ProviderApiKeyMode::Queue,
+                channel_type: ChannelType::Openai,
+                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                    base_url_override: Some("https://example.com/v1".to_string()),
+                    use_proxy: false,
+                }),
             },
-            None,
         )
         .await
         .expect("provider without source should insert");
@@ -283,15 +308,14 @@ mod tests {
         request_id: &str,
         received_at: i64,
         provider_id: i64,
-        source_id: i64,
         downstream_protocol: DownstreamProtocol,
         with_diagnostics: bool,
         with_attention: bool,
     ) {
-        let mut record = success_record_fixture(request_id, received_at);
-        record.downstream_protocol = downstream_protocol;
+        let mut input = success_record_fixture(request_id, received_at).into_input_for_test();
+        input.downstream_protocol = downstream_protocol;
         if downstream_protocol == DownstreamProtocol::Anthropic {
-            record.downstream_request_url =
+            input.downstream_request_url =
                 cyder_domain::request_evidence::normalize_url("/ai/anthropic/v1/messages");
         }
         let model = cyder_database::model::ModelRepository::get_by_name_and_provider_id(
@@ -305,29 +329,78 @@ mod tests {
         let model = cyder_database::model::ModelVersionedRepository::get(database, model.id)
             .await
             .expect("provider runtime model aggregate should load");
-        let target = record.target.as_mut().expect("success fixture has target");
-        target.provider.id = provider_id;
-        target.provider.version_id = provider_id;
-        target.provider.provider_key = format!("provider-{provider_id}");
-        target.provider.name = format!("Provider {provider_id}");
-        target.model.id = model.root.id;
-        target.model.version_id = model.current.id;
-        target.model.name = model.current.public_name;
-        target.model.real_model_name = model.current.upstream_model_name;
-        target.model.model_kind = model.root.model_kind;
-        let source = target.source.as_mut().expect("success fixture has source");
-        source.id = source_id;
-        source.version_id = source_id;
-        source.provider_credential = None;
+        let channel_api = ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::ChatCompletions,
+        };
+        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+            provider_id,
+            provider_version_id: provider_id,
+            model_id: model.root.id,
+            model_version_id: model.current.id,
+            api: channel_api,
+            request_contract: ApiRequestContractId::ChatCompletions,
+            rules_version: CHANNEL_RULES_VERSION,
+        })
+        .expect("provider runtime frozen API identity should be valid");
+        let patch = FrozenRequestPatchSnapshot::capture(
+            identity,
+            &evaluate_request_patch_variants_for_channel(
+                &[],
+                provider_id,
+                ChannelType::Openai,
+                ApiRequestContractId::ChatCompletions,
+                Some(model.root.id),
+                None,
+            ),
+        )
+        .expect("provider runtime empty Patch evaluation should be executable");
+        let credential = ProviderCredentialSummary {
+            id: provider_id * 10 + 1,
+            provider_id,
+            credential_form: ChannelCredentialForm::ApiKey,
+            description: None,
+            key_prefix: "sk-test".to_string(),
+            key_last4: "test".to_string(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        input.target = Some(TargetSnapshot {
+            provider: ProviderSnapshot {
+                id: provider_id,
+                version_id: provider_id,
+                provider_key: format!("provider-{provider_id}"),
+                name: format!("Provider {provider_id}"),
+            },
+            model: ModelSnapshot {
+                id: model.root.id,
+                version_id: model.current.id,
+                name: model.current.public_name,
+                real_model_name: model.current.upstream_model_name,
+                model_kind: model.root.model_kind,
+            },
+            channel_api: Some(
+                SelectedChannelApiSnapshot::try_new(
+                    identity,
+                    ChannelApiSelectionReason::LowestLoss,
+                    Some(&credential),
+                    Some(patch),
+                )
+                .expect("provider runtime selected API snapshot should be valid"),
+            ),
+        });
+        let record = RequestRecord::try_new(input)
+            .expect("provider runtime RequestRecord fixture should be valid");
         let diagnostics = if with_attention {
-            let mut diagnostics = DiagnosticCollectorV3::new(record.request_id.clone());
+            let mut diagnostics = DiagnosticCollectorV4::new(record.request_id().clone());
             diagnostics
                 .record_transform_segment(
                     cyder_domain::enums::ExecutionStage::UpstreamResponse,
                     5,
                     TransformSegmentV3::NonStreamResponse,
                     vec![
-                        DiagnosticDetailV3::TransformIssueGrouped(TransformIssueDetailV3 {
+                        DiagnosticDetailV4::TransformIssueGrouped(TransformIssueDetailV3 {
                             segment: TransformSegmentV3::NonStreamResponse,
                             phase: TransformPhase::ResponseDecode,
                             semantic_unit: TransformSemanticUnit::ResponseEnvelope,
@@ -338,7 +411,7 @@ mod tests {
                             first_internal_sequence: 1,
                             failure_origin: None,
                         }),
-                        DiagnosticDetailV3::TransformSegmentSummarized(
+                        DiagnosticDetailV4::TransformSegmentSummarized(
                             TransformSegmentSummaryDetailV3 {
                                 segment: TransformSegmentV3::NonStreamResponse,
                                 total_fact_count: 1,
@@ -365,13 +438,13 @@ mod tests {
                 .expect("provider runtime transform attention fixture should be valid");
             diagnostics.into_events()
         } else if with_diagnostics {
-            let mut diagnostics = DiagnosticCollectorV3::new(record.request_id.clone());
+            let mut diagnostics = DiagnosticCollectorV4::new(record.request_id().clone());
             diagnostics
                 .record_transform_segment(
                     cyder_domain::enums::ExecutionStage::UpstreamResponse,
                     5,
                     TransformSegmentV3::NonStreamResponse,
-                    vec![DiagnosticDetailV3::TransformSegmentSummarized(
+                    vec![DiagnosticDetailV4::TransformSegmentSummarized(
                         TransformSegmentSummaryDetailV3 {
                             segment: TransformSegmentV3::NonStreamResponse,
                             total_fact_count: 1,
@@ -399,12 +472,19 @@ mod tests {
         } else {
             Vec::new()
         };
-        let envelope = EvidenceEnvelopeV11::try_new(
-            record.request_id.clone(),
-            record,
-            diagnostics,
-            Vec::new(),
-        )
+        let base = cyder_database::request_record::terminal_envelope_fixture(record.clone())
+            .expect("provider runtime base envelope should be valid");
+        let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+            request_record: record,
+            usage_fact: base.usage_fact().cloned(),
+            billing_context: base.billing_context().cloned(),
+            rating_context: base.rating_context().cloned(),
+            initial_cost_fact: base.initial_cost_fact().cloned(),
+            usd_initial_capture: base.usd_initial_capture().cloned(),
+            terminal_credit: None,
+            diagnostic_events: diagnostics,
+            artifact_initial_manifests: Vec::new(),
+        })
         .expect("Transform runtime fixture should be valid");
         RequestRecordRepository::persist_envelope(database, &envelope)
             .await
@@ -491,7 +571,7 @@ mod tests {
         (async {
             insert_provider(&context, 1, true).await;
             insert_provider(&context, 2, false).await;
-            insert_provider_without_source(&context, 3, true).await;
+            insert_provider_without_model(&context, 3, true).await;
             let app_state = create_test_app_state(context.clone()).await;
 
             let response = send(&app_state, "/provider/runtime/snapshot").await;
@@ -508,34 +588,33 @@ mod tests {
                 Some(2)
             );
             assert_eq!(
-                body.pointer("/data/summary/total_source_count")
+                body.pointer("/data/summary/total_channel_api_count")
                     .and_then(Value::as_i64),
-                Some(1)
+                Some(6)
             );
             assert_eq!(
-                body.pointer("/data/summary/enabled_source_count")
+                body.pointer("/data/summary/enabled_channel_api_count")
                     .and_then(Value::as_i64),
-                Some(1)
+                Some(6)
             );
             assert_eq!(
                 body.pointer("/data/items")
                     .and_then(Value::as_array)
                     .map(Vec::len),
-                Some(1)
+                Some(6)
             );
             assert_eq!(
-                body.pointer("/data/items/0/source_id")
-                    .and_then(Value::as_i64),
-                Some(11)
-            );
-            assert!(body.pointer("/data/items/0/source_key").is_none());
-            assert_eq!(
-                body.pointer("/data/items/0/source_profile_type")
+                body.pointer("/data/items/0/channel_api/channel_type")
                     .and_then(Value::as_str),
                 Some("OPENAI")
             );
             assert_eq!(
-                body.pointer("/data/items/0/source_base_url")
+                body.pointer("/data/items/0/channel_api/api_id")
+                    .and_then(Value::as_str),
+                Some("embeddings")
+            );
+            assert_eq!(
+                body.pointer("/data/items/0/channel_api_root")
                     .and_then(Value::as_str),
                 Some("https://example.com/v1")
             );
@@ -545,9 +624,9 @@ mod tests {
                 Some("no_traffic")
             );
             assert_eq!(
-                body.pointer("/data/items/0/transform_diagnostics/source_id")
-                    .and_then(Value::as_i64),
-                Some(11)
+                body.pointer("/data/items/0/transform_diagnostics/channel_api/api_id")
+                    .and_then(Value::as_str),
+                Some("embeddings")
             );
             assert_eq!(
                 body.pointer("/data/items/0/transform_diagnostics/scope_request_count")
@@ -573,14 +652,14 @@ mod tests {
                 Some(2)
             );
             assert_eq!(
-                body.pointer("/data/summary/total_source_count")
+                body.pointer("/data/summary/total_channel_api_count")
                     .and_then(Value::as_i64),
-                Some(2)
+                Some(9)
             );
             assert_eq!(
-                body.pointer("/data/summary/enabled_source_count")
+                body.pointer("/data/summary/enabled_channel_api_count")
                     .and_then(Value::as_i64),
-                Some(2)
+                Some(6)
             );
             assert_eq!(
                 body.pointer("/data/items")
@@ -619,7 +698,7 @@ mod tests {
                 .pointer("/data/items")
                 .and_then(Value::as_array)
                 .expect("snapshot should contain runtime items");
-            assert_eq!(items.len(), 2);
+            assert_eq!(items.len(), 6);
             for item in items {
                 assert_eq!(
                     item.get("runtime_state_backend_degraded")
@@ -637,7 +716,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_merges_empty_healthy_attention_and_unclassified_source_signals() {
+    async fn snapshot_merges_empty_healthy_attention_and_unclassified_channel_api_signals() {
         let context = TestDatabase::new_sqlite_default(
             "provider-runtime-transform-diagnostics-contract.sqlite",
         )
@@ -653,7 +732,6 @@ mod tests {
                 "84000000-0000-4000-8000-000000000001",
                 now - 3_000,
                 2,
-                21,
                 DownstreamProtocol::Openai,
                 true,
                 false,
@@ -664,7 +742,6 @@ mod tests {
                 "84000000-0000-4000-8000-000000000002",
                 now - 2_000,
                 3,
-                31,
                 DownstreamProtocol::Openai,
                 true,
                 true,
@@ -675,7 +752,6 @@ mod tests {
                 "84000000-0000-4000-8000-000000000003",
                 now - 1_000,
                 4,
-                41,
                 DownstreamProtocol::Anthropic,
                 false,
                 false,
@@ -692,28 +768,36 @@ mod tests {
             let body = response_json(response).await;
             assert_eq!(body["data"]["summary"]["window"], "15m");
             let items = body["data"]["items"].as_array().unwrap();
-            assert_eq!(items.len(), 4);
-            let by_source = items
+            assert_eq!(items.len(), 12);
+            let by_channel_api = items
                 .iter()
-                .map(|item| (item["source_id"].as_i64().unwrap(), item))
+                .map(|item| {
+                    (
+                        (
+                            item["provider_id"].as_i64().unwrap(),
+                            item["channel_api"]["api_id"].as_str().unwrap(),
+                        ),
+                        item,
+                    )
+                })
                 .collect::<std::collections::HashMap<_, _>>();
 
-            let empty = &by_source[&11]["transform_diagnostics"];
+            let empty = &by_channel_api[&(1, "chat_completions")]["transform_diagnostics"];
             assert_eq!(empty["scope_request_count"], 0);
             assert_eq!(empty["highest_attention_outcome"], Value::Null);
 
-            let healthy = &by_source[&21]["transform_diagnostics"];
+            let healthy = &by_channel_api[&(2, "chat_completions")]["transform_diagnostics"];
             assert_eq!(healthy["scope_request_count"], 1);
             assert_eq!(healthy["classified_request_count"], 1);
             assert_eq!(healthy["attention_request_count"], 0);
 
-            let attention = &by_source[&31]["transform_diagnostics"];
+            let attention = &by_channel_api[&(3, "chat_completions")]["transform_diagnostics"];
             assert_eq!(attention["scope_request_count"], 1);
             assert_eq!(attention["attention_request_count"], 1);
             assert!(attention["highest_attention_outcome"].is_string());
             assert_eq!(attention["highest_attention_request_count"], 1);
 
-            let unclassified = &by_source[&41]["transform_diagnostics"];
+            let unclassified = &by_channel_api[&(4, "chat_completions")]["transform_diagnostics"];
             assert_eq!(unclassified["scope_request_count"], 1);
             assert_eq!(unclassified["classified_request_count"], 0);
             assert_eq!(unclassified["attention_request_count"], 0);
@@ -723,7 +807,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_batches_one_hundred_sources_and_ignores_historical_unknown_sources() {
+    async fn snapshot_batches_provider_apis_and_ignores_historical_unknown_providers() {
         let context =
             TestDatabase::new_sqlite_default("provider-runtime-transform-batch.sqlite").await;
         (async {
@@ -737,7 +821,6 @@ mod tests {
                 "84000000-0000-4000-8000-000000000099",
                 Utc::now().timestamp_millis() - 1_000,
                 999,
-                9_991,
                 DownstreamProtocol::Openai,
                 false,
                 false,
@@ -751,13 +834,14 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             let body = response_json(response).await;
             let items = body["data"]["items"].as_array().unwrap();
-            assert_eq!(items.len(), 100);
-            assert_eq!(TRANSFORM_DIAGNOSTICS_SOURCE_DATA_QUERY_COUNT, 1);
+            assert_eq!(items.len(), 300);
+            assert_eq!(TRANSFORM_DIAGNOSTICS_PROVIDER_API_DATA_QUERY_COUNT, 1);
             assert!(items.iter().all(|item| {
                 item["transform_diagnostics"]["scope_request_count"] == 0
-                    && item["transform_diagnostics"]["source_id"] == item["source_id"]
+                    && item["transform_diagnostics"]["provider_id"] == item["provider_id"]
+                    && item["transform_diagnostics"]["channel_api"] == item["channel_api"]
             }));
-            assert!(items.iter().all(|item| item["source_id"] != 9_991));
+            assert!(items.iter().all(|item| item["provider_id"] != 999));
         })
         .await;
     }

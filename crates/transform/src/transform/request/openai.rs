@@ -42,6 +42,20 @@ pub(super) fn enforce_openai_stream_usage(
     let object = data
         .as_object_mut()
         .expect("stream usage shape was validated as an object");
+    if matches!(
+        mutation,
+        UsageMutation::InsertOptions | UsageMutation::InsertUsage
+    ) {
+        record_captured_transform_fact(crate::transform::TransformDiagnosticFact {
+            sequence: 0,
+            phase: TransformPhase::RequestEncode,
+            semantic_unit: TransformSemanticUnit::Usage,
+            outcome: TransformOutcomeKind::Lossless,
+            action: TransformAction::Synthesize,
+            reason_code: TransformReasonCode::SyntheticEnvelope,
+            safe_summary: None,
+        });
+    }
     match mutation {
         UsageMutation::InsertOptions => {
             object.insert(

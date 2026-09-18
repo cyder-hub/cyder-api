@@ -31,7 +31,7 @@ use crate::{
 use cyder_database::TestDatabase;
 use cyder_database::metrics::MetricUsageAggregate;
 use cyder_database::stat::DashboardOverviewStats as DbDashboardOverviewStats;
-use cyder_domain::enums::UpstreamProfileType;
+use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
 use serde_json::to_value;
 
 fn sample_runtime_item(
@@ -45,12 +45,12 @@ fn sample_runtime_item(
         provider_key: format!("p{}", provider_id),
         provider_name: format!("Provider {}", provider_id),
         provider_is_enabled: true,
-        source_id: provider_id * 10 + 1,
-        source_profile_type: UpstreamProfileType::Openai,
-        source_base_url: "https://api.example.com/v1".to_string(),
-        source_use_proxy: false,
-        source_is_enabled: true,
-        source_is_default: true,
+        channel_api: ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::Responses,
+        },
+        channel_api_root: "https://api.example.com/v1".to_string(),
+        channel_use_proxy: false,
         enabled_model_count: 1,
         enabled_provider_credential_count: 1,
         runtime_level,

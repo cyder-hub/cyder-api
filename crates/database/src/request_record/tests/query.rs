@@ -1,6 +1,6 @@
 use super::*;
 use cyder_domain::request_evidence::{
-    DiagnosticDetailV3, DiagnosticEventV3, TransformAction, TransformFailureOrigin,
+    DiagnosticDetailV4, DiagnosticEventV4, TransformAction, TransformFailureOrigin,
     TransformIssueDetailV3, TransformOutcomeKind, TransformPhase, TransformProjectionOutcome,
     TransformReasonCode, TransformSegmentSummaryDetailV3, TransformSegmentV3,
     TransformSemanticUnit,
@@ -43,30 +43,35 @@ async fn terminal_record_reads_nested_identity_and_rejects_mutation() {
         .expect("record should persist");
 
     assert_eq!(inserted.api_key.id, 101);
-    assert_eq!(inserted.api_key.version_id, record.api_key.version_id);
+    assert_eq!(inserted.api_key.version_id, record.api_key().version_id);
     let target = inserted.target.as_ref().expect("successful target");
     assert_eq!(target.provider.id, 201);
     assert_eq!(target.provider.version_id, 202);
     assert_eq!(target.model.id, 301);
     assert_eq!(target.model.version_id, 302);
-    assert_eq!(target.source.as_ref().map(|source| source.id), Some(401));
+    let api = target.channel_api.as_ref().unwrap();
+    assert_eq!(api.identity.provider_version_id(), 202);
+    assert_eq!(api.identity.model_version_id(), 302);
+    assert_eq!(
+        api.identity.request_contract(),
+        cyder_domain::channel::ApiRequestContractId::ChatCompletions
+    );
     assert_eq!(
         inserted.provider_credential.as_ref().map(|value| value.id),
         Some(501)
     );
     assert_eq!(inserted.completed_at().unwrap() - inserted.received_at, 50);
     assert!(
-        inserted
-            .upstream_request_target
-            .as_deref()
-            .is_some_and(|target| target.starts_with("/v1/chat/completions"))
+        api.actual_upstream_url.as_deref().is_some_and(
+            |target| target.starts_with("https://upstream.example/v1/chat/completions")
+        )
     );
 
     assert!(
         database
             .execute_sqlite_batch(format!(
                 "UPDATE request_record SET status = 'ERROR' WHERE request_id = '{}';",
-                record.request_id.as_str()
+                record.request_id().as_str()
             ))
             .await
             .is_err(),
@@ -87,15 +92,20 @@ async fn keyset_list_and_terminal_identity_filters_are_exact() {
     .into_iter()
     .enumerate()
     {
-        let mut record = success_record(request_id, 1_700_000_000_100);
+        let mut record = success_record(request_id, 1_700_000_000_100)
+            .facts()
+            .clone();
         if offset == 0 {
             record.logical_model = Some(
-                LogicalModelSnapshot::try_new(601, 602, "logical-chat".to_string(), 3).unwrap(),
+                LogicalModelSnapshot::try_new(601, 602, "public-model".to_string(), 7).unwrap(),
             );
         }
-        RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope_v12(record))
-            .await
-            .expect("fixture should persist");
+        RequestRecordRepository::persist_envelope(
+            runtime.as_ref(),
+            &envelope(RequestRecord::try_new(record).unwrap()),
+        )
+        .await
+        .expect("fixture should persist");
     }
 
     let first = RequestRecordRepository::list(
@@ -135,7 +145,8 @@ async fn keyset_list_and_terminal_identity_filters_are_exact() {
             ..Default::default()
         },
         RequestRecordListFilters {
-            source_id: Some(401),
+            channel_type: Some(cyder_domain::channel::ChannelType::Openai),
+            api_id: Some(cyder_domain::channel::ChannelApiId::ChatCompletions),
             ..Default::default()
         },
         RequestRecordListFilters {
@@ -185,7 +196,7 @@ async fn numbered_list_keeps_a_stable_snapshot_across_pages() {
         let request_id = format!("95040000-0000-4000-8000-{suffix:012}");
         RequestRecordRepository::persist_envelope(
             runtime.as_ref(),
-            &envelope_v12(success_record(&request_id, 1_700_950_000_000 + suffix)),
+            &envelope(success_record(&request_id, 1_700_950_000_000 + suffix)),
         )
         .await
         .expect("numbered pagination fixture should persist");
@@ -213,7 +224,7 @@ async fn numbered_list_keeps_a_stable_snapshot_across_pages() {
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     RequestRecordRepository::persist_envelope(
         runtime.as_ref(),
-        &envelope_v12(success_record(
+        &envelope(success_record(
             "95040000-0000-4000-8000-000000000006",
             1_700_950_000_100,
         )),
@@ -283,14 +294,14 @@ fn transform_summary(outcome: TransformOutcomeKind) -> TransformSegmentSummaryDe
 fn transform_events(
     request_id: RequestRecordId,
     outcome: TransformOutcomeKind,
-) -> Vec<DiagnosticEventV3> {
-    let mut collector = DiagnosticCollectorV3::new(request_id);
+) -> Vec<DiagnosticEventV4> {
+    let mut collector = DiagnosticCollectorV4::new(request_id);
     let mut details = Vec::new();
     if matches!(
         outcome,
         TransformOutcomeKind::ControlledLossMinor | TransformOutcomeKind::FatalError
     ) {
-        details.push(DiagnosticDetailV3::TransformIssueGrouped(
+        details.push(DiagnosticDetailV4::TransformIssueGrouped(
             TransformIssueDetailV3 {
                 segment: TransformSegmentV3::Request,
                 phase: TransformPhase::RequestEncode,
@@ -303,13 +314,13 @@ fn transform_events(
                 },
                 reason_code: TransformReasonCode::UnsupportedContent,
                 occurrence_count: 1,
-                first_internal_sequence: 0,
+                first_internal_sequence: 1,
                 failure_origin: (outcome == TransformOutcomeKind::FatalError)
                     .then_some(TransformFailureOrigin::InternalInvariant),
             },
         ));
     }
-    details.push(DiagnosticDetailV3::TransformSegmentSummarized(
+    details.push(DiagnosticDetailV4::TransformSegmentSummarized(
         transform_summary(outcome),
     ));
     collector
@@ -344,14 +355,10 @@ async fn terminal_transform_projections_drive_filters_and_aggregates() {
         ),
     ] {
         let record = success_record(request_id, 1_700_840_000_000);
-        let diagnostics = transform_events(record.request_id.clone(), raw_outcome);
-        let envelope = EvidenceEnvelopeV11::try_new(
-            record.request_id.clone(),
-            record,
-            diagnostics,
-            Vec::new(),
-        )
-        .unwrap();
+        let diagnostics = transform_events(record.request_id().clone(), raw_outcome);
+        let mut input = envelope_input(record);
+        input.diagnostic_events = diagnostics;
+        let envelope = EvidenceEnvelopeV15::try_new(input).unwrap();
         RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
             .await
             .unwrap();
@@ -389,8 +396,8 @@ async fn terminal_transform_projections_drive_filters_and_aggregates() {
 #[tokio::test]
 #[ignore = "requires a dedicated PostgreSQL 17 database"]
 async fn postgres_terminal_repository_matches_sqlite_contract() {
-    const URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-    const DATABASE: &str = "cyder_r1_migration_smoke";
+    const URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const DATABASE: &str = "cyder_schema_test";
     let database_url = std::env::var(URL_ENV)
         .unwrap_or_else(|_| panic!("{URL_ENV} must point to the dedicated PostgreSQL database"));
     TestDatabase::reset_dedicated_postgres17_schema(&database_url, DATABASE, "postgres");

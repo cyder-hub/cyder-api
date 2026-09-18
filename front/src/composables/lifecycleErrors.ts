@@ -55,8 +55,7 @@ function publicNameRootKind(
   return value === "LOGICAL_MODEL" ||
     value === "MODEL" ||
     value === "PROVIDER" ||
-    value === "PATCH_VARIANT" ||
-    value === "SOURCE"
+    value === "PATCH_VARIANT"
     ? value
     : null;
 }

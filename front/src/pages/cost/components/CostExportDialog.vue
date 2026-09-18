@@ -82,7 +82,7 @@ const { t, locale } = useAppI18n();
             </div>
             <div class="rounded-md bg-gray-50 p-2.5">
               <dt class="text-gray-500">{{ t("costPage.export.physicalIdentity") }}</dt>
-              <dd class="mt-1 font-mono text-gray-900">P {{ filters.provider_id ? `#${filters.provider_id}` : t("costPage.filter.all") }} · M {{ filters.model_id ? `#${filters.model_id}` : t("costPage.filter.all") }} · S {{ filters.source_id ? `#${filters.source_id}` : t("costPage.filter.all") }}</dd>
+              <dd class="mt-1 font-mono text-gray-900">P {{ filters.provider_id ? `#${filters.provider_id}` : t("costPage.filter.all") }} · M {{ filters.model_id ? `#${filters.model_id}` : t("costPage.filter.all") }} · API {{ filters.channel_type ?? t("costPage.filter.all") }} / {{ filters.api_id ?? t("costPage.filter.all") }}</dd>
             </div>
           </dl>
         </section>

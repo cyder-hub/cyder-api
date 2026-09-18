@@ -269,7 +269,7 @@ pub struct TransformDiagnosticCollector {
 
 impl TransformDiagnosticCollector {
     pub fn record(&mut self, mut fact: TransformDiagnosticFact) {
-        fact.sequence = self.summary.total_fact_count;
+        fact.sequence = self.summary.total_fact_count.saturating_add(1);
         self.record_issue(&fact);
         self.record_raw(fact);
     }
@@ -344,7 +344,7 @@ impl TransformDiagnosticCollector {
         let incoming_pinned_control_issue = summary.pinned_control_issue;
 
         for mut fact in summary.facts {
-            fact.sequence = self.summary.total_fact_count;
+            fact.sequence = self.summary.total_fact_count.saturating_add(1);
             self.record_raw(fact);
         }
 
@@ -682,6 +682,14 @@ pub(in crate::transform) fn record_captured_transform_fact(fact: TransformDiagno
     });
 }
 
+pub(in crate::transform) fn absorb_captured_transform_summary(summary: TransformOutcomeSummary) {
+    TRANSFORM_DIAGNOSTIC_STACK.with(|stack| {
+        if let Some(active_capture) = stack.borrow_mut().last_mut() {
+            active_capture.absorb(summary);
+        }
+    });
+}
+
 pub(in crate::transform) fn record_stream_diagnostic(
     stream_context: &mut StreamTransformContext<'_>,
     source: TransformProtocol,
@@ -698,6 +706,45 @@ pub(in crate::transform) fn record_stream_diagnostic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_summary_absorption_preserves_nested_audit_overflow_and_control() {
+        let ((), summary) = capture_transform_diagnostics(|| {
+            record_captured_transform_fact(fact(
+                TransformOutcomeKind::Lossless,
+                TransformAction::Send,
+                TransformSemanticUnit::Text,
+            ));
+            let ((), inner) = capture_transform_diagnostics(|| {
+                for _ in 0..95 {
+                    record_captured_transform_fact(fact(
+                        TransformOutcomeKind::Lossless,
+                        TransformAction::Send,
+                        TransformSemanticUnit::Metadata,
+                    ));
+                }
+                record_captured_transform_fact(fact(
+                    TransformOutcomeKind::ExplicitReject,
+                    TransformAction::Reject,
+                    TransformSemanticUnit::ToolResult,
+                ));
+            });
+            assert_eq!(inner.total_fact_count, 96);
+            assert!(inner.dropped_diagnostic_count > 0);
+            absorb_captured_transform_summary(inner);
+        });
+        assert_eq!(summary.total_fact_count, 97);
+        assert_eq!(summary.outcome_counts[&TransformOutcomeKind::Lossless], 96);
+        assert_eq!(
+            summary.outcome_counts[&TransformOutcomeKind::ExplicitReject],
+            1
+        );
+        assert!(summary.dropped_diagnostic_count > 0);
+        assert_eq!(
+            summary.control_fact().unwrap().semantic_unit,
+            TransformSemanticUnit::ToolResult
+        );
+    }
 
     fn fact(
         outcome: TransformOutcomeKind,
@@ -771,8 +818,8 @@ mod tests {
         assert_eq!(summary.facts.len(), TRANSFORM_DIAGNOSTIC_LIMIT);
         assert_eq!(summary.dropped_diagnostic_count, 3);
         assert_eq!(summary.total_fact_count, 35);
-        assert_eq!(summary.facts[0].sequence, 0);
-        assert_eq!(summary.facts[31].sequence, 31);
+        assert_eq!(summary.facts[0].sequence, 1);
+        assert_eq!(summary.facts[31].sequence, 32);
         assert_eq!(summary.outcome_counts[&TransformOutcomeKind::Lossless], 34);
         assert_eq!(
             summary.overflow_outcome_counts[&TransformOutcomeKind::FatalError],
@@ -782,7 +829,7 @@ mod tests {
         let control_fact = summary
             .control_fact()
             .expect("terminal control fact must survive the detail cap");
-        assert_eq!(control_fact.sequence, 34);
+        assert_eq!(control_fact.sequence, 35);
         assert_eq!(control_fact.action, TransformAction::Terminate);
     }
 
@@ -816,7 +863,7 @@ mod tests {
         let control_fact = summary
             .control_fact()
             .expect("merged rejection must remain available to control flow");
-        assert_eq!(control_fact.sequence, 64);
+        assert_eq!(control_fact.sequence, 65);
         assert_eq!(control_fact.action, TransformAction::Reject);
         assert_eq!(
             control_fact.semantic_unit,
@@ -840,7 +887,7 @@ mod tests {
         assert_eq!(summary.dropped_diagnostic_count, 8);
         assert_eq!(summary.issue_groups.len(), 1);
         assert_eq!(summary.issue_groups[0].occurrence_count, 40);
-        assert_eq!(summary.issue_groups[0].first_internal_sequence, 0);
+        assert_eq!(summary.issue_groups[0].first_internal_sequence, 1);
         assert_eq!(summary.issue_omissions.total(), 0);
     }
 
@@ -862,7 +909,7 @@ mod tests {
             summary
                 .issue_groups
                 .iter()
-                .all(|group| group.first_internal_sequence < TRANSFORM_ISSUE_GROUP_LIMIT as u64)
+                .all(|group| group.first_internal_sequence <= TRANSFORM_ISSUE_GROUP_LIMIT as u64)
         );
     }
 
@@ -887,11 +934,11 @@ mod tests {
         assert_eq!(summary.issue_omissions.minor_loss, 1);
         assert!(summary.issue_groups.iter().any(|group| {
             group.key.outcome == TransformOutcomeKind::FatalError
-                && group.first_internal_sequence == TRANSFORM_ISSUE_GROUP_LIMIT as u64
+                && group.first_internal_sequence == (TRANSFORM_ISSUE_GROUP_LIMIT + 1) as u64
         }));
         assert!(!summary.issue_groups.iter().any(|group| {
             group.key.outcome == TransformOutcomeKind::ControlledLossMinor
-                && group.first_internal_sequence == (TRANSFORM_ISSUE_GROUP_LIMIT - 1) as u64
+                && group.first_internal_sequence == TRANSFORM_ISSUE_GROUP_LIMIT as u64
         }));
     }
 
@@ -943,7 +990,7 @@ mod tests {
         assert_eq!(summary.issue_omissions.observation_degraded, 1);
         assert_eq!(summary.issue_omissions.minor_loss, 1);
         assert_eq!(summary.issue_omissions.total(), 5);
-        assert_eq!(summary.issue_groups[0].first_internal_sequence, 0);
+        assert_eq!(summary.issue_groups[0].first_internal_sequence, 1);
     }
 
     #[test]
@@ -974,7 +1021,7 @@ mod tests {
             .find(|group| group.key.outcome == TransformOutcomeKind::ControlledLossMajor)
             .expect("higher-priority repeated group must be retained");
         assert_eq!(major.occurrence_count, 80);
-        assert_eq!(major.first_internal_sequence, 0);
+        assert_eq!(major.first_internal_sequence, 1);
         assert_eq!(summary.issue_groups.len(), TRANSFORM_ISSUE_GROUP_LIMIT);
         assert_eq!(summary.issue_omissions.minor_loss, 4);
     }
@@ -1010,6 +1057,6 @@ mod tests {
         });
 
         assert_eq!(outer_summary.total_fact_count, 1);
-        assert_eq!(outer_summary.facts[0].sequence, 0);
+        assert_eq!(outer_summary.facts[0].sequence, 1);
     }
 }

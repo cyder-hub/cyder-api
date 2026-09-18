@@ -7,9 +7,12 @@ use crate::error::PersistenceError;
 use crate::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepository};
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
 use crate::schema::db_enum::{
-    DbBillingMode, DbModelKind, DbProviderApiKeyMode, DbReportedCostProfile, DbUpstreamProfileType,
+    DbBillingMode, DbChannelCredentialForm, DbChannelType, DbModelKind, DbProviderApiKeyMode,
 };
 use crate::{IncompleteStoredSecret, StoredProviderSecretEnvelope, StoredSecretEnvelope};
+use cyder_domain::channel::{
+    CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
+};
 use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode};
 use cyder_domain::model::{
     Model, ModelRoot, ModelVersion, VersionedModelAggregate, normalize_initial_upstream_name,
@@ -17,11 +20,9 @@ use cyder_domain::model::{
 use cyder_domain::provider::balance::ProviderBalanceQueryConfig;
 use cyder_domain::provider::{
     Provider, ProviderAggregate, ProviderCatalogAggregate, ProviderCredentialSummary, ProviderRoot,
-    ProviderSummaryItem, ProviderVersion, ProviderVersionDraft, SourceAggregate, SourceRoot,
-    SourceVersion, UpstreamWireFamily, wire_family,
+    ProviderSummaryItem, ProviderVersion, ProviderVersionDraft,
 };
 
-pub(crate) mod source;
 mod versioned_repository;
 
 pub use balance::{
@@ -32,12 +33,8 @@ pub use versioned_repository::{
     ProviderVersionedRepository, ProviderVersionedRepositoryError, VersionedWriteOutcome,
 };
 
-pub use source::{
-    NewUpstreamSource, SourceCreationError, SourceDeletionError, SourceDeletionPreview,
-    UpdateUpstreamSourceData, UpstreamSourceRepository,
-};
-
 #[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct NewProvider {
     pub id: i64,
     pub provider_key: String,
@@ -45,20 +42,25 @@ pub struct NewProvider {
     pub is_enabled: bool,
     pub created_at: i64,
     pub updated_at: i64,
-    pub provider_api_key_mode: ProviderApiKeyMode,
+    pub credential_selection_mode: ProviderApiKeyMode,
+    pub channel_type: ChannelType,
+    pub config_structure_version: u32,
+    pub channel_config: ChannelConfig,
 }
 
 #[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateProviderData {
-    pub provider_key: Option<String>,
     pub name: Option<String>,
     pub is_enabled: Option<bool>,
-    pub provider_api_key_mode: Option<ProviderApiKeyMode>,
+    pub credential_selection_mode: Option<ProviderApiKeyMode>,
+    pub channel_config: Option<ChannelConfig>,
 }
 
 #[derive(Queryable)]
 pub(crate) struct ProviderDb {
     id: i64,
+    current_version_id: i64,
     revision: i64,
     provider_key: String,
     name: String,
@@ -67,13 +69,31 @@ pub(crate) struct ProviderDb {
     deleted_at: Option<i64>,
     created_at: i64,
     updated_at: i64,
-    provider_api_key_mode: DbProviderApiKeyMode,
+    credential_selection_mode: DbProviderApiKeyMode,
+    channel_type: DbChannelType,
+    config_structure_version: i32,
+    config_json: String,
 }
 
 impl ProviderDb {
     pub(crate) fn from_db(self) -> DbResult<Provider> {
+        let channel_type = self.channel_type.into();
+        let config_structure_version =
+            u32::try_from(self.config_structure_version).map_err(|_| {
+                PersistenceError::DatabaseFatal(Some(
+                    "Persisted channel config version is invalid".into(),
+                ))
+            })?;
+        let channel_config =
+            ChannelConfig::from_json(channel_type, config_structure_version, &self.config_json)
+                .map_err(|_| {
+                    PersistenceError::DatabaseFatal(Some(
+                        "Persisted channel configuration is invalid".into(),
+                    ))
+                })?;
         Ok(Provider {
             id: self.id,
+            current_version_id: self.current_version_id,
             revision: self.revision,
             provider_key: self.provider_key,
             name: self.name,
@@ -82,7 +102,10 @@ impl ProviderDb {
             deleted_at: self.deleted_at,
             created_at: self.created_at,
             updated_at: self.updated_at,
-            provider_api_key_mode: self.provider_api_key_mode.into(),
+            credential_selection_mode: self.credential_selection_mode.into(),
+            channel_type,
+            config_structure_version,
+            channel_config,
         })
     }
 }
@@ -137,6 +160,7 @@ macro_rules! provider_projection {
     () => {
         (
             provider::dsl::id,
+            provider::dsl::current_version_id,
             provider::dsl::revision,
             provider::dsl::provider_key,
             provider_version::dsl::name,
@@ -146,6 +170,9 @@ macro_rules! provider_projection {
             provider::dsl::created_at,
             provider::dsl::updated_at,
             provider_version::dsl::credential_selection_mode,
+            provider_version::dsl::channel_type,
+            provider_version::dsl::config_structure_version,
+            provider_version::dsl::config_json,
         )
     };
 }
@@ -154,6 +181,7 @@ macro_rules! provider_projection {
 pub struct StoredProviderApiKey {
     pub id: i64,
     pub provider_id: i64,
+    pub credential_form: ChannelCredentialForm,
     pub description: Option<String>,
     pub key_prefix: String,
     pub key_last4: String,
@@ -172,6 +200,7 @@ pub struct StoredProviderApiKey {
 pub struct ProviderApiKeySelection {
     pub id: i64,
     pub provider_id: i64,
+    pub credential_form: ChannelCredentialForm,
     pub key_prefix: String,
     pub key_last4: String,
     pub secret: StoredSecretEnvelope,
@@ -225,6 +254,7 @@ impl StoredProviderApiKey {
 pub struct NewProviderApiKey {
     pub id: i64,
     pub provider_id: i64,
+    pub credential_form: ChannelCredentialForm,
     pub description: Option<String>,
     pub key_prefix: String,
     pub key_last4: String,
@@ -256,9 +286,20 @@ type StoredProviderApiKeyTuple = (
     bool,
     i64,
     i64,
+    DbChannelCredentialForm,
 );
 
-type ProviderApiKeySummaryTuple = (i64, i64, Option<String>, String, String, bool, i64, i64);
+type ProviderApiKeySummaryTuple = (
+    i64,
+    i64,
+    Option<String>,
+    String,
+    String,
+    bool,
+    i64,
+    i64,
+    DbChannelCredentialForm,
+);
 type ProviderApiKeySelectionTuple = (
     i64,
     i64,
@@ -269,6 +310,7 @@ type ProviderApiKeySelectionTuple = (
     Option<i32>,
     Option<String>,
     Option<String>,
+    DbChannelCredentialForm,
 );
 
 fn provider_api_key_summary_from_tuple(
@@ -277,6 +319,7 @@ fn provider_api_key_summary_from_tuple(
     ProviderCredentialSummary {
         id: row.0,
         provider_id: row.1,
+        credential_form: row.8.into(),
         description: row.2,
         key_prefix: row.3,
         key_last4: row.4,
@@ -290,6 +333,7 @@ fn stored_provider_api_key_from_tuple(row: StoredProviderApiKeyTuple) -> StoredP
     StoredProviderApiKey {
         id: row.0,
         provider_id: row.1,
+        credential_form: row.14.into(),
         description: row.2,
         key_prefix: row.3,
         key_last4: row.4,
@@ -339,19 +383,23 @@ macro_rules! stored_provider_key_columns {
             provider_credential::dsl::is_enabled,
             provider_credential::dsl::created_at,
             provider_credential::dsl::updated_at,
+            provider_credential::dsl::credential_form,
         )
     };
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BootstrapProviderInput {
     pub provider_id: i64,
     pub provider_key: String,
     pub name: String,
-    pub source: NewUpstreamSource,
-    pub provider_api_key_mode: ProviderApiKeyMode,
-    pub provider_api_key_id: i64,
-    pub api_key_description: Option<String>,
+    pub channel_type: ChannelType,
+    pub config_structure_version: u32,
+    pub channel_config: ChannelConfig,
+    pub credential_form: ChannelCredentialForm,
+    pub credential_selection_mode: ProviderApiKeyMode,
+    pub credential_id: i64,
+    pub credential_description: Option<String>,
     pub key_prefix: String,
     pub key_last4: String,
     pub encrypted_secret: StoredSecretEnvelope,
@@ -362,17 +410,31 @@ pub struct BootstrapProviderInput {
     pub billing_mode: BillingMode,
 }
 
+impl std::fmt::Debug for BootstrapProviderInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BootstrapProviderInput")
+            .field("provider_id", &self.provider_id)
+            .field("channel_type", &self.channel_type)
+            .field("credential_id", &self.credential_id)
+            .field("credential_form", &self.credential_form)
+            .field("model_kind", &self.model_kind)
+            .field("secret_material", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct BootstrapProviderResult {
     pub provider: ProviderAggregate,
-    pub created_key: ProviderCredentialSummary,
+    pub created_credential: ProviderCredentialSummary,
     pub created_model: Model,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ProviderDetail {
     pub provider: ProviderAggregate,
-    pub api_keys: Vec<ProviderCredentialSummary>,
+    pub credentials: Vec<ProviderCredentialSummary>,
     pub request_patch_variants: Vec<RequestPatchVariantAggregate>,
 }
 
@@ -431,6 +493,18 @@ macro_rules! provider_async_transaction {
     }};
 }
 
+fn map_provider_versioned_error(error: ProviderVersionedRepositoryError) -> PersistenceError {
+    match error {
+        ProviderVersionedRepositoryError::Persistence(error) => error,
+        ProviderVersionedRepositoryError::Contract(error) => {
+            PersistenceError::ParamInvalid(Some(error.to_string()))
+        }
+        ProviderVersionedRepositoryError::RevisionConflict => {
+            PersistenceError::ParamInvalid(Some("Provider revision changed before commit".into()))
+        }
+    }
+}
+
 pub struct ProviderRepository;
 
 impl ProviderRepository {
@@ -438,46 +512,28 @@ impl ProviderRepository {
         database: &DatabaseRuntime,
         provider_key_val: &str,
     ) -> DbResult<Option<ProviderAggregate>> {
-        let provider_key_val = provider_key_val.to_string();
+        let provider_key_val = provider_key_val.to_owned();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    let provider = async_db_execute!(connection as conn, {
-                        let query = provider::table
-                            .inner_join(provider_version::table.on(
-                                provider_version::dsl::id.eq(provider::dsl::current_version_id),
-                            ))
-                            .filter(
-                                provider::dsl::provider_key
-                                    .eq(&provider_key_val)
-                                    .and(provider::dsl::deleted_at.is_null()),
-                            )
-                            .select(provider_projection!());
-                        let result: Result<ProviderDb, diesel::result::Error> =
-                            diesel_async::RunQueryDsl::first(query, &mut **conn).await;
-                        let row = result.optional().map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Error fetching provider by key '{}': {}",
-                                    provider_key_val, error
-                                )))
-                            })?;
-                        row.map(ProviderDb::from_db).transpose()
-                    })?;
-                    match provider {
-                        Some(provider) => {
-                            let upstream_sources =
-                                crate::provider::UpstreamSourceRepository::list_active_by_provider_id_with_connection(
-                                    connection,
-                                    provider.id,
-                                )
-                                .await?;
-                            Ok(Some(ProviderAggregate {
-                                provider,
-                                upstream_sources,
-                            }))
-                        }
-                        None => Ok(None),
-                    }
+                    async_db_execute!(connection as conn, {
+                        let row = diesel_async::RunQueryDsl::first::<ProviderDb>(
+                            provider::table
+                                .inner_join(provider_version::table.on(
+                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
+                                ))
+                                .filter(provider::dsl::provider_key.eq(&provider_key_val))
+                                .filter(provider::dsl::deleted_at.is_null())
+                                .select(provider_projection!()),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()
+                        .map_err(PersistenceError::from)?;
+                        row.map(ProviderDb::from_db)
+                            .transpose()
+                            .map(|row| row.map(|provider| ProviderAggregate { provider }))
+                    })
                 })
             })
             .await
@@ -490,43 +546,25 @@ impl ProviderRepository {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    let provider = async_db_execute!(connection as conn, {
-                        let query = provider::table
-                            .inner_join(provider_version::table.on(
-                                provider_version::dsl::id.eq(provider::dsl::current_version_id),
-                            ))
-                            .filter(
-                                provider::dsl::id
-                                    .eq(target_id_value)
-                                    .and(provider::dsl::deleted_at.is_null()),
-                            )
-                            .select(provider_projection!());
-                        let result: Result<ProviderDb, diesel::result::Error> =
-                            diesel_async::RunQueryDsl::first(query, &mut **conn).await;
-                        let row = result.map_err(|error| {
-                            if matches!(error, diesel::result::Error::NotFound) {
-                                PersistenceError::ParamInvalid(Some(format!(
-                                    "Provider with id {} not found",
-                                    target_id_value
-                                )))
-                            } else {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Error fetching provider {}: {}",
-                                    target_id_value, error
-                                )))
-                            }
-                        })?;
-                        ProviderDb::from_db(row)
-                    })?;
-                    let upstream_sources =
-                        crate::provider::UpstreamSourceRepository::list_active_by_provider_id_with_connection(
-                            connection,
-                            provider.id,
+                    async_db_execute!(connection as conn, {
+                        let row = diesel_async::RunQueryDsl::first::<ProviderDb>(
+                            provider::table
+                                .inner_join(provider_version::table.on(
+                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
+                                ))
+                                .filter(provider::dsl::id.eq(target_id_value))
+                                .filter(provider::dsl::deleted_at.is_null())
+                                .select(provider_projection!()),
+                            &mut **conn,
                         )
-                        .await?;
-                    Ok(ProviderAggregate {
-                        provider,
-                        upstream_sources,
+                        .await
+                        .map_err(|error| match error {
+                            diesel::result::Error::NotFound => PersistenceError::ParamInvalid(
+                                Some(format!("Provider with id {target_id_value} not found")),
+                            ),
+                            other => PersistenceError::from(other),
+                        })?;
+                        ProviderDb::from_db(row).map(|provider| ProviderAggregate { provider })
                     })
                 })
             })
@@ -537,45 +575,23 @@ impl ProviderRepository {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    let providers = async_db_execute!(connection as conn, {
-                        let query = provider::table
-                            .inner_join(provider_version::table.on(
-                                provider_version::dsl::id.eq(provider::dsl::current_version_id),
-                            ))
-                            .filter(provider::dsl::deleted_at.is_null())
-                            .order(provider::dsl::created_at.desc())
-                            .select(provider_projection!());
-                        let result: Result<Vec<ProviderDb>, diesel::result::Error> =
-                            diesel_async::RunQueryDsl::load(query, &mut **conn).await;
-                        let rows = result.map_err(|error| {
-                                PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to list providers: {}",
-                                    error
-                                )))
-                            })?;
-                        rows.into_iter()
-                            .map(ProviderDb::from_db)
-                            .collect::<DbResult<Vec<_>>>()
-                    })?;
-                    let provider_ids = providers
-                        .iter()
-                        .map(|provider| provider.id)
-                        .collect::<Vec<_>>();
-                    let mut sources = crate::provider::UpstreamSourceRepository::list_active_for_provider_ids_with_connection(
-                        connection,
-                        provider_ids,
-                    )
-                    .await?;
-                    Ok(providers
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::load::<ProviderDb>(
+                            provider::table
+                                .inner_join(provider_version::table.on(
+                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
+                                ))
+                                .filter(provider::dsl::deleted_at.is_null())
+                                .order(provider::dsl::created_at.desc())
+                                .select(provider_projection!()),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?
                         .into_iter()
-                        .map(|provider| {
-                            let upstream_sources = sources.remove(&provider.id).unwrap_or_default();
-                            ProviderAggregate {
-                                provider,
-                                upstream_sources,
-                            }
-                        })
-                        .collect())
+                        .map(|row| row.from_db().map(|provider| ProviderAggregate { provider }))
+                        .collect()
+                    })
                 })
             })
             .await
@@ -596,22 +612,7 @@ impl ProviderRepository {
                 provider_key: aggregate.provider_key.clone(),
                 name: aggregate.name.clone(),
                 is_enabled: aggregate.is_enabled,
-                source_count: aggregate.upstream_sources.len() as i64,
-                enabled_source_count: aggregate
-                    .upstream_sources
-                    .iter()
-                    .filter(|source| source.is_enabled)
-                    .count() as i64,
-                default_source_id: aggregate
-                    .upstream_sources
-                    .iter()
-                    .find(|source| source.is_default)
-                    .map(|source| source.id),
-                default_source_profile_type: aggregate
-                    .upstream_sources
-                    .iter()
-                    .find(|source| source.is_default)
-                    .map(|source| source.profile_type),
+                channel_type: aggregate.channel_type,
                 balance_query_available: balance_available.contains(&aggregate.id),
             })
             .collect())
@@ -622,99 +623,53 @@ impl ProviderRepository {
         provider_id_val: i64,
     ) -> DbResult<ProviderDetail> {
         let provider = Self::get_by_id(database, provider_id_val).await?;
-        let api_keys =
+        let credentials =
             ProviderApiKeyRepository::list_summaries_by_provider_id(database, provider_id_val)
                 .await?;
-        let source_ids = provider
-            .upstream_sources
-            .iter()
-            .map(|source| source.id)
-            .collect::<Vec<_>>();
         let request_patch_variants =
-            RequestPatchVariantRepository::list_by_source_ids(database, &source_ids).await?;
+            RequestPatchVariantRepository::list_by_provider_ids(database, &[provider_id_val])
+                .await?;
         Ok(ProviderDetail {
             provider,
-            api_keys,
+            credentials,
             request_patch_variants,
         })
     }
 
-    pub async fn create_optional(
+    /// Creates one channel instance and its immutable initial configuration.
+    pub async fn create(
         database: &DatabaseRuntime,
-        new_provider_data: &NewProvider,
-        new_source_data: Option<&NewUpstreamSource>,
+        input: &NewProvider,
     ) -> DbResult<ProviderAggregate> {
-        let sources = new_source_data
-            .map(|source| {
-                if source.provider_id != new_provider_data.id {
-                    return Err(PersistenceError::ParamInvalid(Some(
-                        "upstream source must belong to its provider".to_string(),
-                    )));
-                }
-                Ok(SourceAggregate {
-                    root: SourceRoot {
-                        id: source.id,
-                        provider_id: source.provider_id,
-                        current_version_id: source.id,
-                        wire_family: wire_family(source.profile_type),
-                        profile_type: source.profile_type,
-                        revision: 0,
-                        deleted_at: None,
-                        created_at: source.created_at,
-                        updated_at: source.updated_at,
-                    },
-                    current: SourceVersion {
-                        id: source.id,
-                        source_id: source.id,
-                        version_no: 1,
-                        is_enabled: source.is_enabled,
-                        reported_cost_profile: source.reported_cost_profile,
-                        base_url: source.base_url.clone(),
-                        use_proxy: source.use_proxy,
-                        chat_completions_enabled: source.chat_completions_enabled,
-                        chat_completions_path_override: source
-                            .chat_completions_path_override
-                            .clone(),
-                        embeddings_enabled: source.embeddings_enabled,
-                        embeddings_path_override: source.embeddings_path_override.clone(),
-                        rerank_enabled: source.rerank_enabled,
-                        rerank_path_override: source.rerank_path_override.clone(),
-                        created_at: source.created_at,
-                    },
-                })
-            })
-            .transpose()?;
         let aggregate = ProviderCatalogAggregate {
             root: ProviderRoot {
-                id: new_provider_data.id,
-                current_version_id: new_provider_data.id,
-                provider_key: new_provider_data.provider_key.clone(),
-                current_name: new_provider_data.name.clone(),
+                id: input.id,
+                current_version_id: input.id,
+                provider_key: input.provider_key.clone(),
+                current_name: input.name.clone(),
                 balance_query_config: None,
                 revision: 0,
                 deleted_at: None,
-                created_at: new_provider_data.created_at,
-                updated_at: new_provider_data.updated_at,
+                created_at: input.created_at,
+                updated_at: input.updated_at,
             },
             current: ProviderVersion {
-                id: new_provider_data.id,
-                provider_id: new_provider_data.id,
+                id: input.id,
+                provider_id: input.id,
                 version_no: 1,
-                name: new_provider_data.name.clone(),
-                is_enabled: new_provider_data.is_enabled,
-                credential_selection_mode: new_provider_data.provider_api_key_mode.clone(),
-                default_source_id: sources
-                    .as_ref()
-                    .filter(|_| new_source_data.is_some_and(|source| source.is_default))
-                    .map(|source| source.root.id),
-                created_at: new_provider_data.created_at,
+                name: input.name.clone(),
+                is_enabled: input.is_enabled,
+                credential_selection_mode: input.credential_selection_mode.clone(),
+                channel_type: input.channel_type,
+                config_structure_version: input.config_structure_version,
+                channel_config: input.channel_config.clone(),
+                created_at: input.created_at,
             },
-            sources: sources.into_iter().collect(),
         };
         ProviderVersionedRepository::create(database, aggregate)
             .await
-            .map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
-        Self::get_by_id(database, new_provider_data.id).await
+            .map_err(map_provider_versioned_error)?;
+        Self::get_by_id(database, input.id).await
     }
 
     pub async fn update(
@@ -725,7 +680,11 @@ impl ProviderRepository {
         let current_time = Utc::now().timestamp_millis();
         let current = ProviderVersionedRepository::get(database, id_value)
             .await
-            .map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
+            .map_err(map_provider_versioned_error)?;
+        let channel_config = update_data
+            .channel_config
+            .clone()
+            .unwrap_or_else(|| current.current.channel_config.clone());
         ProviderVersionedRepository::update_provider(
             database,
             id_value,
@@ -739,25 +698,18 @@ impl ProviderRepository {
                     .unwrap_or_else(|| current.current.name.clone()),
                 is_enabled: update_data.is_enabled.unwrap_or(current.current.is_enabled),
                 credential_selection_mode: update_data
-                    .provider_api_key_mode
+                    .credential_selection_mode
                     .clone()
                     .unwrap_or(current.current.credential_selection_mode),
-                default_source_id: current.current.default_source_id,
+                channel_type: channel_config.channel_type(),
+                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                channel_config,
             },
             current.root.balance_query_config.clone(),
         )
         .await
-        .map_err(|error| PersistenceError::DatabaseFatal(Some(error.to_string())))?;
+        .map_err(map_provider_versioned_error)?;
         Self::get_by_id(database, id_value).await
-    }
-
-    /// Atomically inserts a logical provider with an initial Source.
-    pub async fn create(
-        database: &DatabaseRuntime,
-        new_provider_data: &NewProvider,
-        new_source_data: &NewUpstreamSource,
-    ) -> DbResult<ProviderAggregate> {
-        Self::create_optional(database, new_provider_data, Some(new_source_data)).await
     }
 
     pub async fn bootstrap(
@@ -765,20 +717,22 @@ impl ProviderRepository {
         input: &BootstrapProviderInput,
     ) -> DbResult<BootstrapProviderResult> {
         let current_time = Utc::now().timestamp_millis();
-        if input.source.provider_id != input.provider_id
-            || (input.source.is_default && !input.source.is_enabled)
-        {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "Provider bootstrap Source ownership or default state is invalid".to_string(),
-            )));
-        }
-        if input.provider_api_key_id <= 0
+        input
+            .channel_type
+            .definition()
+            .validate_credential(input.credential_form)
+            .map_err(|_| {
+                PersistenceError::ParamInvalid(Some(
+                    "Bootstrap Credential form is incompatible with its channel".into(),
+                ))
+            })?;
+        if input.credential_id <= 0
             || input.key_prefix.is_empty()
             || input.key_prefix.chars().count() > 64
             || input.key_last4.is_empty()
             || input.key_last4.chars().count() > 4
             || input
-                .api_key_description
+                .credential_description
                 .as_ref()
                 .is_some_and(|description| {
                     description.chars().count() > 500 || description.chars().any(char::is_control)
@@ -789,35 +743,6 @@ impl ProviderRepository {
             )));
         }
 
-        let source = SourceAggregate {
-            root: SourceRoot {
-                id: input.source.id,
-                provider_id: input.provider_id,
-                current_version_id: input.source.id,
-                wire_family: wire_family(input.source.profile_type),
-                profile_type: input.source.profile_type,
-                revision: 0,
-                deleted_at: None,
-                created_at: input.source.created_at,
-                updated_at: input.source.updated_at,
-            },
-            current: SourceVersion {
-                id: input.source.id,
-                source_id: input.source.id,
-                version_no: 1,
-                is_enabled: input.source.is_enabled,
-                reported_cost_profile: input.source.reported_cost_profile,
-                base_url: input.source.base_url.clone(),
-                use_proxy: input.source.use_proxy,
-                chat_completions_enabled: input.source.chat_completions_enabled,
-                chat_completions_path_override: input.source.chat_completions_path_override.clone(),
-                embeddings_enabled: input.source.embeddings_enabled,
-                embeddings_path_override: input.source.embeddings_path_override.clone(),
-                rerank_enabled: input.source.rerank_enabled,
-                rerank_path_override: input.source.rerank_path_override.clone(),
-                created_at: input.source.created_at,
-            },
-        };
         let provider_aggregate = ProviderCatalogAggregate {
             root: ProviderRoot {
                 id: input.provider_id,
@@ -836,11 +761,12 @@ impl ProviderRepository {
                 version_no: 1,
                 name: input.name.clone(),
                 is_enabled: true,
-                credential_selection_mode: input.provider_api_key_mode.clone(),
-                default_source_id: input.source.is_default.then_some(input.source.id),
+                credential_selection_mode: input.credential_selection_mode.clone(),
+                channel_type: input.channel_type,
+                config_structure_version: input.config_structure_version,
+                channel_config: input.channel_config.clone(),
                 created_at: current_time,
             },
-            sources: vec![source],
         };
         provider_aggregate.validate().map_err(|error| {
             PersistenceError::ParamInvalid(Some(format!(
@@ -877,19 +803,26 @@ impl ProviderRepository {
                 version_no: 1,
                 public_name: input.model_name.clone(),
                 upstream_model_name,
-                source_selection_mode: "INHERIT_ALL".to_string(),
                 is_enabled: true,
                 direct_access_enabled: true,
                 created_at: current_time,
             },
-            bindings: Vec::new(),
         };
-        model_aggregate.validate(&[]).map_err(|error| {
+        model_aggregate.validate().map_err(|error| {
             PersistenceError::ParamInvalid(Some(format!(
                 "Provider bootstrap Model is invalid: {error}"
             )))
         })?;
 
+        let config_json = provider_aggregate
+            .current
+            .channel_config
+            .to_json()
+            .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
+        let config_structure_version =
+            i32::try_from(provider_aggregate.current.config_structure_version).map_err(|_| {
+                PersistenceError::ParamInvalid(Some("Channel config version is invalid".into()))
+            })?;
         let input = input.clone();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
@@ -913,67 +846,6 @@ impl ProviderRepository {
                         )
                         .await
                         .map_err(PersistenceError::from)?;
-                        let source = &provider_aggregate.sources[0];
-                        let wire_family = match source.root.wire_family {
-                            UpstreamWireFamily::Openai => "OPENAI",
-                            UpstreamWireFamily::Responses => "RESPONSES",
-                            UpstreamWireFamily::Anthropic => "ANTHROPIC",
-                            UpstreamWireFamily::Gemini => "GEMINI",
-                        };
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::insert_into(upstream_source::table).values((
-                                upstream_source::dsl::id.eq(source.root.id),
-                                upstream_source::dsl::provider_id.eq(source.root.provider_id),
-                                upstream_source::dsl::current_version_id
-                                    .eq(source.root.current_version_id),
-                                upstream_source::dsl::wire_family.eq(wire_family),
-                                upstream_source::dsl::profile_type
-                                    .eq(DbUpstreamProfileType::from(source.root.profile_type)),
-                                upstream_source::dsl::revision.eq(source.root.revision),
-                                upstream_source::dsl::deleted_at.eq(source.root.deleted_at),
-                                upstream_source::dsl::created_at.eq(source.root.created_at),
-                                upstream_source::dsl::updated_at.eq(source.root.updated_at),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::insert_into(upstream_source_version::table).values((
-                                upstream_source_version::dsl::id.eq(source.current.id),
-                                upstream_source_version::dsl::source_id
-                                    .eq(source.current.source_id),
-                                upstream_source_version::dsl::version_no
-                                    .eq(source.current.version_no),
-                                upstream_source_version::dsl::is_enabled
-                                    .eq(source.current.is_enabled),
-                                upstream_source_version::dsl::reported_cost_profile.eq(
-                                    DbReportedCostProfile::from(
-                                        source.current.reported_cost_profile,
-                                    ),
-                                ),
-                                upstream_source_version::dsl::base_url.eq(&source.current.base_url),
-                                upstream_source_version::dsl::use_proxy
-                                    .eq(source.current.use_proxy),
-                                upstream_source_version::dsl::chat_completions_enabled
-                                    .eq(source.current.chat_completions_enabled),
-                                upstream_source_version::dsl::chat_completions_path_override
-                                    .eq(&source.current.chat_completions_path_override),
-                                upstream_source_version::dsl::embeddings_enabled
-                                    .eq(source.current.embeddings_enabled),
-                                upstream_source_version::dsl::embeddings_path_override
-                                    .eq(&source.current.embeddings_path_override),
-                                upstream_source_version::dsl::rerank_enabled
-                                    .eq(source.current.rerank_enabled),
-                                upstream_source_version::dsl::rerank_path_override
-                                    .eq(&source.current.rerank_path_override),
-                                upstream_source_version::dsl::created_at
-                                    .eq(source.current.created_at),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
                         let provider_version = &provider_aggregate.current;
                         diesel_async::RunQueryDsl::execute(
                             diesel::insert_into(provider_version::table).values((
@@ -987,8 +859,11 @@ impl ProviderRepository {
                                         provider_version.credential_selection_mode.clone(),
                                     ),
                                 ),
-                                provider_version::dsl::default_source_id
-                                    .eq(provider_version.default_source_id),
+                                provider_version::dsl::channel_type
+                                    .eq(DbChannelType::from(provider_version.channel_type)),
+                                provider_version::dsl::config_structure_version
+                                    .eq(config_structure_version),
+                                provider_version::dsl::config_json.eq(&config_json),
                                 provider_version::dsl::created_at.eq(provider_version.created_at),
                             )),
                             &mut *conn,
@@ -997,10 +872,12 @@ impl ProviderRepository {
                         .map_err(PersistenceError::from)?;
                         diesel_async::RunQueryDsl::execute(
                             diesel::insert_into(provider_credential::table).values((
-                                provider_credential::dsl::id.eq(input.provider_api_key_id),
+                                provider_credential::dsl::id.eq(input.credential_id),
+                                provider_credential::dsl::credential_form
+                                    .eq(DbChannelCredentialForm::from(input.credential_form)),
                                 provider_credential::dsl::provider_id.eq(input.provider_id),
                                 provider_credential::dsl::description
-                                    .eq(&input.api_key_description),
+                                    .eq(&input.credential_description),
                                 provider_credential::dsl::key_prefix.eq(&input.key_prefix),
                                 provider_credential::dsl::key_last4.eq(&input.key_last4),
                                 provider_credential::dsl::secret_ciphertext
@@ -1051,8 +928,6 @@ impl ProviderRepository {
                                 model_version::dsl::public_name.eq(&model_version.public_name),
                                 model_version::dsl::upstream_model_name
                                     .eq(&model_version.upstream_model_name),
-                                model_version::dsl::source_selection_mode
-                                    .eq(&model_version.source_selection_mode),
                                 model_version::dsl::is_enabled.eq(model_version.is_enabled),
                                 model_version::dsl::direct_access_enabled
                                     .eq(model_version.direct_access_enabled),
@@ -1069,11 +944,11 @@ impl ProviderRepository {
             .await?;
 
         let provider = Self::get_by_id(database, input.provider_id).await?;
-        let created_key =
+        let created_credential =
             ProviderApiKeyRepository::list_summaries_by_provider_id(database, input.provider_id)
                 .await?
                 .into_iter()
-                .find(|credential| credential.id == input.provider_api_key_id)
+                .find(|credential| credential.id == input.credential_id)
                 .ok_or_else(|| {
                     PersistenceError::InternalServerError(Some(
                         "Provider bootstrap Credential projection is missing".to_string(),
@@ -1082,7 +957,7 @@ impl ProviderRepository {
         let created_model = crate::model::ModelRepository::get_by_id(database, model_id).await?;
         Ok(BootstrapProviderResult {
             provider,
-            created_key,
+            created_credential,
             created_model,
         })
     }
@@ -1208,20 +1083,6 @@ impl ProviderRepository {
                         }
                         diesel_async::RunQueryDsl::execute(
                             diesel::update(
-                                upstream_source::table
-                                    .filter(upstream_source::dsl::provider_id.eq(target_id_value))
-                                    .filter(upstream_source::dsl::deleted_at.is_null()),
-                            )
-                            .set((
-                                upstream_source::dsl::deleted_at.eq(now),
-                                upstream_source::dsl::updated_at.eq(now),
-                            )),
-                            &mut *conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)?;
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::update(
                                 provider_credential::table
                                     .filter(
                                         provider_credential::dsl::provider_id.eq(target_id_value),
@@ -1242,33 +1103,22 @@ impl ProviderRepository {
                         )
                         .await
                         .map_err(PersistenceError::from)?;
-                        let source_ids = diesel_async::RunQueryDsl::load::<i64>(
-                            upstream_source::table
-                                .filter(upstream_source::dsl::provider_id.eq(target_id_value))
-                                .select(upstream_source::dsl::id),
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                request_patch_variant::table
+                                    .filter(
+                                        request_patch_variant::dsl::provider_id.eq(target_id_value),
+                                    )
+                                    .filter(request_patch_variant::dsl::deleted_at.is_null()),
+                            )
+                            .set((
+                                request_patch_variant::dsl::deleted_at.eq(now),
+                                request_patch_variant::dsl::updated_at.eq(now),
+                            )),
                             &mut *conn,
                         )
                         .await
                         .map_err(PersistenceError::from)?;
-                        if !source_ids.is_empty() {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::update(
-                                    request_patch_variant::table
-                                        .filter(
-                                            request_patch_variant::dsl::source_id
-                                                .eq_any(source_ids),
-                                        )
-                                        .filter(request_patch_variant::dsl::deleted_at.is_null()),
-                                )
-                                .set((
-                                    request_patch_variant::dsl::deleted_at.eq(now),
-                                    request_patch_variant::dsl::updated_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(PersistenceError::from)?;
-                        }
                         Ok(ProviderDeleteResult {
                             updated,
                             affected_models: affected_models
@@ -1312,6 +1162,7 @@ fn provider_api_key_selection_from_row(
     Ok(ProviderApiKeySelection {
         id: row.0,
         provider_id: row.1,
+        credential_form: row.9.into(),
         key_prefix: row.2,
         key_last4: row.3,
         secret: stored.into_parts().0,

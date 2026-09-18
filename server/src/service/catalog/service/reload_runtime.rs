@@ -121,25 +121,15 @@ impl CatalogService {
             }
         }
 
-        let source_ids = catalog_providers
+        let provider_ids = catalog_providers
             .iter()
-            .flat_map(|provider| provider.upstream_sources.iter().map(|source| source.id))
-            .collect::<Vec<_>>();
-        let model_ids = catalog_models
-            .iter()
-            .map(|model| model.id)
+            .map(|provider| provider.id)
             .collect::<Vec<_>>();
         let request_patch_variants = async {
-            let source_variants =
-                RequestPatchVariantRepository::list_by_source_ids(&self.database, &source_ids)
-                    .await?;
-            let model_variants =
-                RequestPatchVariantRepository::list_by_model_ids(&self.database, &model_ids)
-                    .await?;
             Ok::<_, PersistenceError>(
-                source_variants
+                RequestPatchVariantRepository::list_by_provider_ids(&self.database, &provider_ids)
+                    .await?
                     .into_iter()
-                    .chain(model_variants)
                     .map(crate::service::cache::types::catalog_request_patch_variant)
                     .collect::<Vec<_>>(),
             )

@@ -76,12 +76,17 @@ async fn fixture(name: &str, request_id_value: &str, body: Bytes) -> ReaderFixtu
         .await
         .unwrap();
     let record = models_list_record_fixture(request_id_value, 1_700_000_000_000);
-    let envelope = EvidenceEnvelopeV11::try_new(
-        request_id.clone(),
-        record,
-        Vec::new(),
-        vec![manifest.clone()],
-    )
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: record,
+        usage_fact: None,
+        billing_context: None,
+        rating_context: None,
+        initial_cost_fact: None,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: Vec::new(),
+        artifact_initial_manifests: vec![manifest.clone()],
+    })
     .unwrap();
     RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
         .await
@@ -203,12 +208,17 @@ async fn s3_fixture_with_faults(
         .resolve()
         .await
         .unwrap();
-    let envelope = EvidenceEnvelopeV11::try_new(
-        request_id.clone(),
-        models_list_record_fixture(request_id_value, 1_700_000_000_000),
-        Vec::new(),
-        vec![manifest.clone()],
-    )
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
+        usage_fact: None,
+        billing_context: None,
+        rating_context: None,
+        initial_cost_fact: None,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: Vec::new(),
+        artifact_initial_manifests: vec![manifest.clone()],
+    })
     .unwrap();
     RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
         .await
@@ -377,12 +387,17 @@ async fn all_four_kinds_share_safe_open_missing_and_corrupt_lifecycle_contracts(
         bodies.push(body);
         manifests.push(manifest);
     }
-    let envelope = EvidenceEnvelopeV11::try_new(
-        request_id.clone(),
-        models_list_record_fixture(request_id_value, 1_700_000_000_000),
-        Vec::new(),
-        manifests.clone(),
-    )
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
+        usage_fact: None,
+        billing_context: None,
+        rating_context: None,
+        initial_cost_fact: None,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: Vec::new(),
+        artifact_initial_manifests: manifests.clone(),
+    })
     .unwrap();
     RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
         .await
@@ -596,12 +611,17 @@ async fn in_memory_test_support_covers_artifact_finite_stream_reader_integrity_e
     stream.finish(ArtifactStreamFinalOutcomeV4::Complete);
     let streamed = stream_handle.resolve().await.unwrap();
 
-    let envelope = EvidenceEnvelopeV11::try_new(
-        request_id.clone(),
-        models_list_record_fixture(request_id_value, 1_700_000_000_000),
-        Vec::new(),
-        vec![finite.clone(), streamed.clone()],
-    )
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
+        usage_fact: None,
+        billing_context: None,
+        rating_context: None,
+        initial_cost_fact: None,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: Vec::new(),
+        artifact_initial_manifests: vec![finite.clone(), streamed.clone()],
+    })
     .unwrap();
     RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
         .await

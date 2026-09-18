@@ -76,7 +76,11 @@ fn hot_path_modules_do_not_use_structured_builder_api() {
 
 #[test]
 fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence() {
-    let types = include_str!("../../../crates/domain/src/request_evidence/record.rs");
+    let types = format!(
+        "{}\n{}",
+        include_str!("../../../crates/domain/src/request_evidence/record.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/shared.rs")
+    );
     let handle = include_str!("../service/request_evidence/handle/mod.rs");
     let finalizer = include_str!("../service/request_evidence/finalizer.rs");
     let pipeline = include_str!("pipeline/mod.rs");
@@ -221,9 +225,9 @@ fn upstream_payload_capture_uses_the_final_transport_bytes_before_all_post_mater
         .map(|offset| provider_client + offset)
         .expect("API key governance admission");
     let credential = production[governance..]
-        .find("select_provider_credential(")
+        .find("let selected_provider_credential = target.selected_credential;")
         .map(|offset| governance + offset)
-        .expect("Provider credential selection");
+        .expect("planned Provider credential handoff");
     let authentication = production[credential..]
         .find("apply_provider_authentication(")
         .map(|offset| credential + offset)
@@ -391,12 +395,12 @@ fn transform_diagnostic_timeline_uses_one_bounded_canonical_payload_and_query_pr
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV12"));
-    assert!(production.contains("DiagnosticTimelineV1"));
+    assert!(production.contains("EvidenceEnvelopeV15"));
+    assert!(production.contains("DiagnosticTimelineV2"));
     assert!(!production.contains("struct EvidenceEnvelopeV2 {"));
     assert!(!production.contains("struct EvidenceEnvelopeV1 {"));
-    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V3: usize = 128"));
-    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V3: usize = 44"));
+    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V4: usize = 128"));
+    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V4: usize = 44"));
     assert!(
         include_str!("../controller/request_record/mod.rs")
             .contains("/request-records/{request_id}/diagnostics")

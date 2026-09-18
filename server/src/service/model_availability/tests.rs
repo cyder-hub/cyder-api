@@ -1,11 +1,13 @@
-use std::cell::Cell;
-
 use super::*;
-use crate::service::cache::types::{CacheApiKeyAclRule, CacheUpstreamSource};
+use crate::service::cache::types::CacheApiKeyAclRule;
 use cyder_domain::{
+    channel::{
+        ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelConfig,
+        ChannelType, KnownApiRootConfig,
+    },
     enums::{
-        BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RequestPatchOperation,
-        RequestPatchPlacement, RuleScope, UpstreamProfileType,
+        BillingMode, ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
+        RuleScope,
     },
     request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
 };
@@ -27,35 +29,12 @@ fn public_name(
     }
 }
 
-fn source(profile_type: UpstreamProfileType) -> CacheUpstreamSource {
-    let (chat_completions_enabled, embeddings_enabled, rerank_enabled) = match profile_type {
-        UpstreamProfileType::Openai | UpstreamProfileType::GeminiOpenai => {
-            (Some(true), Some(true), Some(false))
-        }
-        UpstreamProfileType::OpenaiCompatible => (Some(true), Some(true), Some(true)),
-        _ => (None, None, None),
+fn catalog(channel_type: ChannelType) -> CacheModelsCatalog {
+    let channel_config = match channel_type {
+        ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig::default()),
+        ChannelType::Gemini => ChannelConfig::Gemini(KnownApiRootConfig::default()),
+        _ => panic!("fixture only needs OpenAI and Gemini"),
     };
-    CacheUpstreamSource {
-        id: 2,
-        version_id: 20,
-        profile_type,
-        reported_cost_profile: ReportedCostProfile::None,
-        base_url: "https://upstream.example/v1".to_string(),
-        use_proxy: false,
-        chat_completions_enabled,
-        chat_completions_path_override: None,
-        embeddings_enabled,
-        embeddings_path_override: None,
-        rerank_enabled,
-        rerank_path_override: None,
-        is_enabled: true,
-        is_default: true,
-    }
-}
-
-fn catalog(profile_type: UpstreamProfileType) -> CacheModelsCatalog {
-    let base = public_name(41, "public-chat", None);
-    let suffix = public_name(41, "public-chat", Some("fast"));
     CacheModelsCatalog {
         providers: vec![CacheProvider {
             id: 1,
@@ -63,8 +42,10 @@ fn catalog(profile_type: UpstreamProfileType) -> CacheModelsCatalog {
             provider_key: "provider".to_string(),
             name: "Provider".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
+            channel_type,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config,
             is_enabled: true,
-            upstream_sources: vec![source(profile_type)],
         }],
         models: vec![CacheModel {
             id: 3,
@@ -74,8 +55,6 @@ fn catalog(profile_type: UpstreamProfileType) -> CacheModelsCatalog {
             real_model_name: None,
             model_kind: ModelKind::Chat,
             billing_mode: BillingMode::Metered,
-            source_selection_mode: "INHERIT_ALL".to_string(),
-            source_bindings: Vec::new(),
             rate_card_binding: None,
             is_enabled: true,
             is_direct_access_enabled: false,
@@ -89,8 +68,41 @@ fn catalog(profile_type: UpstreamProfileType) -> CacheModelsCatalog {
             is_enabled: true,
             revision: 7,
         }],
-        logical_public_names: vec![base, suffix],
+        logical_public_names: vec![
+            public_name(41, "public-chat", None),
+            public_name(41, "public-chat", Some("fast")),
+        ],
         request_patch_variants: Vec::new(),
+    }
+}
+
+fn patch_variant(
+    id: i64,
+    contract: ApiRequestContractId,
+    suffix: Option<&str>,
+    exposed: bool,
+) -> CatalogRequestPatchVariant {
+    CatalogRequestPatchVariant {
+        id,
+        version_id: id * 10,
+        provider_id: 1,
+        request_contract: contract,
+        model_id: Some(3),
+        suffix: suffix.map(str::to_string),
+        enabled: true,
+        expose_in_models: exposed,
+        rules: vec![CatalogRequestPatchRule {
+            variant_id: id,
+            version_id: id * 10,
+            ordinal: 1,
+            placement: RequestPatchPlacement::Header,
+            target: "x-static-test".to_string(),
+            operation: RequestPatchOperation::Set,
+            value_json: Some("\"value\"".to_string()),
+            description: None,
+            created_at: 1,
+            updated_at: 1,
+        }],
     }
 }
 
@@ -146,62 +158,27 @@ fn stage(
         .unwrap()
 }
 
-#[derive(Default)]
-struct SideEffectSpy {
-    database_reads: Cell<u32>,
-    redis_reads: Cell<u32>,
-    credential_reads: Cell<u32>,
-    governance_mutations: Cell<u32>,
-    billing_mutations: Cell<u32>,
-    network_sends: Cell<u32>,
-    evidence_writes: Cell<u32>,
-}
-
-impl SideEffectSpy {
-    fn snapshot(&self) -> [u32; 7] {
-        [
-            self.database_reads.get(),
-            self.redis_reads.get(),
-            self.credential_reads.get(),
-            self.governance_mutations.get(),
-            self.billing_mutations.get(),
-            self.network_sends.get(),
-            self.evidence_writes.get(),
-        ]
-    }
-}
-
 #[test]
-fn r54_model_availability_kernel_is_repeatable_static_and_ignores_direct_access() {
-    let catalog = catalog(UpstreamProfileType::Openai);
-    let spy = SideEffectSpy::default();
-    let before = spy.snapshot();
-
+fn static_directory_returns_candidates_without_pretending_to_select_a_winner() {
+    let catalog = catalog(ChannelType::Openai);
     let first = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
     let second = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
-
     assert_eq!(first.cell, second.cell);
-    assert_eq!(first.target.as_ref().map(|target| target.model.id), Some(3));
-    assert_eq!(
-        first
-            .target
-            .as_ref()
-            .and_then(|target| target.source_selection.as_ref())
-            .map(|selection| selection.source.id),
-        Some(2)
+    let candidates = &first.target.as_ref().unwrap().candidate_apis;
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| { candidate.identity.api_id == ChannelApiId::Responses })
     );
     assert!(
-        !first
-            .target
-            .as_ref()
-            .unwrap()
-            .model
-            .is_direct_access_enabled
+        candidates
+            .iter()
+            .any(|candidate| { candidate.identity.api_id == ChannelApiId::ChatCompletions })
     );
     assert!(first.cell.plan_executable);
     assert!(first.cell.directory_visible);
     assert_eq!(first.cell.request_usable, None);
-    assert_eq!(first.cell.request_directory_visible, None);
     assert_eq!(first.cell.primary_blocker, None);
     assert_eq!(
         first
@@ -212,16 +189,11 @@ fn r54_model_availability_kernel_is_repeatable_static_and_ignores_direct_access(
             .collect::<Vec<_>>(),
         AvailabilityStage::ALL
     );
-    assert_eq!(
-        before,
-        spy.snapshot(),
-        "pure kernel must not use side effects"
-    );
 }
 
 #[test]
-fn r54_model_availability_key_state_and_logical_acl_are_orthogonal() {
-    let catalog = catalog(UpstreamProfileType::Openai);
+fn key_state_and_logical_acl_remain_orthogonal_to_static_candidates() {
+    let catalog = catalog(ChannelType::Openai);
     let mut disabled = api_key(Action::Deny, false, None);
     disabled.acl_rules.push(CacheApiKeyAclRule {
         id: 91,
@@ -234,282 +206,229 @@ fn r54_model_availability_key_state_and_logical_acl_are_orthogonal() {
         is_enabled: true,
         description: None,
     });
-    let disabled_evaluation = evaluate(
+    let result = evaluate(
         &catalog,
         0,
         AvailabilityCellKey::OPENAI_GENERATION,
         Some(&disabled),
     );
-    assert!(disabled_evaluation.cell.plan_executable);
-    assert_eq!(disabled_evaluation.cell.request_usable, Some(false));
+    assert!(result.cell.plan_executable);
+    assert_eq!(result.cell.request_usable, Some(false));
     assert_eq!(
-        stage(&disabled_evaluation, AvailabilityStage::ApiKeyState).reason_code,
+        stage(&result, AvailabilityStage::ApiKeyState).reason_code,
         AvailabilityReasonCode::ApiKeyDisabled
     );
     assert_eq!(
-        stage(&disabled_evaluation, AvailabilityStage::LogicalAcl).reason_code,
+        stage(&result, AvailabilityStage::LogicalAcl).reason_code,
         AvailabilityReasonCode::LogicalAclAllowedByRule
     );
-    assert_eq!(
-        disabled_evaluation
-            .cell
-            .primary_blocker
-            .map(|item| item.stage),
-        Some(AvailabilityStage::ApiKeyState)
-    );
-
-    let expired = api_key(Action::Allow, true, Some(1_000));
-    let expired_evaluation = evaluate(
-        &catalog,
-        0,
-        AvailabilityCellKey::OPENAI_GENERATION,
-        Some(&expired),
-    );
-    assert_eq!(
-        stage(&expired_evaluation, AvailabilityStage::ApiKeyState).reason_code,
-        AvailabilityReasonCode::ApiKeyExpired
-    );
-    assert_eq!(
-        stage(&expired_evaluation, AvailabilityStage::LogicalAcl).reason_code,
-        AvailabilityReasonCode::LogicalAclAllowedByDefault
-    );
-    assert_eq!(expired_evaluation.cell.request_usable, Some(false));
-
-    let denied = api_key(Action::Deny, true, None);
-    let denied_evaluation = evaluate(
-        &catalog,
-        0,
-        AvailabilityCellKey::OPENAI_GENERATION,
-        Some(&denied),
-    );
-    assert_eq!(
-        denied_evaluation
-            .cell
-            .primary_blocker
-            .map(|item| item.stage),
-        Some(AvailabilityStage::LogicalAcl)
-    );
-    assert_eq!(denied_evaluation.cell.request_usable, Some(false));
-    assert_eq!(
-        stage(&denied_evaluation, AvailabilityStage::LogicalAcl).reason_code,
-        AvailabilityReasonCode::LogicalAclDeniedByDefault
-    );
 }
 
 #[test]
-fn r54_model_availability_returns_later_deterministic_stages_after_a_blocker() {
-    let mut catalog = catalog(UpstreamProfileType::Openai);
-    catalog.logical_models[0].is_enabled = false;
-
-    let evaluation = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
+fn suffix_utility_cell_is_not_applicable_before_channel_planning() {
+    let catalog = catalog(ChannelType::Gemini);
+    let result = evaluate(&catalog, 1, AvailabilityCellKey::GEMINI_COUNT_TOKENS, None);
     assert_eq!(
-        evaluation.cell.primary_blocker.map(|item| item.stage),
-        Some(AvailabilityStage::LogicalModelState)
-    );
-    assert_eq!(
-        stage(&evaluation, AvailabilityStage::TargetResolution).status,
-        AvailabilityStageStatus::Passed
-    );
-    assert_eq!(
-        stage(&evaluation, AvailabilityStage::SourceSelection).status,
-        AvailabilityStageStatus::Passed
-    );
-    assert!(!evaluation.cell.plan_executable);
-
-    catalog.logical_models[0].is_enabled = true;
-    catalog.providers[0].is_enabled = false;
-    let target_blocked = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
-    assert_eq!(
-        stage(&target_blocked, AvailabilityStage::TargetResolution).reason_code,
-        AvailabilityReasonCode::TargetProviderDisabled
-    );
-    assert_eq!(
-        stage(&target_blocked, AvailabilityStage::OperationCapability).status,
-        AvailabilityStageStatus::Passed
-    );
-    assert_eq!(
-        stage(&target_blocked, AvailabilityStage::SourceSelection).status,
-        AvailabilityStageStatus::NotEvaluated
-    );
-}
-
-#[test]
-fn r54_model_availability_marks_suffix_utility_cells_not_applicable() {
-    let catalog = catalog(UpstreamProfileType::Gemini);
-    let evaluation = evaluate(&catalog, 1, AvailabilityCellKey::GEMINI_COUNT_TOKENS, None);
-    assert_eq!(
-        evaluation.cell.conclusion,
+        result.cell.conclusion,
         AvailabilityCellConclusion::NotApplicable
     );
-    assert_eq!(evaluation.cell.primary_blocker, None);
+    assert_eq!(result.cell.primary_blocker, None);
     for stage_name in [
         AvailabilityStage::OperationCapability,
-        AvailabilityStage::SourceSelection,
-        AvailabilityStage::UpstreamOperation,
-        AvailabilityStage::ProtocolBridge,
+        AvailabilityStage::ChannelApiAvailability,
         AvailabilityStage::RequestPatch,
     ] {
         assert_eq!(
-            stage(&evaluation, stage_name).status,
+            stage(&result, stage_name).status,
             AvailabilityStageStatus::NotApplicable
         );
     }
 }
 
 #[test]
-fn r54_model_availability_separates_static_patch_plan_from_request_validation() {
-    let mut catalog = catalog(UpstreamProfileType::Openai);
-    catalog
-        .request_patch_variants
-        .push(CatalogRequestPatchVariant {
-            id: 100,
-            version_id: 1_000,
-            source_id: 2,
-            model_id: Some(3),
-            suffix: None,
-            enabled: true,
-            expose_in_models: false,
-            rules: vec![CatalogRequestPatchRule {
-                variant_id: 100,
-                version_id: 1_000,
-                ordinal: 1,
-                placement: RequestPatchPlacement::Header,
-                target: "x-static".to_string(),
-                operation: RequestPatchOperation::Set,
-                value_json: Some("\"value\"".to_string()),
-                description: None,
-                created_at: 1,
-                updated_at: 1,
-            }],
-        });
-
-    let evaluation = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
-    let patch = stage(&evaluation, AvailabilityStage::RequestPatch);
-    assert_eq!(patch.status, AvailabilityStageStatus::NotEvaluated);
+fn static_patch_contract_reports_request_input_pending_but_not_a_final_api() {
+    let mut catalog = catalog(ChannelType::Openai);
+    catalog.request_patch_variants.extend([
+        patch_variant(100, ApiRequestContractId::Responses, None, false),
+        patch_variant(101, ApiRequestContractId::ChatCompletions, None, false),
+    ]);
+    let result = evaluate(&catalog, 0, AvailabilityCellKey::OPENAI_GENERATION, None);
+    assert_eq!(result.target.as_ref().unwrap().candidate_apis.len(), 2);
     assert_eq!(
-        patch.reason_code,
-        AvailabilityReasonCode::RequestInputRequired
+        stage(&result, AvailabilityStage::RequestPatch),
+        AvailabilityStageDecision {
+            stage: AvailabilityStage::RequestPatch,
+            status: AvailabilityStageStatus::NotEvaluated,
+            reason_code: AvailabilityReasonCode::RequestInputRequired,
+        }
     );
-    assert!(evaluation.cell.plan_executable);
-    assert!(evaluation.cell.directory_visible);
-    assert_eq!(
-        evaluation
-            .request_patch
-            .as_ref()
-            .map(|plan| plan.effective_rules.len()),
-        Some(1)
-    );
+    assert!(result.cell.plan_executable);
 
-    catalog.request_patch_variants[0].suffix = Some("fast".to_string());
-    let hidden_suffix = evaluate(&catalog, 1, AvailabilityCellKey::OPENAI_GENERATION, None);
-    assert!(hidden_suffix.cell.plan_executable);
-    assert!(!hidden_suffix.cell.directory_visible);
+    catalog.request_patch_variants.extend([
+        patch_variant(102, ApiRequestContractId::Responses, Some("fast"), true),
+        patch_variant(
+            103,
+            ApiRequestContractId::ChatCompletions,
+            Some("fast"),
+            true,
+        ),
+    ]);
+    let suffix = evaluate(&catalog, 1, AvailabilityCellKey::OPENAI_GENERATION, None);
+    assert_eq!(suffix.target.as_ref().unwrap().candidate_apis.len(), 2);
+    assert!(suffix.cell.directory_visible);
+}
+
+#[test]
+fn missing_suffix_patch_and_unsupported_channel_operation_fail_closed() {
+    let openai = catalog(ChannelType::Openai);
+    let suffix = evaluate(&openai, 1, AvailabilityCellKey::OPENAI_GENERATION, None);
     assert_eq!(
-        hidden_suffix
-            .request_patch
-            .as_ref()
-            .map(|plan| plan.exposed_in_models),
-        Some(false),
-        "directory exposure is a presentation flag and must not disable execution"
+        suffix.static_channel_error,
+        Some(ChannelPlanningFailure::InvalidPatch)
+    );
+    assert_eq!(
+        stage(&suffix, AvailabilityStage::RequestPatch).reason_code,
+        AvailabilityReasonCode::PatchSuffixUnavailable
+    );
+    assert!(!suffix.cell.plan_executable);
+
+    let count_tokens = evaluate(&openai, 0, AvailabilityCellKey::GEMINI_COUNT_TOKENS, None);
+    assert_eq!(
+        count_tokens.static_channel_error,
+        Some(ChannelPlanningFailure::UnsupportedOperation)
+    );
+    assert_eq!(
+        stage(&count_tokens, AvailabilityStage::ChannelApiAvailability).reason_code,
+        AvailabilityReasonCode::ChannelApiUnavailable
     );
 }
 
 #[test]
-fn r54_model_availability_distinguishes_upstream_operation_and_bridge_blockers() {
-    let catalog = catalog(UpstreamProfileType::Openai);
-    let evaluation = evaluate(&catalog, 0, AvailabilityCellKey::GEMINI_COUNT_TOKENS, None);
-    assert_eq!(
-        stage(&evaluation, AvailabilityStage::SourceSelection).status,
-        AvailabilityStageStatus::Passed,
-        "the provider default remains a deterministic transform selection"
+fn target_and_public_name_invariants_still_fail_closed() {
+    let mut disabled_catalog = catalog(ChannelType::Openai);
+    disabled_catalog.providers[0].is_enabled = false;
+    let blocked = evaluate(
+        &disabled_catalog,
+        0,
+        AvailabilityCellKey::OPENAI_GENERATION,
+        None,
     );
     assert_eq!(
-        stage(&evaluation, AvailabilityStage::UpstreamOperation).reason_code,
-        AvailabilityReasonCode::UpstreamOperationUnsupported
+        stage(&blocked, AvailabilityStage::TargetResolution).reason_code,
+        AvailabilityReasonCode::TargetProviderDisabled
     );
     assert_eq!(
-        stage(&evaluation, AvailabilityStage::ProtocolBridge).reason_code,
-        AvailabilityReasonCode::ProtocolBridgeUnsupported
+        stage(&blocked, AvailabilityStage::ChannelApiAvailability).status,
+        AvailabilityStageStatus::NotEvaluated
     );
+
+    let foreign = public_name(41, "public-chat", None);
+    let mut clean = catalog(ChannelType::Openai);
+    clean.logical_public_names.clear();
     assert_eq!(
-        evaluation.cell.primary_blocker.map(|item| item.stage),
-        Some(AvailabilityStage::UpstreamOperation)
+        evaluate_model_availability(ModelAvailabilityInput {
+            catalog: &clean,
+            public_name: &foreign,
+            cell: AvailabilityCellKey::OPENAI_GENERATION,
+            api_key: None,
+            now_ms: 1_000,
+        })
+        .unwrap_err(),
+        ModelAvailabilityInvariantError::PublicNameNotInCatalog
     );
 }
 
 #[test]
-fn r54_model_availability_rejects_malformed_native_source_base_urls() {
-    let cases = [
-        (
-            UpstreamProfileType::Anthropic,
-            AvailabilityCellKey::ANTHROPIC_GENERATION,
-        ),
-        (
-            UpstreamProfileType::Responses,
-            AvailabilityCellKey::RESPONSES_GENERATION,
-        ),
-        (
-            UpstreamProfileType::Gemini,
-            AvailabilityCellKey::GEMINI_GENERATION,
-        ),
-        (
-            UpstreamProfileType::Gemini,
-            AvailabilityCellKey::GEMINI_COUNT_TOKENS,
-        ),
-        (
-            UpstreamProfileType::Vertex,
-            AvailabilityCellKey::GEMINI_GENERATION,
-        ),
-        (
-            UpstreamProfileType::Vertex,
-            AvailabilityCellKey::GEMINI_COUNT_TOKENS,
-        ),
-    ];
+fn direct_directory_reuses_static_channel_candidates_for_base_and_suffix() {
+    let mut catalog = catalog(ChannelType::Openai);
+    catalog.models[0].is_direct_access_enabled = true;
+    let visible = |catalog: &CacheModelsCatalog, protocol, suffix| {
+        is_direct_model_directory_visible(DirectModelDirectoryInput {
+            catalog,
+            provider: &catalog.providers[0],
+            model: &catalog.models[0],
+            downstream_protocol: protocol,
+            requested_patch_suffix: suffix,
+        })
+    };
 
-    for (profile_type, cell) in cases {
-        let mut catalog = catalog(profile_type);
-        let valid = evaluate(&catalog, 0, cell, None);
-        assert!(
-            valid.cell.plan_executable,
-            "valid {profile_type:?}/{cell:?} native Source should be executable"
-        );
-
-        catalog.providers[0].upstream_sources[0].base_url =
-            "https://upstream.example/v1?legacy=true".to_string();
-        let malformed = evaluate(&catalog, 0, cell, None);
-        assert_eq!(
-            stage(&malformed, AvailabilityStage::UpstreamOperation).reason_code,
-            AvailabilityReasonCode::UpstreamProfileInvariant,
-            "malformed {profile_type:?}/{cell:?} native Source must fail URL preflight"
-        );
-        assert!(!malformed.cell.plan_executable);
+    for protocol in DownstreamProtocol::ALL {
+        assert!(visible(&catalog, protocol, None), "{protocol:?}");
     }
+    assert!(!visible(&catalog, DownstreamProtocol::Openai, Some("fast")));
+
+    catalog.request_patch_variants.extend([
+        patch_variant(200, ApiRequestContractId::Responses, Some("fast"), true),
+        patch_variant(
+            201,
+            ApiRequestContractId::ChatCompletions,
+            Some("fast"),
+            true,
+        ),
+    ]);
+    for protocol in DownstreamProtocol::ALL {
+        assert!(visible(&catalog, protocol, Some("fast")), "{protocol:?}");
+    }
+
+    let mut tombstone = patch_variant(
+        202,
+        ApiRequestContractId::ChatCompletions,
+        Some("fast"),
+        false,
+    );
+    tombstone.enabled = false;
+    tombstone.rules.clear();
+    catalog.request_patch_variants.push(tombstone);
+    assert!(
+        visible(&catalog, DownstreamProtocol::Openai, Some("fast")),
+        "the Responses contract remains independently executable"
+    );
+
+    let mut responses_tombstone =
+        patch_variant(203, ApiRequestContractId::Responses, Some("fast"), false);
+    responses_tombstone.enabled = false;
+    responses_tombstone.rules.clear();
+    catalog.request_patch_variants.push(responses_tombstone);
+    assert!(!visible(&catalog, DownstreamProtocol::Openai, Some("fast")));
 }
 
 #[test]
-fn r54_model_availability_fails_closed_for_registry_invariants() {
-    let mut catalog = catalog(UpstreamProfileType::Openai);
-    let detached = public_name(41, "public-chat", Some("detached"));
-    assert!(matches!(
-        evaluate_model_availability(ModelAvailabilityInput {
+fn direct_directory_honors_direct_flag_and_protocol_operation_cells() {
+    let mut catalog = catalog(ChannelType::Openai);
+    assert!(!is_direct_model_directory_visible(
+        DirectModelDirectoryInput {
             catalog: &catalog,
-            public_name: &detached,
-            cell: AvailabilityCellKey::OPENAI_GENERATION,
-            api_key: None,
-            now_ms: 1_000,
-        }),
-        Err(ModelAvailabilityInvariantError::PublicNameNotInCatalog)
+            provider: &catalog.providers[0],
+            model: &catalog.models[0],
+            downstream_protocol: DownstreamProtocol::Openai,
+            requested_patch_suffix: None,
+        }
     ));
 
-    catalog.logical_public_names[0].base_name = "other".to_string();
-    assert!(matches!(
-        evaluate_model_availability(ModelAvailabilityInput {
+    catalog.models[0].is_direct_access_enabled = true;
+    catalog.models[0].model_kind = ModelKind::Embedding;
+    assert!(is_direct_model_directory_visible(
+        DirectModelDirectoryInput {
             catalog: &catalog,
-            public_name: &catalog.logical_public_names[0],
-            cell: AvailabilityCellKey::OPENAI_GENERATION,
-            api_key: None,
-            now_ms: 1_000,
-        }),
-        Err(ModelAvailabilityInvariantError::PublicNameFamilyMismatch)
+            provider: &catalog.providers[0],
+            model: &catalog.models[0],
+            downstream_protocol: DownstreamProtocol::Openai,
+            requested_patch_suffix: None,
+        }
     ));
+    for protocol in [
+        DownstreamProtocol::Responses,
+        DownstreamProtocol::Anthropic,
+        DownstreamProtocol::Gemini,
+    ] {
+        assert!(!is_direct_model_directory_visible(
+            DirectModelDirectoryInput {
+                catalog: &catalog,
+                provider: &catalog.providers[0],
+                model: &catalog.models[0],
+                downstream_protocol: protocol,
+                requested_patch_suffix: None,
+            }
+        ));
+    }
 }

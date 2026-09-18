@@ -7,7 +7,7 @@ use crate::transform::{
     TransformReasonCode, TransformSemanticUnit,
 };
 use crate::{SourceStreamTermination, SseEvent, StreamFrameDisposition};
-use cyder_domain::enums::{DownstreamProtocol, ReportedCostProfile, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 use cyder_domain::usage::{
     UsageDetail, UsageEvidenceSource, UsageIssueReason, UsageMeter, UsageValue,
 };
@@ -138,7 +138,7 @@ fn replay_fixture_through_transformer(
 }
 
 #[test]
-fn reported_cost_observation_does_not_change_same_wire_or_cross_wire_events() {
+fn vendor_cost_extension_preserves_wire_events_and_never_changes_token_usage() {
     let terminal = sse(json!({
         "id": "chatcmpl-safe",
         "object": "chat.completion.chunk",
@@ -170,22 +170,18 @@ fn reported_cost_observation_does_not_change_same_wire_or_cross_wire_events() {
             UpstreamProtocol::Openai,
             downstream,
         );
-        assert!(
-            observed.enable_reported_cost_observation(ReportedCostProfile::OpenrouterUsageCostUsd)
-        );
         let actual = observed
             .transform_event(terminal.clone())
             .expect("observed terminal should transform")
             .value
             .events;
         assert_eq!(actual, expected);
-        assert_eq!(
-            observed
-                .take_reported_cost_observation(false, 40)
-                .unwrap()
-                .raw_scalar(),
-            Some("0.25")
-        );
+        let actual_usage = take_usage(&mut observed, true);
+        assert_eq!(actual_usage, take_usage(&mut baseline, true));
+        if downstream == DownstreamProtocol::Openai {
+            let body: Value = serde_json::from_str(&actual[0].data).unwrap();
+            assert_eq!(body["usage"]["cost"], json!(0.25));
+        }
     }
 }
 

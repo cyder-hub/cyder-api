@@ -1,7 +1,4 @@
-use cyder_domain::request_evidence::{
-    ErrorFacts, ModelSnapshot, ProviderSnapshot, SourceSelectionReason, SourceSnapshot,
-    TargetSnapshot, normalize_url,
-};
+use cyder_domain::request_evidence::ErrorFacts;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -18,7 +15,6 @@ use {
     crate::service::{
         app_state::AppState,
         cache::types::CacheApiKey,
-        provider_http::normalize_provider_base_url,
         request_evidence::{
             RequestEvidenceFinish, RequestEvidenceHandle, RequestEvidenceTimingFacts,
         },
@@ -34,7 +30,6 @@ pub(in crate::proxy) struct RequestEvidenceContextInput<'a> {
     pub resolved_patch_suffix: Option<&'a str>,
     pub request_context: &'a ProxyRequestContext,
     pub downstream_protocol: DownstreamProtocol,
-    pub selection_reason: SourceSelectionReason,
 }
 
 pub(in crate::proxy) fn new_request_evidence_context(
@@ -46,7 +41,7 @@ pub(in crate::proxy) fn new_request_evidence_context(
         input.requested_model_name,
         input.request_context,
         input.downstream_protocol,
-        input.target.upstream_protocol,
+        input.target.channel_api.request_contract().wire_protocol(),
     );
     context
         .set_model_resolution_trace(input.base_requested_model_name, input.resolved_patch_suffix);
@@ -55,47 +50,6 @@ pub(in crate::proxy) fn new_request_evidence_context(
         input.base_requested_model_name,
         input.resolved_patch_suffix,
     );
-    let real_model_name = input
-        .target
-        .model
-        .real_model_name
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .unwrap_or(&input.target.model.model_name);
-    let source_base_url = normalize_provider_base_url(&input.target.upstream_source.base_url)
-        .ok()
-        .and_then(|base_url| normalize_url(&base_url));
-    if source_base_url.is_none() {
-        crate::warn_event!(
-            "persistence.request_record_normalization_rejected",
-            field_kind = "source_base",
-            reason = "invalid_or_unsafe",
-        );
-    }
-    context.evidence.record_target(TargetSnapshot {
-        provider: ProviderSnapshot {
-            id: input.target.provider.id,
-            version_id: input.target.provider.version_id,
-            provider_key: input.target.provider.provider_key.clone(),
-            name: input.target.provider.name.clone(),
-        },
-        model: ModelSnapshot {
-            id: input.target.model.id,
-            version_id: input.target.model.version_id,
-            name: input.target.model.model_name.clone(),
-            real_model_name: real_model_name.to_string(),
-            model_kind: input.target.model.model_kind,
-        },
-        source: Some(SourceSnapshot {
-            id: input.target.upstream_source.id,
-            version_id: input.target.upstream_source.version_id,
-            profile_type: input.target.upstream_source.profile_type,
-            base_url: source_base_url,
-            upstream_protocol: input.target.upstream_protocol,
-            selection_reason: input.selection_reason,
-            provider_credential: None,
-        }),
-    });
     context
 }
 

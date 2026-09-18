@@ -12,15 +12,9 @@ pub(super) fn validate_credit_persistence_basis(
     fx_fact: &FxRateFactRow,
     fx_observation: &FxRateObservationRow,
 ) -> Result<(), EvidenceTransactionError> {
-    let credit = context
-        .credit
-        .as_ref()
-        .ok_or(EvidenceTransactionError::Injected)?;
-    let fx = context
-        .fx
-        .as_ref()
-        .ok_or(EvidenceTransactionError::Injected)?;
-    fx.validate_at(context.pricing_at)
+    let credit = context.credit().ok_or(EvidenceTransactionError::Injected)?;
+    let fx = context.fx().ok_or(EvidenceTransactionError::Injected)?;
+    fx.validate_at(context.pricing_at())
         .map_err(|_| EvidenceTransactionError::Injected)?;
     let frozen_unknown = i64::try_from(credit.facts.unknown_exposure_count)
         .map_err(|_| EvidenceTransactionError::Injected)?;
@@ -34,7 +28,7 @@ pub(super) fn validate_credit_persistence_basis(
                     && account.closed_at.is_some()
             }
         };
-    if context.billing_mode != cyder_domain::enums::BillingMode::Metered
+    if context.billing_mode() != cyder_domain::enums::BillingMode::Metered
         || settlement.schema_version != cyder_domain::credit::CREDIT_SETTLEMENT_SCHEMA_VERSION
         || settlement.api_key_id != request_api_key_id
         || account.id != settlement.credit_account_id
@@ -88,10 +82,10 @@ pub(super) fn validate_credit_persistence_basis(
         || fx_fact.effective_at != fx.effective_at
         || fx
             .published_at
-            .is_some_and(|value| value > context.pricing_at)
-        || fx.fetched_at > context.pricing_at
-        || fx.effective_at > context.pricing_at
-        || fx.created_at > context.pricing_at
+            .is_some_and(|value| value > context.pricing_at())
+        || fx.fetched_at > context.pricing_at()
+        || fx.effective_at > context.pricing_at()
+        || fx.created_at > context.pricing_at()
         || fx.account_currency.as_str() != account.currency_code.as_str()
     {
         return Err(EvidenceTransactionError::Injected);

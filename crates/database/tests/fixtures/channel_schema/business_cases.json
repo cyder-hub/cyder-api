@@ -1,0 +1,1608 @@
+{
+  "schema_contract_version": 1,
+  "historical_sql_cases": 163,
+  "retained": 148,
+  "replaced": 4,
+  "retired": 11,
+  "inventory": [
+    {
+      "historical_case": "valid_graph",
+      "status": "retained",
+      "current_case": "valid_graph"
+    },
+    {
+      "historical_case": "cross_provider_default_source",
+      "status": "replaced",
+      "current_case": "foreign_provider_current",
+      "reason": "default Source retired; current Provider owner CAS/FK"
+    },
+    {
+      "historical_case": "cross_provider_binding",
+      "status": "replaced",
+      "current_case": "wrong_patch_model",
+      "reason": "binding retired; current frozen model/API owner check"
+    },
+    {
+      "historical_case": "cross_root_request_credential",
+      "status": "retained",
+      "current_case": "cross_root_request_credential"
+    },
+    {
+      "historical_case": "cross_root_request_provider_version",
+      "status": "retained",
+      "current_case": "cross_root_request_provider_version"
+    },
+    {
+      "historical_case": "cross_root_request_model_version",
+      "status": "retained",
+      "current_case": "cross_root_request_model_version"
+    },
+    {
+      "historical_case": "cross_root_request_source_version",
+      "status": "replaced",
+      "current_case": "wrong_api_contract",
+      "reason": "Source version retired; current API/contract identity"
+    },
+    {
+      "historical_case": "cross_root_request_provider_credential",
+      "status": "retained",
+      "current_case": "cross_root_request_provider_credential"
+    },
+    {
+      "historical_case": "cross_key_settlement",
+      "status": "retained",
+      "current_case": "cross_key_settlement"
+    },
+    {
+      "historical_case": "valid_settlement_ownership",
+      "status": "retained",
+      "current_case": "valid_settlement_ownership"
+    },
+    {
+      "historical_case": "settlement_schema_version_rejected",
+      "status": "retained",
+      "current_case": "settlement_schema_version_rejected"
+    },
+    {
+      "historical_case": "settlement_missing_cost_for_request_rejected",
+      "status": "retained",
+      "current_case": "settlement_missing_cost_for_request_rejected"
+    },
+    {
+      "historical_case": "settlement_failure_must_match_cost_status",
+      "status": "retained",
+      "current_case": "settlement_failure_must_match_cost_status"
+    },
+    {
+      "historical_case": "rated_same_currency_settlement_retains_fx_anchor",
+      "status": "retained",
+      "current_case": "rated_same_currency_settlement_retains_fx_anchor"
+    },
+    {
+      "historical_case": "rated_same_currency_wrong_amount_rejected",
+      "status": "retained",
+      "current_case": "rated_same_currency_wrong_amount_rejected"
+    },
+    {
+      "historical_case": "partial_same_currency_settlement_valid",
+      "status": "retained",
+      "current_case": "partial_same_currency_settlement_valid"
+    },
+    {
+      "historical_case": "partial_cannot_drop_known_amount_as_unrated",
+      "status": "retained",
+      "current_case": "partial_cannot_drop_known_amount_as_unrated"
+    },
+    {
+      "historical_case": "unrated_settlement_valid",
+      "status": "retained",
+      "current_case": "unrated_settlement_valid"
+    },
+    {
+      "historical_case": "not_billable_must_not_create_settlement",
+      "status": "retained",
+      "current_case": "not_billable_must_not_create_settlement"
+    },
+    {
+      "historical_case": "cross_currency_fx_pair_mismatch_rejected",
+      "status": "retained",
+      "current_case": "cross_currency_fx_pair_mismatch_rejected"
+    },
+    {
+      "historical_case": "fx_fact_must_be_effective_at_pricing_time",
+      "status": "retained",
+      "current_case": "fx_fact_must_be_effective_at_pricing_time"
+    },
+    {
+      "historical_case": "fx_overflow_is_explicit_unsettled_fact",
+      "status": "retained",
+      "current_case": "fx_overflow_is_explicit_unsettled_fact"
+    },
+    {
+      "historical_case": "cost_debit_matches_settlement_exactly",
+      "status": "retained",
+      "current_case": "cost_debit_matches_settlement_exactly"
+    },
+    {
+      "historical_case": "cost_debit_amount_mismatch_rejected",
+      "status": "retained",
+      "current_case": "cost_debit_amount_mismatch_rejected"
+    },
+    {
+      "historical_case": "replenishment_historical_version_and_exact_grant",
+      "status": "retained",
+      "current_case": "replenishment_historical_version_and_exact_grant"
+    },
+    {
+      "historical_case": "replenishment_top_up_requires_null_cap",
+      "status": "retained",
+      "current_case": "replenishment_top_up_requires_null_cap"
+    },
+    {
+      "historical_case": "replenishment_plan_identity_is_immutable",
+      "status": "retained",
+      "current_case": "replenishment_plan_identity_is_immutable"
+    },
+    {
+      "historical_case": "replenishment_version_requires_known_schema",
+      "status": "retained",
+      "current_case": "replenishment_version_requires_known_schema"
+    },
+    {
+      "historical_case": "replenishment_version_requires_whole_micros",
+      "status": "retained",
+      "current_case": "replenishment_version_requires_whole_micros"
+    },
+    {
+      "historical_case": "replenishment_cycle_uses_greatest_applicable_version",
+      "status": "retained",
+      "current_case": "replenishment_cycle_uses_greatest_applicable_version"
+    },
+    {
+      "historical_case": "replenishment_zero_grant_keeps_cycle_without_transaction",
+      "status": "retained",
+      "current_case": "replenishment_zero_grant_keeps_cycle_without_transaction"
+    },
+    {
+      "historical_case": "replenishment_zero_grant_rejects_transaction",
+      "status": "retained",
+      "current_case": "replenishment_zero_grant_rejects_transaction"
+    },
+    {
+      "historical_case": "replenishment_cycle_key_matches_interval",
+      "status": "retained",
+      "current_case": "replenishment_cycle_key_matches_interval"
+    },
+    {
+      "historical_case": "replenishment_cycle_keeps_account_parent_chain",
+      "status": "retained",
+      "current_case": "replenishment_cycle_keeps_account_parent_chain"
+    },
+    {
+      "historical_case": "replenishment_cycle_unique_per_local_key",
+      "status": "retained",
+      "current_case": "replenishment_cycle_unique_per_local_key"
+    },
+    {
+      "historical_case": "replenishment_periodic_transaction_must_equal_cycle",
+      "status": "retained",
+      "current_case": "replenishment_periodic_transaction_must_equal_cycle"
+    },
+    {
+      "historical_case": "cross_account_transaction_source",
+      "status": "retained",
+      "current_case": "cross_account_transaction_source"
+    },
+    {
+      "historical_case": "credit_adjustment_add_valid",
+      "status": "retained",
+      "current_case": "credit_adjustment_add_valid"
+    },
+    {
+      "historical_case": "credit_adjustment_signed_balance_valid",
+      "status": "retained",
+      "current_case": "credit_adjustment_signed_balance_valid"
+    },
+    {
+      "historical_case": "credit_adjustment_zero_set_receipt_valid",
+      "status": "retained",
+      "current_case": "credit_adjustment_zero_set_receipt_valid"
+    },
+    {
+      "historical_case": "credit_adjustment_noncanonical_operation_id",
+      "status": "retained",
+      "current_case": "credit_adjustment_noncanonical_operation_id"
+    },
+    {
+      "historical_case": "credit_adjustment_fractional_micro_rejected",
+      "status": "retained",
+      "current_case": "credit_adjustment_fractional_micro_rejected"
+    },
+    {
+      "historical_case": "credit_adjustment_operation_math_rejected",
+      "status": "retained",
+      "current_case": "credit_adjustment_operation_math_rejected"
+    },
+    {
+      "historical_case": "credit_adjustment_uncanonical_reason_rejected",
+      "status": "retained",
+      "current_case": "credit_adjustment_uncanonical_reason_rejected"
+    },
+    {
+      "historical_case": "credit_transaction_zero_rejected",
+      "status": "retained",
+      "current_case": "credit_transaction_zero_rejected"
+    },
+    {
+      "historical_case": "credit_transaction_cross_account_manager_source",
+      "status": "retained",
+      "current_case": "credit_transaction_cross_account_manager_source"
+    },
+    {
+      "historical_case": "credit_transaction_multiple_sources_rejected",
+      "status": "retained",
+      "current_case": "credit_transaction_multiple_sources_rejected"
+    },
+    {
+      "historical_case": "credit_transaction_second_opening_rejected",
+      "status": "retained",
+      "current_case": "credit_transaction_second_opening_rejected"
+    },
+    {
+      "historical_case": "immutable_credit_adjustment_receipt",
+      "status": "retained",
+      "current_case": "immutable_credit_adjustment_receipt"
+    },
+    {
+      "historical_case": "immutable_credit_transaction",
+      "status": "retained",
+      "current_case": "immutable_credit_transaction"
+    },
+    {
+      "historical_case": "credit_account_closed_shape_rejected",
+      "status": "retained",
+      "current_case": "credit_account_closed_shape_rejected"
+    },
+    {
+      "historical_case": "credit_projection_negative_consumed_rejected",
+      "status": "retained",
+      "current_case": "credit_projection_negative_consumed_rejected"
+    },
+    {
+      "historical_case": "second_active_api_key_credential",
+      "status": "retained",
+      "current_case": "second_active_api_key_credential"
+    },
+    {
+      "historical_case": "api_key_credential_rotation",
+      "status": "retained",
+      "current_case": "api_key_credential_rotation"
+    },
+    {
+      "historical_case": "api_key_acl_zero_order",
+      "status": "retained",
+      "current_case": "api_key_acl_zero_order"
+    },
+    {
+      "historical_case": "api_key_acl_duplicate_disabled_scope",
+      "status": "retained",
+      "current_case": "api_key_acl_duplicate_disabled_scope"
+    },
+    {
+      "historical_case": "api_key_acl_nullable_target_shape",
+      "status": "retained",
+      "current_case": "api_key_acl_nullable_target_shape"
+    },
+    {
+      "historical_case": "invalid_nullable_pair",
+      "status": "retained",
+      "current_case": "invalid_nullable_pair"
+    },
+    {
+      "historical_case": "artifact_complete_manifest_projection_valid",
+      "status": "retained",
+      "current_case": "artifact_complete_manifest_projection_valid"
+    },
+    {
+      "historical_case": "artifact_failed_manifest_projection_valid",
+      "status": "retained",
+      "current_case": "artifact_failed_manifest_projection_valid"
+    },
+    {
+      "historical_case": "artifact_schema_version_closed",
+      "status": "retained",
+      "current_case": "artifact_schema_version_closed"
+    },
+    {
+      "historical_case": "artifact_complete_requires_backend",
+      "status": "retained",
+      "current_case": "artifact_complete_requires_backend"
+    },
+    {
+      "historical_case": "artifact_failed_forbids_backend",
+      "status": "retained",
+      "current_case": "artifact_failed_forbids_backend"
+    },
+    {
+      "historical_case": "artifact_initial_state_must_match_capture",
+      "status": "retained",
+      "current_case": "artifact_initial_state_must_match_capture"
+    },
+    {
+      "historical_case": "artifact_manifest_is_immutable",
+      "status": "retained",
+      "current_case": "artifact_manifest_is_immutable"
+    },
+    {
+      "historical_case": "artifact_lifecycle_and_verification_valid",
+      "status": "retained",
+      "current_case": "artifact_lifecycle_and_verification_valid"
+    },
+    {
+      "historical_case": "artifact_lifecycle_transition_closed",
+      "status": "retained",
+      "current_case": "artifact_lifecycle_transition_closed"
+    },
+    {
+      "historical_case": "artifact_lifecycle_time_monotonic",
+      "status": "retained",
+      "current_case": "artifact_lifecycle_time_monotonic"
+    },
+    {
+      "historical_case": "artifact_verification_requires_present",
+      "status": "retained",
+      "current_case": "artifact_verification_requires_present"
+    },
+    {
+      "historical_case": "artifact_manifest_payload_limit",
+      "status": "retained",
+      "current_case": "artifact_manifest_payload_limit"
+    },
+    {
+      "historical_case": "artifact_manifest_digest_width",
+      "status": "retained",
+      "current_case": "artifact_manifest_digest_width"
+    },
+    {
+      "historical_case": "diagnostic_timeline_and_projections_valid",
+      "status": "retained",
+      "current_case": "diagnostic_timeline_and_projections_valid"
+    },
+    {
+      "historical_case": "diagnostic_issue_requires_segment_projection",
+      "status": "retained",
+      "current_case": "diagnostic_issue_requires_segment_projection"
+    },
+    {
+      "historical_case": "diagnostic_issue_ordinal_out_of_range",
+      "status": "retained",
+      "current_case": "diagnostic_issue_ordinal_out_of_range"
+    },
+    {
+      "historical_case": "diagnostic_exact_issue_rejected",
+      "status": "retained",
+      "current_case": "diagnostic_exact_issue_rejected"
+    },
+    {
+      "historical_case": "diagnostic_payload_too_large",
+      "status": "retained",
+      "current_case": "diagnostic_payload_too_large"
+    },
+    {
+      "historical_case": "request_detail_dispatch_shape_mismatch",
+      "status": "retained",
+      "current_case": "request_detail_dispatch_shape_mismatch"
+    },
+    {
+      "historical_case": "usage_fact_all_quantity_source_shapes_valid",
+      "status": "retained",
+      "current_case": "usage_fact_all_quantity_source_shapes_valid"
+    },
+    {
+      "historical_case": "usage_fact_invalid_quantity_source_pair",
+      "status": "retained",
+      "current_case": "usage_fact_invalid_quantity_source_pair"
+    },
+    {
+      "historical_case": "usage_fact_lower_bound_mismatch",
+      "status": "retained",
+      "current_case": "usage_fact_lower_bound_mismatch"
+    },
+    {
+      "historical_case": "reported_cost_absent_valid",
+      "status": "retired",
+      "reason": "reported-cost domain/table retired by R10.1"
+    },
+    {
+      "historical_case": "reported_cost_unconfigured_profile_rejected",
+      "status": "retired",
+      "reason": "reported-cost domain/table retired by R10.1"
+    },
+    {
+      "historical_case": "reported_cost_state_amount_shape_rejected",
+      "status": "retired",
+      "reason": "reported-cost domain/table retired by R10.1"
+    },
+    {
+      "historical_case": "reported_cost_payload_too_large",
+      "status": "retired",
+      "reason": "reported-cost domain/table retired by R10.1"
+    },
+    {
+      "historical_case": "cost_fact_rated_shape_valid",
+      "status": "retained",
+      "current_case": "cost_fact_rated_shape_valid"
+    },
+    {
+      "historical_case": "cost_fact_partial_shape_valid",
+      "status": "retained",
+      "current_case": "cost_fact_partial_shape_valid"
+    },
+    {
+      "historical_case": "cost_usd_fact_same_currency_valid",
+      "status": "retained",
+      "current_case": "cost_usd_fact_same_currency_valid"
+    },
+    {
+      "historical_case": "cost_usd_fact_source_fingerprint_rejected",
+      "status": "retained",
+      "current_case": "cost_usd_fact_source_fingerprint_rejected"
+    },
+    {
+      "historical_case": "cost_usd_fact_source_amount_rejected",
+      "status": "retained",
+      "current_case": "cost_usd_fact_source_amount_rejected"
+    },
+    {
+      "historical_case": "cost_usd_fact_is_immutable",
+      "status": "retained",
+      "current_case": "cost_usd_fact_is_immutable"
+    },
+    {
+      "historical_case": "cost_usd_backfill_allows_one_running",
+      "status": "retained",
+      "current_case": "cost_usd_backfill_allows_one_running"
+    },
+    {
+      "historical_case": "request_usd_initial_payload_is_immutable",
+      "status": "retained",
+      "current_case": "request_usd_initial_payload_is_immutable"
+    },
+    {
+      "historical_case": "cost_fact_rated_without_amount_rejected",
+      "status": "retained",
+      "current_case": "cost_fact_rated_without_amount_rejected"
+    },
+    {
+      "historical_case": "cost_fact_not_billable_pair_rejected",
+      "status": "retained",
+      "current_case": "cost_fact_not_billable_pair_rejected"
+    },
+    {
+      "historical_case": "cost_fact_missing_binding_dirty_context_rejected",
+      "status": "retained",
+      "current_case": "cost_fact_missing_binding_dirty_context_rejected"
+    },
+    {
+      "historical_case": "cost_fact_pricing_time_mismatch_rejected",
+      "status": "retained",
+      "current_case": "cost_fact_pricing_time_mismatch_rejected"
+    },
+    {
+      "historical_case": "cost_fact_hash_length_rejected",
+      "status": "retained",
+      "current_case": "cost_fact_hash_length_rejected"
+    },
+    {
+      "historical_case": "cost_fact_detail_too_large",
+      "status": "retained",
+      "current_case": "cost_fact_detail_too_large"
+    },
+    {
+      "historical_case": "immutable_cost_fact_update",
+      "status": "retained",
+      "current_case": "immutable_cost_fact_update"
+    },
+    {
+      "historical_case": "immutable_cost_fact_delete",
+      "status": "retained",
+      "current_case": "immutable_cost_fact_delete"
+    },
+    {
+      "historical_case": "invalid_digest_storage",
+      "status": "replaced",
+      "current_case": "invalid_snapshot_digest_storage",
+      "reason": "Portable receipt retired; byte/digest shape retained on current immutable API snapshot"
+    },
+    {
+      "historical_case": "portable_receipt_v2_valid",
+      "status": "retired",
+      "reason": "Portable product and receipt schema retired"
+    },
+    {
+      "historical_case": "portable_receipt_version_pair_rejected",
+      "status": "retired",
+      "reason": "Portable product and receipt schema retired"
+    },
+    {
+      "historical_case": "portable_receipt_manifest_uuid_v4_rejected",
+      "status": "retired",
+      "reason": "Portable product and receipt schema retired"
+    },
+    {
+      "historical_case": "portable_receipt_summary_hash_length_rejected",
+      "status": "retired",
+      "reason": "Portable product and receipt schema retired"
+    },
+    {
+      "historical_case": "portable_receipt_manifest_conflict",
+      "status": "retired",
+      "reason": "Portable product and receipt schema retired"
+    },
+    {
+      "historical_case": "portable_receipt_digest_conflict",
+      "status": "retired",
+      "reason": "Portable product and receipt schema retired"
+    },
+    {
+      "historical_case": "invalid_integer_storage",
+      "status": "retained",
+      "current_case": "invalid_integer_storage"
+    },
+    {
+      "historical_case": "negative_numeric_range",
+      "status": "retained",
+      "current_case": "negative_numeric_range"
+    },
+    {
+      "historical_case": "quota_minute_window_rejected",
+      "status": "retained",
+      "current_case": "quota_minute_window_rejected"
+    },
+    {
+      "historical_case": "quota_gap_cannot_exceed_requests",
+      "status": "retained",
+      "current_case": "quota_gap_cannot_exceed_requests"
+    },
+    {
+      "historical_case": "portable_receipt_payload_too_large",
+      "status": "retired",
+      "reason": "Portable product and receipt schema retired"
+    },
+    {
+      "historical_case": "immutable_provider_version",
+      "status": "retained",
+      "current_case": "immutable_provider_version"
+    },
+    {
+      "historical_case": "immutable_model_version",
+      "status": "retained",
+      "current_case": "immutable_model_version"
+    },
+    {
+      "historical_case": "immutable_logical_model_version",
+      "status": "retained",
+      "current_case": "immutable_logical_model_version"
+    },
+    {
+      "historical_case": "cross_root_model_current_pointer",
+      "status": "retained",
+      "current_case": "cross_root_model_current_pointer"
+    },
+    {
+      "historical_case": "cross_provider_physical_public_name_reuse",
+      "status": "retained",
+      "current_case": "cross_provider_physical_public_name_reuse"
+    },
+    {
+      "historical_case": "same_provider_duplicate_live_physical_public_name",
+      "status": "retained",
+      "current_case": "same_provider_duplicate_live_physical_public_name"
+    },
+    {
+      "historical_case": "rate_card_first_cancellation",
+      "status": "retained",
+      "current_case": "rate_card_first_cancellation"
+    },
+    {
+      "historical_case": "rate_card_second_cancellation",
+      "status": "retained",
+      "current_case": "rate_card_second_cancellation"
+    },
+    {
+      "historical_case": "rate_card_late_cancellation",
+      "status": "retained",
+      "current_case": "rate_card_late_cancellation"
+    },
+    {
+      "historical_case": "rate_card_cancelled_slot_reuse",
+      "status": "retained",
+      "current_case": "rate_card_cancelled_slot_reuse"
+    },
+    {
+      "historical_case": "rate_card_never_effective_delete",
+      "status": "retained",
+      "current_case": "rate_card_never_effective_delete"
+    },
+    {
+      "historical_case": "archived_rate_card_keeps_existing_binding",
+      "status": "retained",
+      "current_case": "archived_rate_card_keeps_existing_binding"
+    },
+    {
+      "historical_case": "invalid_rate_card_payload_hash",
+      "status": "retained",
+      "current_case": "invalid_rate_card_payload_hash"
+    },
+    {
+      "historical_case": "pricing_adjustment_first_stop",
+      "status": "retained",
+      "current_case": "pricing_adjustment_first_stop"
+    },
+    {
+      "historical_case": "pricing_adjustment_second_stop",
+      "status": "retained",
+      "current_case": "pricing_adjustment_second_stop"
+    },
+    {
+      "historical_case": "pricing_adjustment_overlap",
+      "status": "retained",
+      "current_case": "pricing_adjustment_overlap"
+    },
+    {
+      "historical_case": "pricing_adjustment_future_delete",
+      "status": "retained",
+      "current_case": "pricing_adjustment_future_delete"
+    },
+    {
+      "historical_case": "pricing_adjustment_started_delete",
+      "status": "retained",
+      "current_case": "pricing_adjustment_started_delete"
+    },
+    {
+      "historical_case": "api_key_credential_first_revoke",
+      "status": "retained",
+      "current_case": "api_key_credential_first_revoke"
+    },
+    {
+      "historical_case": "provider_credential_rewrap",
+      "status": "retained",
+      "current_case": "provider_credential_rewrap"
+    },
+    {
+      "historical_case": "provider_credential_secret_replacement",
+      "status": "retained",
+      "current_case": "provider_credential_secret_replacement"
+    },
+    {
+      "historical_case": "patch_cross_provider_scope",
+      "status": "retained",
+      "current_case": "patch_cross_provider_scope"
+    },
+    {
+      "historical_case": "immutable_request_patch_version",
+      "status": "retained",
+      "current_case": "immutable_request_patch_version"
+    },
+    {
+      "historical_case": "cross_root_request_patch_pointer",
+      "status": "retained",
+      "current_case": "cross_root_request_patch_pointer"
+    },
+    {
+      "historical_case": "duplicate_patch_source_suffix",
+      "status": "retained",
+      "current_case": "duplicate_patch_provider_suffix"
+    },
+    {
+      "historical_case": "duplicate_patch_source_base",
+      "status": "retained",
+      "current_case": "duplicate_patch_provider_base"
+    },
+    {
+      "historical_case": "duplicate_patch_model_base",
+      "status": "retained",
+      "current_case": "duplicate_patch_model_base"
+    },
+    {
+      "historical_case": "duplicate_patch_model_suffix",
+      "status": "retained",
+      "current_case": "duplicate_patch_model_suffix"
+    },
+    {
+      "historical_case": "invalid_patch_payload_hash_length",
+      "status": "retained",
+      "current_case": "invalid_patch_payload_hash_length"
+    },
+    {
+      "historical_case": "invalid_patch_exposure_without_suffix",
+      "status": "retained",
+      "current_case": "invalid_patch_exposure_without_suffix"
+    },
+    {
+      "historical_case": "fx_identity_fact_rejected",
+      "status": "retained",
+      "current_case": "fx_identity_fact_rejected"
+    },
+    {
+      "historical_case": "fx_parent_from_other_observation_rejected",
+      "status": "retained",
+      "current_case": "fx_parent_from_other_observation_rejected"
+    },
+    {
+      "historical_case": "fx_parent_must_have_earlier_ordinal",
+      "status": "retained",
+      "current_case": "fx_parent_must_have_earlier_ordinal"
+    },
+    {
+      "historical_case": "fx_later_parent_rejected",
+      "status": "retained",
+      "current_case": "fx_later_parent_rejected"
+    },
+    {
+      "historical_case": "fx_source_state_revision_and_manual_disable",
+      "status": "retained",
+      "current_case": "fx_source_state_revision_and_manual_disable"
+    },
+    {
+      "historical_case": "manager_totp_complete_tuple",
+      "status": "retained",
+      "current_case": "manager_totp_complete_tuple"
+    },
+    {
+      "historical_case": "manager_totp_partial_tuple_rejected",
+      "status": "retained",
+      "current_case": "manager_totp_partial_tuple_rejected"
+    },
+    {
+      "historical_case": "manager_totp_nonce_length_rejected",
+      "status": "retained",
+      "current_case": "manager_totp_nonce_length_rejected"
+    },
+    {
+      "historical_case": "manager_totp_fingerprint_rejected",
+      "status": "retained",
+      "current_case": "manager_totp_fingerprint_rejected"
+    },
+    {
+      "historical_case": "manager_recovery_code_id_rejected",
+      "status": "retained",
+      "current_case": "manager_recovery_code_id_rejected"
+    },
+    {
+      "historical_case": "manager_reset_cascade",
+      "status": "retained",
+      "current_case": "manager_reset_cascade"
+    },
+    {
+      "historical_case": "cost_analysis_parent_measure_pair",
+      "status": "retained",
+      "current_case": "cost_analysis_parent_measure_pair"
+    },
+    {
+      "historical_case": "cost_analysis_orphan_measure_rejected",
+      "status": "retained",
+      "current_case": "cost_analysis_orphan_measure_rejected"
+    },
+    {
+      "historical_case": "cost_analysis_invalid_usage_pair_rejected",
+      "status": "retained",
+      "current_case": "cost_analysis_invalid_usage_pair_rejected"
+    },
+    {
+      "historical_case": "cost_analysis_non_ready_state_must_be_degraded",
+      "status": "retained",
+      "current_case": "cost_analysis_non_ready_state_must_be_degraded"
+    },
+    {
+      "historical_case": "metrics_complete_four_table_graph",
+      "status": "retained",
+      "current_case": "metrics_complete_four_table_graph"
+    },
+    {
+      "historical_case": "metrics_non_global_label_provenance",
+      "status": "retained",
+      "current_case": "metrics_non_global_label_provenance"
+    },
+    {
+      "historical_case": "metrics_legacy_scope_rejected",
+      "status": "retained",
+      "current_case": "metrics_legacy_scope_rejected"
+    },
+    {
+      "historical_case": "metrics_unaligned_bucket_rejected",
+      "status": "retained",
+      "current_case": "metrics_unaligned_bucket_rejected"
+    },
+    {
+      "historical_case": "metrics_outcome_partition_rejected",
+      "status": "retained",
+      "current_case": "metrics_outcome_partition_rejected"
+    },
+    {
+      "historical_case": "metrics_unknown_sum_without_known_count_rejected",
+      "status": "retained",
+      "current_case": "metrics_unknown_sum_without_known_count_rejected"
+    }
+  ],
+  "cases": [
+    {
+      "name": "valid_graph",
+      "sql": "SELECT 1;",
+      "valid": true
+    },
+    {
+      "name": "cross_root_request_credential",
+      "sql": "\n        INSERT INTO request_record\n        SELECT 702, '00000000-0000-0000-0000-000000000702', client_request_id,\n            api_key_id, api_key_version_id, 172, logical_model_id, logical_model_version_id,\n            provider_id, provider_version_id, model_id, model_version_id, provider_credential_id, operation, downstream_protocol,\n            upstream_protocol, stream_mode, requested_model_name, requested_model_namespace,\n            requested_model_variant, status, terminal_stage, visibility, error_code,\n            received_at, persisted_at, total_duration_ms, upstream_request_sent_after_ms,\n            first_response_body_after_ms, first_token_after_ms, 702\n        FROM request_record WHERE record_id = 701;\n        {{CLONE_SNAPSHOT_702}}\n        ",
+      "valid": false
+    },
+    {
+      "name": "cross_root_request_provider_version",
+      "sql": "\n        INSERT INTO request_record\n        SELECT 704, '00000000-0000-0000-0000-000000000704', client_request_id,\n            api_key_id, api_key_version_id, api_key_credential_id,\n            logical_model_id, logical_model_version_id, provider_id, 102, model_id,\n            model_version_id, provider_credential_id,\n            operation, downstream_protocol, upstream_protocol, stream_mode,\n            requested_model_name, requested_model_namespace, requested_model_variant,\n            status, terminal_stage, visibility, error_code, received_at, persisted_at,\n            total_duration_ms, upstream_request_sent_after_ms,\n            first_response_body_after_ms, first_token_after_ms, 704\n        FROM request_record WHERE record_id = 701;\n        {{CLONE_SNAPSHOT_704}}\n        ",
+      "valid": false
+    },
+    {
+      "name": "cross_root_request_model_version",
+      "sql": "\n        INSERT INTO request_record\n        SELECT 705, '00000000-0000-0000-0000-000000000705', client_request_id,\n            api_key_id, api_key_version_id, api_key_credential_id,\n            logical_model_id, logical_model_version_id, provider_id, provider_version_id,\n            model_id, 122, provider_credential_id,\n            operation, downstream_protocol, upstream_protocol, stream_mode,\n            requested_model_name, requested_model_namespace, requested_model_variant,\n            status, terminal_stage, visibility, error_code, received_at, persisted_at,\n            total_duration_ms, upstream_request_sent_after_ms,\n            first_response_body_after_ms, first_token_after_ms, 705\n        FROM request_record WHERE record_id = 701;\n        {{CLONE_SNAPSHOT_705}}\n        ",
+      "valid": false
+    },
+    {
+      "name": "cross_root_request_provider_credential",
+      "sql": "\n        INSERT INTO request_record\n        SELECT 707, '00000000-0000-0000-0000-000000000707', client_request_id,\n            api_key_id, api_key_version_id, api_key_credential_id,\n            logical_model_id, logical_model_version_id, provider_id, provider_version_id,\n            model_id, model_version_id, 32,\n            operation, downstream_protocol, upstream_protocol, stream_mode,\n            requested_model_name, requested_model_namespace, requested_model_variant,\n            status, terminal_stage, visibility, error_code, received_at, persisted_at,\n            total_duration_ms, upstream_request_sent_after_ms,\n            first_response_body_after_ms, first_token_after_ms, 707\n        FROM request_record WHERE record_id = 701;\n        {{CLONE_SNAPSHOT_707}}\n        ",
+      "valid": false
+    },
+    {
+      "name": "cross_key_settlement",
+      "sql": "\n        INSERT INTO credit_settlement (\n            request_record_id, schema_version, api_key_id, credit_account_id, fx_rate_fact_id,\n            status, account_currency_code, converted_amount_picos, failure_reason, created_at\n        ) VALUES (701, 1, 61, 502, 611, 'UNSETTLED', 'USD', NULL, 'RATING_FAILED', 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "valid_settlement_ownership",
+      "sql": "\n        INSERT INTO credit_settlement (\n            request_record_id, schema_version, api_key_id, credit_account_id, fx_rate_fact_id,\n            status, account_currency_code, converted_amount_picos, failure_reason, created_at\n        ) VALUES (701, 1, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'RATING_FAILED', 31);\n        ",
+      "valid": true
+    },
+    {
+      "name": "settlement_schema_version_rejected",
+      "sql": "\n        INSERT INTO credit_settlement VALUES\n            (701, 2, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'RATING_FAILED', 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "settlement_missing_cost_for_request_rejected",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'RATING_FAILED', 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "settlement_failure_must_match_cost_status",
+      "sql": "\n        INSERT INTO credit_settlement VALUES\n            (701, 1, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'UNRATED', 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "rated_same_currency_settlement_retains_fx_anchor",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'SETTLED', 'USD', 7, NULL, 31);\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST(fx_rate_fact_id AS TEXT) || ',' || CAST(converted_amount_picos AS TEXT) FROM credit_settlement WHERE request_record_id = 709;",
+      "assertion_value": "611,7"
+    },
+    {
+      "name": "rated_same_currency_wrong_amount_rejected",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'SETTLED', 'USD', 8, NULL, 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "partial_same_currency_settlement_valid",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'PARTIALLY_RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', NULL, 5,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'PARTIALLY_SETTLED', 'USD', 5, NULL, 31);\n        ",
+      "valid": true
+    },
+    {
+      "name": "partial_cannot_drop_known_amount_as_unrated",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'PARTIALLY_RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', NULL, 5,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'UNRATED', 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "unrated_settlement_valid",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, NULL, 3, 'METERED', NULL, 'UNRATED', 'MISSING_BINDING', 22,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'UNRATED', 31);\n        ",
+      "valid": true
+    },
+    {
+      "name": "not_billable_must_not_create_settlement",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, NULL, 3, 'FREE', 'MODEL_FREE', 'NOT_BILLABLE', NULL, NULL,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'UNRATED', 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "cross_currency_fx_pair_mismatch_rejected",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n            401, 411, 'STANDARD', NULL, 'EUR', 7, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'SETTLED', 'USD', 49, NULL, 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "fx_fact_must_be_effective_at_pricing_time",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO fx_rate_fact VALUES\n            (612, 601, 1, 'EUR', 'USD', 2, 1, 'DIRECT', NULL, NULL, 23);\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 612, 'SETTLED', 'USD', 7, NULL, 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "fx_overflow_is_explicit_unsettled_fact",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO fx_rate_fact VALUES\n            (612, 601, 1, 'EUR', 'USD', 9223372036854775807, 1, 'DIRECT', NULL, NULL, 14);\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n            401, 411, 'STANDARD', NULL, 'EUR', 9223372036854775807, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 612, 'UNSETTLED', 'USD', NULL, 'FX_CONVERSION_OVERFLOW', 31);\n        ",
+      "valid": true
+    },
+    {
+      "name": "cost_debit_matches_settlement_exactly",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'SETTLED', 'USD', 7, NULL, 31);\n        INSERT INTO credit_transaction VALUES\n            (801, 501, 'COST_DEBIT', -7, NULL, 709, NULL, 31);\n        ",
+      "valid": true
+    },
+    {
+      "name": "cost_debit_amount_mismatch_rejected",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO credit_settlement VALUES\n            (709, 1, 61, 501, 611, 'SETTLED', 'USD', 7, NULL, 31);\n        INSERT INTO credit_transaction VALUES\n            (801, 501, 'COST_DEBIT', -6, NULL, 709, NULL, 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_historical_version_and_exact_grant",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000000, 3000000, 'DAILY', 'UTC', 0, 20);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (921, 501, 901, 911, 'DAILY:1970-01-01', 100, 0, 1000000, 100);\n        INSERT INTO credit_transaction VALUES\n            (931, 501, 'PERIODIC_GRANT', 1000000, NULL, NULL, 921, 100);\n        UPDATE credit_balance_projection\n        SET revision = 1, available_amount_picos = 1000000, updated_at = 100\n        WHERE credit_account_id = 501;\n        UPDATE credit_replenishment_plan\n        SET revision = 2, next_scheduled_at = 200, updated_at = 150\n        WHERE id = 901;\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (912, 901, 2, 1, 'TOP_UP_TO', 5000000, NULL, 'DAILY', 'UTC', 200, 150);\n        ",
+      "valid": true,
+      "assertion_sql": "\n        SELECT CAST((SELECT plan_version_id FROM credit_replenishment_cycle WHERE id = 921) AS TEXT)\n            || ',' || CAST((SELECT count(*) FROM credit_replenishment_plan_version WHERE plan_id = 901) AS TEXT)\n            || ',' || CAST((SELECT amount_picos FROM credit_transaction WHERE replenishment_cycle_id = 921) AS TEXT);\n        ",
+      "assertion_value": "911,2,1000000"
+    },
+    {
+      "name": "replenishment_top_up_requires_null_cap",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'TOP_UP_TO', 5000000, 5000000, 'MONTHLY', 'UTC', 0, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_plan_identity_is_immutable",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        UPDATE credit_replenishment_plan SET credit_account_id = 502 WHERE id = 901;\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_version_requires_known_schema",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 2, 'TOP_UP_TO', 5000000, NULL, 'MONTHLY', 'UTC', 0, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_version_requires_whole_micros",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000001, 3000000, 'DAILY', 'UTC', 0, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_cycle_uses_greatest_applicable_version",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000000, 3000000, 'DAILY', 'UTC', 0, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (912, 901, 2, 1, 'TOP_UP_TO', 5000000, NULL, 'DAILY', 'UTC', 100, 50);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (921, 501, 901, 911, 'DAILY:1970-01-01', 100, 0, 1000000, 100);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_zero_grant_keeps_cycle_without_transaction",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000000, 3000000, 'WEEKLY', 'UTC', 0, 20);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (921, 501, 901, 911, 'WEEKLY:1970-01-01', 100, 3000000, 0, 100);\n        ",
+      "valid": true,
+      "assertion_sql": "\n        SELECT CAST((SELECT count(*) FROM credit_replenishment_cycle WHERE id = 921) AS TEXT)\n            || ',' || CAST((SELECT count(*) FROM credit_transaction WHERE replenishment_cycle_id = 921) AS TEXT);\n        ",
+      "assertion_value": "1,0"
+    },
+    {
+      "name": "replenishment_zero_grant_rejects_transaction",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000000, 3000000, 'WEEKLY', 'UTC', 0, 20);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (921, 501, 901, 911, 'WEEKLY:1970-01-01', 100, 3000000, 0, 100);\n        INSERT INTO credit_transaction VALUES\n            (931, 501, 'PERIODIC_GRANT', 1000000, NULL, NULL, 921, 100);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_cycle_key_matches_interval",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000000, 3000000, 'DAILY', 'UTC', 0, 20);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (921, 501, 901, 911, 'MONTHLY:1970-01-01', 100, 0, 1000000, 100);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_cycle_keeps_account_parent_chain",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000000, 3000000, 'DAILY', 'UTC', 0, 20);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (921, 502, 901, 911, 'DAILY:1970-01-01', 100, 0, 1000000, 100);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_cycle_unique_per_local_key",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000000, 3000000, 'DAILY', 'UTC', 0, 20);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (921, 501, 901, 911, 'DAILY:1970-01-01', 100, 0, 1000000, 100);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (922, 501, 901, 911, 'DAILY:1970-01-01', 100, 0, 1000000, 100);\n        ",
+      "valid": false
+    },
+    {
+      "name": "replenishment_periodic_transaction_must_equal_cycle",
+      "sql": "\n        INSERT INTO credit_replenishment_plan VALUES\n            (901, 501, 1, {{TRUE}}, 100, 20, 20);\n        INSERT INTO credit_replenishment_plan_version VALUES\n            (911, 901, 1, 1, 'FIXED_GRANT', 1000000, 3000000, 'DAILY', 'UTC', 0, 20);\n        INSERT INTO credit_replenishment_cycle VALUES\n            (921, 501, 901, 911, 'DAILY:1970-01-01', 100, 0, 1000000, 100);\n        INSERT INTO credit_transaction VALUES\n            (931, 501, 'PERIODIC_GRANT', 2000000, NULL, NULL, 921, 100);\n        ",
+      "valid": false
+    },
+    {
+      "name": "cross_account_transaction_source",
+      "sql": "\n        INSERT INTO credit_settlement (\n            request_record_id, schema_version, api_key_id, credit_account_id, fx_rate_fact_id,\n            status, account_currency_code, converted_amount_picos, failure_reason, created_at\n        ) VALUES (701, 1, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'RATING_FAILED', 31);\n        INSERT INTO credit_transaction (\n            id, credit_account_id, kind, amount_picos, manager_operation_id,\n            request_record_id, replenishment_cycle_id, created_at\n        ) VALUES (801, 502, 'COST_DEBIT', -1, NULL, 701, NULL, 32);\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_adjustment_add_valid",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-426614174001', 501, 'ADD',\n            1000000, 1000000, 1000000, 1, 'manual add', 20\n        );\n        INSERT INTO credit_transaction VALUES (\n            801, 501, 'MANUAL_ADD', 1000000,\n            '123e4567-e89b-42d3-a456-426614174001', NULL, NULL, 20\n        );\n        UPDATE credit_balance_projection SET revision = 1,\n            available_amount_picos = 1000000, updated_at = 20\n        WHERE credit_account_id = 501;\n        ",
+      "valid": true,
+      "assertion_sql": "\n        SELECT CAST((SELECT count(*) FROM credit_adjustment_receipt) AS TEXT) || ',' ||\n               CAST((SELECT count(*) FROM credit_transaction) AS TEXT) || ',' ||\n               CAST((SELECT available_amount_picos FROM credit_balance_projection WHERE credit_account_id = 501) AS TEXT) || ',' ||\n               CAST((SELECT revision FROM credit_balance_projection WHERE credit_account_id = 501) AS TEXT);\n        ",
+      "assertion_value": "1,1,1000000,1"
+    },
+    {
+      "name": "credit_adjustment_signed_balance_valid",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-426614174002', 501, 'DEDUCT',\n            1000000, -1000000, -1000000, 1, 'manual deduct', 20\n        );\n        INSERT INTO credit_transaction VALUES (\n            801, 501, 'MANUAL_DEDUCT', -1000000,\n            '123e4567-e89b-42d3-a456-426614174002', NULL, NULL, 20\n        );\n        UPDATE credit_balance_projection SET revision = 1,\n            available_amount_picos = -1000000, updated_at = 20\n        WHERE credit_account_id = 501;\n        ",
+      "valid": true
+    },
+    {
+      "name": "credit_adjustment_zero_set_receipt_valid",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-426614174003', 501, 'SET_TO',\n            0, 0, 0, 0, 'already zero', 20\n        );\n        ",
+      "valid": true,
+      "assertion_sql": "\n        SELECT CAST((SELECT count(*) FROM credit_transaction) AS TEXT) || ',' ||\n               CAST((SELECT revision FROM credit_balance_projection WHERE credit_account_id = 501) AS TEXT);\n        ",
+      "assertion_value": "0,0"
+    },
+    {
+      "name": "credit_adjustment_noncanonical_operation_id",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123E4567-E89B-42D3-A456-426614174004', 501, 'SET_TO',\n            0, 0, 0, 0, 'bad UUID', 20\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_adjustment_fractional_micro_rejected",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-426614174005', 501, 'ADD',\n            1, 1, 1, 1, 'fractional micro', 20\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_adjustment_operation_math_rejected",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-426614174006', 501, 'DEDUCT',\n            1000000, 1000000, 1000000, 1, 'wrong sign', 20\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_adjustment_uncanonical_reason_rejected",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-426614174009', 501, 'SET_TO',\n            0, 0, 0, 0, ' padded ', 20\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_transaction_zero_rejected",
+      "sql": "\n        INSERT INTO credit_transaction VALUES (\n            801, 501, 'OPENING_GRANT', 0, NULL, NULL, NULL, 20\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_transaction_cross_account_manager_source",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-426614174007', 501, 'ADD',\n            1000000, 1000000, 1000000, 1, 'wrong account', 20\n        );\n        INSERT INTO credit_transaction VALUES (\n            801, 502, 'MANUAL_ADD', 1000000,\n            '123e4567-e89b-42d3-a456-426614174007', NULL, NULL, 20\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_transaction_multiple_sources_rejected",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-42661417400a', 501, 'ADD',\n            1000000, 1000000, 1000000, 1, 'multiple sources', 20\n        );\n        INSERT INTO credit_settlement (\n            request_record_id, schema_version, api_key_id, credit_account_id,\n            fx_rate_fact_id, status, account_currency_code,\n            converted_amount_picos, failure_reason, created_at\n        ) VALUES (701, 1, 61, 501, 611, 'SETTLED', 'USD', 1000000, NULL, 20);\n        INSERT INTO credit_transaction VALUES (\n            801, 501, 'MANUAL_ADD', 1000000,\n            '123e4567-e89b-42d3-a456-42661417400a', 701, NULL, 20\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_transaction_second_opening_rejected",
+      "sql": "\n        INSERT INTO credit_transaction VALUES\n            (801, 501, 'OPENING_GRANT', 1, NULL, NULL, NULL, 20),\n            (802, 501, 'OPENING_GRANT', 1, NULL, NULL, NULL, 21);\n        ",
+      "valid": false
+    },
+    {
+      "name": "immutable_credit_adjustment_receipt",
+      "sql": "\n        INSERT INTO credit_adjustment_receipt VALUES (\n            '123e4567-e89b-42d3-a456-426614174008', 501, 'SET_TO',\n            0, 0, 0, 0, 'immutable', 20\n        );\n        UPDATE credit_adjustment_receipt SET reason = 'changed'\n        WHERE operation_id = '123e4567-e89b-42d3-a456-426614174008';\n        ",
+      "valid": false
+    },
+    {
+      "name": "immutable_credit_transaction",
+      "sql": "\n        INSERT INTO credit_transaction VALUES (\n            801, 501, 'OPENING_GRANT', 1, NULL, NULL, NULL, 20\n        );\n        DELETE FROM credit_transaction WHERE id = 801;\n        ",
+      "valid": false
+    },
+    {
+      "name": "credit_account_closed_shape_rejected",
+      "sql": "UPDATE credit_account SET status = 'CLOSED' WHERE id = 501;",
+      "valid": false
+    },
+    {
+      "name": "credit_projection_negative_consumed_rejected",
+      "sql": "UPDATE credit_balance_projection SET consumed_amount_picos = -1 WHERE credit_account_id = 501;",
+      "valid": false
+    },
+    {
+      "name": "second_active_api_key_credential",
+      "sql": "\n        INSERT INTO api_key_credential (\n            id, api_key_id, api_key_hash, key_prefix, key_last4, secret_ciphertext,\n            secret_nonce, secret_format_version, secret_key_fingerprint, created_at, revoked_at\n        ) VALUES (173, 61, 'hash-c', 'ck-c', '1003', NULL, NULL, NULL, NULL, 13, NULL);\n        ",
+      "valid": false
+    },
+    {
+      "name": "api_key_credential_rotation",
+      "sql": "\n        UPDATE api_key_credential SET api_key_hash = NULL, secret_ciphertext = NULL,\n            secret_nonce = NULL, secret_format_version = NULL, secret_key_fingerprint = NULL,\n            revoked_at = 20 WHERE id = 171;\n        INSERT INTO api_key_credential (\n            id, api_key_id, api_key_hash, key_prefix, key_last4, secret_ciphertext,\n            secret_nonce, secret_format_version, secret_key_fingerprint, created_at, revoked_at\n        ) VALUES (173, 61, 'hash-c', 'ck-c', '1003', NULL, NULL, NULL, NULL, 20, NULL);\n        UPDATE api_key SET revision = 1, updated_at = 20 WHERE id = 61 AND revision = 0;\n        ",
+      "valid": true,
+      "assertion_sql": "\n        SELECT CAST((SELECT count(*) FROM api_key_credential WHERE api_key_id = 61) AS TEXT) || ',' ||\n               CAST((SELECT count(*) FROM api_key_credential WHERE api_key_id = 61 AND revoked_at IS NULL) AS TEXT) || ',' ||\n               CAST((SELECT count(*) FROM api_key_credential WHERE id = 171 AND revoked_at = 20 AND api_key_hash IS NULL) AS TEXT) || ',' ||\n               CAST((SELECT revision FROM api_key WHERE id = 61) AS TEXT);\n        ",
+      "assertion_value": "2,1,1,1"
+    },
+    {
+      "name": "api_key_acl_zero_order",
+      "sql": "\n        INSERT INTO api_key_version (\n            id, api_key_id, version_no, name, is_enabled, expires_at, default_action,\n            rate_limit_rpm, max_concurrent_requests, quota_daily_requests,\n            quota_daily_tokens, quota_monthly_tokens, created_at\n        ) VALUES (163, 61, 2, 'Key A', {{TRUE}}, NULL, 'ALLOW', 60, 2, 100, 1000, 10000, 20);\n        INSERT INTO api_key_version_acl_rule VALUES\n            (163, 0, {{FALSE}}, 'ALLOW', 'PROVIDER', 1, NULL, NULL, NULL);\n        ",
+      "valid": false
+    },
+    {
+      "name": "api_key_acl_duplicate_disabled_scope",
+      "sql": "\n        INSERT INTO api_key_version (\n            id, api_key_id, version_no, name, is_enabled, expires_at, default_action,\n            rate_limit_rpm, max_concurrent_requests, quota_daily_requests,\n            quota_daily_tokens, quota_monthly_tokens, created_at\n        ) VALUES (163, 61, 2, 'Key A', {{TRUE}}, NULL, 'ALLOW', 60, 2, 100, 1000, 10000, 20);\n        INSERT INTO api_key_version_acl_rule VALUES\n            (163, 1, {{FALSE}}, 'ALLOW', 'PROVIDER', 1, NULL, NULL, NULL),\n            (163, 2, {{FALSE}}, 'DENY', 'PROVIDER', 1, NULL, NULL, NULL);\n        ",
+      "valid": false
+    },
+    {
+      "name": "api_key_acl_nullable_target_shape",
+      "sql": "\n        INSERT INTO api_key_version (\n            id, api_key_id, version_no, name, is_enabled, expires_at, default_action,\n            rate_limit_rpm, max_concurrent_requests, quota_daily_requests,\n            quota_daily_tokens, quota_monthly_tokens, created_at\n        ) VALUES (163, 61, 2, 'Key A', {{TRUE}}, NULL, 'ALLOW', 60, 2, 100, 1000, 10000, 20);\n        INSERT INTO api_key_version_acl_rule VALUES\n            (163, 1, {{TRUE}}, 'ALLOW', 'MODEL', 1, 21, NULL, NULL);\n        ",
+      "valid": false
+    },
+    {
+      "name": "invalid_nullable_pair",
+      "sql": "\n        INSERT INTO request_record\n        SELECT 703, '00000000-0000-0000-0000-000000000703', client_request_id,\n            api_key_id, api_key_version_id, api_key_credential_id, 41, NULL,\n            provider_id, provider_version_id, model_id, model_version_id, provider_credential_id, operation, downstream_protocol,\n            upstream_protocol, stream_mode, requested_model_name, requested_model_namespace,\n            requested_model_variant, status, terminal_stage, visibility, error_code,\n            received_at, persisted_at, total_duration_ms, upstream_request_sent_after_ms,\n            first_response_body_after_ms, first_token_after_ms, 703\n        FROM request_record WHERE record_id = 701;\n        {{CLONE_SNAPSHOT_703}}\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_complete_manifest_projection_valid",
+      "sql": "\n        INSERT INTO request_artifact (\n            request_record_id, artifact_kind, capture_outcome, storage_backend,\n            object_state, object_state_updated_at, last_verified_at,\n            manifest_schema_version, manifest_payload, manifest_sha256\n        ) VALUES (701, 'DOWNSTREAM_REQUEST', 'COMPLETE', 'LOCAL',\n            'PRESENT', 21, NULL, 4, '{}', {{BLOB32}});\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST(count(*) AS TEXT) FROM request_artifact WHERE request_record_id = 701;",
+      "assertion_value": "1"
+    },
+    {
+      "name": "artifact_failed_manifest_projection_valid",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'UPSTREAM_REQUEST', 'FAILED', NULL, 'NOT_CREATED', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        ",
+      "valid": true
+    },
+    {
+      "name": "artifact_schema_version_closed",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'UPSTREAM_REQUEST', 'FAILED', NULL, 'NOT_CREATED', 21, NULL,\n            3, '{}', {{BLOB32}}\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_complete_requires_backend",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'UPSTREAM_REQUEST', 'COMPLETE', NULL, 'PRESENT', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_failed_forbids_backend",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'UPSTREAM_REQUEST', 'FAILED', 'S3', 'NOT_CREATED', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_initial_state_must_match_capture",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'UPSTREAM_RESPONSE', 'PARTIAL', 'S3', 'MISSING', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_manifest_is_immutable",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'UPSTREAM_RESPONSE', 'PARTIAL', 'S3', 'PRESENT', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        UPDATE request_artifact SET manifest_payload = '{\"changed\":true}'\n        WHERE request_record_id = 701 AND artifact_kind = 'UPSTREAM_RESPONSE';\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_lifecycle_and_verification_valid",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'DOWNSTREAM_RESPONSE', 'COMPLETE', 'LOCAL', 'PRESENT', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        UPDATE request_artifact SET object_state = 'MISSING', object_state_updated_at = 22\n        WHERE request_record_id = 701 AND artifact_kind = 'DOWNSTREAM_RESPONSE';\n        UPDATE request_artifact SET object_state = 'PRESENT', object_state_updated_at = 23,\n            last_verified_at = 23\n        WHERE request_record_id = 701 AND artifact_kind = 'DOWNSTREAM_RESPONSE';\n        UPDATE request_artifact SET object_state = 'CORRUPT', object_state_updated_at = 24\n        WHERE request_record_id = 701 AND artifact_kind = 'DOWNSTREAM_RESPONSE';\n        ",
+      "valid": true,
+      "assertion_sql": "\n        SELECT object_state || ',' || CAST(object_state_updated_at AS TEXT) || ',' ||\n               CAST(last_verified_at AS TEXT)\n        FROM request_artifact\n        WHERE request_record_id = 701 AND artifact_kind = 'DOWNSTREAM_RESPONSE';\n        ",
+      "assertion_value": "CORRUPT,24,23"
+    },
+    {
+      "name": "artifact_lifecycle_transition_closed",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'DOWNSTREAM_RESPONSE', 'COMPLETE', 'LOCAL', 'PRESENT', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        UPDATE request_artifact SET object_state = 'NOT_CREATED', object_state_updated_at = 22\n        WHERE request_record_id = 701 AND artifact_kind = 'DOWNSTREAM_RESPONSE';\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_lifecycle_time_monotonic",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'DOWNSTREAM_RESPONSE', 'COMPLETE', 'LOCAL', 'PRESENT', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        UPDATE request_artifact SET object_state = 'MISSING', object_state_updated_at = 20\n        WHERE request_record_id = 701 AND artifact_kind = 'DOWNSTREAM_RESPONSE';\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_verification_requires_present",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'DOWNSTREAM_RESPONSE', 'COMPLETE', 'LOCAL', 'PRESENT', 21, NULL,\n            4, '{}', {{BLOB32}}\n        );\n        UPDATE request_artifact SET object_state = 'MISSING', object_state_updated_at = 22\n        WHERE request_record_id = 701 AND artifact_kind = 'DOWNSTREAM_RESPONSE';\n        UPDATE request_artifact SET last_verified_at = 23\n        WHERE request_record_id = 701 AND artifact_kind = 'DOWNSTREAM_RESPONSE';\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_manifest_payload_limit",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'UPSTREAM_REQUEST', 'FAILED', NULL, 'NOT_CREATED', 21, NULL,\n            4, {{ARTIFACT_OVERSIZE}}, {{BLOB32}}\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "artifact_manifest_digest_width",
+      "sql": "\n        INSERT INTO request_artifact VALUES (\n            701, 'UPSTREAM_REQUEST', 'FAILED', NULL, 'NOT_CREATED', 21, NULL,\n            4, '{}', {{BLOB8}}\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "diagnostic_timeline_and_projections_valid",
+      "sql": "\n        INSERT INTO request_diagnostic VALUES(701, 2, '{}');\n        INSERT INTO request_transform_segment_projection VALUES\n            (701, 'REQUEST', 'LOSSY'),\n            (701, 'RESPONSE', 'EXACT');\n        INSERT INTO request_transform_issue_projection VALUES\n            (701, 'REQUEST', 1, 'LOSSY', 'DROP', 'UNSUPPORTED_CONTENT',\n             'DOWNSTREAM_INPUT', 2);\n        ",
+      "valid": true,
+      "assertion_sql": "\n        SELECT CAST((SELECT count(*) FROM request_diagnostic WHERE request_record_id = 701) AS TEXT) || ',' ||\n               CAST((SELECT count(*) FROM request_transform_segment_projection WHERE request_record_id = 701) AS TEXT) || ',' ||\n               CAST((SELECT count(*) FROM request_transform_issue_projection WHERE request_record_id = 701) AS TEXT);\n        ",
+      "assertion_value": "1,2,1"
+    },
+    {
+      "name": "diagnostic_issue_requires_segment_projection",
+      "sql": "\n        INSERT INTO request_diagnostic VALUES(701, 2, '{}');\n        INSERT INTO request_transform_issue_projection VALUES\n            (701, 'REQUEST', 1, 'FAILED', 'REJECT', 'INVALID_SHAPE', NULL, 1);\n        ",
+      "valid": false
+    },
+    {
+      "name": "diagnostic_issue_ordinal_out_of_range",
+      "sql": "\n        INSERT INTO request_diagnostic VALUES(701, 2, '{}');\n        INSERT INTO request_transform_segment_projection VALUES (701, 'REQUEST', 'FAILED');\n        INSERT INTO request_transform_issue_projection VALUES\n            (701, 'REQUEST', 33, 'FAILED', 'REJECT', 'INVALID_SHAPE', NULL, 1);\n        ",
+      "valid": false
+    },
+    {
+      "name": "diagnostic_exact_issue_rejected",
+      "sql": "\n        INSERT INTO request_diagnostic VALUES(701, 2, '{}');\n        INSERT INTO request_transform_segment_projection VALUES (701, 'REQUEST', 'EXACT');\n        INSERT INTO request_transform_issue_projection VALUES\n            (701, 'REQUEST', 1, 'EXACT', 'OBSERVE', 'CANONICALIZED', NULL, 1);\n        ",
+      "valid": false
+    },
+    {
+      "name": "diagnostic_payload_too_large",
+      "sql": "INSERT INTO request_diagnostic VALUES(701, 2, {{DIAGNOSTIC_OVERSIZE}});",
+      "valid": false
+    },
+    {
+      "name": "request_detail_dispatch_shape_mismatch",
+      "sql": "\n        INSERT INTO request_record\n        SELECT 708, '00000000-0000-0000-0000-000000000708', client_request_id,\n            api_key_id, api_key_version_id, api_key_credential_id,\n            logical_model_id, logical_model_version_id, provider_id, provider_version_id,\n            model_id, model_version_id, provider_credential_id, operation, downstream_protocol, upstream_protocol,\n            stream_mode, requested_model_name, requested_model_namespace,\n            requested_model_variant, status, terminal_stage, visibility, error_code,\n            received_at, persisted_at, total_duration_ms, upstream_request_sent_after_ms,\n            first_response_body_after_ms, first_token_after_ms, 708\n        FROM request_record WHERE record_id = 701;\n        {{CLONE_SNAPSHOT_708}}\n        INSERT INTO request_record_detail\n        SELECT 708, evidence_schema_version, evidence_content_sha256, client_ip,\n            downstream_route_id, base_requested_model_name, resolved_patch_suffix,\n            upstream_outcome, actual_response_mode, upstream_http_status,\n            downstream_http_status, error_http_status, timeout_phase, retry_after_seconds,\n            error_summary, error_summary_truncated, error_summary_original_bytes,\n            NULL, upstream_response_headers_after_ms, upstream_first_body_chunk_after_ms,\n            max_upstream_response_idle_ms\n        FROM request_record_detail WHERE request_record_id = 701;\n        ",
+      "valid": false
+    },
+    {
+      "name": "usage_fact_all_quantity_source_shapes_valid",
+      "sql": "\n        INSERT INTO usage_fact (\n            request_record_id, schema_version, billability, completeness, finality,\n            token_uncached_input_quantity, token_uncached_input_source,\n            token_cache_write_quantity, token_cache_write_source,\n            token_cache_read_quantity, token_cache_read_source,\n            token_output_quantity, token_output_source,\n            image_input_count_quantity, image_input_count_source,\n            image_output_count_quantity, image_output_count_source,\n            reasoning_output_tokens_quantity, reasoning_output_tokens_source,\n            image_input_tokens_quantity, image_input_tokens_source,\n            image_output_tokens_quantity, image_output_tokens_source,\n            known_token_lower_bound\n        ) VALUES (\n            701, 1, 1, 0, 1,\n            4, 1, NULL, NULL, NULL, 0, 6, 2,\n            0, 2, NULL, NULL, 2, 1, NULL, 0, 1, 2, 10\n        );\n        ",
+      "valid": true
+    },
+    {
+      "name": "usage_fact_invalid_quantity_source_pair",
+      "sql": "\n        INSERT INTO usage_fact (\n            request_record_id, schema_version, billability, completeness, finality,\n            token_uncached_input_quantity, token_uncached_input_source,\n            known_token_lower_bound\n        ) VALUES (701, 1, 1, 0, 1, 5, 0, 5);\n        ",
+      "valid": false
+    },
+    {
+      "name": "usage_fact_lower_bound_mismatch",
+      "sql": "\n        INSERT INTO usage_fact (\n            request_record_id, schema_version, billability, completeness, finality,\n            token_uncached_input_quantity, token_uncached_input_source,\n            token_output_quantity, token_output_source, known_token_lower_bound\n        ) VALUES (701, 1, 1, 0, 1, 4, 1, 6, 2, 9);\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_fact_rated_shape_valid",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n            401, 411, 'STANDARD', NULL, 'USD', 0, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        ",
+      "valid": true
+    },
+    {
+      "name": "cost_fact_partial_shape_valid",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, 1, 3, 'METERED', NULL, 'PARTIALLY_RATED', 'RESOLVED', 22,\n            401, 411, 'PERIODIC_ALTERNATE', NULL, 'USD', NULL, 0,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        ",
+      "valid": true
+    },
+    {
+      "name": "cost_usd_fact_same_currency_valid",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO cost_usd_fact VALUES (\n            709, 1, 'COMPLETE', 'USD', 7, 22,\n            {{BLOB32}}, {{BLOB32_ALT}}, NULL, NULL, NULL, NULL,\n            1, 1, NULL, NULL, NULL, 7, 'REALTIME', 31\n        );\n        ",
+      "valid": true
+    },
+    {
+      "name": "cost_usd_fact_source_fingerprint_rejected",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO cost_usd_fact VALUES (\n            709, 1, 'COMPLETE', 'USD', 7, 22,\n            {{BLOB32_ALT}}, {{BLOB32_ALT}}, NULL, NULL, NULL, NULL,\n            1, 1, NULL, NULL, NULL, 7, 'REALTIME', 31\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_usd_fact_source_amount_rejected",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO cost_usd_fact VALUES (\n            709, 1, 'COMPLETE', 'USD', 8, 22,\n            {{BLOB32}}, {{BLOB32_ALT}}, NULL, NULL, NULL, NULL,\n            1, 1, NULL, NULL, NULL, 8, 'REALTIME', 31\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_usd_fact_is_immutable",
+      "sql": "{{CLONE_REQUEST}}\nINSERT INTO cost_fact VALUES (\n    709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n    401, 411, 'STANDARD', NULL, 'USD', 7, NULL,\n    {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n);\n\n        INSERT INTO cost_usd_fact VALUES (\n            709, 1, 'COMPLETE', 'USD', 7, 22,\n            {{BLOB32}}, {{BLOB32_ALT}}, NULL, NULL, NULL, NULL,\n            1, 1, NULL, NULL, NULL, 7, 'REALTIME', 31\n        );\n        UPDATE cost_usd_fact SET usd_amount_picos = 8 WHERE request_record_id = 709;\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_usd_backfill_allows_one_running",
+      "sql": "\n        INSERT INTO cost_usd_backfill_run VALUES\n            ('123e4567-e89b-42d3-a456-426614174001', 'RUNNING', 30, 701,\n             NULL, NULL, 0, 0, 0, 0, 31, NULL, NULL, 31);\n        INSERT INTO cost_usd_backfill_run VALUES\n            ('123e4567-e89b-42d3-a456-426614174002', 'RUNNING', 30, 701,\n             NULL, NULL, 0, 0, 0, 0, 31, NULL, NULL, 31);\n        ",
+      "valid": false
+    },
+    {
+      "name": "request_usd_initial_payload_is_immutable",
+      "sql": "\n        INSERT INTO request_record_usd_initial VALUES\n            (701, 1, '{}', {{BLOB32}}, 31);\n        UPDATE request_record_usd_initial SET payload = '{\"changed\":true}'\n        WHERE request_record_id = 701;\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_fact_rated_without_amount_rejected",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, 1, 3, 'METERED', NULL, 'RATED', 'RESOLVED', 22,\n            401, 411, 'STANDARD', NULL, 'USD', NULL, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_fact_not_billable_pair_rejected",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, NULL, 3, 'FREE', 'COUNT_TOKENS', 'NOT_BILLABLE', NULL, NULL,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_fact_missing_binding_dirty_context_rejected",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, NULL, 3, 'METERED', NULL, 'UNRATED', 'MISSING_BINDING', 22,\n            401, NULL, NULL, NULL, NULL, NULL, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_fact_pricing_time_mismatch_rejected",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, NULL, 3, 'METERED', NULL, 'UNRATED', 'MISSING_BINDING', 23,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, '{}', 30\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_fact_hash_length_rejected",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, NULL, 3, 'METERED', NULL, 'UNRATED', 'MISSING_BINDING', 22,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            'bad', {{BLOB32_ALT}}, '{}', 30\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_fact_detail_too_large",
+      "sql": "{{CLONE_REQUEST}}\n        INSERT INTO cost_fact VALUES (\n            709, 3, 2, NULL, 3, 'METERED', NULL, 'UNRATED', 'MISSING_BINDING', 22,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            {{BLOB32}}, {{BLOB32_ALT}}, {{COST_DETAIL_OVERSIZE}}, 30\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "immutable_cost_fact_update",
+      "sql": "UPDATE cost_fact SET created_at = created_at WHERE request_record_id = 701;",
+      "valid": false
+    },
+    {
+      "name": "immutable_cost_fact_delete",
+      "sql": "DELETE FROM cost_fact WHERE request_record_id = 701;",
+      "valid": false
+    },
+    {
+      "name": "invalid_integer_storage",
+      "sql": "INSERT INTO api_key_quota_rollup VALUES (61, 'DAY', 0, 'not-an-integer', 0, 0);",
+      "valid": false
+    },
+    {
+      "name": "negative_numeric_range",
+      "sql": "INSERT INTO api_key_quota_rollup VALUES (61, 'DAY', 0, -1, 0, 0);",
+      "valid": false
+    },
+    {
+      "name": "quota_minute_window_rejected",
+      "sql": "INSERT INTO api_key_quota_rollup VALUES (61, 'MINUTE', 0, 1, 0, 0);",
+      "valid": false
+    },
+    {
+      "name": "quota_gap_cannot_exceed_requests",
+      "sql": "INSERT INTO api_key_quota_rollup VALUES (61, 'DAY', 0, 1, 0, 2);",
+      "valid": false
+    },
+    {
+      "name": "immutable_provider_version",
+      "sql": "UPDATE provider_version SET name = 'changed' WHERE id = 101;",
+      "valid": false
+    },
+    {
+      "name": "immutable_model_version",
+      "sql": "UPDATE model_version SET upstream_model_name = 'changed' WHERE id = 121;",
+      "valid": false
+    },
+    {
+      "name": "immutable_logical_model_version",
+      "sql": "UPDATE logical_model_version SET is_enabled = {{FALSE}} WHERE id = 141;",
+      "valid": false
+    },
+    {
+      "name": "cross_root_model_current_pointer",
+      "sql": "UPDATE model SET current_version_id = 122, revision = revision + 1 WHERE id = 21;",
+      "valid": false
+    },
+    {
+      "name": "cross_provider_physical_public_name_reuse",
+      "sql": "UPDATE model SET current_public_name = 'model-a', revision = revision + 1 WHERE id = 22;",
+      "valid": true
+    },
+    {
+      "name": "same_provider_duplicate_live_physical_public_name",
+      "sql": "\n        INSERT INTO model (\n            id, provider_id, current_version_id, current_public_name, model_kind,\n            billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at\n        ) VALUES (23, 1, 123, 'model-a', 'CHAT', 'FREE', NULL, 0, NULL, 8, 8);\n        INSERT INTO model_version (\n            id, model_id, provider_id, version_no, public_name, upstream_model_name,\n            is_enabled, direct_access_enabled, created_at\n        ) VALUES (123, 23, 1, 1, 'model-a', 'upstream-c', {{TRUE}}, {{TRUE}}, 8);\n        ",
+      "valid": false
+    },
+    {
+      "name": "rate_card_first_cancellation",
+      "sql": "UPDATE rate_card_version SET cancelled_at = 900, cancellation_reason = 'cancelled' WHERE id = 411;",
+      "valid": true
+    },
+    {
+      "name": "rate_card_second_cancellation",
+      "sql": "\n        UPDATE rate_card_version SET cancelled_at = 900, cancellation_reason = 'cancelled' WHERE id = 411;\n        UPDATE rate_card_version SET cancellation_reason = 'changed' WHERE id = 411;\n        ",
+      "valid": false
+    },
+    {
+      "name": "rate_card_late_cancellation",
+      "sql": "UPDATE rate_card_version SET cancelled_at = 1000, cancellation_reason = 'too late' WHERE id = 411;",
+      "valid": false
+    },
+    {
+      "name": "rate_card_cancelled_slot_reuse",
+      "sql": "\n        UPDATE rate_card_version SET cancelled_at = 900, cancellation_reason = 'rescheduled' WHERE id = 411;\n        INSERT INTO rate_card_version (\n            id, rate_card_id, version_no, effective_from, pricing_schema_version,\n            pricing_payload, payload_hash, cancelled_at, cancellation_reason, created_at\n        ) VALUES (412, 401, 2, 1000, 1, '{}', {{BLOB32_ALT}}, NULL, NULL, 901);\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST(count(*) AS TEXT) FROM rate_card_version WHERE rate_card_id = 401 AND effective_from = 1000 AND cancelled_at IS NULL;",
+      "assertion_value": "1"
+    },
+    {
+      "name": "rate_card_never_effective_delete",
+      "sql": "\n        INSERT INTO rate_card (\n            id, name_key, name, description, model_kind, currency_code,\n            archived_at, revision, created_at, updated_at\n        ) VALUES (402, 'unused', 'Unused', NULL, 'CHAT', 'USD', NULL, 0, 50, 50);\n        INSERT INTO rate_card_version (\n            id, rate_card_id, version_no, effective_from, pricing_schema_version,\n            pricing_payload, payload_hash, cancelled_at, cancellation_reason, created_at\n        ) VALUES (413, 402, 1, 4102444800000, 1, '{}', {{BLOB32}}, NULL, NULL, 50);\n        UPDATE rate_card_version SET cancelled_at = 100, cancellation_reason = 'unused' WHERE id = 413;\n        DELETE FROM rate_card_version WHERE id = 413;\n        DELETE FROM rate_card WHERE id = 402;\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST(count(*) AS TEXT) FROM rate_card WHERE id = 402;",
+      "assertion_value": "0"
+    },
+    {
+      "name": "archived_rate_card_keeps_existing_binding",
+      "sql": "UPDATE rate_card SET archived_at = 20, revision = revision + 1, updated_at = 20 WHERE id = 401;",
+      "valid": true,
+      "assertion_sql": "SELECT CAST(current_rate_card_id AS TEXT) FROM model WHERE id = 21;",
+      "assertion_value": "401"
+    },
+    {
+      "name": "invalid_rate_card_payload_hash",
+      "sql": "\n        INSERT INTO rate_card_version (\n            id, rate_card_id, version_no, effective_from, pricing_schema_version,\n            pricing_payload, payload_hash, cancelled_at, cancellation_reason, created_at\n        ) VALUES (412, 401, 2, 2000, 1, '{}', 'bad', NULL, NULL, 901);\n        ",
+      "valid": false
+    },
+    {
+      "name": "pricing_adjustment_first_stop",
+      "sql": "UPDATE pricing_adjustment SET stopped_at = 150 WHERE id = 421;",
+      "valid": true
+    },
+    {
+      "name": "pricing_adjustment_second_stop",
+      "sql": "\n        UPDATE pricing_adjustment SET stopped_at = 150 WHERE id = 421;\n        UPDATE pricing_adjustment SET stopped_at = 151 WHERE id = 421;\n        ",
+      "valid": false
+    },
+    {
+      "name": "pricing_adjustment_overlap",
+      "sql": "\n        INSERT INTO pricing_adjustment (\n            id, model_id, name, description, factor_ppm, starts_at, ends_at, stopped_at, created_at\n        ) VALUES (422, 21, 'Overlap', NULL, 1000000, 150, 250, NULL, 16);\n        ",
+      "valid": false
+    },
+    {
+      "name": "pricing_adjustment_future_delete",
+      "sql": "\n        INSERT INTO pricing_adjustment (\n            id, model_id, name, description, factor_ppm, starts_at, ends_at, stopped_at, created_at\n        ) VALUES (422, 22, 'Future', NULL, 900000, 4102444800000, 4102448400000, NULL, 16);\n        DELETE FROM pricing_adjustment WHERE id = 422;\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST(count(*) AS TEXT) FROM pricing_adjustment WHERE id = 422;",
+      "assertion_value": "0"
+    },
+    {
+      "name": "pricing_adjustment_started_delete",
+      "sql": "DELETE FROM pricing_adjustment WHERE id = 421;",
+      "valid": false
+    },
+    {
+      "name": "api_key_credential_first_revoke",
+      "sql": "\n        UPDATE api_key_credential SET api_key_hash = NULL, secret_ciphertext = NULL,\n            secret_nonce = NULL, secret_format_version = NULL, secret_key_fingerprint = NULL,\n            revoked_at = 20 WHERE id = 171;\n        ",
+      "valid": true
+    },
+    {
+      "name": "provider_credential_rewrap",
+      "sql": "\n        UPDATE provider_credential SET secret_ciphertext = {{BLOB8_ALT}}, secret_nonce = {{BLOB8_ALT}},\n            secret_format_version = 2, secret_key_fingerprint = 'key-a-2', updated_at = 6\n        WHERE id = 31;\n        ",
+      "valid": true
+    },
+    {
+      "name": "provider_credential_secret_replacement",
+      "sql": "UPDATE provider_credential SET secret_hmac = 'replacement', updated_at = 6 WHERE id = 31;",
+      "valid": false
+    },
+    {
+      "name": "patch_cross_provider_scope",
+      "sql": "\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (52, 1, 'CHAT_COMPLETIONS', 22, 152, NULL, 0, NULL, 20, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "immutable_request_patch_version",
+      "sql": "UPDATE request_patch_variant_version SET rules_payload = '[1]' WHERE id = 151;",
+      "valid": false
+    },
+    {
+      "name": "cross_root_request_patch_pointer",
+      "sql": "\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (52, 2, 'CHAT_COMPLETIONS', 22, 152, 'other', 0, NULL, 20, 20);\n        INSERT INTO request_patch_variant_version (\n            id, variant_id, version_no, suffix, is_enabled, expose_in_models,\n            rules_schema_version, rules_payload, payload_hash, created_at\n        ) VALUES (152, 52, 1, 'other', {{TRUE}}, {{TRUE}}, 1, '[]', {{BLOB32}}, 20);\n        UPDATE request_patch_variant SET current_version_id = 152, revision = 1 WHERE id = 51;\n        ",
+      "valid": false
+    },
+    {
+      "name": "duplicate_patch_provider_suffix",
+      "sql": "\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (52, 1, 'CHAT_COMPLETIONS', NULL, 152, 'tools', 0, NULL, 20, 20);\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (53, 1, 'CHAT_COMPLETIONS', NULL, 153, 'tools', 0, NULL, 20, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "duplicate_patch_provider_base",
+      "sql": "\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (52, 1, 'CHAT_COMPLETIONS', NULL, 152, NULL, 0, NULL, 20, 20);\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (53, 1, 'CHAT_COMPLETIONS', NULL, 153, NULL, 0, NULL, 20, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "duplicate_patch_model_base",
+      "sql": "\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (52, 1, 'CHAT_COMPLETIONS', 21, 152, NULL, 0, NULL, 20, 20);\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (53, 1, 'CHAT_COMPLETIONS', 21, 153, NULL, 0, NULL, 20, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "duplicate_patch_model_suffix",
+      "sql": "\n        INSERT INTO request_patch_variant (\n            id, provider_id, request_contract, model_id, current_version_id, current_suffix,\n            revision, deleted_at, created_at, updated_at\n        ) VALUES (52, 1, 'CHAT_COMPLETIONS', 21, 152, 'tools', 0, NULL, 20, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "invalid_patch_payload_hash_length",
+      "sql": "\n        INSERT INTO request_patch_variant_version (\n            id, variant_id, version_no, suffix, is_enabled, expose_in_models,\n            rules_schema_version, rules_payload, payload_hash, created_at\n        ) VALUES (152, 51, 2, 'tools', {{TRUE}}, {{TRUE}}, 1, '[]', {{BLOB8}}, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "invalid_patch_exposure_without_suffix",
+      "sql": "\n        INSERT INTO request_patch_variant_version (\n            id, variant_id, version_no, suffix, is_enabled, expose_in_models,\n            rules_schema_version, rules_payload, payload_hash, created_at\n        ) VALUES (152, 51, 2, NULL, {{TRUE}}, {{TRUE}}, 1, '[]', {{BLOB32}}, 20);\n        ",
+      "valid": false
+    },
+    {
+      "name": "fx_identity_fact_rejected",
+      "sql": "\n        INSERT INTO fx_rate_fact (\n            id, observation_id, ordinal, base_currency, quote_currency, rate_numerator,\n            rate_denominator, derivation, parent_fact_id_a, parent_fact_id_b, effective_at\n        ) VALUES (612, 601, 1, 'USD', 'USD', 1, 1, 'DIRECT', NULL, NULL, 15);\n        ",
+      "valid": false
+    },
+    {
+      "name": "fx_parent_from_other_observation_rejected",
+      "sql": "\n        INSERT INTO fx_rate_observation (\n            id, kind, provider, provider_date, published_at, observed_at, server_local_date,\n            idempotency_sha256, raw_sha256, manual_reason\n        ) VALUES (602, 'MANUAL', NULL, NULL, NULL, 15, '2026-09-07', {{BLOB32_ALT}}, NULL, 'second fixture');\n        INSERT INTO fx_rate_fact (\n            id, observation_id, ordinal, base_currency, quote_currency, rate_numerator,\n            rate_denominator, derivation, parent_fact_id_a, parent_fact_id_b, effective_at\n        ) VALUES (612, 602, 1, 'CNY', 'USD', 1, 7, 'INVERSE', 611, NULL, 15);\n        ",
+      "valid": false
+    },
+    {
+      "name": "fx_parent_must_have_earlier_ordinal",
+      "sql": "\n        INSERT INTO fx_rate_fact (\n            id, observation_id, ordinal, base_currency, quote_currency, rate_numerator,\n            rate_denominator, derivation, parent_fact_id_a, parent_fact_id_b, effective_at\n        ) VALUES (612, 601, 1, 'EUR', 'USD', 5, 4, 'DIRECT', NULL, NULL, 15);\n        INSERT INTO fx_rate_fact (\n            id, observation_id, ordinal, base_currency, quote_currency, rate_numerator,\n            rate_denominator, derivation, parent_fact_id_a, parent_fact_id_b, effective_at\n        ) VALUES (613, 601, 2, 'CNY', 'USD', 5, 28, 'INVERSE', 612, NULL, 15);\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST((SELECT count(*) FROM fx_rate_fact WHERE observation_id = 601) AS TEXT);",
+      "assertion_value": "3"
+    },
+    {
+      "name": "fx_later_parent_rejected",
+      "sql": "\n        INSERT INTO fx_rate_fact (\n            id, observation_id, ordinal, base_currency, quote_currency, rate_numerator,\n            rate_denominator, derivation, parent_fact_id_a, parent_fact_id_b, effective_at\n        ) VALUES (612, 601, 1, 'CNY', 'USD', 1, 7, 'INVERSE', 613, NULL, 15);\n        ",
+      "valid": false
+    },
+    {
+      "name": "fx_source_state_revision_and_manual_disable",
+      "sql": "\n        UPDATE fx_rate_source_state\n        SET automatic_enabled = {{FALSE}}, revision = 1, updated_at = 15\n        WHERE id = 1 AND revision = 0;\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST(CASE WHEN automatic_enabled THEN 1 ELSE 0 END AS TEXT) || ',' || CAST(revision AS TEXT) FROM fx_rate_source_state WHERE id = 1;",
+      "assertion_value": "0,1"
+    },
+    {
+      "name": "manager_totp_complete_tuple",
+      "sql": "\n        INSERT INTO manager_credential (\n            singleton_id, password_verifier, credential_epoch, totp_secret_ciphertext,\n            totp_secret_nonce, totp_secret_format_version, totp_secret_key_fingerprint,\n            totp_last_accepted_step, totp_enabled_at, created_at, updated_at\n        ) VALUES (1, 'argon2id-verifier-0000', '00000000-0000-0000-0000-000000000001',\n            {{BLOB8}}, {{BLOB24}}, 1, '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',\n            0, 1, 1, 1);\n        INSERT INTO manager_totp_recovery_code VALUES ('ABCD', 'recovery-verifier-0000', 1);\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST((SELECT count(*) FROM manager_totp_recovery_code) AS TEXT);",
+      "assertion_value": "1"
+    },
+    {
+      "name": "manager_totp_partial_tuple_rejected",
+      "sql": "\n        INSERT INTO manager_credential (\n            singleton_id, password_verifier, credential_epoch, totp_secret_ciphertext,\n            created_at, updated_at\n        ) VALUES (1, 'argon2id-verifier-0000', '00000000-0000-0000-0000-000000000001',\n            {{BLOB8}}, 1, 1);\n        ",
+      "valid": false
+    },
+    {
+      "name": "manager_totp_nonce_length_rejected",
+      "sql": "\n        INSERT INTO manager_credential (\n            singleton_id, password_verifier, credential_epoch, totp_secret_ciphertext,\n            totp_secret_nonce, totp_secret_format_version, totp_secret_key_fingerprint,\n            totp_last_accepted_step, totp_enabled_at, created_at, updated_at\n        ) VALUES (1, 'argon2id-verifier-0000', '00000000-0000-0000-0000-000000000001',\n            {{BLOB8}}, {{BLOB8}}, 1, '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',\n            0, 1, 1, 1);\n        ",
+      "valid": false
+    },
+    {
+      "name": "manager_totp_fingerprint_rejected",
+      "sql": "\n        INSERT INTO manager_credential (\n            singleton_id, password_verifier, credential_epoch, totp_secret_ciphertext,\n            totp_secret_nonce, totp_secret_format_version, totp_secret_key_fingerprint,\n            totp_last_accepted_step, totp_enabled_at, created_at, updated_at\n        ) VALUES (1, 'argon2id-verifier-0000', '00000000-0000-0000-0000-000000000001',\n            {{BLOB8}}, {{BLOB24}}, 1, 'G123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',\n            0, 1, 1, 1);\n        ",
+      "valid": false
+    },
+    {
+      "name": "manager_recovery_code_id_rejected",
+      "sql": "\n        INSERT INTO manager_totp_recovery_code VALUES ('IOU1', 'recovery-verifier-0000', 1);\n        ",
+      "valid": false
+    },
+    {
+      "name": "manager_reset_cascade",
+      "sql": "\n        INSERT INTO manager_credential (\n            singleton_id, password_verifier, credential_epoch, totp_secret_ciphertext,\n            totp_secret_nonce, totp_secret_format_version, totp_secret_key_fingerprint,\n            totp_last_accepted_step, totp_enabled_at, created_at, updated_at\n        ) VALUES (1, 'argon2id-verifier-0000', '00000000-0000-0000-0000-000000000001',\n            NULL, NULL, NULL, NULL, NULL, NULL, 1, 1);\n        INSERT INTO manager_auth_instance (\n            id, current_refresh_jti, refresh_generation, session_version, signing_key_id,\n            credential_epoch, created_at, last_rotated_at, idle_expires_at,\n            absolute_expires_at, revoked_at, revoked_reason\n        ) VALUES (1, 'jti-1', 0, 1, 'signing-1', '00000000-0000-0000-0000-000000000001',\n            1, 1, 2, 3, NULL, NULL);\n        INSERT INTO manager_totp_recovery_code VALUES ('ABCD', 'recovery-verifier-0000', 1);\n        DELETE FROM manager_credential WHERE singleton_id = 1;\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST((SELECT count(*) FROM manager_credential) AS TEXT) || ',' || CAST((SELECT count(*) FROM manager_auth_instance) AS TEXT) || ',' || CAST((SELECT count(*) FROM manager_totp_recovery_code) AS TEXT);",
+      "assertion_value": "0,0,0"
+    },
+    {
+      "name": "cost_analysis_parent_measure_pair",
+      "sql": "\n        INSERT INTO cost_analysis_request_projection VALUES (\n            701, 1, 2, {{BLOB32}}, 30, 31, 22, 61, 1, 21, NULL,\n            'PHYSICAL', 'BASE', 'OPENAI', 'OPENAI', 'CHAT', 'ERROR', {{TRUE}},\n            NULL, NULL, NULL, 'RATING_FAILED', NULL, 'OPENAI', 'chat_completions'\n        );\n        INSERT INTO cost_analysis_measure_projection (\n            request_record_id, token_uncached_input_quantity, token_uncached_input_source,\n            token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity,\n            token_cache_read_source, token_output_quantity, token_output_source,\n            image_input_count_quantity, image_input_count_source, image_output_count_quantity,\n            image_output_count_source, reasoning_output_tokens_quantity,\n            reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source,\n            image_output_tokens_quantity, image_output_tokens_source, calculated_amount_picos,\n            known_subtotal_amount_picos, detail_schema_version,\n            detail_sha256, detail_payload, usd_coverage, usd_amount_picos, usd_capture_source\n        ) VALUES (\n            701,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            NULL, NULL, 2, {{BLOB32}}, '{}', NULL, NULL, NULL\n        );\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST((SELECT count(*) FROM cost_analysis_request_projection) AS TEXT) || ',' || CAST((SELECT count(*) FROM cost_analysis_measure_projection) AS TEXT);",
+      "assertion_value": "1,1"
+    },
+    {
+      "name": "cost_analysis_orphan_measure_rejected",
+      "sql": "\n        INSERT INTO cost_analysis_measure_projection (\n            request_record_id, token_uncached_input_quantity, token_uncached_input_source,\n            token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity,\n            token_cache_read_source, token_output_quantity, token_output_source,\n            image_input_count_quantity, image_input_count_source, image_output_count_quantity,\n            image_output_count_source, reasoning_output_tokens_quantity,\n            reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source,\n            image_output_tokens_quantity, image_output_tokens_source, calculated_amount_picos,\n            known_subtotal_amount_picos, detail_schema_version,\n            detail_sha256, detail_payload, usd_coverage, usd_amount_picos, usd_capture_source\n        ) VALUES (\n            701,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            NULL, NULL, 2, {{BLOB32}}, '{}', NULL, NULL, NULL\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_analysis_invalid_usage_pair_rejected",
+      "sql": "\n        INSERT INTO cost_analysis_request_projection VALUES (\n            701, 1, 3, {{BLOB32}}, 30, 31, 22, 61, 1, 21, NULL,\n            'PHYSICAL', 'BASE', 'OPENAI', 'OPENAI', 'CHAT', 'ERROR', {{TRUE}},\n            1, 0, 1, 'RATING_FAILED', NULL, 'OPENAI', 'chat_completions'\n        );\n        INSERT INTO cost_analysis_measure_projection (\n            request_record_id, token_uncached_input_quantity, token_uncached_input_source,\n            token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity,\n            token_cache_read_source, token_output_quantity, token_output_source,\n            image_input_count_quantity, image_input_count_source, image_output_count_quantity,\n            image_output_count_source, reasoning_output_tokens_quantity,\n            reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source,\n            image_output_tokens_quantity, image_output_tokens_source, calculated_amount_picos,\n            known_subtotal_amount_picos, detail_schema_version,\n            detail_sha256, detail_payload, usd_coverage, usd_amount_picos, usd_capture_source\n        ) VALUES (\n            701,\n            7, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,\n            NULL, NULL, 2, {{BLOB32}}, '{}', NULL, NULL, NULL\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "cost_analysis_non_ready_state_must_be_degraded",
+      "sql": "\n        UPDATE cost_analysis_projection_state\n        SET active_epoch = 2, mode = 'REBUILDING', health = 'HEALTHY',\n            last_rebuild_started_at = 1, updated_at = 1\n        WHERE id = 1;\n        ",
+      "valid": false
+    },
+    {
+      "name": "metrics_complete_four_table_graph",
+      "sql": "\n        INSERT INTO metric_ingested_request_record VALUES (701, 40);\n        INSERT INTO metric_request_rollup_minute VALUES (\n            0, 'GLOBAL', 'global', NULL, NULL, NULL,\n            1, 1, 0, 0, 5, 1, 3, 1, 9, 1, 40, 40\n        );\n        INSERT INTO metric_usage_rollup_minute (\n            bucket_start_ms, scope_type, scope_id,\n            token_uncached_input_sum, token_uncached_input_known_count,\n            token_cache_write_sum, token_cache_write_known_count,\n            token_cache_read_sum, token_cache_read_known_count,\n            token_output_sum, token_output_known_count,\n            image_input_count_sum, image_input_count_known_count,\n            image_output_count_sum, image_output_count_known_count,\n            reasoning_output_tokens_sum, reasoning_output_tokens_known_count,\n            image_input_tokens_sum, image_input_tokens_known_count,\n            image_output_tokens_sum, image_output_tokens_known_count,\n            usage_fact_count, usage_partial_count, usage_non_final_count,\n            token_usage_gap_count\n        ) VALUES (\n            0, 'GLOBAL', 'global',\n            7, 1, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0,\n            0, 0, 0, 0, 0, 0, 1, 0, 0, 0\n        );\n        INSERT INTO metric_http_status_rollup_minute VALUES (0, 'GLOBAL', 'global', 200, 1);\n        ",
+      "valid": true,
+      "assertion_sql": "SELECT CAST((SELECT count(*) FROM metric_ingested_request_record) AS TEXT) || ',' || CAST((SELECT count(*) FROM metric_request_rollup_minute) AS TEXT) || ',' || CAST((SELECT count(*) FROM metric_usage_rollup_minute) AS TEXT) || ',' || CAST((SELECT count(*) FROM metric_http_status_rollup_minute) AS TEXT);",
+      "assertion_value": "1,1,1,1"
+    },
+    {
+      "name": "metrics_non_global_label_provenance",
+      "sql": "\n        INSERT INTO metric_request_rollup_minute VALUES (\n            0, 'PROVIDER_CREDENTIAL', '51', 'pk…1234', 10, 701,\n            1, 0, 1, 0, 0, 0, 0, 0, 9, 1, 40, 40\n        );\n        ",
+      "valid": true
+    },
+    {
+      "name": "metrics_legacy_scope_rejected",
+      "sql": "\n        INSERT INTO metric_request_rollup_minute VALUES (\n            0, 'LOGICAL_MODEL', '41', 'legacy', 10, 701,\n            1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 40, 40\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "metrics_unaligned_bucket_rejected",
+      "sql": "\n        INSERT INTO metric_request_rollup_minute VALUES (\n            1, 'GLOBAL', 'global', NULL, NULL, NULL,\n            1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 40, 40\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "metrics_outcome_partition_rejected",
+      "sql": "\n        INSERT INTO metric_request_rollup_minute VALUES (\n            0, 'GLOBAL', 'global', NULL, NULL, NULL,\n            1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 40, 40\n        );\n        ",
+      "valid": false
+    },
+    {
+      "name": "metrics_unknown_sum_without_known_count_rejected",
+      "sql": "\n        INSERT INTO metric_request_rollup_minute VALUES (\n            0, 'GLOBAL', 'global', NULL, NULL, NULL,\n            1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 40, 40\n        );\n        INSERT INTO metric_usage_rollup_minute (\n            bucket_start_ms, scope_type, scope_id,\n            token_uncached_input_sum, token_uncached_input_known_count,\n            token_cache_write_sum, token_cache_write_known_count,\n            token_cache_read_sum, token_cache_read_known_count,\n            token_output_sum, token_output_known_count,\n            image_input_count_sum, image_input_count_known_count,\n            image_output_count_sum, image_output_count_known_count,\n            reasoning_output_tokens_sum, reasoning_output_tokens_known_count,\n            image_input_tokens_sum, image_input_tokens_known_count,\n            image_output_tokens_sum, image_output_tokens_known_count,\n            usage_fact_count, usage_partial_count, usage_non_final_count,\n            token_usage_gap_count\n        ) VALUES (\n            0, 'GLOBAL', 'global',\n            7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,\n            0, 0, 0, 0, 0, 0, 1, 0, 0, 0\n        );\n        ",
+      "valid": false
+    }
+  ]
+}

@@ -15,7 +15,6 @@ pub enum ManagerApiError {
     ProviderApiKeySecretUnavailable,
     ProviderRuntimeRefreshFailed,
     ProviderBalanceUnavailable,
-    PortableConfigRestartRequired,
     LogicalPublicNameConflict {
         public_name: String,
         owners: Vec<cyder_database::logical_public_name::LogicalPublicNameConflictOwner>,
@@ -354,21 +353,6 @@ impl From<crate::service::admin::model::ModelAdminError> for ManagerApiError {
 
         match error {
             ModelAdminError::Persistence(error) => error.into(),
-            ModelAdminError::SourceConfigMutation(error) => match error {
-                cyder_database::model_source_binding::ModelSourceConfigMutationError::Persistence(
-                    error,
-                ) => error.into(),
-                cyder_database::model_source_binding::ModelSourceConfigMutationError::PublicName(
-                    error,
-                ) => map_public_name_repository_error(error),
-                cyder_database::model_source_binding::ModelSourceConfigMutationError::PreviewRequired {
-                    model_id,
-                } => Self::PublicNamePreviewRequired {
-                    operation: "MODEL_SOURCE_CONFIG_REPLACE",
-                    root_type: "MODEL",
-                    root_id: model_id,
-                },
-            },
             ModelAdminError::LogicalModelReferences {
                 model_id,
                 logical_model_ids,
@@ -398,25 +382,6 @@ impl From<crate::service::admin::provider::ProviderAdminError> for ManagerApiErr
 
         match error {
             ProviderAdminError::Persistence(error) => error.into(),
-            ProviderAdminError::SourceCreation(error) => match error {
-                cyder_database::provider::SourceCreationError::Persistence(error) => error.into(),
-                cyder_database::provider::SourceCreationError::PublicName(error) => {
-                    map_public_name_repository_error(error)
-                }
-            },
-            ProviderAdminError::SourceDeletion(error) => match error {
-                cyder_database::provider::SourceDeletionError::Persistence(error) => error.into(),
-                cyder_database::provider::SourceDeletionError::PublicName(error) => {
-                    map_public_name_repository_error(error)
-                }
-                cyder_database::provider::SourceDeletionError::PreviewRequired { source_id } => {
-                    Self::PublicNamePreviewRequired {
-                        operation: "SOURCE_DELETE",
-                        root_type: "SOURCE",
-                        root_id: source_id,
-                    }
-                }
-            },
             ProviderAdminError::LogicalModelReferences {
                 provider_id,
                 references,
@@ -751,17 +716,6 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
-            ManagerApiError::PortableConfigRestartRequired => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({
-                        "code": 1559,
-                        "symbol": "PORTABLE_CONFIG_RESTART_REQUIRED",
-                        "msg": "portable config changed the runtime configuration; restart is required",
-                    })),
-                )
-                    .into_response();
-            }
             error => return simple_manager_error_response(error),
         }
     }
@@ -800,7 +754,6 @@ fn public_name_root_kind_name(
         LogicalPublicNameImpactRootKind::Model => "MODEL",
         LogicalPublicNameImpactRootKind::Provider => "PROVIDER",
         LogicalPublicNameImpactRootKind::PatchVariant => "PATCH_VARIANT",
-        LogicalPublicNameImpactRootKind::Source => "SOURCE",
     }
 }
 
@@ -857,8 +810,7 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::PublicNamePreviewRequired { .. }
             | ManagerApiError::ModelsCatalogUnavailable
             | ManagerApiError::ModelAvailabilityInvariant
-            | ManagerApiError::RuntimeSyncFailed(_)
-            | ManagerApiError::PortableConfigRestartRequired => {
+            | ManagerApiError::RuntimeSyncFailed(_) => {
                 unreachable!("structured Manager errors are handled before simple errors")
             }
             ManagerApiError::Unauthorized(msg) => (
@@ -1102,10 +1054,10 @@ mod tests {
 
         let response = ManagerApiError::PublicNameStateConflict {
             root: cyder_domain::logical_model::LogicalPublicNameImpactRoot {
-                kind: cyder_domain::logical_model::LogicalPublicNameImpactRootKind::Source,
+                kind: cyder_domain::logical_model::LogicalPublicNameImpactRootKind::Provider,
                 id: 52,
                 affected_logical_model_ids: Vec::new(),
-                affected_source_ids: vec![52],
+                affected_provider_ids: vec![52],
                 affected_variant_ids: Vec::new(),
             },
         }
@@ -1117,7 +1069,7 @@ mod tests {
         assert_eq!(body["symbol"], "PUBLIC_NAME_STATE_CONFLICT");
         assert_eq!(
             body["root"],
-            serde_json::json!({"type": "SOURCE", "id": 52})
+            serde_json::json!({"type": "PROVIDER", "id": 52})
         );
 
         let response = ManagerApiError::PublicNamePreviewRequired {
@@ -1309,7 +1261,7 @@ mod tests {
         let response = ManagerApiError::from(
             crate::service::admin::provider::ProviderAdminError::RuntimeSync {
                 receipt: crate::service::admin::provider::ProviderAdminCommitReceipt {
-                    resource_kind: "upstream_source",
+                    resource_kind: "provider",
                     resource_id: 82,
                     revision: None,
                 },

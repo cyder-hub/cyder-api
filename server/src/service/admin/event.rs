@@ -71,33 +71,17 @@ const QUICK_PUBLISH_FIELDS: &[&str] = &[
     "stage",
 ];
 const MODEL_FIELDS: &[&str] = &["action", "model_id", "provider_id", "is_enabled"];
-const MODEL_SOURCE_FIELDS: &[&str] = &[
-    "action",
-    "model_id",
-    "provider_id",
-    "source_selection_mode",
-    "binding_count",
-];
 const MODEL_RATE_CARD_FIELDS: &[&str] = &["action", "model_id", "revision", "billing_mode"];
 const PRICING_ADJUSTMENT_FIELDS: &[&str] = &["action", "pricing_adjustment_id", "model_id"];
-const PROVIDER_FIELDS: &[&str] = &["action", "provider_id", "is_enabled", "source_count"];
+const PROVIDER_FIELDS: &[&str] = &["action", "provider_id", "is_enabled", "channel_type"];
 const PROVIDER_BOOTSTRAP_FIELDS: &[&str] = &[
     "action",
     "provider_id",
     "is_enabled",
-    "source_count",
+    "channel_type",
     "provider_credential_id",
     "model_id",
     "check_performed",
-];
-const PROVIDER_SOURCE_FIELDS: &[&str] = &[
-    "action",
-    "provider_id",
-    "upstream_source_id",
-    "profile_type",
-    "reported_cost_profile",
-    "is_enabled",
-    "is_default",
 ];
 const PROVIDER_CREDENTIAL_FIELDS: &[&str] = &[
     "action",
@@ -106,9 +90,19 @@ const PROVIDER_CREDENTIAL_FIELDS: &[&str] = &[
     "is_enabled",
 ];
 const RATE_CARD_FIELDS: &[&str] = &["action", "rate_card_id", "revision"];
-const SOURCE_REQUEST_PATCH_FIELDS: &[&str] = &["upstream_source_id", "variant_id", "rule_count"];
-const MODEL_SOURCE_REQUEST_PATCH_FIELDS: &[&str] =
-    &["upstream_source_id", "model_id", "variant_id", "rule_count"];
+const PROVIDER_REQUEST_PATCH_FIELDS: &[&str] = &[
+    "provider_id",
+    "request_contract",
+    "variant_id",
+    "rule_count",
+];
+const MODEL_REQUEST_PATCH_FIELDS: &[&str] = &[
+    "provider_id",
+    "model_id",
+    "request_contract",
+    "variant_id",
+    "rule_count",
+];
 
 fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
     let schema = match event_name {
@@ -183,13 +177,6 @@ fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
                 require_target_identity: false,
             }
         }
-        "manager.model_source_config_created" | "manager.model_source_config_replaced" => {
-            AdminMutationEventSchema {
-                required_fields: MODEL_SOURCE_FIELDS,
-                optional_fields: &["default_upstream_source_id"],
-                require_target_identity: false,
-            }
-        }
         "manager.model_rate_card_updated" => AdminMutationEventSchema {
             required_fields: MODEL_RATE_CARD_FIELDS,
             optional_fields: &["previous_rate_card_id", "current_rate_card_id"],
@@ -214,13 +201,6 @@ fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
             optional_fields: &["check_success"],
             require_target_identity: false,
         },
-        "manager.provider_source_created"
-        | "manager.provider_source_updated"
-        | "manager.provider_source_deleted" => AdminMutationEventSchema {
-            required_fields: PROVIDER_SOURCE_FIELDS,
-            optional_fields: &[],
-            require_target_identity: false,
-        },
         "manager.provider_credential_created"
         | "manager.provider_credential_updated"
         | "manager.provider_credential_deleted"
@@ -239,17 +219,17 @@ fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
             optional_fields: &["version_id", "version_no", "effective_from", "payload_hash"],
             require_target_identity: false,
         },
-        "manager.source_request_patch_variant_created"
-        | "manager.source_request_patch_variant_updated"
-        | "manager.source_request_patch_variant_deleted" => AdminMutationEventSchema {
-            required_fields: SOURCE_REQUEST_PATCH_FIELDS,
+        "manager.provider_request_patch_variant_created"
+        | "manager.provider_request_patch_variant_updated"
+        | "manager.provider_request_patch_variant_deleted" => AdminMutationEventSchema {
+            required_fields: PROVIDER_REQUEST_PATCH_FIELDS,
             optional_fields: &[],
             require_target_identity: false,
         },
-        "manager.model_source_request_patch_variant_created"
-        | "manager.model_source_request_patch_variant_updated"
-        | "manager.model_source_request_patch_variant_deleted" => AdminMutationEventSchema {
-            required_fields: MODEL_SOURCE_REQUEST_PATCH_FIELDS,
+        "manager.model_request_patch_variant_created"
+        | "manager.model_request_patch_variant_updated"
+        | "manager.model_request_patch_variant_deleted" => AdminMutationEventSchema {
+            required_fields: MODEL_REQUEST_PATCH_FIELDS,
             optional_fields: &[],
             require_target_identity: false,
         },
@@ -390,7 +370,7 @@ mod tests {
     fn mutation_event_collects_required_and_optional_fields() {
         let mut fields = vec![
             AdminMutationEventField::new("provider_id", 7),
-            AdminMutationEventField::new("upstream_source_id", 11),
+            AdminMutationEventField::new("channel_type", "OPENAI"),
         ];
         fields.extend(AdminMutationEventField::optional("revision", Some(3)));
         fields.extend(AdminMutationEventField::optional::<i64>("skipped", None));
@@ -421,7 +401,7 @@ mod tests {
                 AdminMutationEventField::new("action", "create"),
                 AdminMutationEventField::new("provider_id", 7),
                 AdminMutationEventField::new("is_enabled", true),
-                AdminMutationEventField::new("source_count", 1),
+                AdminMutationEventField::new("channel_type", "OPENAI"),
                 AdminMutationEventField::new(concat!("provider_", "name"), "display"),
             ],
         );
@@ -443,6 +423,17 @@ mod tests {
             duplicate.validate(),
             Err(("duplicate_field", Some("revision")))
         );
+
+        let current_provider = AdminMutationEvent::with_fields(
+            "manager.provider_created",
+            [
+                AdminMutationEventField::new("action", "create"),
+                AdminMutationEventField::new("provider_id", 7),
+                AdminMutationEventField::new("is_enabled", true),
+                AdminMutationEventField::new("channel_type", "OPENAI"),
+            ],
+        );
+        assert_eq!(current_provider.validate(), Ok(()));
 
         assert_eq!(
             AdminMutationEvent::new("manager.unregistered").validate(),

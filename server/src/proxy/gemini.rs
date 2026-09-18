@@ -5,7 +5,7 @@ use axum::{body::Body, extract::Request, response::Response};
 use super::{
     ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
     pipeline::{AuthenticationStrategy, OperationAdapter},
-    utility::{UtilityOperation, UtilityProtocol},
+    utility::UtilityOperation,
 };
 use {
     crate::service::app_state::AppState,
@@ -30,7 +30,6 @@ pub(super) async fn handle_gemini_request(
                 name: action.to_string(),
                 request_operation: RequestOperation::CountTokens,
                 downstream_protocol: DownstreamProtocol::Gemini,
-                protocol: UtilityProtocol::GeminiCompatible,
                 downstream_path: action.to_string(),
             },
             model_name.to_string(),

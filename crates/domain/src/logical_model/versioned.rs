@@ -195,12 +195,10 @@ mod tests {
                 version_no: 1,
                 public_name: "physical".into(),
                 upstream_model_name: "upstream".into(),
-                source_selection_mode: "INHERIT_ALL".into(),
                 is_enabled: enabled,
                 direct_access_enabled: true,
                 created_at: 1,
             },
-            bindings: vec![],
         }
     }
 

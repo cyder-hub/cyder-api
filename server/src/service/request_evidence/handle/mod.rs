@@ -14,31 +14,28 @@ use crate::service::artifact::ArtifactCaptureHandle;
 use crate::service::runtime::credit::CreditRuntimeLease;
 use cyder_domain::cost::{
     UsdCostCoverage, UsdFxSnapshot, UsdInitialCapture, UsdSourceCost, UsdValuation,
-    rating::{
-        OPENROUTER_REPORTED_COST_JSON_PATH, RatingContextSnapshot, RatingStatus,
-        ReportedCostEvidence, ReportedCostProfile, ReportedCostState, ReportedCostValidationError,
-        encode_cost_fact_detail,
-    },
+    rating::{RatingContextSnapshot, RatingStatus, encode_cost_fact_detail},
 };
 use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
     RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamOutcome,
 };
 use cyder_domain::usage::{
-    UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField, UsageFinality,
-    UsageIssueReason, UsageMeter, UsageObservation, UsageProducerProfile, UsageValue,
+    UsageBillability, UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField,
+    UsageFinality, UsageIssueReason, UsageMeter, UsageObservation, UsageProducerProfile,
+    UsageValue,
 };
 use cyder_transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
-    ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV3,
-    DiagnosticDetailV3, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV13,
-    EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason,
-    EvidenceWriter, FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot,
-    PatchConflictDetailV1, PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
-    PatchRuleOverriddenDetailV1, ProviderCredentialSnapshot, ProviderSnapshot, RequestRecord,
-    RequestRecordId, RequestRecordInput, RequestRecordValidationError, RequestTiming,
-    RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
+    ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV4,
+    DiagnosticDetailV4, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeValidationError,
+    EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
+    FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot, PatchConflictDetailV2,
+    PatchEvaluatedDetailV2, PatchLayerDetailV2, PatchRuleAppliedDetailV2,
+    PatchRuleOverriddenDetailV2, ProviderSnapshot, RequestRecord, RequestRecordId,
+    RequestRecordInput, RequestRecordValidationError, RequestTiming, RequestTimingInput,
+    SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
     UpstreamSnapshot, UrlSnapshot, envelope_failure, project_transform_segment,
 };
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
@@ -110,8 +107,6 @@ struct RequestEvidenceDraft {
     timing: RequestEvidenceTimingFacts,
     usage_observation: Option<UsageObservation>,
     usage_finality: UsageFinality,
-    reported_cost_profile: Option<ReportedCostProfile>,
-    reported_cost_observation: Option<ReportedCostEvidence>,
     rating_context_frozen: bool,
     rating_context: Option<RatingContextSnapshot>,
     billing_context_frozen: bool,
@@ -119,7 +114,7 @@ struct RequestEvidenceDraft {
     usd_dispatch_frozen: bool,
     usd_fx: Option<UsdFxSnapshot>,
     usd_fx_lookup_failed: bool,
-    diagnostics: DiagnosticCollectorV3,
+    diagnostics: DiagnosticCollectorV4,
 }
 
 fn build_usd_initial_capture(
@@ -131,6 +126,9 @@ fn build_usd_initial_capture(
     let Some(fact) = initial_cost_fact else {
         return None;
     };
+    if fact.status() == RatingStatus::NotBillable {
+        return None;
+    }
     let detail = encode_cost_fact_detail(fact).ok()?;
     let money = fact.calculated().or_else(|| fact.known_subtotal());
     let currency = money.map(|money| money.currency.clone()).or_else(|| {
@@ -151,7 +149,7 @@ fn build_usd_initial_capture(
         money.map(|money| money.amount_picos),
         fact.context()
             .map(|context| context.pricing_at())
-            .or_else(|| billing_context.map(|context| context.pricing_at))
+            .or_else(|| billing_context.map(BillingContextSnapshot::pricing_at))
             .unwrap_or(0),
         fact.input_fingerprint(),
         *detail.digest().as_bytes(),
@@ -284,7 +282,7 @@ impl RequestEvidenceHandle {
     ) -> Result<Self, RequestRecordValidationError> {
         debug_assert_eq!(start.request_id, start.observation.request_id());
         let request_id = RequestRecordId::parse(start.request_id)?;
-        let diagnostics = DiagnosticCollectorV3::new(request_id.clone());
+        let diagnostics = DiagnosticCollectorV4::new(request_id.clone());
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
                 terminal: AtomicBool::new(false),
@@ -314,8 +312,6 @@ impl RequestEvidenceHandle {
                     timing: RequestEvidenceTimingFacts::default(),
                     usage_observation: None,
                     usage_finality: UsageFinality::NonFinal,
-                    reported_cost_profile: None,
-                    reported_cost_observation: None,
                     rating_context_frozen: false,
                     rating_context: None,
                     billing_context_frozen: false,
@@ -530,41 +526,28 @@ impl RequestEvidenceHandle {
             draft.target = Some(TargetSnapshot {
                 provider,
                 model,
-                source: None,
+                channel_api: None,
             });
             true
         })
     }
 
-    pub(crate) fn record_source(&self, source: SourceSnapshot) -> bool {
+    pub(crate) fn record_channel_api(&self, channel_api: SelectedChannelApiSnapshot) -> bool {
         self.mutate(|draft| {
             let Some(target) = draft.target.as_mut() else {
                 return false;
             };
-            if target.source.is_some() {
+            if target.channel_api.is_some() {
                 return false;
             }
-            target.source = Some(source);
-            true
-        })
-    }
-
-    pub(crate) fn record_provider_credential(
-        &self,
-        provider_credential: ProviderCredentialSnapshot,
-    ) -> bool {
-        self.mutate(|draft| {
-            let Some(source) = draft
-                .target
-                .as_mut()
-                .and_then(|target| target.source.as_mut())
-            else {
-                return false;
-            };
-            if source.provider_credential.is_some() {
+            if channel_api.identity().provider_id() != target.provider.id
+                || channel_api.identity().provider_version_id() != target.provider.version_id
+                || channel_api.identity().model_id() != target.model.id
+                || channel_api.identity().model_version_id() != target.model.version_id
+            {
                 return false;
             }
-            source.provider_credential = Some(provider_credential);
+            target.channel_api = Some(channel_api);
             true
         })
     }
@@ -628,9 +611,13 @@ impl RequestEvidenceHandle {
         let expected_profile = draft
             .target
             .as_ref()
-            .and_then(|target| target.source.as_ref())
-            .and_then(|source| {
-                UsageProducerProfile::for_request(source.upstream_protocol, draft.operation).ok()
+            .and_then(|target| target.channel_api.as_ref())
+            .and_then(|channel_api| {
+                UsageProducerProfile::for_request(
+                    channel_api.identity().request_contract().wire_protocol(),
+                    draft.operation,
+                )
+                .ok()
             });
         if expected_profile != Some(profile) {
             return Ok(false);
@@ -645,16 +632,6 @@ impl RequestEvidenceHandle {
         draft.usage_finality = UsageFinality::NonFinal;
         draft.upstream_outcome = UpstreamOutcome::Indeterminate;
         Ok(true)
-    }
-
-    pub(crate) fn begin_reported_cost_observation(&self, profile: ReportedCostProfile) -> bool {
-        self.mutate(|draft| {
-            if draft.reported_cost_profile.is_some() || draft.reported_cost_observation.is_some() {
-                return false;
-            }
-            draft.reported_cost_profile = Some(profile);
-            true
-        })
     }
 
     pub(crate) fn freeze_rating_context(&self, context: Option<RatingContextSnapshot>) -> bool {
@@ -715,29 +692,6 @@ impl RequestEvidenceHandle {
     pub(crate) fn rating_context_snapshot(&self) -> (bool, Option<RatingContextSnapshot>) {
         let draft = self.lock_draft();
         (draft.rating_context_frozen, draft.rating_context.clone())
-    }
-
-    pub(crate) fn apply_reported_cost_observation(&self, evidence: &ReportedCostEvidence) -> bool {
-        self.mutate(|draft| {
-            if draft.reported_cost_profile != Some(evidence.profile())
-                || draft.reported_cost_observation.is_some()
-            {
-                return false;
-            }
-            draft.reported_cost_observation = Some(evidence.clone());
-            true
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reported_cost_observation_snapshot(
-        &self,
-    ) -> (Option<ReportedCostProfile>, Option<ReportedCostEvidence>) {
-        let draft = self.lock_draft();
-        (
-            draft.reported_cost_profile,
-            draft.reported_cost_observation.clone(),
-        )
     }
 
     pub(crate) fn observe_usage_meter(
@@ -898,7 +852,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn record_diagnostic(
         &self,
         stage: ExecutionStage,
-        detail: DiagnosticDetailV3,
+        detail: DiagnosticDetailV4,
     ) -> Result<bool, DiagnosticValidationError> {
         if self.is_terminal() {
             return Ok(false);
@@ -919,17 +873,17 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn record_patch_diagnostics<L, C, A, O>(
         &self,
-        evaluation: PatchEvaluatedDetailV1,
+        evaluation: PatchEvaluatedDetailV2,
         layers: L,
         conflicts: C,
         applied: A,
         overridden: O,
     ) -> Result<bool, DiagnosticValidationError>
     where
-        L: IntoIterator<Item = PatchLayerDetailV1>,
-        C: IntoIterator<Item = PatchConflictDetailV1>,
-        A: IntoIterator<Item = PatchRuleAppliedDetailV1>,
-        O: IntoIterator<Item = PatchRuleOverriddenDetailV1>,
+        L: IntoIterator<Item = PatchLayerDetailV2>,
+        C: IntoIterator<Item = PatchConflictDetailV2>,
+        A: IntoIterator<Item = PatchRuleAppliedDetailV2>,
+        O: IntoIterator<Item = PatchRuleOverriddenDetailV2>,
     {
         if self.is_terminal() {
             return Ok(false);
@@ -946,13 +900,13 @@ impl RequestEvidenceHandle {
         draft.diagnostics.try_record(
             ExecutionStage::Patch,
             occurred_after_ms,
-            DiagnosticDetailV3::PatchEvaluated(evaluation),
+            DiagnosticDetailV4::PatchEvaluated(evaluation),
         )?;
         for layer in layers {
             draft.diagnostics.try_record(
                 ExecutionStage::Patch,
                 occurred_after_ms,
-                DiagnosticDetailV3::PatchLayer(layer),
+                DiagnosticDetailV4::PatchLayer(layer),
             )?;
         }
         draft.diagnostics.record_patch_details(
@@ -1189,7 +1143,6 @@ impl RequestEvidenceHandle {
             Ok(timing) => timing,
             Err(error) => return Err(self.invalid_snapshot(&request_id, error)),
         };
-        let completed_at = timing.completed_at;
         let input = RequestRecordInput {
             request_id: draft.request_id,
             client_request_id: draft.client_request_id,
@@ -1245,7 +1198,7 @@ impl RequestEvidenceHandle {
                         .try_record(
                             terminal_stage,
                             total_duration_ms,
-                            DiagnosticDetailV3::UsageObservationDegraded(
+                            DiagnosticDetailV4::UsageObservationDegraded(
                                 super::UsageObservationDegradedDetailV1 {
                                     reason: issue.reason,
                                     affected_fields: issue.affected_fields,
@@ -1258,48 +1211,31 @@ impl RequestEvidenceHandle {
             }
             None => None,
         };
-        let reported_cost_evidence =
-            match (draft.reported_cost_profile, draft.reported_cost_observation) {
-                (_, Some(evidence)) if evidence.profile() != ReportedCostProfile::None => {
-                    Some(evidence)
-                }
-                (_, Some(_)) | (Some(ReportedCostProfile::None), None) | (None, None) => None,
-                (Some(profile), None) => {
-                    let path = (profile == ReportedCostProfile::OpenrouterUsageCostUsd)
-                        .then(|| OPENROUTER_REPORTED_COST_JSON_PATH.to_string());
-                    Some(
-                        ReportedCostEvidence::try_new(
-                            profile,
-                            ReportedCostState::Absent,
-                            None,
-                            None,
-                            path,
-                            None,
-                            None,
-                            completed_at,
-                        )
-                        .map_err(|error| self.invalid_reported_cost(&request_id, error))?,
-                    )
-                }
-            };
+        let usage_is_not_billable = usage_fact
+            .as_ref()
+            .is_some_and(|usage| usage.billability() == UsageBillability::NotBillable);
+        let billing_context = (!usage_is_not_billable)
+            .then_some(draft.billing_context)
+            .flatten();
+        let rating_context = (!usage_is_not_billable)
+            .then_some(draft.rating_context)
+            .flatten();
         let initial_cost_fact = build_initial_cost_fact(
             &record,
             usage_fact.as_ref(),
-            draft.billing_context.as_ref(),
-            draft.rating_context.as_ref(),
+            billing_context.as_ref(),
+            rating_context.as_ref(),
         )
         .map_err(|error| self.invalid_envelope(&request_id, error))?;
         let usd_initial_capture = build_usd_initial_capture(
             initial_cost_fact.as_ref(),
-            draft.billing_context.as_ref(),
+            billing_context.as_ref(),
             draft.usd_fx.as_ref(),
             draft.usd_fx_lookup_failed,
         );
-        let terminal_credit = build_terminal_credit_settlement(
-            draft.billing_context.as_ref(),
-            initial_cost_fact.as_ref(),
-        )
-        .map_err(|error| self.invalid_envelope(&request_id, error))?;
+        let terminal_credit =
+            build_terminal_credit_settlement(billing_context.as_ref(), initial_cost_fact.as_ref())
+                .map_err(|error| self.invalid_envelope(&request_id, error))?;
         if terminal_credit
             .as_ref()
             .is_some_and(|draft| draft.is_unknown())
@@ -1308,20 +1244,13 @@ impl RequestEvidenceHandle {
                 .try_record(
                     terminal_stage,
                     total_duration_ms,
-                    DiagnosticDetailV3::BillingDecision(BillingDecisionDetailV1 {
+                    DiagnosticDetailV4::BillingDecision(BillingDecisionDetailV1 {
                         reason: BillingDiagnosticReasonV1::SettlementUnknown,
                     }),
                 )
                 .map_err(|error| self.invalid_diagnostic(&request_id, error))?;
         }
         let diagnostic_events = diagnostics.into_events();
-        EvidenceEnvelopeV13::validate_request_parts(
-            &request_id,
-            &record,
-            usage_fact.as_ref(),
-            &diagnostic_events,
-        )
-        .map_err(|error| self.invalid_envelope(&request_id, error))?;
         let artifact_captures = std::mem::take(
             &mut *self
                 .inner
@@ -1334,11 +1263,11 @@ impl RequestEvidenceHandle {
             request_id,
             request_record: record,
             usage_fact,
-            billing_context: draft.billing_context,
-            rating_context: draft.rating_context,
+            billing_context,
+            rating_context,
             initial_cost_fact,
             usd_initial_capture,
-            reported_cost_evidence,
+            terminal_credit,
             diagnostic_events,
             artifact_captures,
             credit_lease,
@@ -1439,14 +1368,6 @@ impl RequestEvidenceHandle {
         self.invalid_domain_snapshot(request_id, "usage_fact", &error.to_string())
     }
 
-    fn invalid_reported_cost(
-        &self,
-        request_id: &RequestRecordId,
-        error: ReportedCostValidationError,
-    ) -> RequestEvidenceFinish {
-        self.invalid_domain_snapshot(request_id, "reported_cost_evidence", &error.to_string())
-    }
-
     fn invalid_diagnostic(
         &self,
         request_id: &RequestRecordId,
@@ -1525,8 +1446,8 @@ fn evidence_upstream_protocol(
     draft
         .target
         .as_ref()
-        .and_then(|target| target.source.as_ref())
-        .map(|source| source.upstream_protocol)
+        .and_then(|target| target.channel_api.as_ref())
+        .map(|channel_api| channel_api.identity().request_contract().wire_protocol())
 }
 
 fn merge_observed_field(

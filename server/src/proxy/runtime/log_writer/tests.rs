@@ -1,4 +1,4 @@
-use cyder_domain::request_evidence::ApiKeySnapshot;
+use cyder_domain::request_evidence::{ApiKeySnapshot, normalize_url};
 use std::{sync::Arc, time::Duration};
 
 use axum::http::HeaderMap;
@@ -10,19 +10,25 @@ use {
     crate::proxy::request_context::ProxyRequestContext,
     crate::service::{
         app_state::create_test_app_state,
-        cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
+        cache::types::{CacheModel, CacheProvider, CacheProviderKey},
+        channel_planner::{ChannelPlanningInput, plan_channel_api},
         request_evidence::{EvidenceWriter, RequestEvidenceStart},
     },
     cyder_database::{TestDatabase, error::PersistenceError, runtime::DatabaseWorkload},
-    cyder_domain::cost::rating::{RatingContextSnapshot, RatingContextState},
+    cyder_domain::channel::{
+        CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
+        KnownApiRootConfig,
+    },
     cyder_domain::enums::{
-        Action, ModelKind, ProviderApiKeyMode, RequestOperation, RequestStreamMode,
-        UpstreamProfileType, UpstreamProtocol,
+        Action, BillingMode, ModelKind, ProviderApiKeyMode, RequestOperation, RequestStreamMode,
+    },
+    cyder_domain::request_evidence::{
+        BillingContextSnapshot, ModelSnapshot, ProviderSnapshot, SelectedChannelApiSnapshot,
     },
     cyder_domain::usage::{UsageDetail, UsageEvidenceSource, UsageMeter, UsageProducerProfile},
 };
 
-const API_KEY_ID: i64 = 42;
+const API_KEY_ID: i64 = 101;
 fn evidence_start(
     request_id: &str,
     operation: RequestOperation,
@@ -35,9 +41,9 @@ fn evidence_start(
         client_request_id: None,
         api_key: ApiKeySnapshot {
             id: API_KEY_ID,
-            version_id: 420,
-            credential_id: 421,
-            name: "governance test key".to_string(),
+            version_id: 102,
+            credential_id: 103,
+            name: "deleted-later-api-key".to_string(),
             key_prefix: "cyde".to_string(),
             key_last4: "last".to_string(),
         },
@@ -63,13 +69,13 @@ fn evidence_start(
 fn api_key() -> CacheApiKey {
     CacheApiKey {
         id: API_KEY_ID,
-        version_id: 420,
-        credential_id: 421,
+        version_id: 102,
+        credential_id: 103,
         revision: 0,
         api_key_hash: "hash".to_string(),
         key_prefix: "cyde".to_string(),
         key_last4: "last".to_string(),
-        name: "governance test key".to_string(),
+        name: "deleted-later-api-key".to_string(),
         description: None,
         default_action: Action::Allow,
         is_enabled: true,
@@ -117,57 +123,22 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
         },
     )
     .await;
+    database.seed_terminal_evidence_identity_fixture().await;
     database
-        .execute_sqlite_batch(
-            "BEGIN;
-             INSERT INTO provider (
-                id, current_version_id, provider_key, current_name, revision,
-                deleted_at, created_at, updated_at
-             ) VALUES (1, 10, 'provider', 'Provider', 0, NULL, 1, 1);
-             INSERT INTO upstream_source (
-                id, provider_id, current_version_id, wire_family, profile_type,
-                revision, deleted_at, created_at, updated_at
-             ) VALUES (3, 1, 30, 'OPENAI', 'OPENAI', 0, NULL, 1, 1);
-             INSERT INTO provider_version (
-                id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
-             ) VALUES (10, 1, 1, 'Provider', TRUE, 'QUEUE', 3, 1);
-             INSERT INTO upstream_source_version (
-                id, source_id, version_no, is_enabled, reported_cost_profile,
-                base_url, use_proxy, chat_completions_enabled,
-                chat_completions_path_override, embeddings_enabled,
-                embeddings_path_override, rerank_enabled, rerank_path_override, created_at
-             ) VALUES (30, 3, 1, TRUE, 'NONE', 'https://example.com/v1', FALSE,
-                TRUE, NULL, NULL, NULL, NULL, NULL, 1);
-             INSERT INTO model (
-                id, provider_id, current_version_id, current_public_name, model_kind,
-                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
-             ) VALUES (2, 1, 20, 'model', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1);
-             INSERT INTO model_version (
-                id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
-             ) VALUES (20, 2, 1, 1, 'model', 'upstream-model', 'INHERIT_ALL', TRUE, TRUE, 1);
-             INSERT INTO model_version_source_binding (
-                model_version_id, provider_id, source_id, is_default
-             ) VALUES (20, 1, 3, TRUE);
-             INSERT INTO api_key (
-                id, current_version_id, current_name, description, revision,
-                deleted_at, created_at, updated_at
-             ) VALUES (42, 420, 'governance test key', NULL, 0, NULL, 1, 1);
-             INSERT INTO api_key_version (
-                id, api_key_id, version_no, name, is_enabled, expires_at,
-                default_action, rate_limit_rpm, max_concurrent_requests,
-                quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at
-             ) VALUES (420, 42, 1, 'governance test key', TRUE, NULL, 'ALLOW', NULL, NULL, NULL, NULL, NULL, 1);
-             INSERT INTO api_key_credential (
-                id, api_key_id, api_key_hash, key_prefix, key_last4,
-                secret_ciphertext, secret_nonce, secret_format_version,
-                secret_key_fingerprint, created_at, revoked_at
-             ) VALUES (421, 42, 'governance-cancellation-hash', 'cyde', 'last', NULL, NULL, NULL, NULL, 1, NULL);
-             COMMIT;",
+        .execute_batch(
+            "INSERT INTO provider_credential(
+                id,provider_id,credential_form,description,key_prefix,key_last4,
+                secret_ciphertext,secret_nonce,secret_format_version,
+                secret_key_fingerprint,secret_hmac,is_enabled,deleted_at,created_at,updated_at
+             ) VALUES(
+                30,201,'API_KEY',NULL,'test','test',X'01',X'02',1,
+                'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+                'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+                TRUE,NULL,1,1
+             )",
         )
         .await
-        .expect("governed API key fixture should seed");
+        .expect("selected credential identity should seed");
     let initial_state = create_test_app_state(database.clone()).await;
     initial_state.evidence_writer().close_and_drain().await;
 
@@ -263,52 +234,105 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
     .expect("request evidence should construct");
     assert!(request_context.attach_evidence(evidence.clone()));
 
-    let source = Arc::new(CacheUpstreamSource {
-        id: 3,
-        version_id: 30,
-        profile_type: UpstreamProfileType::Openai,
-        reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
-        base_url: "https://example.com/v1".to_string(),
-        use_proxy: false,
-        chat_completions_enabled: Some(true),
-        chat_completions_path_override: None,
-        embeddings_enabled: None,
-        embeddings_path_override: None,
-        rerank_enabled: None,
-        rerank_path_override: None,
+    let provider = CacheProvider {
+        id: 201,
+        version_id: 202,
+        provider_key: "provider".to_string(),
+        name: "Provider".to_string(),
+        provider_api_key_mode: ProviderApiKeyMode::Queue,
+        channel_type: ChannelType::Openai,
+        config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+        channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+            base_url_override: Some("https://example.com/v1".to_string()),
+            use_proxy: false,
+        }),
         is_enabled: true,
-        is_default: true,
-    });
-    let target = ExecutionTarget {
-        provider: Arc::new(CacheProvider {
-            id: 1,
-            version_id: 10,
-            provider_key: "provider".to_string(),
-            name: "Provider".to_string(),
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-            is_enabled: true,
-            upstream_sources: vec![source.as_ref().clone()],
-        }),
-        model: Arc::new(CacheModel {
-            id: 2,
-            version_id: 20,
-            provider_id: 1,
-            model_name: "model".to_string(),
-            real_model_name: Some("upstream-model".to_string()),
-            model_kind: ModelKind::Chat,
-            billing_mode: cyder_domain::enums::BillingMode::Metered,
-            source_selection_mode: "ordered".to_string(),
-            source_bindings: vec![],
-            rate_card_binding: None,
-            is_enabled: true,
-            is_direct_access_enabled: true,
-        }),
-        upstream_source: source,
-        downstream_protocol: DownstreamProtocol::Openai,
-        upstream_protocol: UpstreamProtocol::Openai,
-        selection_reason: SourceSelectionReason::ProtocolMatch,
-        requested_patch_suffix: None,
     };
+    let model = CacheModel {
+        id: 301,
+        version_id: 302,
+        provider_id: 201,
+        model_name: "model".to_string(),
+        real_model_name: Some("upstream-model".to_string()),
+        model_kind: ModelKind::Chat,
+        billing_mode: BillingMode::Free,
+        rate_card_binding: None,
+        is_enabled: true,
+        is_direct_access_enabled: true,
+    };
+    let credentials = [CacheProviderKey {
+        id: 501,
+        provider_id: 201,
+        credential_form: ChannelCredentialForm::ApiKey,
+        key_prefix: "sk-test".to_string(),
+        key_last4: "test".to_string(),
+        secret_ciphertext: vec![1],
+        secret_nonce: vec![2],
+        secret_format_version: 1,
+        secret_key_fingerprint: "f".repeat(64),
+    }];
+    let transform_context =
+        cyder_transform::TransformContext::new(Arc::new(cyder_domain::id::IdGenerator::new(0)));
+    let request_body = serde_json::json!({
+        "model": "model",
+        "messages": [{"role": "user", "content": "hello"}]
+    });
+    let channel_api = plan_channel_api(ChannelPlanningInput {
+        provider: &provider,
+        model: &model,
+        credentials: &credentials,
+        request_patch_variants: &[],
+        requested_patch_suffix: None,
+        downstream_protocol: DownstreamProtocol::Openai,
+        operation: RequestOperation::Generation,
+        request_body: Some(&request_body),
+        upstream_model: "upstream-model",
+        is_stream: false,
+        transform_context: &transform_context,
+    })
+    .expect("OpenAI Chat Completions API should plan");
+    let target = ExecutionTarget::for_materializer_test(
+        provider,
+        model,
+        DownstreamProtocol::Openai,
+        channel_api,
+    );
+    assert!(evidence.record_target_identity(
+        ProviderSnapshot {
+            id: target.provider.id,
+            version_id: target.provider.version_id,
+            provider_key: target.provider.provider_key.clone(),
+            name: target.provider.name.clone(),
+        },
+        ModelSnapshot {
+            id: target.model.id,
+            version_id: target.model.version_id,
+            name: target.model.model_name.clone(),
+            real_model_name: target.model.real_model_name.clone().unwrap(),
+            model_kind: target.model.model_kind,
+        },
+    ));
+    assert!(
+        evidence.record_channel_api(
+            SelectedChannelApiSnapshot::try_new(
+                target.frozen_channel_api,
+                target.channel_api.selection_reason(),
+                Some(&target.selected_credential.evidence_summary()),
+                target
+                    .channel_api
+                    .request_patch()
+                    .map(|evaluation| {
+                        cyder_domain::request_evidence::FrozenRequestPatchSnapshot::capture(
+                            target.frozen_channel_api,
+                            evaluation,
+                        )
+                    })
+                    .transpose()
+                    .expect("planned Patch snapshot should freeze"),
+            )
+            .expect("selected API snapshot should be valid"),
+        )
+    );
     let api_key = api_key();
     let mut evidence_context = new_request_evidence_context(RequestEvidenceContextInput {
         api_key: &api_key,
@@ -318,7 +342,6 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
         resolved_patch_suffix: None,
         request_context: &request_context,
         downstream_protocol: DownstreamProtocol::Openai,
-        selection_reason: SourceSelectionReason::ProtocolMatch,
     });
     assert!(evidence.record_upstream_request(
         Some("POST".to_string()),
@@ -332,22 +355,10 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
         ..RequestEvidenceTimingFacts::default()
     }));
     assert!(
-        evidence.begin_reported_cost_observation(cyder_domain::enums::ReportedCostProfile::None,)
-    );
-    assert!(
-        evidence.freeze_rating_context(Some(
-            RatingContextSnapshot::try_new(
-                dispatched_at,
-                target.provider.id,
-                target.model.id,
-                target.upstream_source.id,
-                None,
-                None,
-                None,
-                RatingContextState::MissingBinding,
-            )
-            .expect("dispatch RatingContext fixture"),
-        ))
+        evidence.freeze_billing_context(
+            BillingContextSnapshot::try_new(dispatched_at, BillingMode::Free, None, None, None)
+                .expect("free dispatch BillingContext fixture"),
+        )
     );
     assert_eq!(
         evidence.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),

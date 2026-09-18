@@ -423,7 +423,8 @@ fn assert_request_record_common(
         fixture,
         record,
         router.provider_key_id,
-        router.source_id,
+        router.provider_id,
+        fixture_selection_reason(fixture),
     );
 }
 
@@ -432,9 +433,10 @@ fn assert_request_record_common_with_runtime_ids(
     fixture: &DirectExecutionFixture,
     record: &RequestRecordRow,
     provider_key_id: i64,
-    source_id: i64,
+    provider_id: i64,
+    expected_selection_reason: cyder_domain::request_evidence::ChannelApiSelectionReason,
 ) {
-    let upstream_protocol = upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+    let upstream_protocol = fixture_upstream_protocol(&fixture);
     uuid::Uuid::parse_str(&record.request_id).expect("persisted request id should be a UUID");
     assert_eq!(
         record.client_request_id.as_deref(),
@@ -448,20 +450,13 @@ fn assert_request_record_common_with_runtime_ids(
     assert_eq!(record.provider_key_id, Some(provider_key_id));
     assert_eq!(record.model_id, Some(router.model_id));
     assert_eq!(record.model_kind, Some(ModelKind::Chat));
-    assert_eq!(record.source_id, Some(source_id));
+    assert_eq!(record.provider_id, Some(provider_id));
     assert_eq!(
-        record.source_profile_type,
-        Some(fixture.profile_type.clone())
+        record.channel_type_for_test(),
+        Some(fixture.channel_type.clone())
     );
-    let expected_selection_reason = match (fixture.protocol, upstream_protocol) {
-        (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
-        | (DownstreamProtocol::Responses, UpstreamProtocol::Responses)
-        | (DownstreamProtocol::Anthropic, UpstreamProtocol::Anthropic)
-        | (DownstreamProtocol::Gemini, UpstreamProtocol::Gemini) => "protocol_match",
-        _ => "provider_default_transform",
-    };
     assert_eq!(
-        record.source_selection_reason.as_deref(),
+        record.channel_api_selection_reason_for_test(),
         Some(expected_selection_reason)
     );
     assert_eq!(
@@ -659,6 +654,11 @@ fn assert_gemini_advanced_cell(
         .find(|(_, fixture)| fixture.protocol == protocol)
         .expect("Gemini target fixture for advanced cell");
     let upstream_response = target.non_stream_response;
+    let expected_reject = protocol != DownstreamProtocol::Gemini
+        && matches!(
+            capability,
+            GeminiFixtureCapability::Tools | GeminiFixtureCapability::Reasoning
+        );
 
     run_case(test_name, move |context| async move {
         let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_response).await;
@@ -668,14 +668,61 @@ fn assert_gemini_advanced_cell(
             .secret_encryption()
             .reset_decrypt_call_count();
 
-        let transformed = cyder_transform::transform_request_data(
+        let transform = cyder_transform::transform_request_data(
             router.app_state.transform_context(),
             advanced.downstream_request.clone(),
             protocol,
             UpstreamProtocol::Gemini,
             false,
+        );
+        if expected_reject {
+            let failure = transform.expect_err("strict cross-wire capability must be rejected");
+            assert_eq!(
+                Some(failure.reason_code.as_str()),
+                advanced.expected_loss_reason.as_deref(),
+                "{test_name}"
+            );
+            assert!(failure.summary.facts.iter().any(|fact| {
+                fact.outcome == TransformOutcomeKind::ExplicitReject
+                    && fact.action == cyder_domain::request_evidence::TransformAction::Reject
+            }));
+            let response = router
+                .send(&fixture, false, &advanced.downstream_request)
+                .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{test_name}");
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("rejected Gemini advanced response should complete");
+            assert!(upstream.requests().await.is_empty(), "{test_name}");
+            assert_eq!(
+                router.app_state.secret_encryption().decrypt_call_count(),
+                0,
+                "{test_name}"
+            );
+            let record = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(record.terminal_stage, ExecutionStage::Transform);
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+            return;
+        }
+        let transformed = transform.expect("Gemini advanced cell must be sendable");
+        cyder_transform::assess_generation_request(
+            router.app_state.transform_context(),
+            advanced.downstream_request.clone(),
+            protocol,
+            cyder_domain::channel::ChannelApiIdentity {
+                channel_type: fixture.channel_type,
+                api_id: cyder_domain::channel::ChannelApiId::GenerateContent,
+            },
+            UPSTREAM_MODEL,
+            false,
         )
-        .expect("Gemini advanced cell must be sendable");
+        .unwrap_or_else(|failure| {
+            panic!(
+                "{test_name}: request assessment rejected {:?}/{:?}/{:?}",
+                failure.origin, failure.semantic_unit, failure.reason_code
+            )
+        });
         let controlled_facts = transformed
             .summary
             .facts

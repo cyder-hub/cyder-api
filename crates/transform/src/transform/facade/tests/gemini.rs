@@ -171,7 +171,7 @@ fn gemini_cross_wire_response_rejects_multiple_or_nonzero_candidates_but_same_wi
 }
 
 #[test]
-fn cross_wire_tool_definitions_and_choices_reach_gemini_with_explicit_policy_loss() {
+fn cross_wire_tools_reach_gemini_but_critical_strict_and_parallel_constraints_refuse() {
     let cases = [
         (
             DownstreamProtocol::Openai,
@@ -204,9 +204,26 @@ fn cross_wire_tool_definitions_and_choices_reach_gemini_with_explicit_policy_los
         ),
     ];
     for (protocol, request, expected_mode) in cases {
+        let mut portable = request.clone();
+        let strict_pointer = match protocol {
+            DownstreamProtocol::Openai => "/tools/0/function/strict",
+            _ => "/tools/0/strict",
+        };
+        *portable.pointer_mut(strict_pointer).unwrap() = json!(false);
+        if protocol == DownstreamProtocol::Anthropic {
+            portable["tool_choice"]
+                .as_object_mut()
+                .unwrap()
+                .remove("disable_parallel_tool_use");
+        } else {
+            portable
+                .as_object_mut()
+                .unwrap()
+                .remove("parallel_tool_calls");
+        }
         let transformed = transform_request_data(
             &crate::test_transform_context(),
-            request,
+            portable.clone(),
             protocol,
             UpstreamProtocol::Gemini,
             false,
@@ -228,11 +245,34 @@ fn cross_wire_tool_definitions_and_choices_reach_gemini_with_explicit_policy_los
             TransformReasonCode::ToolStrictnessNotPortable,
             TransformReasonCode::ParallelToolPolicyNotPortable,
         ] {
-            assert!(transformed.summary.facts.iter().any(|fact| {
+            let mut critical = portable.clone();
+            if reason_code == TransformReasonCode::ToolStrictnessNotPortable {
+                *critical.pointer_mut(strict_pointer).unwrap() = json!(true);
+            } else if protocol == DownstreamProtocol::Anthropic {
+                critical["tool_choice"]["disable_parallel_tool_use"] = json!(true);
+            } else {
+                critical["parallel_tool_calls"] = json!(false);
+            }
+            let failure = transform_request_data(
+                &crate::test_transform_context(),
+                critical,
+                protocol,
+                UpstreamProtocol::Gemini,
+                false,
+            )
+            .expect_err("critical explicit tool semantics cannot be downgraded to minor loss");
+            assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+            assert_eq!(failure.reason_code, reason_code);
+            assert!(failure.summary.facts.iter().any(|fact| {
                 fact.semantic_unit == TransformSemanticUnit::ToolDefinitions
-                    && fact.outcome == TransformOutcomeKind::ControlledLossMinor
+                    && fact.outcome == TransformOutcomeKind::ExplicitReject
+                    && fact.action == TransformAction::Reject
                     && fact.reason_code == reason_code
                     && fact.safe_summary.is_none()
+            }));
+            assert!(!failure.summary.facts.iter().any(|fact| {
+                fact.reason_code == reason_code
+                    && fact.outcome == TransformOutcomeKind::ControlledLossMinor
             }));
         }
     }
@@ -266,7 +306,10 @@ fn gemini_target_final_validation_is_future_tolerant_same_wire_and_fail_closed_c
         }),
         DownstreamProtocol::Gemini,
         UpstreamProtocol::Gemini,
-        &UpstreamProfileType::Gemini,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Gemini,
+            api_id: ChannelApiId::GenerateContent,
+        },
     )
     .expect("same-wire future Gemini fields must remain transparent");
 
@@ -278,7 +321,10 @@ fn gemini_target_final_validation_is_future_tolerant_same_wire_and_fail_closed_c
         }),
         DownstreamProtocol::Openai,
         UpstreamProtocol::Gemini,
-        &UpstreamProfileType::Gemini,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Gemini,
+            api_id: ChannelApiId::GenerateContent,
+        },
     )
     .expect("ordinary unknown fields must not form a recursive closed schema");
 
@@ -300,7 +346,10 @@ fn gemini_target_final_validation_is_future_tolerant_same_wire_and_fail_closed_c
             &payload,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Gemini,
-            &UpstreamProfileType::Gemini,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Gemini,
+                api_id: ChannelApiId::GenerateContent,
+            },
         )
         .expect_err("registered Gemini target conflict must fail closed");
         assert_eq!(error.path, expected_path);
@@ -335,7 +384,10 @@ fn anthropic_exact_reasoning_budget_survives_unified_ir_to_gemini_target() {
         &target,
         DownstreamProtocol::Anthropic,
         UpstreamProtocol::Gemini,
-        &UpstreamProfileType::Gemini,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Gemini,
+            api_id: ChannelApiId::GenerateContent,
+        },
     )
     .expect("typed exact budget must produce one legal Gemini thinking form");
 }
@@ -489,7 +541,10 @@ fn portable_cross_wire_media_maps_to_exact_gemini_inline_data() {
             &transformed.value,
             source,
             UpstreamProtocol::Gemini,
-            &UpstreamProfileType::Gemini,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Gemini,
+                api_id: ChannelApiId::GenerateContent,
+            },
         )
         .expect("portable media must pass the Gemini final boundary");
 
@@ -661,7 +716,7 @@ fn gemini_structured_output_combines_with_tools_reasoning_media_and_stream() {
                 {"type":"image_url","image_url":{"url":"data:image/png;base64,ZmFrZQ=="}}
             ]}],
             "tools":[{"type":"function","function":{
-                "name":"lookup","parameters":{"type":"object"},"strict":true
+                "name":"lookup","parameters":{"type":"object"},"strict":false
             }}],
             "reasoning_effort":"high",
             "response_format":{"type":"json_schema","json_schema":{
@@ -677,7 +732,10 @@ fn gemini_structured_output_combines_with_tools_reasoning_media_and_stream() {
         &transformed.value,
         DownstreamProtocol::Openai,
         UpstreamProtocol::Gemini,
-        &UpstreamProfileType::Gemini,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Gemini,
+            api_id: ChannelApiId::GenerateContent,
+        },
     )
     .expect("combined advanced request must pass Gemini final validation");
     assert_eq!(

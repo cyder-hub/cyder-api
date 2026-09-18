@@ -8,6 +8,7 @@ use prometheus_client::{
 };
 
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
+use cyder_domain::channel::ChannelApiIdentity;
 use cyder_domain::enums::RequestRecordStatus;
 
 use super::{
@@ -23,19 +24,21 @@ pub(super) const ENTITY_HISTOGRAM_SERIES_PER_LABEL_SET: usize =
 type EntityDurationFamily = Family<EntityDurationLabels, Histogram, fn() -> Histogram>;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) struct ProviderSourceKey {
+pub(super) struct ProviderApiKey {
     provider_id: i64,
-    source_id: i64,
+    channel_type: &'static str,
+    api_id: &'static str,
 }
 
-impl ProviderSourceKey {
-    pub(super) const fn try_new(provider_id: i64, source_id: i64) -> Option<Self> {
-        if provider_id <= 0 || source_id <= 0 {
+impl ProviderApiKey {
+    pub(super) const fn try_new(provider_id: i64, channel_api: ChannelApiIdentity) -> Option<Self> {
+        if provider_id <= 0 {
             return None;
         }
         Some(Self {
             provider_id,
-            source_id,
+            channel_type: channel_api.channel_type.as_str(),
+            api_id: channel_api.api_id.as_str(),
         })
     }
 }
@@ -43,21 +46,24 @@ impl ProviderSourceKey {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct EntityRequestLabels {
     provider_id: i64,
-    source_id: i64,
+    channel_type: &'static str,
+    api_id: &'static str,
     result: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct EntityErrorLabels {
     provider_id: i64,
-    source_id: i64,
+    channel_type: &'static str,
+    api_id: &'static str,
     error_code: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct EntityDurationLabels {
     provider_id: i64,
-    source_id: i64,
+    channel_type: &'static str,
+    api_id: &'static str,
 }
 
 #[derive(Debug)]
@@ -138,7 +144,7 @@ impl EntityMetrics {
         }
     }
 
-    pub(super) fn record_completion(&self, key: ProviderSourceKey, facts: &RequestCompletionFacts) {
+    pub(super) fn record_completion(&self, key: ProviderApiKey, facts: &RequestCompletionFacts) {
         self.record_request(key, labels::request_status(facts.request_status));
         if facts.request_status == RequestRecordStatus::Error {
             self.record_error(key, entity_error_code(facts.error_code));
@@ -146,10 +152,11 @@ impl EntityMetrics {
         self.record_duration(key, facts.duration_ms.max(0) as f64 / 1_000.0);
     }
 
-    fn record_request(&self, key: ProviderSourceKey, result: &'static str) {
+    fn record_request(&self, key: ProviderApiKey, result: &'static str) {
         let labels = EntityRequestLabels {
             provider_id: key.provider_id,
-            source_id: key.source_id,
+            channel_type: key.channel_type,
+            api_id: key.api_id,
             result,
         };
         if !self.reserve(EntityMetricFamily::Requests, |state| {
@@ -160,10 +167,11 @@ impl EntityMetrics {
         increment(&self.requests.get_or_create_owned(&labels));
     }
 
-    fn record_error(&self, key: ProviderSourceKey, error_code: &'static str) {
+    fn record_error(&self, key: ProviderApiKey, error_code: &'static str) {
         let labels = EntityErrorLabels {
             provider_id: key.provider_id,
-            source_id: key.source_id,
+            channel_type: key.channel_type,
+            api_id: key.api_id,
             error_code,
         };
         if !self.reserve(EntityMetricFamily::Errors, |state| {
@@ -174,10 +182,11 @@ impl EntityMetrics {
         increment(&self.errors.get_or_create_owned(&labels));
     }
 
-    fn record_duration(&self, key: ProviderSourceKey, seconds: f64) {
+    fn record_duration(&self, key: ProviderApiKey, seconds: f64) {
         let labels = EntityDurationLabels {
             provider_id: key.provider_id,
-            source_id: key.source_id,
+            channel_type: key.channel_type,
+            api_id: key.api_id,
         };
         if !self.reserve(EntityMetricFamily::Duration, |state| {
             state
@@ -246,8 +255,8 @@ impl Collector for EntityMetrics {
         };
         if requests_enabled && !self.requests.is_empty() {
             let metric_encoder = encoder.encode_descriptor(
-                "provider_source_requests",
-                "Terminal requests with a frozen provider and source target",
+                "provider_channel_api_requests",
+                "Terminal requests with a frozen provider and Channel API target",
                 None,
                 self.requests.metric_type(),
             )?;
@@ -255,8 +264,8 @@ impl Collector for EntityMetrics {
         }
         if errors_enabled && !self.errors.is_empty() {
             let metric_encoder = encoder.encode_descriptor(
-                "provider_source_errors",
-                "Terminal errors with a frozen provider and source target",
+                "provider_channel_api_errors",
+                "Terminal errors with a frozen provider and Channel API target",
                 None,
                 self.errors.metric_type(),
             )?;
@@ -265,8 +274,8 @@ impl Collector for EntityMetrics {
         if duration_enabled && !self.duration.is_empty() {
             let unit = Unit::Seconds;
             let metric_encoder = encoder.encode_descriptor(
-                "provider_source_request_duration",
-                "Full request lifetime with a frozen provider and source target",
+                "provider_channel_api_request_duration",
+                "Full request lifetime with a frozen provider and Channel API target",
                 Some(&unit),
                 self.duration.metric_type(),
             )?;
@@ -293,6 +302,7 @@ mod tests {
 
     use super::*;
     use crate::service::metrics::process::ProcessMetrics;
+    use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
 
     fn fixture() -> (ProcessMetrics, Arc<EntityMetrics>) {
         let metrics = ProcessMetrics::new(true);
@@ -306,8 +316,15 @@ mod tests {
         (metrics, entity)
     }
 
-    fn key(value: i64) -> ProviderSourceKey {
-        ProviderSourceKey::try_new(value, value).expect("positive IDs should be valid")
+    fn key(value: i64) -> ProviderApiKey {
+        ProviderApiKey::try_new(
+            value,
+            ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+            },
+        )
+        .expect("positive Provider IDs and declared API identity should be valid")
     }
 
     fn sample_count(body: &str, metric_name: &str) -> usize {
@@ -340,7 +357,7 @@ mod tests {
         );
         let body = metrics.encode_for_test();
         assert_eq!(
-            sample_count(&body, "cyder_api_provider_source_requests_total"),
+            sample_count(&body, "cyder_api_provider_channel_api_requests_total"),
             4_095
         );
 
@@ -351,7 +368,7 @@ mod tests {
         );
         let body = metrics.encode_for_test();
         assert_eq!(
-            sample_count(&body, "cyder_api_provider_source_requests_total"),
+            sample_count(&body, "cyder_api_provider_channel_api_requests_total"),
             4_096
         );
 
@@ -363,9 +380,9 @@ mod tests {
             entity.budget_snapshot(EntityMetricFamily::Requests),
             (4_096, true)
         );
-        assert!(!body.contains("cyder_api_provider_source_requests_total{"));
+        assert!(!body.contains("cyder_api_provider_channel_api_requests_total{"));
         assert!(body.contains(
-            "cyder_api_provider_source_errors_total{provider_id=\"1\",source_id=\"1\",error_code=\"upstream_response_error\"} 1"
+            "cyder_api_provider_channel_api_errors_total{provider_id=\"1\",channel_type=\"OPENAI\",api_id=\"responses\",error_code=\"upstream_response_error\"} 1"
         ));
         assert!(
             body.contains("cyder_api_prometheus_entity_budget_exceeded{family=\"requests\"} 1")
@@ -390,7 +407,7 @@ mod tests {
         assert_eq!(
             sample_count(
                 &metrics.encode_for_test(),
-                "cyder_api_provider_source_errors_total"
+                "cyder_api_provider_channel_api_errors_total"
             ),
             4_095
         );
@@ -402,7 +419,7 @@ mod tests {
         assert_eq!(
             sample_count(
                 &metrics.encode_for_test(),
-                "cyder_api_provider_source_errors_total"
+                "cyder_api_provider_channel_api_errors_total"
             ),
             4_096
         );
@@ -412,7 +429,7 @@ mod tests {
             entity.budget_snapshot(EntityMetricFamily::Errors),
             (4_096, true)
         );
-        assert!(!body.contains("cyder_api_provider_source_errors_total{"));
+        assert!(!body.contains("cyder_api_provider_channel_api_errors_total{"));
         assert!(body.contains("cyder_api_prometheus_entity_budget_exceeded{family=\"errors\"} 1"));
         assert!(
             body.contains(
@@ -433,7 +450,10 @@ mod tests {
         );
         let body = metrics.encode_for_test();
         assert_eq!(
-            histogram_series_count(&body, "cyder_api_provider_source_request_duration_seconds"),
+            histogram_series_count(
+                &body,
+                "cyder_api_provider_channel_api_request_duration_seconds"
+            ),
             4_080,
             "14 explicit buckets plus +Inf, sum and count must consume 17 series"
         );
@@ -446,7 +466,7 @@ mod tests {
             entity.budget_snapshot(EntityMetricFamily::Duration),
             (4_080, true)
         );
-        assert!(!body.contains("cyder_api_provider_source_request_duration_seconds"));
+        assert!(!body.contains("cyder_api_provider_channel_api_request_duration_seconds"));
         assert!(
             body.contains("cyder_api_prometheus_entity_budget_exceeded{family=\"duration\"} 1")
         );
@@ -480,7 +500,7 @@ mod tests {
             entity.budget_snapshot(EntityMetricFamily::Requests),
             (4_096, true)
         );
-        assert!(!body.contains("cyder_api_provider_source_requests_total{"));
+        assert!(!body.contains("cyder_api_provider_channel_api_requests_total{"));
         assert!(
             body.contains(
                 "cyder_api_prometheus_entity_budget_overflows_total{family=\"requests\"} 1"
@@ -491,7 +511,7 @@ mod tests {
             entity.record_request(key(value), "success");
         }
         let sticky = metrics.encode_for_test();
-        assert!(!sticky.contains("cyder_api_provider_source_requests_total{"));
+        assert!(!sticky.contains("cyder_api_provider_channel_api_requests_total{"));
         assert!(
             sticky.contains(
                 "cyder_api_prometheus_entity_budget_overflows_total{family=\"requests\"} 1"
@@ -502,7 +522,7 @@ mod tests {
         fresh_entity.record_request(key(1), "success");
         let fresh = fresh_metrics.encode_for_test();
         assert!(fresh.contains(
-            "cyder_api_provider_source_requests_total{provider_id=\"1\",source_id=\"1\",result=\"success\"} 1"
+            "cyder_api_provider_channel_api_requests_total{provider_id=\"1\",channel_type=\"OPENAI\",api_id=\"responses\",result=\"success\"} 1"
         ));
         assert!(
             fresh.contains("cyder_api_prometheus_entity_budget_exceeded{family=\"requests\"} 0")

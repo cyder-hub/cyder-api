@@ -315,7 +315,6 @@ mod tests {
             model_name: "physical-model".to_string(),
             real_model_name: None,
             model_kind: ModelKind::Chat,
-            source_selection_mode: "INHERIT_ALL".to_string(),
             billing_mode: BillingMode::Free,
             deleted_at: None,
             is_enabled: false,

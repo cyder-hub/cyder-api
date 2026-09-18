@@ -4,6 +4,10 @@ use super::payload::*;
 
 use crate::transform::unified::*;
 
+// Code-owned gateway completion limit for cross-contract requests without an
+// explicit limit. It is not an inferred model capacity or supplier maximum.
+const ANTHROPIC_REQUIRED_MAX_TOKENS_GATEWAY_DEFAULT: u32 = 4096;
+
 fn build_anthropic_image_block(mime_type: &str, data: &str) -> Value {
     let mime_type = if mime_type == "image/jpg" {
         "image/jpeg"
@@ -48,15 +52,81 @@ fn build_anthropic_document_block(source: Value, filename: Option<&str>) -> Valu
     Value::Object(block)
 }
 
-fn anthropic_tool_result_content(output: &UnifiedToolResultOutput) -> String {
+fn anthropic_tool_result_content(output: &UnifiedToolResultOutput) -> Value {
     match output {
+        UnifiedToolResultOutput::File { filename, file_url } => anthropic_tool_result_content(&UnifiedToolResultOutput::Content { parts: vec![UnifiedToolResultPart::File { filename: filename.clone(), file_url: file_url.clone() }] }),
+        UnifiedToolResultOutput::Image { image_url, file_url } => anthropic_tool_result_content(&UnifiedToolResultOutput::Content { parts: vec![UnifiedToolResultPart::Image { image_url: image_url.clone(), file_url: file_url.clone() }] }),
+        UnifiedToolResultOutput::Content { parts } if parts.iter().all(|part| !matches!(part, UnifiedToolResultPart::Json { .. })) => Value::Array(parts.iter().map(|part| match part {
+            UnifiedToolResultPart::Text { text } => json!({"type":"text","text":text}),
+            UnifiedToolResultPart::Image { image_url, file_url } => build_anthropic_image_url_block(image_url.as_deref().or(file_url.as_deref()).expect("tool image reference is target-validated")),
+            UnifiedToolResultPart::File { filename, file_url } => {
+                let url = file_url.as_deref().expect("tool file reference is target-validated");
+                let source = if let Some(data_url) = crate::transform::media::parse_base64_data_url(url) {
+                    json!({"type":"base64","media_type":data_url.mime_type,"data":data_url.data})
+                } else { json!({"type":"url","url":url}) };
+                            let mut block = build_anthropic_document_block(source, None);
+                            if let Some(filename) = filename { block["title"] = json!(filename); }
+                            block
+            }
+            UnifiedToolResultPart::Json { .. } => unreachable!("guarded opaque tool content"),
+        }).collect()),
         UnifiedToolResultOutput::Error {
             error: Value::String(text),
-        } => text.clone(),
+        } => Value::String(text.clone()),
         UnifiedToolResultOutput::Error { error } => {
-            serde_json::to_string(error).unwrap_or_else(|_| error.to_string())
+            Value::String(serde_json::to_string(error).unwrap_or_else(|_| error.to_string()))
         }
-        output => stringify_unified_tool_result_output(output),
+        output => Value::String(stringify_unified_tool_result_output(output)),
+    }
+}
+
+fn anthropic_tool_content_to_unified(parts: Vec<Value>) -> UnifiedToolResultOutput {
+    UnifiedToolResultOutput::Content {
+        parts: parts
+            .into_iter()
+            .map(|part| match part.get("type").and_then(Value::as_str) {
+                Some("text") => UnifiedToolResultPart::Text {
+                    text: part["text"]
+                        .as_str()
+                        .expect("nested tool text is source-validated")
+                        .to_owned(),
+                },
+                Some("image" | "document") => {
+                    let source = &part["source"];
+                    let url = match source["type"].as_str() {
+                        Some("base64") => format!(
+                            "data:{};base64,{}",
+                            source["media_type"]
+                                .as_str()
+                                .expect("nested media MIME is source-validated"),
+                            source["data"]
+                                .as_str()
+                                .expect("nested media data is source-validated")
+                        ),
+                        Some("url") => source["url"]
+                            .as_str()
+                            .expect("nested media URL is source-validated")
+                            .to_owned(),
+                        _ => unreachable!("nested tool media source is source-validated"),
+                    };
+                    if part["type"] == "image" {
+                        UnifiedToolResultPart::Image {
+                            image_url: Some(url),
+                            file_url: None,
+                        }
+                    } else {
+                        UnifiedToolResultPart::File {
+                            filename: part
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned),
+                            file_url: Some(url),
+                        }
+                    }
+                }
+                _ => unreachable!("nested tool content type is source-validated"),
+            })
+            .collect(),
     }
 }
 
@@ -339,7 +409,14 @@ impl From<AnthropicRequestPayload> for UnifiedRequest {
                                     .map(Some)
                                     .unwrap_or(None);
 
-                                let output = unified_tool_result_output_from_value(content_val);
+                                // Only the content array has declared typed block positions.
+                                // Object-valued business data must not become a typed result
+                                // merely because its keys match a legacy IR recipe.
+                                let output = match content_val {
+                                    Value::String(text) => UnifiedToolResultOutput::Text { text },
+                                    Value::Array(parts) => anthropic_tool_content_to_unified(parts),
+                                    value => UnifiedToolResultOutput::Json { value },
+                                };
                                 let output = if block.get("is_error").and_then(Value::as_bool)
                                     == Some(true)
                                 {
@@ -663,11 +740,26 @@ impl From<UnifiedRequest> for AnthropicRequestPayload {
             },
         );
 
+        if unified_req.max_tokens.is_none() {
+            crate::transform::diagnostics::record_captured_transform_fact(
+                crate::TransformDiagnosticFact {
+                    sequence: 0,
+                    phase: crate::transform::TransformPhase::RequestEncode,
+                    semantic_unit: crate::transform::TransformSemanticUnit::RequestEnvelope,
+                    outcome: crate::transform::TransformOutcomeKind::Lossless,
+                    action: crate::transform::TransformAction::Synthesize,
+                    reason_code: crate::transform::TransformReasonCode::SyntheticEnvelope,
+                    safe_summary: None,
+                },
+            );
+        }
         AnthropicRequestPayload {
             model: unified_req.model.unwrap_or_default(),
             system: system.map(AnthropicSystemPrompt::String),
             messages,
-            max_tokens: unified_req.max_tokens.unwrap_or(4096), // Anthropic requires max_tokens
+            max_tokens: unified_req
+                .max_tokens
+                .unwrap_or(ANTHROPIC_REQUIRED_MAX_TOKENS_GATEWAY_DEFAULT),
             tools,
             tool_choice,
             temperature: unified_req.temperature,

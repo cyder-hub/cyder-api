@@ -1,8 +1,9 @@
 use cyder_domain::enums::RequestPatchOperation;
 use cyder_domain::request_patch::{
-    CatalogRequestPatchRule, CatalogRequestPatchVariant, RequestPatchEvaluation,
-    RequestPatchValidationError, RequestPatchVariantInput, evaluate_request_patch_variants,
-    normalize_suffix, normalize_target, validate_reserved_target,
+    CatalogRequestPatchRule, CatalogRequestPatchVariant, RequestPatchApplicability,
+    RequestPatchEvaluation, RequestPatchValidationError, RequestPatchVariantInput,
+    evaluate_request_patch_variants_for_channel, normalize_suffix, normalize_target,
+    validate_reserved_target,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -72,7 +73,8 @@ pub fn cache_variant_from_preview_input(
     Ok(CatalogRequestPatchVariant {
         id,
         version_id,
-        source_id: input.source_id,
+        provider_id: input.provider_id,
+        request_contract: input.request_contract,
         model_id: input.model_id,
         suffix,
         enabled: input.enabled,
@@ -85,15 +87,50 @@ pub fn cache_variant_from_preview_input(
 ///
 /// The ordering, masking, conflict and executability rules remain domain-owned;
 /// this Service boundary is the single application entry point for compiling a
-/// catalog snapshot for one Source/Model/suffix context.
+/// catalog snapshot for one Provider/request-contract/Model/suffix context.
 pub fn resolve_request_patch_plan(
     variants: &[CatalogRequestPatchVariant],
-    source_id: i64,
+    provider_id: i64,
+    channel_type: cyder_domain::channel::ChannelType,
+    request_contract: cyder_domain::channel::ApiRequestContractId,
     model_id: Option<i64>,
     suffix: Option<&str>,
 ) -> RequestPatchEvaluation {
-    evaluate_request_patch_variants(variants, source_id, model_id, suffix)
+    let mut evaluation = evaluate_request_patch_variants_for_channel(
+        variants,
+        provider_id,
+        channel_type,
+        request_contract,
+        model_id,
+        suffix,
+    );
+    let invalid_runtime_target = evaluation.effective_rules.iter().any(|rule| {
+        normalize_target(rule.placement, &rule.target)
+            .ok()
+            .filter(|normalized| normalized == &rule.target)
+            .is_none_or(|normalized| validate_reserved_target(rule.placement, &normalized).is_err())
+    });
+    if invalid_runtime_target {
+        evaluation.applicability = RequestPatchApplicability::InvalidRules;
+        evaluation.executable = false;
+        evaluation.exposed_in_models = false;
+        evaluation.failure_reason =
+            Some("Request Patch catalog contains an invalid or reserved runtime target".into());
+        for layer in &mut evaluation.layers {
+            if layer.enabled
+                && !matches!(
+                    layer.status,
+                    cyder_domain::request_patch::RequestPatchExplainStatus::Masked
+                        | cyder_domain::request_patch::RequestPatchExplainStatus::Dormant
+                )
+            {
+                layer.applicability = RequestPatchApplicability::InvalidRules;
+            }
+        }
+    }
+    evaluation
 }
 
 #[cfg(test)]
+#[path = "tests.rs"]
 mod tests;

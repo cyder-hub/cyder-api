@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::{
     canonical::BoundedJsonValue,
+    channel::ApiRequestContractId,
     enums::{RequestPatchOperation, RequestPatchPlacement},
     payload::{BoundedPayload, PayloadKind},
 };
@@ -98,7 +99,8 @@ const HARD_FORBIDDEN_QUERY_TARGETS: &[&str] = &["key", "alt"];
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RequestPatchVariantInput {
-    pub source_id: i64,
+    pub provider_id: i64,
+    pub request_contract: ApiRequestContractId,
     pub model_id: Option<i64>,
     pub suffix: Option<String>,
     pub enabled: bool,
@@ -455,7 +457,7 @@ fn validate_variant_shape(
     if suffix.is_some() && input.model_id.is_none() && input.enabled && normalized_rules.is_empty()
     {
         return Err(RequestPatchValidationError::ParamInvalid(Some(
-            "an enabled Source suffix Variant requires at least one Rule".to_string(),
+            "an enabled Provider suffix Variant requires at least one Rule".to_string(),
         )));
     }
     if suffix.is_some() && input.model_id.is_some() && !input.enabled {
@@ -463,7 +465,7 @@ fn validate_variant_shape(
     }
     if suffix.is_some() && input.model_id.is_some() && input.enabled && normalized_rules.is_empty()
     {
-        // The transaction-level validator checks the Source suffix before write.
+        // The transaction-level validator checks the Provider suffix before write.
         return Ok(());
     }
     if normalized_rules.is_empty() {
@@ -495,9 +497,14 @@ fn normalize_variant_input_inner(
             "request patch Variant exceeds its canonical payload contract: {error}"
         )))
     })?;
-    if input.source_id <= 0 {
+    if input.provider_id <= 0 {
         return Err(RequestPatchValidationError::ParamInvalid(Some(
-            "request patch source_id must be positive".to_string(),
+            "request patch provider_id must be positive".to_string(),
+        )));
+    }
+    if !input.request_contract.accepts_patch() {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "utility request contracts cannot have Request Patch variants".into(),
         )));
     }
     if input.model_id.is_some_and(|model_id| model_id <= 0) {

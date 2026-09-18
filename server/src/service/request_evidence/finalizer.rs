@@ -12,16 +12,17 @@ use crate::service::{
     runtime::credit::CreditRuntimeLease,
 };
 use cyder_domain::cost::rating::{
-    CostFactDraft, RatingContextSnapshot, RatingIssueCode, RatingStatus, ReportedCostEvidence,
+    CostFactDraft, RatingContextSnapshot, RatingIssueCode, RatingStatus,
 };
 use cyder_domain::usage::UsageFact;
 use cyder_domain::{
     cost::UsdInitialCapture,
-    request_evidence::{BillingContextSnapshot, EvidenceEnvelopeV14},
+    credit::TerminalCreditSettlementDraft,
+    request_evidence::{BillingContextSnapshot, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input},
 };
 
 use super::{
-    DiagnosticEventV3, EvidenceAdmissionResult, EvidenceEnvelopeValidationError,
+    DiagnosticEventV4, EvidenceAdmissionResult, EvidenceEnvelopeValidationError,
     EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission, EvidenceWriter,
     RequestEvidenceFinish, RequestRecord, RequestRecordId,
 };
@@ -34,8 +35,8 @@ pub(crate) struct FrozenRequestEvidence {
     pub(crate) rating_context: Option<RatingContextSnapshot>,
     pub(crate) initial_cost_fact: Option<CostFactDraft>,
     pub(crate) usd_initial_capture: Option<UsdInitialCapture>,
-    pub(crate) reported_cost_evidence: Option<ReportedCostEvidence>,
-    pub(crate) diagnostic_events: Vec<DiagnosticEventV3>,
+    pub(crate) terminal_credit: Option<TerminalCreditSettlementDraft>,
+    pub(crate) diagnostic_events: Vec<DiagnosticEventV4>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
     pub(crate) credit_lease: Option<CreditRuntimeLease>,
 }
@@ -68,18 +69,17 @@ impl FrozenRequestEvidence {
         }
 
         let sequence = writer.allocate_submission_sequence();
-        let envelope = match EvidenceEnvelopeV14::try_new_with_usd_capture(
-            self.request_id.clone(),
-            self.request_record,
-            self.usage_fact,
-            self.billing_context,
-            self.rating_context,
+        let envelope = match EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+            request_record: self.request_record,
+            usage_fact: self.usage_fact,
+            billing_context: self.billing_context,
+            rating_context: self.rating_context,
             initial_cost_fact,
-            self.reported_cost_evidence,
-            self.usd_initial_capture,
-            self.diagnostic_events,
+            usd_initial_capture: self.usd_initial_capture,
+            terminal_credit: self.terminal_credit,
+            diagnostic_events: self.diagnostic_events,
             artifact_initial_manifests,
-        ) {
+        }) {
             Ok(envelope) => EvidenceSubmission::with_resources(
                 sequence,
                 envelope,
@@ -217,12 +217,11 @@ impl EvidenceFinalizer {
     pub(crate) fn submit(self: &Arc<Self>, frozen: FrozenRequestEvidence) -> RequestEvidenceFinish {
         let upstream_protocol = frozen
             .request_record
-            .target
-            .as_ref()
-            .and_then(|target| target.source.as_ref())
-            .map(|source| source.upstream_protocol);
+            .target()
+            .and_then(|target| target.channel_api.as_ref())
+            .map(|channel_api| channel_api.identity().request_contract().wire_protocol());
         self.process_metrics.record_frozen_facts(
-            frozen.request_record.downstream_protocol,
+            frozen.request_record.downstream_protocol(),
             upstream_protocol,
             frozen.usage_fact.as_ref(),
             frozen.initial_cost_fact.as_ref(),

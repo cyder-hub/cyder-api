@@ -7,10 +7,7 @@ use {
         request_context::{ProxyRequestContext, RequestId},
         runtime::transport::timing::TransportTimingState,
     },
-    crate::service::{
-        cache::types::CacheApiKey, provider_http::normalize_provider_base_url,
-        request_evidence::RequestEvidenceHandle,
-    },
+    crate::service::{cache::types::CacheApiKey, request_evidence::RequestEvidenceHandle},
     cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
     cyder_transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
 };
@@ -30,7 +27,6 @@ pub(crate) struct RequestEvidenceContext {
     pub(crate) observation: std::sync::Arc<crate::logging::RequestObservationContext>,
     pub id: i64,
     pub request_id: RequestId,
-    pub source_base_url: Option<String>,
     pub provider_api_key_id: Option<i64>,
     pub base_requested_model_name: String,
     pub resolved_patch_suffix: Option<String>,
@@ -68,7 +64,6 @@ impl RequestEvidenceContext {
             observation,
             id: crate::service::id_generator::generate_id(),
             request_id: request_context.request_id.clone(),
-            source_base_url: None,
             provider_api_key_id,
             base_requested_model_name: requested_model_name.to_string(),
             resolved_patch_suffix: None,
@@ -99,10 +94,6 @@ impl RequestEvidenceContext {
     ) {
         self.base_requested_model_name = base_requested_model_name.to_string();
         self.resolved_patch_suffix = resolved_patch_suffix.map(str::to_string);
-    }
-
-    pub(crate) fn set_source_base_url_snapshot(&mut self, normalized_base_url: &str) {
-        self.source_base_url = safe_source_base_url_snapshot(normalized_base_url);
     }
 }
 
@@ -294,10 +285,6 @@ pub(in crate::proxy) fn log_transform_failure(
     crate::logging::log_structured_event(level, "proxy.transform_failure", &event_fields);
 }
 
-fn safe_source_base_url_snapshot(base_url: &str) -> Option<String> {
-    normalize_provider_base_url(base_url).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,17 +296,6 @@ mod tests {
             transform_failure,
         },
     };
-
-    #[test]
-    fn source_base_url_snapshot_is_normalized_and_rejects_secret_bearing_urls() {
-        assert_eq!(
-            safe_source_base_url_snapshot("  HTTPS://API.EXAMPLE.COM:443/v1///  ").as_deref(),
-            Some("https://api.example.com/v1")
-        );
-        assert!(safe_source_base_url_snapshot("https://user:secret@api.example.com/v1").is_none());
-        assert!(safe_source_base_url_snapshot("https://api.example.com/v1?key=secret").is_none());
-        assert!(safe_source_base_url_snapshot("https://api.example.com/v1#secret").is_none());
-    }
 
     #[test]
     fn transform_summary_log_uses_authoritative_segment_and_protocol_fields() {

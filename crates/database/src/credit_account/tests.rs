@@ -45,127 +45,214 @@ async fn insert_api_key(database: &TestDatabase, id: i64) {
         .await;
 }
 
-async fn insert_rated_settlement_inputs(database: &TestDatabase, api_key_id: i64) {
-    let credential_id = api_key_id + 20_000;
-    database
-        .execute_unbounded_fixture_batch(format!(
-            "BEGIN;
-             INSERT INTO rate_card (
-                id, name_key, name, description, model_kind, currency_code,
-                archived_at, revision, created_at, updated_at
-             ) VALUES (301, 'credit-rate', 'Credit rate', NULL, 'CHAT', 'USD',
-                NULL, 0, 11, 11);
-             INSERT INTO rate_card_version (
-                id, rate_card_id, version_no, effective_from, pricing_schema_version,
-                pricing_payload, payload_hash, cancelled_at, cancellation_reason, created_at
-             ) VALUES (302, 301, 1, 1, 1, '{{}}', zeroblob(32), NULL, NULL, 11);
-             INSERT INTO fx_rate_observation (
-                id, kind, provider, provider_date, published_at, observed_at,
-                server_local_date, idempotency_sha256, raw_sha256, manual_reason
-             ) VALUES (401, 'MANUAL', NULL, NULL, NULL, 19, '2026-09-08',
-                zeroblob(32), NULL, 'settlement test anchor');
-             INSERT INTO fx_rate_fact (
-                id, observation_id, ordinal, base_currency, quote_currency,
-                rate_numerator, rate_denominator, derivation,
-                parent_fact_id_a, parent_fact_id_b, effective_at
-             ) VALUES (402, 401, 0, 'USD', 'CNY', 7, 1, 'DIRECT', NULL, NULL, 19);
-             INSERT INTO request_record (
-                record_id, request_id, api_key_id, api_key_version_id,
-                api_key_credential_id, operation, downstream_protocol,
-                upstream_protocol, stream_mode, requested_model_namespace,
-                requested_model_variant, status, terminal_stage, visibility,
-                received_at, persisted_at, total_duration_ms,
-                upstream_request_sent_after_ms
-             ) VALUES (
-                501, '00000000-0000-0000-0000-000000000501', {api_key_id},
-                {version_id}, {credential_id}, 'GENERATION', 'OPENAI', 'OPENAI',
-                'NON_STREAMING', 'PHYSICAL', 'BASE', 'SUCCESS', 'downstream_send',
-                'body_started', 20, 31, 11, 5
-             );
-             INSERT INTO request_record_detail (
-                request_record_id, evidence_schema_version, evidence_content_sha256,
-                downstream_route_id, upstream_outcome, actual_response_mode,
-                upstream_request_sent_at
-             ) VALUES (
-                501, 13, zeroblob(32), 'OPENAI_CHAT_COMPLETIONS', 'SUCCEEDED',
-                'NON_STREAMING', 25
-             );
-             INSERT INTO cost_fact (
-                request_record_id, fact_schema_version, detail_schema_version,
-                pricing_schema_version, pricing_engine_version, billing_mode,
-                rating_status, context_state, pricing_at, rate_card_id,
-                rate_card_version_id, selected_price_profile, currency_code,
-                calculated_amount_picos, input_fingerprint, detail_sha256,
-                detail_payload, created_at
-             ) VALUES (
-                501, 2, 1, 1, 2, 'METERED', 'RATED', 'RESOLVED', 25,
-                301, 302, 'STANDARD', 'USD', 5, zeroblob(32), zeroblob(32),
-                '{{}}', 31
-             );
-             COMMIT;",
-            version_id = api_key_id + 10_000,
-        ))
-        .await;
+async fn insert_rated_settlement_inputs(database: &TestDatabase, api_key_id: i64) -> (i64, i64) {
+    database.seed_terminal_evidence_identity_fixture().await;
+    database.execute_batch(
+        "INSERT INTO rate_card(id,name_key,name,description,model_kind,currency_code,archived_at,revision,created_at,updated_at)
+         VALUES(301,'credit-rate','Credit rate',NULL,'CHAT','USD',NULL,0,11,11)"
+    ).await.unwrap();
+    let observation = crate::fx_rate::FxRateRepository::append_manual(
+        database.runtime().as_ref(),
+        crate::fx_rate::FxManualObservationInput::try_new(
+            uuid::Uuid::new_v4(),
+            cyder_domain::fx::FxRatePair::try_new(
+                cyder_domain::cost::rate_card::CurrencyCode::parse("USD").unwrap(),
+                cyder_domain::cost::rate_card::CurrencyCode::parse("CNY").unwrap(),
+            )
+            .unwrap(),
+            FxRatio::try_new(7, 1).unwrap(),
+            "settlement test anchor",
+            19,
+            chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap(),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let record_id = insert_current_rated_request(database, api_key_id, 501, 5, 31).await;
+    (record_id, observation.observation.facts[0].id)
 }
 
-async fn insert_second_rated_request(database: &TestDatabase, api_key_id: i64) {
-    let credential_id = api_key_id + 20_000;
-    database
-        .execute_unbounded_fixture_batch(format!(
-            "BEGIN;
-             INSERT INTO request_record (
-                record_id, request_id, api_key_id, api_key_version_id,
-                api_key_credential_id, operation, downstream_protocol,
-                upstream_protocol, stream_mode, requested_model_namespace,
-                requested_model_variant, status, terminal_stage, visibility,
-                received_at, persisted_at, total_duration_ms,
-                upstream_request_sent_after_ms
-             ) VALUES (
-                502, '00000000-0000-0000-0000-000000000502', {api_key_id},
-                {version_id}, {credential_id}, 'GENERATION', 'OPENAI', 'OPENAI',
-                'NON_STREAMING', 'PHYSICAL', 'BASE', 'SUCCESS', 'downstream_send',
-                'body_started', 20, 32, 12, 5
-             );
-             INSERT INTO request_record_detail (
-                request_record_id, evidence_schema_version, evidence_content_sha256,
-                downstream_route_id, upstream_outcome, actual_response_mode,
-                upstream_request_sent_at
-             ) VALUES (
-                502, 13, zeroblob(32), 'OPENAI_CHAT_COMPLETIONS', 'SUCCEEDED',
-                'NON_STREAMING', 26
-             );
-             INSERT INTO cost_fact (
-                request_record_id, fact_schema_version, detail_schema_version,
-                pricing_schema_version, pricing_engine_version, billing_mode,
-                rating_status, context_state, pricing_at, rate_card_id,
-                rate_card_version_id, selected_price_profile, currency_code,
-                calculated_amount_picos, input_fingerprint, detail_sha256,
-                detail_payload, created_at
-             ) VALUES (
-                502, 2, 1, 1, 2, 'METERED', 'RATED', 'RESOLVED', 26,
-                301, 302, 'STANDARD', 'USD', 7, zeroblob(32), zeroblob(32),
-                '{{}}', 32
-             );
-             COMMIT;",
-            version_id = api_key_id + 10_000,
-        ))
-        .await;
+async fn insert_second_rated_request(database: &TestDatabase, api_key_id: i64) -> i64 {
+    insert_current_rated_request(database, api_key_id, 502, 7, 32).await
 }
 
-fn rated_settlement_input(api_key_id: i64) -> CreditSettlementInput {
-    rated_settlement_input_for(api_key_id, 501, 5, 31)
+/// Standalone settlement tests start with an actually admitted current Usage/Cost
+/// graph, but no Billing/Credit draft: settlement itself remains the operation
+/// under test. Never insert historical V13 or fabricate CostFact fingerprints.
+async fn insert_current_rated_request(
+    database: &TestDatabase,
+    api_key_id: i64,
+    ordinal: i64,
+    amount_picos: i64,
+    persisted_at: i64,
+) -> i64 {
+    use cyder_domain::{
+        cost::rate_card::{
+            ChargeTrigger, CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1,
+            PricingPayloadV1, ValidatedPricingPayloadV1,
+        },
+        cost::rating::{
+            RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
+            RatingContextState,
+        },
+        enums::ModelKind,
+        request_evidence::{
+            EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, RequestRecord, RequestTiming,
+            RequestTimingInput, build_initial_cost_fact,
+        },
+        usage::{UsageFact, UsageFinality, UsageMeter, UsageObservation, UsageProducerProfile},
+    };
+    let pricing_at = 25 + ordinal - 501;
+    let version_id = 302 + ordinal - 501;
+    let pricing = ValidatedPricingPayloadV1::try_new(
+        ModelKind::Chat,
+        PricingPayloadV1 {
+            standard: Some(PriceProfileV1 {
+                base: PriceBandV1 {
+                    min_total_input_tokens: 0,
+                    items: vec![PriceItemV1 {
+                        meter: UsageMeter::RequestCount,
+                        amount_picos,
+                        pricing_quantity: 1,
+                        charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
+                    }],
+                },
+                tiers: vec![],
+            }),
+            scheduled: None,
+        },
+    )
+    .unwrap();
+    let payload = pricing.canonical().replace('\'', "''");
+    let hash = pricing
+        .digest()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let blob = match database.runtime().backend() {
+        DatabaseBackendKind::Sqlite => format!("X'{hash}'"),
+        DatabaseBackendKind::Postgres => format!("decode('{hash}','hex')"),
+    };
+    database.execute_batch(format!(
+        "INSERT INTO rate_card_version(id,rate_card_id,version_no,effective_from,pricing_schema_version,pricing_payload,payload_hash,cancelled_at,cancellation_reason,created_at)
+         VALUES({version_id},301,{version_no},{pricing_at},1,'{payload}',{blob},NULL,NULL,11)",
+        version_no = ordinal - 500,
+    )).await.unwrap();
+    let request_id = format!("00000000-0000-0000-0000-{ordinal:012}");
+    let mut facts = crate::request_record::success_record_fixture(&request_id, 20)
+        .facts()
+        .clone();
+    facts.api_key.id = api_key_id;
+    facts.api_key.version_id = api_key_id + 10_000;
+    facts.api_key.credential_id = api_key_id + 20_000;
+    facts.api_key.name = format!("credit-{api_key_id}");
+    facts.api_key.key_prefix = format!("ck-{api_key_id}");
+    facts.api_key.key_last4 = format!("{api_key_id:04}");
+    facts.timing = RequestTiming::try_new(RequestTimingInput {
+        received_at: 20,
+        total_duration_ms: persisted_at - 20,
+        upstream_request_sent_at: Some(pricing_at),
+        upstream_request_sent_after_ms: Some(pricing_at - 20),
+        upstream_response_headers_after_ms: Some(7),
+        upstream_first_body_chunk_after_ms: Some(8),
+        first_response_body_after_ms: Some(9),
+        first_token_after_ms: None,
+        max_upstream_response_idle_ms: Some(1),
+    })
+    .unwrap();
+    let record = RequestRecord::try_new(facts).unwrap();
+    let rating = RatingContextSnapshot::try_new(
+        pricing_at,
+        record
+            .target()
+            .unwrap()
+            .channel_api
+            .as_ref()
+            .unwrap()
+            .identity(),
+        Some(RateCardBindingSnapshot::try_new(301, 0, 301).unwrap()),
+        Some(
+            RateCardVersionSnapshot::try_new(
+                301,
+                version_id,
+                ordinal - 500,
+                ModelKind::Chat,
+                CurrencyCode::parse("USD").unwrap(),
+                pricing_at,
+                pricing,
+            )
+            .unwrap(),
+        ),
+        None,
+        RatingContextState::Resolved,
+    )
+    .unwrap();
+    let usage = UsageFact::freeze(
+        UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration),
+        UsageFinality::Final,
+    )
+    .unwrap()
+    .fact;
+    let cost = build_initial_cost_fact(&record, Some(&usage), None, Some(&rating)).unwrap();
+    assert_eq!(
+        cost.as_ref().unwrap().calculated().unwrap().amount_picos,
+        amount_picos
+    );
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: record,
+        usage_fact: Some(usage),
+        billing_context: None,
+        rating_context: Some(rating),
+        initial_cost_fact: cost,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: vec![],
+        artifact_initial_manifests: vec![],
+    })
+    .unwrap();
+    match crate::request_record::RequestRecordRepository::persist_envelope(
+        database.runtime().as_ref(),
+        &envelope,
+    )
+    .await
+    .unwrap()
+    {
+        crate::request_record::PersistOutcome::Inserted {
+            request_record_id,
+            credit_account: None,
+        } => request_record_id,
+        other => panic!("current pre-settlement graph must commit once: {other:?}"),
+    }
 }
 
-fn rated_settlement_input_for(
+async fn rated_settlement_input(
+    database: &TestDatabase,
+    api_key_id: i64,
+    record_id: i64,
+    fx_fact_id: i64,
+) -> CreditSettlementInput {
+    rated_settlement_input_for(database, api_key_id, record_id, fx_fact_id, 5, 31).await
+}
+
+async fn rated_settlement_input_for(
+    database: &TestDatabase,
     api_key_id: i64,
     request_record_id: i64,
+    fx_fact_id: i64,
     source_amount_picos: i64,
     created_at: i64,
 ) -> CreditSettlementInput {
+    let cost =
+        crate::cost_fact::CostFactRepository::load(database.runtime().as_ref(), request_record_id)
+            .await
+            .unwrap()
+            .expect("actual current CostFact must exist before settlement");
     let terminal = TerminalCreditSettlementDraft::from_metered_cost(
         api_key_id,
         101,
-        402,
+        fx_fact_id,
         AccountCurrency::Usd,
         FxRatio::same_currency(),
         RatingStatus::Rated,
@@ -176,7 +263,7 @@ fn rated_settlement_input_for(
         request_record_id,
         settlement: terminal.settlement,
         admitted_account_revision: 0,
-        created_at,
+        created_at: created_at.max(cost.created_at),
     }
 }
 
@@ -502,19 +589,19 @@ async fn sqlite_admitted_request_settles_after_close_exactly_once() {
     let database = sqlite_database("r99-credit-closed-tail-settlement.sqlite", 2).await;
     insert_api_key(&database, 1).await;
     create_account(&database, 101, 1, 10).await;
-    insert_rated_settlement_inputs(&database, 1).await;
+    let (record_id, fx_fact_id) = insert_rated_settlement_inputs(&database, 1).await;
 
     let closed = CreditAccountRepository::close(database.runtime().as_ref(), 101, 30)
         .await
         .unwrap();
     assert_eq!(closed.status, CreditAccountStatus::Closed);
-    let input = rated_settlement_input(1);
+    let input = rated_settlement_input(&database, 1, record_id, fx_fact_id).await;
     let settled = CreditAccountRepository::settle(database.runtime().as_ref(), input.clone())
         .await
         .unwrap();
     assert!(settled.created);
-    assert_eq!(settled.settlement.request_record_id, 501);
-    assert_eq!(settled.settlement.fx_rate_fact_id, 402);
+    assert_eq!(settled.settlement.request_record_id, record_id);
+    assert_eq!(settled.settlement.fx_rate_fact_id, fx_fact_id);
     assert_eq!(settled.transaction.as_ref().unwrap().amount_picos, -5);
     assert_eq!(settled.projection.available_amount_picos, 5);
     assert_eq!(settled.projection.consumed_amount_picos, 5);
@@ -547,8 +634,8 @@ async fn sqlite_settlement_failpoints_roll_back_fact_debit_and_balance() {
         let database = sqlite_database(name, 2).await;
         insert_api_key(&database, 1).await;
         let before = create_account(&database, 101, 1, 10).await;
-        insert_rated_settlement_inputs(&database, 1).await;
-        let input = rated_settlement_input(1);
+        let (record_id, fx_fact_id) = insert_rated_settlement_inputs(&database, 1).await;
+        let input = rated_settlement_input(&database, 1, record_id, fx_fact_id).await;
 
         assert!(matches!(
             CreditAccountRepository::settle_with_failpoint(
@@ -600,23 +687,27 @@ async fn sqlite_consumption_batches_all_accounts_and_uses_received_at() {
         .await;
     }
 
-    insert_rated_settlement_inputs(&database, 1).await;
-    insert_second_rated_request(&database, 1).await;
-    let settled =
-        CreditAccountRepository::settle(database.runtime().as_ref(), rated_settlement_input(1))
-            .await
-            .unwrap();
+    let (record_id, fx_fact_id) = insert_rated_settlement_inputs(&database, 1).await;
+    let second_record_id = insert_second_rated_request(&database, 1).await;
+    let settled = CreditAccountRepository::settle(
+        database.runtime().as_ref(),
+        rated_settlement_input(&database, 1, record_id, fx_fact_id).await,
+    )
+    .await
+    .unwrap();
+    let settled_at = settled.settlement.created_at;
     assert_eq!(settled.transaction.unwrap().amount_picos, -5);
     let second_settled = CreditAccountRepository::settle(
         database.runtime().as_ref(),
-        rated_settlement_input_for(1, 502, 7, 32),
+        rated_settlement_input_for(&database, 1, second_record_id, fx_fact_id, 7, 32).await,
     )
     .await
     .unwrap();
     assert_eq!(second_settled.transaction.unwrap().amount_picos, -7);
+    let adjustment_at = second_settled.projection.updated_at.max(100);
     CreditAccountRepository::adjust(
         database.runtime().as_ref(),
-        adjustment(101, 7, CreditAdjustmentOperation::Add, 1, 100),
+        adjustment(101, 7, CreditAdjustmentOperation::Add, 1, adjustment_at),
     )
     .await
     .unwrap();
@@ -652,7 +743,7 @@ async fn sqlite_consumption_batches_all_accounts_and_uses_received_at() {
     let created_at_only = CreditAccountRepository::load_consumption_batch(
         database.runtime().as_ref(),
         &[1],
-        CostAnalysisTimeRange::try_new(31, 32).unwrap(),
+        CostAnalysisTimeRange::try_new(settled_at, settled_at + 1).unwrap(),
         DatabaseWorkload::Foreground,
     )
     .await

@@ -73,7 +73,6 @@ test("embedded and multi-section tables keep one local scroll owner per semantic
   const longTableFiles = [
     "src/pages/cost/components/CostRequestList.vue",
     "src/pages/provider-runtime/components/ProviderRuntimeTable.vue",
-    "src/pages/provider-edit/components/ProviderSourceList.vue",
     "src/pages/provider-edit/components/ProviderModelList.vue",
     "src/pages/fx-rate/components/FxFactList.vue",
     "src/pages/dashboard/components/DashboardActiveRuntime.vue",
@@ -82,7 +81,6 @@ test("embedded and multi-section tables keep one local scroll owner per semantic
     "src/pages/rate-card/components/RateCardVersionPreview.vue",
   ];
   const naturalTableFiles = [
-    "src/components/request-patch/RequestPatchVariantManager.vue",
     "src/pages/dashboard/components/DashboardPeriodOverview.vue",
     "src/pages/rate-card/components/RateCardPreviewPanel.vue",
     "src/pages/rate-card/components/RateCardVersionEditor.vue",

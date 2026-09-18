@@ -20,10 +20,130 @@ const WRITE_BATCH_ROWS: u64 = 100;
 
 #[test]
 fn r99_frozen_resource_v1_rejection_package_has_original_byte_identity() {
-    let bytes = include_bytes!(
-        "../../../server/src/service/admin/portable_config/fixtures/r9_4_v1_package.hex"
-    );
+    let bytes = include_bytes!("fixtures/r99_schema/r9_4_v1_package.hex");
     assert_eq!(format!("{:x}", Sha256::digest(bytes)), PACKAGE_HEX_SHA256);
+}
+
+#[test]
+fn r99_current_workload_retains_distribution_and_deterministic_financial_evidence() {
+    use cyder_domain::{
+        cost::rating::{RatingIssueCode, RatingStatus, encode_cost_fact_detail},
+        enums::{RequestRecordStatus, RequestStreamMode},
+        usage::{UsageFinality, UsageMeter},
+    };
+    let mut counts = [0_u64; 10];
+    for ordinal in 1..=20 {
+        let case = (ordinal * 7 + workload::SEED) % 10;
+        counts[case as usize] += 1;
+        let envelope = workload::envelope(ordinal);
+        assert_eq!(envelope.schema_version(), 15);
+        assert_eq!(
+            envelope.canonical_bytes(),
+            workload::envelope(ordinal).canonical_bytes()
+        );
+        let record = envelope.request_record();
+        assert_eq!(
+            record.timing().received_at,
+            workload::BASE_TIME + ordinal as i64 * 10
+        );
+        if case == 0 {
+            assert!(envelope.usage_fact().is_none());
+            assert!(envelope.initial_cost_fact().is_none());
+            assert!(envelope.credit_settlement().is_none());
+            assert!(record.target().is_none());
+            continue;
+        }
+        assert_eq!(
+            record.outcome().status == RequestRecordStatus::Cancelled,
+            case == 1
+        );
+        assert_eq!(
+            record.stream_mode() == RequestStreamMode::Streaming,
+            case == 1
+        );
+        assert_eq!(record.logical_model().is_some(), case == 2 || case == 3);
+        assert_eq!(
+            record.facts().resolved_patch_suffix.is_some(),
+            case == 4 || case == 5
+        );
+        let selected = record.target().unwrap().channel_api.as_ref().unwrap();
+        let rating = envelope.rating_context().unwrap();
+        assert_eq!(rating.channel_api(), selected.identity());
+        assert_eq!(
+            rating.pricing_at(),
+            record.timing().upstream_request_sent_at.unwrap()
+        );
+        if case == 4 || case == 5 {
+            assert_eq!(selected.request_patch().unwrap().suffix(), Some("fast"));
+            assert_eq!(
+                selected
+                    .request_patch()
+                    .unwrap()
+                    .model_suffix()
+                    .unwrap()
+                    .version_id(),
+                802
+            );
+        }
+        let usage = envelope.usage_fact().unwrap();
+        assert_eq!(
+            usage.finality(),
+            if case == 1 {
+                UsageFinality::NonFinal
+            } else {
+                UsageFinality::Final
+            }
+        );
+        let input = 100 + (ordinal % 100) as i64;
+        let output = if case >= 3 {
+            20 + (ordinal % 20) as i64
+        } else {
+            0
+        };
+        assert_eq!(
+            usage
+                .meters()
+                .get(UsageMeter::TokenUncachedInput)
+                .quantity(),
+            Some(input)
+        );
+        assert_eq!(
+            usage.meters().get(UsageMeter::TokenOutput).quantity(),
+            (case >= 3).then_some(output)
+        );
+        let cost = envelope.initial_cost_fact().unwrap();
+        assert_eq!((cost.schema_version(), cost.engine_version()), (3, 3));
+        // Retain the original two token prices. Dispatch also observes one
+        // RequestCount, which has no price: known token amounts are partial,
+        // not a fabricated complete valuation or an implicit zero request fee.
+        assert_eq!(cost.status(), RatingStatus::PartiallyRated);
+        assert!(
+            cost.issues()
+                .iter()
+                .any(|issue| issue.code == RatingIssueCode::MissingPrice
+                    && issue.meter == Some(UsageMeter::RequestCount))
+        );
+        let amount = (input + output) * 11;
+        let money = cost.calculated().or_else(|| cost.known_subtotal()).unwrap();
+        assert_eq!(money.amount_picos, amount);
+        assert_eq!(money.currency.as_str(), "USD");
+        assert_eq!(
+            envelope.credit_settlement().unwrap().converted_amount_picos,
+            Some(amount * 7)
+        );
+        let usd = envelope.usd_initial_capture().unwrap();
+        assert_eq!(usd.source().amount_picos(), Some(amount));
+        assert_eq!(
+            usd.source().detail_sha256(),
+            *encode_cost_fact_detail(cost).unwrap().digest().as_bytes()
+        );
+        assert_eq!(usd.source().rating_fingerprint(), cost.input_fingerprint());
+        assert!(!envelope.diagnostic_events().is_empty());
+    }
+    assert_eq!(
+        counts, [2; 10],
+        "do not shrink the original ten-case capacity distribution"
+    );
 }
 
 #[derive(QueryableByName)]
@@ -44,7 +164,7 @@ async fn r99_current_schema_inventory() {
     .unwrap();
     assert_eq!(
         tables.len(),
-        54,
+        50,
         "current terminal table inventory must stay explicit"
     );
     for table in tables {

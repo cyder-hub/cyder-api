@@ -15,13 +15,13 @@ use {
         runtime::DatabaseWorkload,
     },
     cyder_domain::canonical::ContentDigest,
+    cyder_domain::channel::{ChannelApiId, ChannelType},
     cyder_domain::cost::{
         analysis::{
             CostAnalysisGapCodeV1, CostAnalysisGapV1, CostAnalysisMeasureDetailV1,
             CostAnalysisPricingRuleRefV1, decode_cost_analysis_measure_detail,
         },
         rate_card::CurrencyCode,
-        rating::{RatingStatus, ReportedCostProfile, ReportedCostState},
     },
     cyder_domain::logical_model::{RequestedModelIdentity, RequestedModelNamespace},
     cyder_domain::usage::{
@@ -31,21 +31,21 @@ use {
 };
 
 use super::{
-    CostAnalysisCurrencyScope, CostAnalysisError, CostAnalysisFacets, CostAnalysisFacetsRequest,
-    CostAnalysisFacetsResponse, CostAnalysisGapCode, CostAnalysisQueryRequest,
-    CostAnalysisQueryResponse, CostAnalysisRequestsRequest, CostAnalysisRequestsResponse,
-    CostAnalysisScopeRequest, CostAnalysisTimezone, CostGapDetail, CostRequestDetail,
-    CurrencyFacetOption, DEFAULT_REQUEST_PAGE_SIZE, FacetOption, LogicalFacetOption,
-    MAX_QUERY_SCAN_ROWS, NormalizedCostAnalysisScope, ProjectionFreshness,
-    ReportedComparisonReason, ReportedComparisonState, RequestLocalCostDetail,
-    RequestLogicalModelSnapshot, RequestReportedComparisonDetail, RequestReportedCostDetail,
-    RequestUsageDetailValue, RequestUsageMeterValue, RequestUsdCostDetail,
-    resolve_effective_timezone, validate_request_page_size,
+    ChannelApiFacetOption, CostAnalysisCurrencyScope, CostAnalysisError, CostAnalysisFacets,
+    CostAnalysisFacetsRequest, CostAnalysisFacetsResponse, CostAnalysisGapCode,
+    CostAnalysisQueryRequest, CostAnalysisQueryResponse, CostAnalysisRequestsRequest,
+    CostAnalysisRequestsResponse, CostAnalysisScopeRequest, CostAnalysisTimezone, CostGapDetail,
+    CostRequestDetail, CurrencyFacetOption, DEFAULT_REQUEST_PAGE_SIZE, FacetOption,
+    LogicalFacetOption, MAX_QUERY_SCAN_ROWS, NormalizedCostAnalysisScope, ProjectionFreshness,
+    RequestLocalCostDetail, RequestLogicalModelSnapshot, RequestUsageDetailValue,
+    RequestUsageMeterValue, RequestUsdCostDetail, resolve_effective_timezone,
+    validate_request_page_size,
 };
 use super::{
     query::{
-        CostAnalysisAccumulator, CostAnalysisDimensionValue, CostAnalysisKernelGap,
-        CostAnalysisKernelRow, CostAnalysisKernelUsageDetail, CostAnalysisKernelUsageMeter,
+        CostAnalysisAccumulator, CostAnalysisChannelApiDimensionValue, CostAnalysisDimensionValue,
+        CostAnalysisKernelGap, CostAnalysisKernelRow, CostAnalysisKernelUsageDetail,
+        CostAnalysisKernelUsageMeter,
     },
     service::CostAnalysisService,
 };
@@ -329,7 +329,6 @@ pub(super) fn normalize_scope(
         scope.filters.api_key_id,
         scope.filters.provider_id,
         scope.filters.model_id,
-        scope.filters.source_id,
     ]
     .into_iter()
     .flatten()
@@ -451,7 +450,7 @@ struct FacetAccumulator {
     api_keys: BTreeMap<i64, IdentityFacetAccumulator>,
     providers: BTreeMap<i64, IdentityFacetAccumulator>,
     models: BTreeMap<i64, IdentityFacetAccumulator>,
-    sources: BTreeMap<i64, IdentityFacetAccumulator>,
+    channel_apis: BTreeMap<(i64, ChannelType, ChannelApiId), IdentityFacetAccumulator>,
     logical_models: BTreeMap<i64, LogicalFacetAccumulator>,
     direct: u64,
     unresolved_logical: u64,
@@ -502,11 +501,12 @@ impl FacetAccumulator {
                 &target.model.public_name,
                 event_key,
             )?;
-            if let Some(source) = target.source.as_ref() {
-                fold_identity_facet(
-                    &mut self.sources,
-                    source.id,
-                    &historical_source_label(source),
+            if let Some(channel_api) = target.channel_api.as_ref() {
+                let api = channel_api.identity.api();
+                fold_channel_api_facet(
+                    &mut self.channel_apis,
+                    (target.provider.id, api.channel_type, api.api_id),
+                    &channel_api_label(api.channel_type, api.api_id),
                     event_key,
                 )?;
             }
@@ -576,7 +576,7 @@ impl FacetAccumulator {
             api_keys: finish_identity_facets(self.api_keys),
             providers: finish_identity_facets(self.providers),
             models: finish_identity_facets(self.models),
-            sources: finish_identity_facets(self.sources),
+            channel_apis: finish_channel_api_facets(self.channel_apis),
             logical_models,
             direct_request_count: self.direct,
             unresolved_logical_request_count: self.unresolved_logical,
@@ -661,6 +661,55 @@ fn finish_identity_facets(values: BTreeMap<i64, IdentityFacetAccumulator>) -> Ve
     facets
 }
 
+fn fold_channel_api_facet(
+    values: &mut BTreeMap<(i64, ChannelType, ChannelApiId), IdentityFacetAccumulator>,
+    key: (i64, ChannelType, ChannelApiId),
+    label: &str,
+    event_key: (i64, i64),
+) -> Result<(), CostAnalysisError> {
+    if key.0 <= 0 || label.is_empty() {
+        return Err(CostAnalysisError::ProjectionIntegrity);
+    }
+    let value = values
+        .entry(key)
+        .or_insert_with(|| IdentityFacetAccumulator {
+            request_count: 0,
+            latest_event_key: event_key,
+            snapshot_label: label.to_string(),
+        });
+    increment_count(&mut value.request_count)?;
+    if event_key > value.latest_event_key {
+        value.latest_event_key = event_key;
+        value.snapshot_label = label.to_string();
+    }
+    Ok(())
+}
+
+fn finish_channel_api_facets(
+    values: BTreeMap<(i64, ChannelType, ChannelApiId), IdentityFacetAccumulator>,
+) -> Vec<ChannelApiFacetOption> {
+    let mut facets = values
+        .into_iter()
+        .map(
+            |((provider_id, channel_type, api_id), value)| ChannelApiFacetOption {
+                provider_id,
+                channel_type,
+                api_id,
+                snapshot_label: value.snapshot_label,
+                request_count: value.request_count,
+            },
+        )
+        .collect::<Vec<_>>();
+    facets.sort_by(|left, right| {
+        left.snapshot_label
+            .cmp(&right.snapshot_label)
+            .then_with(|| left.provider_id.cmp(&right.provider_id))
+            .then_with(|| left.channel_type.cmp(&right.channel_type))
+            .then_with(|| left.api_id.cmp(&right.api_id))
+    });
+    facets
+}
+
 pub(super) fn decode_kernel_row(
     stored: &StoredCostAnalysisProjection,
     record: &RequestRecordRow,
@@ -671,8 +720,6 @@ pub(super) fn decode_kernel_row(
     let detail = decode_measure_detail(measure)?;
     let event_key = (parent.cost_event_at, parent.request_record_id);
     let target = record.target.as_ref();
-    let reported_profile = decode_enum(&measure.reported_profile)?;
-    let reported_state = decode_reported_state(reported_profile, &measure.reported_state)?;
     Ok(CostAnalysisKernelRow {
         request_record_id: parent.request_record_id,
         cost_event_at: parent.cost_event_at,
@@ -692,12 +739,17 @@ pub(super) fn decode_kernel_row(
             snapshot_label: target.model.public_name.clone(),
             event_key,
         }),
-        source: target
-            .and_then(|target| target.source.as_ref())
-            .map(|source| CostAnalysisDimensionValue {
-                id: source.id,
-                snapshot_label: historical_source_label(source),
-                event_key,
+        channel_api: target
+            .and_then(|target| target.channel_api.as_ref())
+            .map(|channel_api| {
+                let api = channel_api.identity.api();
+                CostAnalysisChannelApiDimensionValue {
+                    provider_id: channel_api.identity.provider_id(),
+                    channel_type: api.channel_type,
+                    api_id: api.api_id,
+                    snapshot_label: channel_api_label(api.channel_type, api.api_id),
+                    event_key,
+                }
             }),
         requested_model_namespace: decode_requested_namespace(&parent.requested_model_namespace)?,
         logical_model_id: parent.logical_model_id,
@@ -712,12 +764,6 @@ pub(super) fn decode_kernel_row(
         known_subtotal_amount_picos: measure.known_subtotal_amount_picos,
         usage_meters: kernel_usage_meters(measure, parent.usage_billability.is_some())?,
         usage_details: kernel_usage_details(measure)?,
-        reported_profile,
-        reported_state,
-        reported_currency_code: decode_optional_currency(
-            measure.reported_currency_code.as_deref(),
-        )?,
-        reported_amount_picos: measure.reported_amount_picos,
         usd_coverage: decode_optional_usd_coverage(measure.usd_coverage.as_deref())?,
         usd_amount_picos: measure.usd_amount_picos,
         gaps: detail
@@ -744,18 +790,8 @@ pub(super) fn decode_request_detail(
     let detail = decode_measure_detail(measure)?;
     let rating_status = decode_optional_enum(parent.rating_status.as_deref())?;
     let local_currency = decode_optional_currency(parent.local_currency_code.as_deref())?;
-    let reported_profile = decode_enum(&measure.reported_profile)?;
-    let reported_state = decode_reported_state(reported_profile, &measure.reported_state)?;
-    let reported_currency = decode_optional_currency(measure.reported_currency_code.as_deref())?;
-    let comparison = request_comparison(
-        rating_status,
-        local_currency.as_ref(),
-        measure.calculated_amount_picos,
-        reported_profile,
-        reported_state,
-        reported_currency.as_ref(),
-        measure.reported_amount_picos,
-    )?;
+    let channel_type = decode_optional_enum(parent.channel_type.as_deref())?;
+    let api_id = decode_optional_enum(parent.api_id.as_deref())?;
     let requested_model = RequestedModelIdentity {
         namespace: decode_requested_namespace(&parent.requested_model_namespace)?,
         variant: decode_enum(&parent.requested_model_variant)?,
@@ -798,14 +834,8 @@ pub(super) fn decode_request_detail(
             .as_ref()
             .map(|target| target.model.public_name.clone()),
         model_exists: live_entities.is_some_and(|entities| entities.model_exists(parent.model_id)),
-        source_id: parent.source_id,
-        source_name: record
-            .target
-            .as_ref()
-            .and_then(|target| target.source.as_ref())
-            .map(historical_source_label),
-        source_exists: live_entities
-            .is_some_and(|entities| entities.source_exists(parent.source_id, parent.provider_id)),
+        channel_type,
+        api_id,
         downstream_protocol: record.downstream_protocol,
         upstream_protocol: record.upstream_protocol,
         model_kind: record.target.as_ref().map(|target| target.model.model_kind),
@@ -837,13 +867,6 @@ pub(super) fn decode_request_detail(
                 measure.usd_capture_source.as_deref(),
             )?,
         },
-        reported_cost: RequestReportedCostDetail {
-            profile: reported_profile,
-            state: reported_state,
-            currency_code: reported_currency,
-            reported_amount_picos: measure.reported_amount_picos,
-        },
-        reported_comparison: comparison,
         gaps: detail
             .gaps
             .iter()
@@ -1055,11 +1078,6 @@ const fn decode_gap_code(value: CostAnalysisGapCodeV1) -> CostAnalysisGapCode {
             CostAnalysisGapCode::ContextResolutionFailed
         }
         CostAnalysisGapCodeV1::InternalRatingFailure => CostAnalysisGapCode::InternalRatingFailure,
-        CostAnalysisGapCodeV1::ReportedCostMissing => CostAnalysisGapCode::ReportedCostMissing,
-        CostAnalysisGapCodeV1::ReportedCostInvalid => CostAnalysisGapCode::ReportedCostInvalid,
-        CostAnalysisGapCodeV1::ReportedCurrencyMismatch => {
-            CostAnalysisGapCode::ReportedCurrencyMismatch
-        }
     }
 }
 
@@ -1091,25 +1109,8 @@ fn decode_requested_namespace(value: &str) -> Result<RequestedModelNamespace, Co
     }
 }
 
-fn decode_reported_state(
-    profile: ReportedCostProfile,
-    value: &str,
-) -> Result<ReportedCostState, CostAnalysisError> {
-    match (profile, value) {
-        (ReportedCostProfile::None, "NOT_CONFIGURED") => Ok(ReportedCostState::Absent),
-        (ReportedCostProfile::OpenrouterUsageCostUsd, "ABSENT") => Ok(ReportedCostState::Absent),
-        (ReportedCostProfile::OpenrouterUsageCostUsd, "REPORTED") => {
-            Ok(ReportedCostState::Reported)
-        }
-        (ReportedCostProfile::OpenrouterUsageCostUsd, "INVALID") => Ok(ReportedCostState::Invalid),
-        _ => Err(CostAnalysisError::ProjectionIntegrity),
-    }
-}
-
-fn historical_source_label(
-    source: &cyder_database::request_record::RequestSourceHistory,
-) -> String {
-    format!("{:?} / {:?}", source.profile_type, source.upstream_protocol)
+fn channel_api_label(channel_type: ChannelType, api_id: ChannelApiId) -> String {
+    format!("{} / {}", channel_type.as_str(), api_id.as_str())
 }
 
 fn validate_record_projection_identity(
@@ -1120,7 +1121,10 @@ fn validate_record_projection_identity(
         (
             target.provider.id,
             target.model.id,
-            target.source.as_ref().map(|source| source.id),
+            target
+                .channel_api
+                .as_ref()
+                .map(|channel_api| channel_api.identity.api()),
             target.model.model_kind,
         )
     });
@@ -1130,7 +1134,20 @@ fn validate_record_projection_identity(
         .map(|(provider_id, model_id)| {
             let model_kind = decode_optional_enum(parent.model_kind.as_deref())?
                 .ok_or(CostAnalysisError::ProjectionIntegrity)?;
-            Ok((provider_id, model_id, parent.source_id, model_kind))
+            let channel_api = match (
+                decode_optional_enum(parent.channel_type.as_deref())?,
+                decode_optional_enum(parent.api_id.as_deref())?,
+            ) {
+                (Some(channel_type), Some(api_id)) => {
+                    Some(cyder_domain::channel::ChannelApiIdentity {
+                        channel_type,
+                        api_id,
+                    })
+                }
+                (None, None) => None,
+                _ => return Err(CostAnalysisError::ProjectionIntegrity),
+            };
+            Ok((provider_id, model_id, channel_api, model_kind))
         })
         .transpose()?;
     if parent.request_record_id != record.record_id()
@@ -1233,53 +1250,6 @@ fn decode_optional_finality(
         .transpose()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn request_comparison(
-    rating_status: Option<RatingStatus>,
-    local_currency: Option<&CurrencyCode>,
-    calculated_amount_picos: Option<i64>,
-    reported_profile: ReportedCostProfile,
-    reported_state: ReportedCostState,
-    reported_currency: Option<&CurrencyCode>,
-    reported_amount_picos: Option<i64>,
-) -> Result<RequestReportedComparisonDetail, CostAnalysisError> {
-    let reason = if reported_profile == ReportedCostProfile::None {
-        ReportedComparisonReason::ProducerNotConfigured
-    } else if reported_state == ReportedCostState::Absent {
-        ReportedComparisonReason::ReportedCostMissing
-    } else if reported_state == ReportedCostState::Invalid {
-        ReportedComparisonReason::ReportedCostInvalid
-    } else if rating_status != Some(RatingStatus::Rated) {
-        ReportedComparisonReason::LocalCostNotRated
-    } else if local_currency.is_none() {
-        ReportedComparisonReason::LocalCurrencyUnavailable
-    } else if local_currency != reported_currency {
-        ReportedComparisonReason::CurrencyMismatch
-    } else {
-        ReportedComparisonReason::Comparable
-    };
-    let state = match reason {
-        ReportedComparisonReason::ProducerNotConfigured => ReportedComparisonState::NotConfigured,
-        ReportedComparisonReason::Comparable => ReportedComparisonState::Comparable,
-        _ => ReportedComparisonState::NotComparable,
-    };
-    let difference_amount_picos = if state == ReportedComparisonState::Comparable {
-        Some(
-            reported_amount_picos
-                .ok_or(CostAnalysisError::ProjectionIntegrity)?
-                .checked_sub(calculated_amount_picos.ok_or(CostAnalysisError::ProjectionIntegrity)?)
-                .ok_or(CostAnalysisError::AmountOutOfRange)?,
-        )
-    } else {
-        None
-    };
-    Ok(RequestReportedComparisonDetail {
-        state,
-        reason,
-        difference_amount_picos,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1288,12 +1258,12 @@ mod tests {
     use crate::config::CostAnalysisConfig;
     use cyder_database::{
         TestDatabase,
-        request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
+        request_record::{
+            PersistOutcome, RequestRecordRepository, success_record_fixture,
+            terminal_envelope_fixture,
+        },
     };
-    use cyder_domain::{
-        cost::analysis::CostAnalysisFilter, logical_model::RequestedModelVariant,
-        request_evidence::EvidenceEnvelopeV11,
-    };
+    use cyder_domain::{cost::analysis::CostAnalysisFilter, logical_model::RequestedModelVariant};
 
     fn scope(timezone: &str, provider_id: Option<i64>) -> NormalizedCostAnalysisScope {
         NormalizedCostAnalysisScope {
@@ -1392,36 +1362,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn request_comparison_reason_matrix_is_explicit() {
-        let usd = CurrencyCode::parse("USD").unwrap();
-        let cny = CurrencyCode::parse("CNY").unwrap();
-        let comparable = request_comparison(
-            Some(RatingStatus::Rated),
-            Some(&usd),
-            Some(9),
-            ReportedCostProfile::OpenrouterUsageCostUsd,
-            ReportedCostState::Reported,
-            Some(&usd),
-            Some(12),
-        )
-        .unwrap();
-        assert_eq!(comparable.state, ReportedComparisonState::Comparable);
-        assert_eq!(comparable.difference_amount_picos, Some(3));
-        let mismatch = request_comparison(
-            Some(RatingStatus::Rated),
-            Some(&cny),
-            Some(9),
-            ReportedCostProfile::OpenrouterUsageCostUsd,
-            ReportedCostState::Reported,
-            Some(&usd),
-            Some(12),
-        )
-        .unwrap();
-        assert_eq!(mismatch.reason, ReportedComparisonReason::CurrencyMismatch);
-        assert_eq!(mismatch.difference_amount_picos, None);
-    }
-
     async fn persist_and_project(
         database: &TestDatabase,
         service: &CostAnalysisService,
@@ -1429,9 +1369,7 @@ mod tests {
         received_at: i64,
     ) -> i64 {
         let record = success_record_fixture(request_id, received_at);
-        let envelope =
-            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-                .unwrap();
+        let envelope = terminal_envelope_fixture(record).unwrap();
         let request_record_id = match RequestRecordRepository::persist_envelope(database, &envelope)
             .await
             .unwrap()
@@ -1550,7 +1488,14 @@ mod tests {
         assert_eq!(first_page.items.len(), 1);
         assert!(first_page.items[0].provider_exists);
         assert!(first_page.items[0].model_exists);
-        assert!(first_page.items[0].source_exists);
+        assert_eq!(
+            first_page.items[0].channel_type,
+            Some(cyder_domain::channel::ChannelType::Openai)
+        );
+        assert_eq!(
+            first_page.items[0].api_id,
+            Some(cyder_domain::channel::ChannelApiId::ChatCompletions)
+        );
         assert!(!first_page.items[0].local_cost.rate_card_exists);
         let cursor = first_page.next_cursor.clone().unwrap();
         let second_page = service

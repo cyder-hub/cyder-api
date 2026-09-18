@@ -60,7 +60,7 @@ impl EntityMetricFamily {
 pub(crate) enum RecordingComponent {
     Prometheus,
     Proxy,
-    ProviderSource,
+    ProviderApi,
     Usage,
     Cost,
     Governance,
@@ -73,7 +73,7 @@ impl RecordingComponent {
         match self {
             Self::Prometheus => "prometheus",
             Self::Proxy => "proxy",
-            Self::ProviderSource => "provider_source",
+            Self::ProviderApi => "provider_api",
             Self::Usage => "usage",
             Self::Cost => "cost",
             Self::Governance => "governance",

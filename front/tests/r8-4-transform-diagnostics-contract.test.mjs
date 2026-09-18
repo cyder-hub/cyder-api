@@ -239,11 +239,12 @@ test("diagnostic epoch bounds stay exact while datetime-local controls show loca
   assert.equal(merged.received_at_to, String(WINDOW.window_end));
 });
 
-test("Provider signal navigation includes provider/source/outcome and absolute bounds", () => {
+test("Provider signal navigation includes Provider/Channel API/outcome and absolute bounds", () => {
   const location = buildProviderTransformRecordLocation(
     7,
     {
-      source_id: 71,
+      provider_id: 7,
+      channel_api: { channel_type: "OPENAI", api_id: "responses" },
       scope_request_count: 8,
       classified_request_count: 8,
       not_reached_request_count: 0,
@@ -258,7 +259,8 @@ test("Provider signal navigation includes provider/source/outcome and absolute b
     received_at_from: "1788288000000",
     received_at_to: "1788291600000",
     provider_id: "7",
-    source_id: "71",
+    channel_type: "OPENAI",
+    api_id: "responses",
     transform_outcome: "EXPLICIT_REJECT",
   });
   assert.throws(

@@ -109,8 +109,8 @@ export interface DashboardRuntimeSummary {
   generated_at: number;
   total_provider_count: number;
   enabled_provider_count: number;
-  total_source_count: number;
-  enabled_source_count: number;
+  total_channel_api_count: number;
+  enabled_channel_api_count: number;
   healthy_count: number;
   degraded_count: number;
   no_traffic_count: number;

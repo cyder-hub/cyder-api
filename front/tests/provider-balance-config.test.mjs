@@ -6,6 +6,7 @@ import {
   buildProviderBalanceQueryMutation,
   buildProviderUpdatePayload,
   createEmptyEditingProviderData,
+  createProviderBootstrapFormState,
   createProviderBalanceQueryFormState,
   getProviderBalanceCurrencyOptions,
   isProviderRevisionConflict,
@@ -37,6 +38,17 @@ const CONFIG = {
   currency: "USD",
   use_proxy: true,
   expression: 'num("/data/credits") - num("/data/usage")',
+};
+
+const CHANNEL_DEFINITION = {
+  config_structure_version: 1,
+  channel_type: "OPENAI",
+  rules_version: 1,
+  credential_form: "API_KEY",
+  config_shape: "KNOWN_API_ROOT",
+  default_base_url: "https://api.openai.com/v1",
+  allows_base_url_override: true,
+  apis: [],
 };
 
 test("balance form defaults are source-free Bearer and direct HTTP", () => {
@@ -154,33 +166,32 @@ test("revision conflicts are typed, preserve the draft, and expose the safe mana
 });
 
 test("provider update preserves omission and emits explicit null or complete replacement", () => {
-  const editingData = createEmptyEditingProviderData();
+  const editingData = createEmptyEditingProviderData(CHANNEL_DEFINITION);
   editingData.id = 7;
   editingData.revision = 9;
   editingData.name = "Provider";
-  const base = {
-    profile_type: "OPENAI",
-    base_url: "",
-    api_key: "",
-    public_name: "",
-    api_key_description: "",
-    use_proxy: false,
-    provider_name: "Provider",
-    provider_key: "provider",
-  };
+  const base = createProviderBootstrapFormState(CHANNEL_DEFINITION, editingData);
+  base.provider_name = "Provider";
 
-  assert.deepEqual(buildProviderUpdatePayload(editingData, base), {
+  assert.deepEqual(buildProviderUpdatePayload(editingData, base, CHANNEL_DEFINITION), {
     expected_revision: 9,
     name: "Provider",
     is_enabled: true,
     credential_selection_mode: "QUEUE",
+    channel_type: "OPENAI",
+    channel_config: {
+      channel_type: "OPENAI",
+      config: { base_url_override: null, use_proxy: false },
+    },
   });
   assert.equal(
-    buildProviderUpdatePayload(editingData, base, null).balance_query_config,
+    buildProviderUpdatePayload(editingData, base, CHANNEL_DEFINITION, null)
+      .balance_query_config,
     null,
   );
   assert.deepEqual(
-    buildProviderUpdatePayload(editingData, base, CONFIG).balance_query_config,
+    buildProviderUpdatePayload(editingData, base, CHANNEL_DEFINITION, CONFIG)
+      .balance_query_config,
     CONFIG,
   );
 });

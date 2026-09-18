@@ -3,6 +3,7 @@ use {
         cache::types::{CacheModelRateCardBinding, CachePublishedVersionSnapshot},
         catalog::CatalogService,
     },
+    cyder_domain::channel::FrozenChannelApiIdentity,
     cyder_domain::cost::{
         rate_card::PublishedVersionResolutionError,
         rating::{
@@ -15,10 +16,8 @@ use {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RatingDispatchTarget {
-    pub(crate) provider_id: i64,
-    pub(crate) model_id: i64,
+    pub(crate) channel_api: FrozenChannelApiIdentity,
     pub(crate) model_kind: ModelKind,
-    pub(crate) upstream_source_id: i64,
     pub(crate) rate_card_binding: Option<CacheModelRateCardBinding>,
 }
 
@@ -57,9 +56,7 @@ impl RatingContextResolution {
     ) -> Self {
         let snapshot = RatingContextSnapshot::try_new(
             pricing_at,
-            target.provider_id,
-            target.model_id,
-            target.upstream_source_id,
+            target.channel_api,
             binding,
             None,
             None,
@@ -88,9 +85,7 @@ impl RatingContextResolution {
         let snapshot = self.snapshot.as_ref()?;
         let repriced = RatingContextSnapshot::try_new(
             pricing_at,
-            snapshot.provider_id(),
-            snapshot.model_id(),
-            snapshot.upstream_source_id(),
+            snapshot.channel_api(),
             snapshot.binding(),
             snapshot.version().cloned(),
             snapshot.adjustment(),
@@ -118,9 +113,7 @@ pub(crate) async fn resolve_dispatch_rating_context(
     let Some(cached_binding) = target.rate_card_binding else {
         return match RatingContextSnapshot::try_new(
             pricing_at,
-            target.provider_id,
-            target.model_id,
-            target.upstream_source_id,
+            target.channel_api,
             None,
             None,
             None,
@@ -136,7 +129,7 @@ pub(crate) async fn resolve_dispatch_rating_context(
         };
     };
     let binding = match RateCardBindingSnapshot::try_new(
-        target.model_id,
+        target.channel_api.model_id(),
         cached_binding.revision,
         cached_binding.rate_card_id,
     ) {
@@ -182,9 +175,7 @@ pub(crate) async fn resolve_dispatch_rating_context(
         Ok(None) | Err(PublishedVersionResolutionError::NoEffectiveVersion { .. }) => {
             return match RatingContextSnapshot::try_new(
                 pricing_at,
-                target.provider_id,
-                target.model_id,
-                target.upstream_source_id,
+                target.channel_api,
                 Some(binding),
                 None,
                 None,
@@ -251,7 +242,7 @@ pub(crate) async fn resolve_dispatch_rating_context(
     }
 
     let adjustment_resolution = match catalog
-        .resolve_effective_pricing_adjustment(target.model_id, pricing_at)
+        .resolve_effective_pricing_adjustment(target.channel_api.model_id(), pricing_at)
         .await
     {
         Ok(resolution) => resolution,
@@ -270,9 +261,7 @@ pub(crate) async fn resolve_dispatch_rating_context(
         .min();
     match RatingContextSnapshot::try_new(
         pricing_at,
-        target.provider_id,
-        target.model_id,
-        target.upstream_source_id,
+        target.channel_api,
         Some(binding),
         Some(version),
         adjustment_resolution.winner,

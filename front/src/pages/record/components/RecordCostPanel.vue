@@ -21,7 +21,7 @@
 
     <template v-else-if="view">
       <RecordMoneySummary :view="view" />
-      <p v-if="!view.local && !view.reported" class="py-16 text-center text-sm text-muted-foreground">
+      <p v-if="!view.local" class="py-16 text-center text-sm text-muted-foreground">
         {{ t("recordPage.cost.empty.title") }}
       </p>
 
@@ -81,15 +81,6 @@
         </div>
       </template>
 
-      <div v-if="view.reported" class="border-t border-border pt-3">
-        <div class="flex flex-wrap items-center gap-2 text-xs">
-          <span class="font-medium">{{ t("recordPage.cost.reported.title") }}</span>
-          <Badge variant="outline">{{ t(`recordPage.cost.reportedState.${view.reported.state}`) }}</Badge>
-          <span v-if="view.reported.amount_picos != null" class="font-mono font-medium">{{ reportedAmount }}</span>
-          <span v-if="view.reported.error_code" class="text-destructive">{{ view.reported.error_code }}</span>
-          <span class="ml-auto text-muted-foreground">{{ timestamp(view.reported.observed_at) }}</span>
-        </div>
-      </div>
     </template>
   </section>
 </template>
@@ -121,12 +112,6 @@ const integer = (value: number | null | undefined) => formatCostInteger(value) ?
 const timestamp = (value: number | null | undefined) => formatCostUtc(value) ?? unavailable.value;
 const money = (value: MoneyPicos) => formatPicoAmount(value.amount_picos, value.currency) ?? unavailable.value;
 const adjustment = (ppm: number) => `${(ppm / 10_000).toLocaleString(undefined, { maximumFractionDigits: 4 })}%`;
-const reportedAmount = computed(() => {
-  const reported = props.view?.reported;
-  return reported?.amount_picos == null
-    ? unavailable.value
-    : formatPicoAmount(reported.amount_picos, reported.currency_code) ?? unavailable.value;
-});
 const settlementAmount = computed(() => {
   const settlement = props.view?.settlement;
   return settlement?.converted_amount_picos == null

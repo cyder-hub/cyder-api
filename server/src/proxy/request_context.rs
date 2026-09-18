@@ -252,7 +252,13 @@ mod tests {
     };
     use {
         crate::proxy::ResponseVisibility,
+        cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
         cyder_domain::enums::{DownstreamProtocol, RequestOperation, RequestStreamMode},
+    };
+
+    const OPENAI_CHAT_API: ChannelApiIdentity = ChannelApiIdentity {
+        channel_type: ChannelType::Openai,
+        api_id: ChannelApiId::ChatCompletions,
     };
 
     #[test]
@@ -381,7 +387,7 @@ mod tests {
             .attach_api_key(11)
             .expect("API key identity should attach");
         observation
-            .attach_execution_target(Some(21), 31, 41, 51)
+            .attach_execution_target(Some(21), 31, 41, OPENAI_CHAT_API)
             .expect("execution target identity should attach");
         observation
             .attach_provider_credential(61)
@@ -398,7 +404,7 @@ mod tests {
         assert_eq!(
             rendered,
             format!(
-                "event=proxy.spawned_work request_id={} api_key_id=11 logical_model_id=21 provider_id=31 model_id=41 upstream_source_id=51 provider_api_key_id=61",
+                "event=proxy.spawned_work request_id={} api_key_id=11 logical_model_id=21 provider_id=31 model_id=41 channel_type=OPENAI channel_api_id=chat_completions provider_api_key_id=61",
                 context.request_id
             )
         );

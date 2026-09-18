@@ -326,7 +326,10 @@ fn optional_nonportable_tools_drop_but_forced_selection_rejects() {
         &same_wire.value,
         DownstreamProtocol::Anthropic,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        },
     )
     .expect("same-wire server tool must pass final validation");
 }

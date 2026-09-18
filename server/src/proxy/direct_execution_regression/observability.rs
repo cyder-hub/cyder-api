@@ -18,6 +18,7 @@ const FORBIDDEN_OBSERVED_FIELDS: &[&str] = &[
     "provider_key",
     "description",
     "source_id",
+    "upstream_source_id",
     "provider_key_id",
     "target_id",
     "error",
@@ -113,7 +114,6 @@ fn assert_full_target_completion(
         ("api_key_id", router.downstream_api_key_id),
         ("provider_id", router.provider_id),
         ("model_id", router.model_id),
-        ("upstream_source_id", router.source_id),
         ("provider_api_key_id", router.provider_key_id),
     ] {
         assert_eq!(
@@ -122,6 +122,7 @@ fn assert_full_target_completion(
             "{case_name}: {field}"
         );
     }
+    assert_eq!(completion.field("upstream_source_id"), None, "{case_name}");
     match logical_model_id {
         Some(logical_model_id) => assert_eq!(
             completion.field("logical_model_id"),
@@ -159,11 +160,10 @@ fn assert_observed_events_are_safe(
     upstream_base_url: &str,
     case_name: &str,
 ) {
+    let rejected = observer.events_for("logging.structured_event_rejected");
     assert!(
-        observer
-            .events_for("logging.structured_event_rejected")
-            .is_empty(),
-        "{case_name}: strict structured events must satisfy their schemas"
+        rejected.is_empty(),
+        "{case_name}: strict structured events must satisfy their schemas: {rejected:?}"
     );
     let requested_model = router.requested_model();
     let forbidden_values = [
@@ -519,14 +519,13 @@ fn r81_observability_provider_key_failure_keeps_target_and_omits_credential() {
             assert_eq!(completions.len(), 1);
             let completion = &completions[0];
             assert_eq!(completion.field("request_id"), Some(request_id.as_str()));
-            for (field, expected) in [
-                ("api_key_id", router.downstream_api_key_id),
-                ("provider_id", router.provider_id),
-                ("model_id", router.model_id),
-                ("upstream_source_id", router.source_id),
-            ] {
-                assert_eq!(completion.field(field), Some(expected.to_string().as_str()));
-            }
+            assert_eq!(
+                completion.field("api_key_id"),
+                Some(router.downstream_api_key_id.to_string().as_str())
+            );
+            assert_eq!(completion.field("provider_id"), None);
+            assert_eq!(completion.field("model_id"), None);
+            assert_eq!(completion.field("upstream_source_id"), None);
             assert_eq!(completion.field("provider_api_key_id"), None);
             assert_eq!(record.provider_key_id, None);
             assert_eq!(record.request_id, request_id);

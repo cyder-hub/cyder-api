@@ -143,8 +143,8 @@ test("diagnostics keeps top-level tabs while removing the nested timeline tabs",
   );
   assert.match(types, /export type RequestDiagnosticEvent =/);
   for (const kind of [
-    "SOURCE_SELECTED",
-    "SOURCE_SELECTION_FAILED",
+    "CHANNEL_API_SELECTED",
+    "CHANNEL_API_PLANNING_FAILED",
     "ACL_ALLOWED",
     "ACL_DENIED",
     "GOVERNANCE_ADMITTED",
@@ -166,8 +166,8 @@ test("diagnostics keeps top-level tabs while removing the nested timeline tabs",
     assert.match(types, new RegExp(`"${kind}"`));
   }
   assert.match(types, /target: string/);
-  assert.match(types, /diagnostics_schema_version: 3/);
-  assert.match(types, /event_schema_version: 3/);
+  assert.match(types, /diagnostics_schema_version: 4/);
+  assert.match(types, /event_schema_version: 4/);
   assert.match(types, /transform_context: TransformContext/);
   assert.match(types, /limit: 128/);
   assert.doesNotMatch(

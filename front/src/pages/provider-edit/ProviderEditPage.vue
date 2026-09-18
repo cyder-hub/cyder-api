@@ -36,13 +36,9 @@
           </Tabs>
 
           <template v-if="activeTab === 'base'">
-            <ProviderBaseInfoForm v-model:editingData="editingData" />
-          </template>
-
-          <template v-else-if="activeTab === 'sources'">
-            <ProviderSourceList
+            <ProviderBaseInfoForm
               v-model:editingData="editingData"
-              @check-source="handleSourceCheck"
+              @draft-channel-change="draftChannel = $event"
             />
           </template>
 
@@ -60,19 +56,23 @@
             />
           </template>
 
+          <template v-else-if="activeTab === 'patch' && editingData.id">
+            <ProviderRequestPatchPanel
+              :provider-id="editingData.id"
+              :channel-type="editingData.channel_type"
+            />
+          </template>
+
         </div>
 
         <ProviderCheckDialog
           v-model:open="isCheckDialogOpen"
           :kind="checkDialogKind"
           :target-label="checkDialogTargetLabel"
-          :source-options="checkDialogSourceOptions"
           :model-options="checkDialogModelOptions"
           :api-key-options="checkDialogApiKeyOptions"
-          :source-value="checkDialogSourceValue"
           :model-value="checkDialogModelValue"
           :api-key-value="checkDialogApiKeyValue"
-          @update:source-value="checkDialogSourceValue = $event"
           @update:model-value="checkDialogModelValue = $event"
           @update:api-key-value="checkDialogApiKeyValue = $event"
           @confirm="handleConfirmCheck"
@@ -84,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
@@ -98,11 +98,12 @@ import {
 
 import { useProviderEdit } from "./composables/useProviderEdit";
 import { useProviderCheck } from "./composables/useProviderCheck";
+import type { ProviderDraftChannel } from "./composables/useProviderCheck";
 import ProviderBaseInfoForm from "./components/ProviderBaseInfoForm.vue";
-import ProviderSourceList from "./components/ProviderSourceList.vue";
 import ProviderModelList from "./components/ProviderModelList.vue";
 import ProviderCredentialList from "./components/ProviderCredentialList.vue";
 import ProviderCheckDialog from "./components/ProviderCheckDialog.vue";
+import ProviderRequestPatchPanel from "./components/ProviderRequestPatchPanel.vue";
 
 const { t: $t } = useI18n();
 const router = useRouter();
@@ -114,29 +115,31 @@ const {
   pageTitle,
 } = useProviderEdit();
 
-type ProviderEditTab = "base" | "sources" | "models" | "credentials";
+type ProviderEditTab = "base" | "models" | "credentials" | "patch";
 const routeTab = route.query.tab;
 const activeTab = ref<ProviderEditTab>(
-  routeTab === "sources" ||
-    routeTab === "models" ||
-    routeTab === "credentials"
+  routeTab === "models" ||
+    routeTab === "credentials" ||
+    routeTab === "patch"
     ? routeTab
     : "base",
 );
-const providerEditTabs = [
-  { id: "base", labelKey: "providerEditPage.tabs.base" },
-  { id: "sources", labelKey: "providerEditPage.tabs.sources" },
-  { id: "models", labelKey: "providerEditPage.tabs.models" },
-  { id: "credentials", labelKey: "providerEditPage.tabs.credentials" },
-] as const;
+const providerEditTabs = computed(() => [
+  { id: "base" as const, labelKey: "providerEditPage.tabs.base" },
+  { id: "models" as const, labelKey: "providerEditPage.tabs.models" },
+  { id: "credentials" as const, labelKey: "providerEditPage.tabs.credentials" },
+  ...(editingData.value?.id
+    ? [{ id: "patch" as const, labelKey: "providerEditPage.tabs.patch" }]
+    : []),
+]);
 
 watch(
   () => route.query.tab,
   (tab) => {
     if (
-      tab === "sources" ||
       tab === "models" ||
       tab === "credentials" ||
+      tab === "patch" ||
       tab === "base"
     ) {
       activeTab.value = tab;
@@ -144,35 +147,17 @@ watch(
   },
 );
 
-watch(
-  [() => route.hash, () => editingData.value?.upstream_sources.length ?? 0],
-  async ([hash, sourceCount]) => {
-    const match = /^#cost-source-([1-9][0-9]*)$/.exec(hash);
-    if (!match || sourceCount === 0) return;
-    activeTab.value = "sources";
-    await nextTick();
-    const candidates = Array.from(
-      document.querySelectorAll<HTMLElement>(`[data-cost-source-id="${match[1]}"]`),
-    );
-    const target = candidates.find((candidate) => candidate.offsetParent !== null) ?? candidates[0];
-    target?.scrollIntoView({ block: "center" });
-    target?.focus({ preventScroll: true });
-  },
-  { immediate: true },
-);
+const draftChannel = ref<ProviderDraftChannel | null>(null);
 
 const {
   isCheckDialogOpen,
   checkDialogKind,
   checkDialogTargetLabel,
-  checkDialogSourceOptions,
   checkDialogModelOptions,
   checkDialogApiKeyOptions,
-  checkDialogSourceValue,
   checkDialogModelValue,
   checkDialogApiKeyValue,
   handleCheck,
-  handleSourceCheck,
   handleConfirmCheck,
-} = useProviderCheck(editingData);
+} = useProviderCheck(editingData, draftChannel);
 </script>

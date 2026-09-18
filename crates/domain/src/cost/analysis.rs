@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
+    channel::{ChannelApiId, ChannelType},
     enums::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
     logical_model::{RequestedModelNamespace, RequestedModelVariant},
     {
@@ -30,7 +31,8 @@ pub struct CostAnalysisFilter {
     pub api_key_id: Option<i64>,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
-    pub source_id: Option<i64>,
+    pub channel_type: Option<ChannelType>,
+    pub api_id: Option<ChannelApiId>,
     pub logical_model_id: Option<i64>,
     pub requested_model_namespace: Option<RequestedModelNamespace>,
     pub requested_model_variant: Option<RequestedModelVariant>,
@@ -98,5 +100,12 @@ mod tests {
             Err(TimeRangeError::RangeTooLarge)
         );
         assert!(serde_json::from_str::<CostAnalysisFilter>(r#"{"workspace_id":1}"#).is_err());
+        assert!(serde_json::from_str::<CostAnalysisFilter>(r#"{"source_id":1}"#).is_err());
+        let filter: CostAnalysisFilter =
+            serde_json::from_str(r#"{"channel_type":"OPENAI","api_id":"chat_completions"}"#)
+                .unwrap();
+        assert_eq!(filter.channel_type, Some(ChannelType::Openai));
+        assert_eq!(filter.api_id, Some(ChannelApiId::ChatCompletions));
+        assert!(serde_json::from_str::<CostAnalysisFilter>(r#"{"api_id":"custom_path"}"#).is_err());
     }
 }

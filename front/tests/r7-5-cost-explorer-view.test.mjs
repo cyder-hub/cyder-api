@@ -92,13 +92,6 @@ function query(overrides = {}) {
       rating_failed_request_count: 0,
       rating_evidence_missing_request_count: 0,
     },
-    reported_coverage: {
-      configured_request_count: 1,
-      valid_reported_request_count: 1,
-      missing_reported_request_count: 0,
-      invalid_reported_request_count: 0,
-      comparable_request_count: 1,
-    },
     by_currency: [
       { currency_code: "USD", request_count: 1, rated_request_count: 1, known_cost_micros: 2_000_000 },
       { currency_code: "CNY", request_count: 1, rated_request_count: 1, known_cost_micros: 3_000_000 },
@@ -115,7 +108,6 @@ function query(overrides = {}) {
     trend: [],
     top: [],
     gaps: [],
-    reported_comparison: null,
     ...overrides,
   };
 }
@@ -154,7 +146,7 @@ function facets() {
       api_keys: [],
       providers: [],
       models: [],
-      sources: [],
+      channel_apis: [],
       logical_models: [],
       direct_request_count: 0,
       unresolved_logical_request_count: 0,
@@ -271,20 +263,12 @@ test("Cost Explorer view model covers coverage-only, currency, empty, unknown, l
           { kind: "RATING_FAILED_KNOWN", request_count: 1, amount_micros: 5 },
         ],
       },
-      reported_comparison: {
-        comparable_request_count: 1,
-        local_cost_micros: 10,
-        reported_cost_micros: 12,
-        difference_micros: 2,
-        absolute_difference_micros: 2,
-        relative_difference_ppm: 200_000,
-      },
     }),
   );
   assert.equal(lowerBound.known_cost_state, "LOWER_BOUND");
   assert.equal(lowerBound.has_partially_rated_known, true);
   assert.equal(lowerBound.has_rating_failed_known, true);
-  assert.equal(lowerBound.reported_state, "MISMATCH");
+  assert.equal("reported_state" in lowerBound, false);
   assert.equal(buildCostExplorerViewModel(status({ health: "DEGRADED" }), query()).projection, "DEGRADED");
 
   const rebuilding = buildCostExplorerViewModel(status({ mode: "REBUILDING" }), moneyQuery());
@@ -426,7 +410,7 @@ test("Cost Explorer page exposes the complete operator surface without frontend 
   assert.match(page, /v-if="analysisEnabled"/);
   assert.match(freshnessPanel, /costPage\.projection\.lag/);
   for (const key of [
-    "apiKeyId", "providerId", "modelId", "sourceId", "logicalModelId",
+    "apiKeyId", "providerId", "modelId", "channelType", "apiId", "logicalModelId",
     "requestedNamespace", "requestedVariant", "downstreamProtocol",
     "upstreamProtocol", "modelKind", "requestStatus", "usageCompleteness",
     "usageFinality", "ratingStatus", "currency", "interval", "topN",
@@ -439,7 +423,7 @@ test("Cost Explorer page exposes the complete operator surface without frontend 
   assert.match(overview, /COST_ANALYSIS_USAGE_METERS/);
   assert.match(overview, /COST_ANALYSIS_USAGE_DETAILS/);
   assert.match(overview, /topDimensions/);
-  assert.match(overview, /reported_comparison/);
+  assert.doesNotMatch(overview, /reported_comparison|reported_coverage/);
   assert.doesNotMatch(overview, /\.reduce\(/);
 
   assert.match(charts, /effective_timezone/);

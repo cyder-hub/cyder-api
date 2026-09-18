@@ -1,35 +1,36 @@
-export const PUBLIC_NAME_CONTRACT_VERSION = 1 as const;
+import type { ApiRequestContractId } from "./requestPatch";
+import type { ChannelType } from "./providers";
 
+export const PUBLIC_NAME_CONTRACT_VERSION = 2 as const;
 export type PublicNameContractVersion = typeof PUBLIC_NAME_CONTRACT_VERSION;
-export type LogicalPublicNameProvenanceKind = "source_suffix" | "model_suffix";
+export type LogicalPublicNameProvenanceKind = "provider_suffix" | "model_suffix";
 export type LogicalPublicNameDiagnosticKind =
   | "invalid_base_name"
-  | "invalid_source_selection_mode"
   | "invalid_suffix"
   | "invalid_public_name"
   | "public_name_conflict"
   | "missing_target_model"
-  | "missing_declared_source"
-  | "invalid_source_binding";
+  | "missing_provider"
+  | "invalid_patch_scope"
+  | "duplicate_patch_scope";
 export type LogicalPublicNameImpactOperation =
   | "LOGICAL_RENAME"
   | "TARGET_SWITCH"
   | "LOGICAL_DELETE"
   | "MODEL_DELETE"
   | "PROVIDER_DELETE"
-  | "MODEL_SOURCE_CONFIG_REPLACE"
+  | "PROVIDER_CHANNEL_UPDATE"
   | "PATCH_VARIANT_UPDATE"
-  | "PATCH_VARIANT_DELETE"
-  | "SOURCE_DELETE";
+  | "PATCH_VARIANT_DELETE";
 export type LogicalPublicNameImpactRootKind =
   | "LOGICAL_MODEL"
   | "MODEL"
   | "PROVIDER"
-  | "PATCH_VARIANT"
-  | "SOURCE";
+  | "PATCH_VARIANT";
 
 export interface LogicalPublicNameProvenance {
-  source_id: number;
+  provider_id: number;
+  request_contract: ApiRequestContractId;
   variant_id: number;
   kind: LogicalPublicNameProvenanceKind;
 }
@@ -45,7 +46,8 @@ export interface LogicalPublicNameEntry {
 export interface LogicalPublicNameFamily {
   logical_model_id: number;
   base_name: string;
-  declared_source_ids: number[];
+  provider_id: number | null;
+  declared_request_contracts: ApiRequestContractId[];
   entries: LogicalPublicNameEntry[];
 }
 
@@ -54,7 +56,7 @@ export interface LogicalPublicNameDiagnosticKey {
   public_name: string | null;
   logical_model_ids: number[];
   suffixes: Array<string | null>;
-  source_ids: number[];
+  provider_ids: number[];
   variant_ids: number[];
 }
 
@@ -73,32 +75,51 @@ export interface LogicalPublicNameImpactRoot {
   kind: LogicalPublicNameImpactRootKind;
   id: number;
   affected_logical_model_ids: number[];
-  affected_source_ids: number[];
+  affected_provider_ids: number[];
   affected_variant_ids: number[];
 }
 
-export interface LogicalPublicNameImpactPrecondition {
-  kind:
-    | "LOGICAL_MODEL"
-    | "TARGET_MODEL"
-    | "PROVIDER"
-    | "SOURCE"
-    | "MODEL_SOURCE_BINDING"
-    | "PATCH_VARIANT";
-  id?: number;
-  model_id?: number | null;
-  source_id?: number;
-  provider_id?: number;
-  name?: string;
-  target_model_id?: number;
-  source_selection_mode?: string;
-  suffix?: string | null;
-  revision?: number;
-  updated_at?: number;
-  enabled?: boolean;
-  is_default?: boolean;
-  deleted?: boolean;
-}
+export type LogicalPublicNameImpactPrecondition =
+  | {
+      kind: "LOGICAL_MODEL";
+      id: number;
+      name: string;
+      target_model_id: number;
+      revision: number;
+      updated_at: number;
+      deleted: boolean;
+    }
+  | {
+      kind: "TARGET_MODEL";
+      id: number;
+      provider_id: number;
+      current_version_id: number;
+      revision: number;
+      updated_at: number;
+      deleted: boolean;
+    }
+  | {
+      kind: "PROVIDER";
+      id: number;
+      current_version_id: number;
+      channel_type: ChannelType;
+      revision: number;
+      updated_at: number;
+      deleted: boolean;
+    }
+  | {
+      kind: "PATCH_VARIANT";
+      id: number;
+      current_version_id: number;
+      provider_id: number;
+      request_contract: ApiRequestContractId;
+      revision: number;
+      model_id: number | null;
+      suffix: string | null;
+      enabled: boolean;
+      updated_at: number;
+      deleted: boolean;
+    };
 
 export interface LogicalPublicNameImpact {
   contract_version: PublicNameContractVersion;

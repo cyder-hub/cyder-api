@@ -1,3 +1,5 @@
+use super::RATING_CONTEXT_SCHEMA_VERSION;
+use crate::channel::FrozenChannelApiIdentity;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -16,14 +18,14 @@ use super::{
     SelectedPriceProfile,
 };
 
-pub const COST_FACT_DETAIL_SCHEMA_VERSION_V1: u32 = 1;
+pub const COST_FACT_DETAIL_SCHEMA_VERSION_V2: u32 = 2;
 pub const COST_FACT_DETAIL_DIGEST_DOMAIN: &str = "cost_fact.detail";
 const DEFAULT_ADJUSTMENT_FACTOR_PPM: i64 = 1_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CostFactDetailV1 {
-    context: Option<CostFactContextV1>,
+pub struct CostFactDetailV2 {
+    context: Option<CostFactContextV2>,
     selected_band: Option<SelectedBandV1>,
     adjustment_math: Option<AdjustmentMathV1>,
     lines: Vec<CostFactLine>,
@@ -32,11 +34,10 @@ pub struct CostFactDetailV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CostFactContextV1 {
+pub struct CostFactContextV2 {
+    pub schema_version: u16,
     pub pricing_at: i64,
-    pub provider_id: i64,
-    pub model_id: i64,
-    pub upstream_source_id: i64,
+    pub channel_api: FrozenChannelApiIdentity,
     pub binding: Option<CostFactBindingV1>,
     pub version: Option<CostFactVersionV1>,
     pub adjustment: Option<CostFactAdjustmentV1>,
@@ -90,19 +91,19 @@ pub struct AdjustmentMathV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EncodedCostFactDetailV1 {
+pub struct EncodedCostFactDetailV2 {
     payload: String,
     digest: ContentDigest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct StoredCostFactV1 {
+pub struct StoredCostFactV2 {
     schema_version: u16,
     engine_version: u16,
     billing_mode: BillingMode,
     non_billable_reason: Option<CostNonBillableReason>,
     status: RatingStatus,
-    context: Option<CostFactContextV1>,
+    context: Option<CostFactContextV2>,
     calculated: Option<MoneyPicos>,
     known_subtotal: Option<MoneyPicos>,
     selected_band: Option<SelectedBandV1>,
@@ -112,13 +113,12 @@ pub struct StoredCostFactV1 {
     input_fingerprint: RatingFingerprint,
 }
 
-impl CostFactContextV1 {
+impl CostFactContextV2 {
     fn from_runtime(context: &RatingContextSnapshot) -> Self {
         Self {
+            schema_version: context.schema_version(),
             pricing_at: context.pricing_at(),
-            provider_id: context.provider_id(),
-            model_id: context.model_id(),
-            upstream_source_id: context.upstream_source_id(),
+            channel_api: context.channel_api(),
             binding: context.binding().map(|binding| CostFactBindingV1 {
                 model_id: binding.model_id(),
                 revision: binding.revision(),
@@ -145,15 +145,11 @@ impl CostFactContextV1 {
     }
 
     fn validate(&self) -> Result<(), CostFactDetailError> {
-        if self.pricing_at < 0
-            || self.provider_id <= 0
-            || self.model_id <= 0
-            || self.upstream_source_id <= 0
-        {
+        if self.pricing_at < 0 || self.schema_version != RATING_CONTEXT_SCHEMA_VERSION {
             return Err(CostFactDetailError::InvalidContext);
         }
         if let Some(binding) = self.binding {
-            if binding.model_id != self.model_id
+            if binding.model_id != self.channel_api.model_id()
                 || binding.revision < 0
                 || binding.rate_card_id <= 0
             {
@@ -166,13 +162,18 @@ impl CostFactContextV1 {
                 || version.version_number <= 0
                 || version.effective_from < 0
                 || version.effective_from > self.pricing_at
+                || crate::model::validate_model_operation(
+                    version.model_kind,
+                    self.channel_api.request_contract().operation(),
+                )
+                .is_err()
             {
                 return Err(CostFactDetailError::InvalidContext);
             }
         }
         if let Some(adjustment) = self.adjustment {
             if adjustment.id <= 0
-                || adjustment.model_id != self.model_id
+                || adjustment.model_id != self.channel_api.model_id()
                 || !(0..=10_000_000).contains(&adjustment.factor_ppm)
                 || adjustment.starts_at < 0
                 || adjustment.starts_at >= adjustment.effective_end
@@ -218,9 +219,9 @@ impl CostFactContextV1 {
     }
 }
 
-impl CostFactDetailV1 {
+impl CostFactDetailV2 {
     pub fn try_from_fact(fact: &CostFactDraft) -> Result<Self, CostFactDetailError> {
-        let context = fact.context().map(CostFactContextV1::from_runtime);
+        let context = fact.context().map(CostFactContextV2::from_runtime);
         let selected_band = fact
             .context()
             .filter(|context| context.state() == RatingContextState::Resolved)
@@ -256,7 +257,7 @@ impl CostFactDetailV1 {
         Ok(detail)
     }
 
-    pub fn context(&self) -> Option<&CostFactContextV1> {
+    pub fn context(&self) -> Option<&CostFactContextV2> {
         self.context.as_ref()
     }
 
@@ -336,7 +337,7 @@ impl CostFactDetailV1 {
     }
 }
 
-impl EncodedCostFactDetailV1 {
+impl EncodedCostFactDetailV2 {
     pub fn payload(&self) -> &str {
         &self.payload
     }
@@ -346,7 +347,7 @@ impl EncodedCostFactDetailV1 {
     }
 }
 
-impl StoredCostFactV1 {
+impl StoredCostFactV2 {
     #[allow(clippy::too_many_arguments)]
     pub fn try_new(
         schema_version: u16,
@@ -356,9 +357,17 @@ impl StoredCostFactV1 {
         status: RatingStatus,
         calculated: Option<MoneyPicos>,
         known_subtotal: Option<MoneyPicos>,
-        detail: CostFactDetailV1,
+        detail: CostFactDetailV2,
         input_fingerprint: RatingFingerprint,
     ) -> Result<Self, CostFactDetailError> {
+        if schema_version != super::COST_FACT_SCHEMA_VERSION
+            || engine_version != super::RATING_ENGINE_VERSION
+        {
+            return Err(CostFactDetailError::UnsupportedFactVersion {
+                schema_version,
+                engine_version,
+            });
+        }
         validate_stored_shape(
             billing_mode,
             non_billable_reason,
@@ -399,7 +408,7 @@ impl StoredCostFactV1 {
     pub const fn status(&self) -> RatingStatus {
         self.status
     }
-    pub fn context(&self) -> Option<&CostFactContextV1> {
+    pub fn context(&self) -> Option<&CostFactContextV2> {
         self.context.as_ref()
     }
     pub fn calculated(&self) -> Option<&MoneyPicos> {
@@ -427,25 +436,25 @@ impl StoredCostFactV1 {
 
 pub fn encode_cost_fact_detail(
     fact: &CostFactDraft,
-) -> Result<EncodedCostFactDetailV1, CostFactDetailError> {
-    let detail = CostFactDetailV1::try_from_fact(fact)?;
+) -> Result<EncodedCostFactDetailV2, CostFactDetailError> {
+    let detail = CostFactDetailV2::try_from_fact(fact)?;
     let bounded = BoundedPayload::try_encode(PayloadKind::CostFactDetail, &detail)?;
     let digest = ContentDigest::compute(
         COST_FACT_DETAIL_DIGEST_DOMAIN,
-        COST_FACT_DETAIL_SCHEMA_VERSION_V1,
+        COST_FACT_DETAIL_SCHEMA_VERSION_V2,
         bounded.canonical(),
     )?;
     let payload = String::from_utf8(bounded.canonical_bytes().to_vec())
         .map_err(|_| CostFactDetailError::InvalidDetail)?;
-    Ok(EncodedCostFactDetailV1 { payload, digest })
+    Ok(EncodedCostFactDetailV2 { payload, digest })
 }
 
 pub fn decode_cost_fact_detail(
     schema_version: u32,
     payload: &str,
     digest: ContentDigest,
-) -> Result<CostFactDetailV1, CostFactDetailError> {
-    if schema_version != COST_FACT_DETAIL_SCHEMA_VERSION_V1 {
+) -> Result<CostFactDetailV2, CostFactDetailError> {
+    if schema_version != COST_FACT_DETAIL_SCHEMA_VERSION_V2 {
         return Err(CostFactDetailError::UnsupportedSchemaVersion(
             schema_version,
         ));
@@ -456,13 +465,13 @@ pub fn decode_cost_fact_detail(
     }
     let expected = ContentDigest::compute(
         COST_FACT_DETAIL_DIGEST_DOMAIN,
-        COST_FACT_DETAIL_SCHEMA_VERSION_V1,
+        COST_FACT_DETAIL_SCHEMA_VERSION_V2,
         bounded.canonical(),
     )?;
     if expected != digest {
         return Err(CostFactDetailError::DigestMismatch);
     }
-    let detail: CostFactDetailV1 =
+    let detail: CostFactDetailV2 =
         serde_json::from_slice(bounded.canonical_bytes()).map_err(CostFactDetailError::Decode)?;
     detail.validate()?;
     Ok(detail)
@@ -504,7 +513,7 @@ fn selected_band_from_fact(
 }
 
 fn validate_selected_band(
-    context: &CostFactContextV1,
+    context: &CostFactContextV2,
     selected: &SelectedBandV1,
     lines: &[CostFactLine],
     issues: &[CostFactIssue],
@@ -628,7 +637,7 @@ fn validate_stored_shape(
     status: RatingStatus,
     calculated: Option<&MoneyPicos>,
     known_subtotal: Option<&MoneyPicos>,
-    detail: &CostFactDetailV1,
+    detail: &CostFactDetailV2,
 ) -> Result<(), CostFactDetailError> {
     let billing_ok = matches!(
         (billing_mode, status, non_billable_reason),
@@ -714,6 +723,13 @@ fn checked_line_sum(
 pub enum CostFactDetailError {
     #[error("unsupported CostFact detail schema version {0}")]
     UnsupportedSchemaVersion(u32),
+    #[error(
+        "unsupported current CostFact schema/engine versions {schema_version}/{engine_version}"
+    )]
+    UnsupportedFactVersion {
+        schema_version: u16,
+        engine_version: u16,
+    },
     #[error("CostFact detail is not canonical JSON")]
     NonCanonical,
     #[error("CostFact detail digest mismatch")]
@@ -770,7 +786,7 @@ mod tests {
     fn canonical_detail_round_trips_and_detects_tampering() {
         let encoded = encode_cost_fact_detail(&not_billable()).unwrap();
         let decoded = decode_cost_fact_detail(
-            COST_FACT_DETAIL_SCHEMA_VERSION_V1,
+            COST_FACT_DETAIL_SCHEMA_VERSION_V2,
             encoded.payload(),
             encoded.digest(),
         )
@@ -779,7 +795,7 @@ mod tests {
         assert!(decoded.lines().is_empty());
         assert!(matches!(
             decode_cost_fact_detail(
-                COST_FACT_DETAIL_SCHEMA_VERSION_V1,
+                COST_FACT_DETAIL_SCHEMA_VERSION_V2,
                 encoded.payload(),
                 ContentDigest::try_from_slice(&[0; 32]).unwrap(),
             ),
@@ -793,11 +809,38 @@ mod tests {
             BoundedPayload::try_from_json(PayloadKind::CostFactDetail, unknown.as_bytes()).unwrap();
         let digest = ContentDigest::compute(
             COST_FACT_DETAIL_DIGEST_DOMAIN,
-            COST_FACT_DETAIL_SCHEMA_VERSION_V1,
+            COST_FACT_DETAIL_SCHEMA_VERSION_V2,
             bounded.canonical(),
         )
         .unwrap();
-        assert!(decode_cost_fact_detail(1, &unknown, digest).is_err());
+        assert!(
+            decode_cost_fact_detail(COST_FACT_DETAIL_SCHEMA_VERSION_V2, &unknown, digest).is_err()
+        );
+    }
+
+    #[test]
+    fn current_stored_facts_cannot_admit_historical_or_unknown_versions() {
+        let fact = not_billable();
+        let detail = CostFactDetailV2::try_from_fact(&fact).unwrap();
+        let stored = |schema_version, engine_version| {
+            StoredCostFactV2::try_new(
+                schema_version,
+                engine_version,
+                BillingMode::Free,
+                Some(CostNonBillableReason::ModelFree),
+                RatingStatus::NotBillable,
+                None,
+                None,
+                detail.clone(),
+                fact.input_fingerprint(),
+            )
+        };
+        assert!(stored(3, 3).is_ok());
+        for (schema, engine) in [(2, 2), (2, 3), (3, 2), (0, 3), (3, 0), (4, 3), (3, 4)] {
+            assert!(
+                matches!(stored(schema, engine), Err(CostFactDetailError::UnsupportedFactVersion { schema_version, engine_version }) if schema_version == schema && engine_version == engine)
+            );
+        }
     }
 
     #[test]
@@ -806,11 +849,92 @@ mod tests {
         assert_eq!(oversized.len(), MAX_COST_FACT_DETAIL_BYTES + 2);
         assert!(matches!(
             decode_cost_fact_detail(
-                COST_FACT_DETAIL_SCHEMA_VERSION_V1,
+                COST_FACT_DETAIL_SCHEMA_VERSION_V2,
                 &oversized,
                 ContentDigest::try_from_slice(&[0; 32]).unwrap(),
             ),
             Err(CostFactDetailError::Payload(_))
+        ));
+    }
+
+    #[test]
+    fn channel_detail_v2_has_its_own_canonical_and_rejects_old_source_shape() {
+        let context = RatingContextSnapshot::try_new(
+            2_000,
+            super::super::test_support::channel_identity(ModelKind::Chat),
+            None,
+            None,
+            None,
+            RatingContextState::MissingBinding,
+        )
+        .unwrap();
+        let fact = CostFactDraft::try_new(
+            RatingStatus::Unrated,
+            Some(context.clone()),
+            None,
+            None,
+            vec![],
+            vec![],
+            RatingFingerprint::from_bytes([7; 32]),
+        )
+        .unwrap();
+        let encoded = encode_cost_fact_detail(&fact).unwrap();
+        assert_eq!(
+            encoded.payload(),
+            include_str!("fixtures/channel_cost_detail_v2.json").trim_end()
+        );
+        let decoded = decode_cost_fact_detail(
+            COST_FACT_DETAIL_SCHEMA_VERSION_V2,
+            encoded.payload(),
+            encoded.digest(),
+        )
+        .unwrap();
+        assert_eq!(
+            decoded.context().unwrap().channel_api,
+            context.channel_api()
+        );
+        assert_eq!(
+            decoded.context().unwrap().schema_version,
+            RATING_CONTEXT_SCHEMA_VERSION
+        );
+        assert!(matches!(
+            decode_cost_fact_detail(1, encoded.payload(), encoded.digest()),
+            Err(CostFactDetailError::UnsupportedSchemaVersion(1))
+        ));
+        let baseline: serde_json::Value = serde_json::from_str(encoded.payload()).unwrap();
+        for field in ["source_id", "upstream_source_id", "source_version_id"] {
+            let mut invalid = baseline.clone();
+            invalid["context"][field] = serde_json::json!(3);
+            let bounded =
+                BoundedPayload::try_encode(PayloadKind::CostFactDetail, &invalid).unwrap();
+            let digest = ContentDigest::compute(
+                COST_FACT_DETAIL_DIGEST_DOMAIN,
+                COST_FACT_DETAIL_SCHEMA_VERSION_V2,
+                bounded.canonical(),
+            )
+            .unwrap();
+            let payload = std::str::from_utf8(bounded.canonical_bytes()).unwrap();
+            assert!(matches!(
+                decode_cost_fact_detail(COST_FACT_DETAIL_SCHEMA_VERSION_V2, payload, digest),
+                Err(CostFactDetailError::Decode(_))
+            ));
+        }
+        let mut invalid = baseline;
+        invalid["context"]["schema_version"] = serde_json::json!(1);
+        let bounded = BoundedPayload::try_encode(PayloadKind::CostFactDetail, &invalid).unwrap();
+        let digest = ContentDigest::compute(
+            COST_FACT_DETAIL_DIGEST_DOMAIN,
+            COST_FACT_DETAIL_SCHEMA_VERSION_V2,
+            bounded.canonical(),
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_cost_fact_detail(
+                COST_FACT_DETAIL_SCHEMA_VERSION_V2,
+                std::str::from_utf8(bounded.canonical_bytes()).unwrap(),
+                digest
+            ),
+            Err(CostFactDetailError::InvalidContext)
         ));
     }
 }

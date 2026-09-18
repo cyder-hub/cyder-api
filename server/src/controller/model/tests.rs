@@ -11,11 +11,14 @@ use super::create_model_controller_router;
 use crate::service::admin::rate_card::CreateRateCardInput;
 use crate::service::app_state::{AppState, create_test_app_state};
 use cyder_database::TestDatabase;
-use cyder_database::provider::{NewProvider, NewUpstreamSource, ProviderRepository};
+use cyder_database::provider::{NewProvider, ProviderRepository};
+use cyder_domain::channel::{
+    CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig,
+};
 use cyder_domain::cost::rate_card::{
     PRICING_SCHEMA_VERSION, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
 };
-use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::enums::ProviderApiKeyMode;
 use cyder_domain::usage::UsageMeter;
 
 async fn app_state(name: &str) -> Arc<AppState> {
@@ -29,19 +32,13 @@ async fn app_state(name: &str) -> Arc<AppState> {
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id: 7_102,
-            provider_id: 7_101,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://controller.example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://controller.example.com/v1".to_string()),
+                use_proxy: false,
+            }),
         },
     )
     .await
@@ -96,7 +93,7 @@ fn pricing() -> PricingPayloadV1 {
 }
 
 #[tokio::test]
-async fn model_create_endpoint_returns_terminal_source_and_billing_projection() {
+async fn model_create_endpoint_returns_channel_and_billing_projection() {
     let state = app_state("controller-model-terminal-create.sqlite").await;
     let (status, body) = send(
         &state,
@@ -122,9 +119,20 @@ async fn model_create_endpoint_returns_terminal_source_and_billing_projection() 
     );
     assert!(body["data"].get("model_name").is_none());
     assert!(body["data"].get("real_model_name").is_none());
+    assert!(body["data"].get("source_config").is_none());
+    assert_eq!(body["data"]["channel"]["provider_id"], 7101);
+    assert_eq!(body["data"]["channel"]["channel_type"], "OPENAI");
+    assert_eq!(body["data"]["channel"]["executable"], true);
     assert_eq!(
-        body["data"]["source_config"]["source_selection_mode"],
-        "INHERIT_ALL"
+        body["data"]["channel"]["candidate_apis"][0]["api_id"],
+        "responses"
+    );
+    assert!(
+        body["data"]["channel"]["candidate_apis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|api| api["api_id"] == "chat_completions")
     );
     assert_eq!(body["data"]["billing_readiness"], "FREE");
 }

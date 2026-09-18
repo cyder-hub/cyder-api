@@ -1,5 +1,7 @@
 import type { LocationQuery, LocationQueryRaw } from "vue-router";
 import type {
+  ChannelApiId,
+  ChannelType,
   DownstreamProtocol,
   ExecutionStage,
   RequestOperation,
@@ -12,7 +14,7 @@ import type {
   TransformDiagnosticIssueAggregate,
   TransformDiagnosticOutcome,
   TransformDiagnosticsEvaluatedWindow,
-  TransformSourceDiagnosticsSignal,
+  TransformProviderApiDiagnosticsSignal,
   UpstreamProtocol,
 } from "@/services/types";
 import {
@@ -61,7 +63,8 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   api_key_id: "",
   provider_id: "",
   model_id: "",
-  source_id: "",
+  channel_type: "ALL",
+  api_id: "ALL",
   provider_credential_id: "",
   logical_model_id: "",
   requested_model_namespace: "ALL",
@@ -91,7 +94,8 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
   "requested_model_namespace",
   "requested_model_variant",
-  "source_id",
+  "channel_type",
+  "api_id",
   "provider_credential_id",
   "stream_mode",
   "upstream_protocol",
@@ -130,6 +134,14 @@ const PROTOCOLS = new Set<DownstreamProtocol>([
   "RESPONSES",
   "ANTHROPIC",
   "GEMINI",
+]);
+const CHANNEL_TYPES = new Set<ChannelType>([
+  "OPENAI", "ANTHROPIC", "GEMINI", "VERTEX_AI", "OPENAI_COMPATIBLE",
+  "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE",
+]);
+const CHANNEL_API_IDS = new Set<ChannelApiId>([
+  "responses", "chat_completions", "embeddings", "messages", "generate_content",
+  "count_tokens", "openai_chat", "openai_embeddings", "rerank",
 ]);
 const REQUESTED_MODEL_NAMESPACES = new Set<RequestedModelNamespace>([
   "DIRECT",
@@ -206,7 +218,8 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   api_key_id: "api_key_id",
   provider_id: "provider_id",
   model_id: "model_id",
-  source_id: "source_id",
+  channel_type: "channel_type",
+  api_id: "api_id",
   provider_credential_id: "provider_credential_id",
   logical_model_id: "logical_model_id",
   requested_model_namespace: "requested_model_namespace",
@@ -333,7 +346,8 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       api_key_id: positiveIntegerString(text("api_key_id")),
       provider_id: positiveIntegerString(text("provider_id")),
       model_id: positiveIntegerString(text("model_id")),
-      source_id: positiveIntegerString(text("source_id")),
+      channel_type: enumValue(text("channel_type"), CHANNEL_TYPES),
+      api_id: enumValue(text("api_id"), CHANNEL_API_IDS),
       provider_credential_id: positiveIntegerString(text("provider_credential_id")),
       logical_model_id: positiveIntegerString(text("logical_model_id")),
       requested_model_namespace: enumValue(
@@ -483,7 +497,8 @@ export const buildRecordListParams = (
   api_key_id: numericParam(filters.api_key_id),
   provider_id: numericParam(filters.provider_id),
   model_id: numericParam(filters.model_id),
-  source_id: numericParam(filters.source_id),
+  channel_type: selected(filters.channel_type),
+  api_id: selected(filters.api_id),
   provider_credential_id: numericParam(filters.provider_credential_id),
   logical_model_id: numericParam(filters.logical_model_id),
   requested_model_namespace: selected(filters.requested_model_namespace),
@@ -677,7 +692,7 @@ export const buildTransformIssueRecordLocation = (
 
 export const buildProviderTransformRecordLocation = (
   providerId: number,
-  signal: TransformSourceDiagnosticsSignal,
+  signal: TransformProviderApiDiagnosticsSignal,
   window: Pick<
     TransformDiagnosticsEvaluatedWindow,
     "window_start" | "window_end"
@@ -686,13 +701,11 @@ export const buildProviderTransformRecordLocation = (
   if (!Number.isSafeInteger(providerId) || providerId <= 0) {
     throw new RangeError("Provider ID must be a positive integer");
   }
-  if (!Number.isSafeInteger(signal.source_id) || signal.source_id <= 0) {
-    throw new RangeError("Source ID must be a positive integer");
-  }
   const query: LocationQueryRaw = {
     ...absoluteTransformWindowQuery(window),
     provider_id: String(providerId),
-    source_id: String(signal.source_id),
+    channel_type: signal.channel_api.channel_type,
+    api_id: signal.channel_api.api_id,
   };
   if (signal.highest_attention_outcome) {
     query.transform_outcome = signal.highest_attention_outcome;

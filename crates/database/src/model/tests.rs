@@ -1,8 +1,9 @@
 use super::*;
 use crate::TestDatabase;
-use crate::provider::{NewProvider, NewUpstreamSource};
+use crate::provider::NewProvider;
 use crate::runtime::{DatabaseWorkload, db_execute as async_db_execute};
-use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::channel::{ChannelConfig, ChannelType, KnownApiRootConfig};
+use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode};
 use diesel::{QueryableByName, sql_types::BigInt};
 
 #[derive(QueryableByName)]
@@ -30,7 +31,7 @@ async fn count_sql(database: &DatabaseRuntime, sql: String) -> i64 {
         .expect("count query should succeed")
 }
 
-async fn seed_provider(database: &DatabaseRuntime, provider_id: i64, source_id: i64) {
+async fn seed_provider(database: &DatabaseRuntime, provider_id: i64) {
     crate::provider::ProviderRepository::create(
         database,
         &NewProvider {
@@ -40,19 +41,10 @@ async fn seed_provider(database: &DatabaseRuntime, provider_id: i64, source_id: 
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id: source_id,
-            provider_id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: 1,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )
     .await
@@ -62,7 +54,7 @@ async fn seed_provider(database: &DatabaseRuntime, provider_id: i64, source_id: 
 #[tokio::test]
 async fn terminal_model_list_preserves_provider_context_and_current_version() {
     let database = TestDatabase::new_sqlite_default("model-terminal-list.sqlite").await;
-    seed_provider(&database, 11, 12).await;
+    seed_provider(&database, 11).await;
     let created = ModelRepository::create(
         &database,
         11,
@@ -96,8 +88,10 @@ async fn terminal_model_list_preserves_provider_context_and_current_version() {
     assert_eq!(aggregate.root.current_version_id, aggregate.current.id);
     assert_eq!(aggregate.current.public_name, "public-model");
     assert_eq!(aggregate.current.upstream_model_name, "upstream-model");
-    assert_eq!(aggregate.current.source_selection_mode, "INHERIT_ALL");
-    assert!(aggregate.bindings.is_empty());
+    assert_eq!(aggregate.current.provider_id, created.provider_id);
+    assert_eq!(aggregate.root.revision, 0);
+    assert!(aggregate.current.is_enabled);
+    assert!(aggregate.current.direct_access_enabled);
 
     let summaries = ModelRepository::list_summary(&database)
         .await
@@ -110,7 +104,7 @@ async fn terminal_model_list_preserves_provider_context_and_current_version() {
 #[tokio::test]
 async fn execution_update_appends_version_and_preserves_previous_snapshot() {
     let database = TestDatabase::new_sqlite_default("model-terminal-version.sqlite").await;
-    seed_provider(&database, 21, 22).await;
+    seed_provider(&database, 21).await;
     let created = ModelRepository::create(
         &database,
         21,
@@ -155,7 +149,7 @@ async fn execution_update_appends_version_and_preserves_previous_snapshot() {
 #[tokio::test]
 async fn model_soft_delete_hides_root_without_deleting_version_history() {
     let database = TestDatabase::new_sqlite_default("model-terminal-delete.sqlite").await;
-    seed_provider(&database, 31, 32).await;
+    seed_provider(&database, 31).await;
     let created = ModelRepository::create(
         &database,
         31,
@@ -192,4 +186,170 @@ async fn model_soft_delete_hides_root_without_deleting_version_history() {
     )
     .await;
     assert_eq!(history_count, 1);
+}
+
+#[tokio::test]
+async fn model_create_rejects_missing_or_deleted_provider_without_orphan_roots() {
+    let database = TestDatabase::new_sqlite_default("model-owner-rejection.sqlite").await;
+    assert!(
+        ModelRepository::create(
+            &database,
+            41,
+            "missing",
+            None,
+            ModelKind::Chat,
+            BillingMode::Free,
+            true
+        )
+        .await
+        .is_err()
+    );
+    seed_provider(&database, 41).await;
+    crate::provider::ProviderRepository::delete(&database, 41)
+        .await
+        .unwrap();
+    assert!(
+        ModelRepository::create(
+            &database,
+            41,
+            "deleted",
+            None,
+            ModelKind::Chat,
+            BillingMode::Free,
+            true
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        count_sql(&database, "SELECT COUNT(*) AS count FROM model".into()).await,
+        0
+    );
+    assert_eq!(
+        count_sql(
+            &database,
+            "SELECT COUNT(*) AS count FROM model_version".into()
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn model_management_invalid_update_preserves_root_revision_and_history() {
+    let database = TestDatabase::new_sqlite_default("model-invalid-update.sqlite").await;
+    seed_provider(&database, 51).await;
+    let model = ModelRepository::create(
+        &database,
+        51,
+        "valid",
+        None,
+        ModelKind::Chat,
+        BillingMode::Free,
+        true,
+    )
+    .await
+    .unwrap();
+    let before = ModelVersionedRepository::get(&database, model.id)
+        .await
+        .unwrap();
+    for invalid_name in ["", " padded ", "line\nbreak", "nul\0name"] {
+        assert!(
+            ModelRepository::update(
+                &database,
+                model.id,
+                &UpdateModelData {
+                    model_name: Some(invalid_name.into()),
+                    real_model_name: Some(Some("valid-upstream".into())),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+        );
+        let after = ModelVersionedRepository::get(&database, model.id)
+            .await
+            .unwrap();
+        assert_eq!(before.root, after.root);
+        assert_eq!(before.current, after.current);
+        assert_eq!(
+            count_sql(
+                &database,
+                "SELECT COUNT(*) AS count FROM model_version".into()
+            )
+            .await,
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn model_management_public_and_upstream_unicode_limits_match_persisted_columns() {
+    let database = TestDatabase::new_sqlite_default("model-name-column-limits.sqlite").await;
+    seed_provider(&database, 51).await;
+    let public = "界".repeat(cyder_domain::model::MAX_PHYSICAL_MODEL_NAME_CHARS);
+    let upstream = "界".repeat(cyder_domain::model::MAX_UPSTREAM_MODEL_NAME_CHARS);
+    let model = ModelRepository::create(
+        &database,
+        51,
+        &public,
+        Some(&upstream),
+        ModelKind::Chat,
+        BillingMode::Free,
+        true,
+    )
+    .await
+    .unwrap();
+    let before = ModelVersionedRepository::get(&database, model.id)
+        .await
+        .unwrap();
+    assert_eq!(before.current.public_name, public);
+    assert_eq!(before.current.upstream_model_name, upstream);
+    for update in [
+        UpdateModelData {
+            model_name: Some(public.clone() + "界"),
+            ..Default::default()
+        },
+        UpdateModelData {
+            real_model_name: Some(Some(upstream.clone() + "界")),
+            ..Default::default()
+        },
+    ] {
+        assert!(
+            ModelRepository::update(&database, model.id, &update)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            ModelVersionedRepository::get(&database, model.id)
+                .await
+                .unwrap(),
+            before
+        );
+        assert_eq!(
+            count_sql(
+                &database,
+                "SELECT COUNT(*) AS count FROM model_version".into()
+            )
+            .await,
+            1
+        );
+    }
+    ModelRepository::update(
+        &database,
+        model.id,
+        &UpdateModelData {
+            model_name: Some(public),
+            real_model_name: Some(Some(upstream)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ModelVersionedRepository::get(&database, model.id)
+            .await
+            .unwrap(),
+        before
+    );
 }

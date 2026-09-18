@@ -373,10 +373,12 @@ fn assert_anthropic_base_request_cell(fixture_name: &'static str) {
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    None,
                     RequestPatchVariantInput {
-                        source_id: router.source_id,
+                        provider_id: router.provider_id,
+                        request_contract: router.request_contract,
                         model_id: None,
                         suffix: None,
                         enabled: true,

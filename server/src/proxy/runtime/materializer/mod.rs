@@ -2,19 +2,15 @@ use axum::{
     body::Bytes,
     http::{HeaderMap, HeaderValue},
 };
-use cyder_domain::request_evidence::{
-    TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
+use reqwest::header::{
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_LENGTH, COOKIE, HOST, PROXY_AUTHORIZATION,
+    TRANSFER_ENCODING,
 };
-use reqwest::{
-    Url,
-    header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_LENGTH, HOST},
-};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
-use {
-    crate::proxy::{
-        ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, classify_transform_failure,
-        protocol_transform_error,
+use crate::{
+    proxy::{
+        ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, protocol_transform_error,
         request_context::{ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID},
         runtime::{
             header_policy::remove_unsupported_observability_headers,
@@ -22,36 +18,25 @@ use {
             transport::ProxyResponseMode,
         },
         utility::{
-            UtilityOperation, UtilityProtocol, validate_embeddings_request,
-            validate_gemini_count_tokens_request, validate_rerank_request,
+            UtilityOperation, validate_embeddings_request, validate_gemini_count_tokens_request,
+            validate_rerank_request,
         },
     },
-    crate::service::{
-        cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
-        provider_credential::{ProviderCredential, apply_provider_request_auth_header},
-        provider_http::{
-            ANTHROPIC_BETA_HEADER, ANTHROPIC_MESSAGES_OPERATION, ANTHROPIC_VERSION_HEADER,
-            GeminiModelOperation, enforce_anthropic_version_header, gemini_operation_target_url,
-            join_base_url_and_operation_path, sanitize_gemini_request_headers,
-            validate_gemini_pre_auth_target,
+    service::{
+        channel_adapter::{
+            ChannelAdapterError, ChannelRequestMode, ChannelRequestTarget,
+            apply_channel_request_authentication, resolve_channel_request_target,
         },
+        provider_credential::ProviderCredential,
         upstream_response::apply_upstream_accept_encoding,
     },
-    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
-    cyder_domain::request_patch::{
-        RuntimeResolvedRequestPatch, is_unsupported_observability_header,
-    },
-    cyder_domain::usage::UsageProducerProfile,
-    cyder_transform::{
-        TransformFailure, TransformSuccess, finalize_request_data, merge_transform_summaries,
-        transform_failure, transform_request_data,
-        validate_final_generation_request_for_downstream,
-    },
 };
-
-#[cfg(test)]
-use crate::service::provider_http::ANTHROPIC_VERSION;
-use cyder_tools::log::debug;
+use cyder_domain::{
+    channel::ChannelApiId,
+    enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
+    request_patch::RuntimeResolvedRequestPatch,
+    usage::UsageProducerProfile,
+};
 
 pub(in crate::proxy) struct MaterializedRequest {
     pub final_url: String,
@@ -60,110 +45,240 @@ pub(in crate::proxy) struct MaterializedRequest {
     pub response_mode: ProxyResponseMode,
     pub usage_profile: UsageProducerProfile,
     pub input_image_count: i64,
+    pub channel_target: ChannelRequestTarget,
 }
 
-pub(in crate::proxy) struct PreflightGenerationFailure {
-    pub transform_failure: TransformFailure,
-    pub proxy_error: ProxyError,
+fn adapter_error(error: ChannelAdapterError) -> ProxyError {
+    ProxyError::gateway(
+        ProxyErrorCode::ProviderConfigurationError,
+        ExecutionStage::Materialize,
+        ResponseVisibility::NotVisible,
+        None,
+        format!("failed to materialize selected Channel API: {error}"),
+    )
 }
 
-struct PreparedGenerationRequest {
-    final_url: String,
-    final_headers: HeaderMap,
-    final_body_value: Value,
+fn patch_validation_error(path: &str, reason: &str) -> ProxyError {
+    ProxyError::gateway(
+        ProxyErrorCode::ProviderConfigurationError,
+        ExecutionStage::Patch,
+        ResponseVisibility::NotVisible,
+        None,
+        format!("final patched request is invalid at {path}: {reason}"),
+    )
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum GenerationPrepareKind {
-    Llm { path: &'static str },
-    Gemini { operation: GeminiModelOperation },
-}
-
-fn select_generation_prepare_kind(
+fn build_headers(
+    original: &HeaderMap,
+    downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
-    is_stream: bool,
-) -> Result<GenerationPrepareKind, ProxyError> {
-    match upstream_protocol {
-        UpstreamProtocol::Openai => Ok(GenerationPrepareKind::Llm {
-            path: "chat/completions",
-        }),
-        UpstreamProtocol::Responses => Ok(GenerationPrepareKind::Llm { path: "responses" }),
-        UpstreamProtocol::Anthropic => Ok(GenerationPrepareKind::Llm {
-            path: ANTHROPIC_MESSAGES_OPERATION,
-        }),
-        UpstreamProtocol::Gemini => Ok(GenerationPrepareKind::Gemini {
-            operation: if is_stream {
-                GeminiModelOperation::StreamGenerateContent
-            } else {
-                GeminiModelOperation::GenerateContent
-            },
-        }),
+) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (name, value) in original {
+        if name != HOST
+            && name != CONTENT_LENGTH
+            && name != ACCEPT_ENCODING
+            && name != TRANSFER_ENCODING
+            && name != COOKIE
+            && name != PROXY_AUTHORIZATION
+            && name != AUTHORIZATION
+            && name != "api-key"
+            && name != "x-api-key"
+            && name != "x-goog-api-key"
+            && name != "anthropic-version"
+            && (name != "anthropic-beta"
+                || (downstream_protocol == DownstreamProtocol::Anthropic
+                    && upstream_protocol == UpstreamProtocol::Anthropic))
+            && name != X_REQUEST_ID
+            && name != X_CLIENT_REQUEST_ID
+            && !cyder_domain::request_patch::is_unsupported_observability_header(name.as_str())
+        {
+            headers.insert(name.clone(), value.clone());
+        }
     }
+    remove_unsupported_observability_headers(&mut headers);
+    headers
 }
 
-fn build_gemini_operation_url(
-    source: &CacheUpstreamSource,
-    real_model_name: &str,
-    operation: GeminiModelOperation,
-) -> Result<Url, ProxyError> {
-    gemini_operation_target_url(&source.base_url, real_model_name, operation).map_err(|error| {
+fn upstream_model(target: &ExecutionTarget) -> &str {
+    target
+        .model
+        .real_model_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&target.model.model_name)
+}
+
+fn resolve_target(
+    target: &ExecutionTarget,
+    mode: ChannelRequestMode,
+) -> Result<ChannelRequestTarget, ProxyError> {
+    let channel_target = resolve_channel_request_target(
+        &target.provider.channel_config,
+        target.channel_api.identity(),
+        upstream_model(target),
+        mode,
+    )
+    .map_err(adapter_error)?;
+    debug_assert_eq!(
+        channel_target.request_contract(),
+        target.channel_api.request_contract()
+    );
+    Ok(channel_target)
+}
+
+fn serialize_body(body: &Value) -> Result<Bytes, ProxyError> {
+    serde_json::to_vec(body).map(Bytes::from).map_err(|error| {
+        protocol_transform_error(
+            ExecutionStage::Materialize,
+            ResponseVisibility::NotVisible,
+            "Failed to serialize final request body",
+            error,
+        )
+    })
+}
+
+pub(in crate::proxy) async fn materialize_generation_request(
+    target: &ExecutionTarget,
+    is_stream: bool,
+    original_headers: &HeaderMap,
+) -> Result<MaterializedRequest, ProxyError> {
+    let assessment = target.channel_api.generation_assessment().ok_or_else(|| {
         ProxyError::gateway(
             ProxyErrorCode::ProviderConfigurationError,
             ExecutionStage::Materialize,
             ResponseVisibility::NotVisible,
             None,
-            format!("failed to resolve Gemini target URL: {error}"),
+            "generation execution plan is missing its frozen Transform assessment",
         )
+    })?;
+    let channel_target = resolve_target(
+        target,
+        if is_stream {
+            ChannelRequestMode::Stream
+        } else {
+            ChannelRequestMode::NonStream
+        },
+    )?;
+    let mut body = assessment.payload().clone();
+    let mut url = channel_target.url().clone();
+    let mut headers = build_headers(
+        original_headers,
+        target.downstream_protocol,
+        channel_target.upstream_protocol(),
+    );
+    let patches = target
+        .channel_api
+        .request_patch()
+        .map(|evaluation| {
+            evaluation
+                .effective_rules
+                .iter()
+                .cloned()
+                .map(RuntimeResolvedRequestPatch::from)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    apply_request_patches(&mut body, &mut url, &mut headers, &patches)?;
+    assessment
+        .validate_after_patch(&body)
+        .map_err(|error| patch_validation_error(error.path, error.reason))?;
+    apply_upstream_accept_encoding(&mut headers, is_stream);
+    let upstream_protocol = channel_target.upstream_protocol();
+    let input_image_count = materialized_input_image_count(upstream_protocol, &body)?;
+    let usage_profile =
+        UsageProducerProfile::for_request(upstream_protocol, RequestOperation::Generation)
+            .map_err(|error| usage_profile_error(error.to_string()))?;
+    Ok(MaterializedRequest {
+        final_url: url.to_string(),
+        final_headers: headers,
+        final_body: serialize_body(&body)?,
+        response_mode: ProxyResponseMode::Generation {
+            downstream_protocol: target.downstream_protocol,
+            upstream_protocol,
+        },
+        usage_profile,
+        input_image_count,
+        channel_target,
     })
 }
 
-fn build_new_headers(
-    pre_headers: &HeaderMap,
-    downstream_protocol: DownstreamProtocol,
-    upstream_protocol: UpstreamProtocol,
-) -> Result<HeaderMap, ProxyError> {
-    let mut headers = reqwest::header::HeaderMap::new();
-    for (name, value) in pre_headers.iter() {
-        if name != HOST
-            && name != CONTENT_LENGTH
-            && name != ACCEPT_ENCODING
-            && name != AUTHORIZATION
-            && name != "x-api-key"
-            && name != "x-goog-api-key"
-            && name != ANTHROPIC_VERSION_HEADER
-            && !is_unsupported_observability_header(name.as_str())
-            && (name != ANTHROPIC_BETA_HEADER
-                || (downstream_protocol == DownstreamProtocol::Anthropic
-                    && upstream_protocol == UpstreamProtocol::Anthropic))
-            && name != X_REQUEST_ID
-            && name != X_CLIENT_REQUEST_ID
-        {
-            headers.insert(name.clone(), value.clone());
+pub(in crate::proxy) async fn materialize_utility_request(
+    target: &ExecutionTarget,
+    operation: &UtilityOperation,
+    mut data: Value,
+    original_headers: &HeaderMap,
+) -> Result<MaterializedRequest, ProxyError> {
+    match (
+        operation.request_operation,
+        target.channel_api.identity().api_id,
+    ) {
+        (
+            RequestOperation::Embedding,
+            ChannelApiId::Embeddings | ChannelApiId::OpenaiEmbeddings,
+        ) => {
+            validate_embeddings_request(&data, target.channel_api.identity())?;
+        }
+        (RequestOperation::Rerank, ChannelApiId::Rerank) => {
+            validate_rerank_request(&data, target.channel_api.identity())?;
+        }
+        (RequestOperation::CountTokens, ChannelApiId::CountTokens) => {
+            validate_gemini_count_tokens_request(&data)?;
+        }
+        _ => {
+            return Err(ProxyError::gateway(
+                ProxyErrorCode::UnsupportedCapabilityError,
+                ExecutionStage::Capability,
+                ResponseVisibility::NotVisible,
+                None,
+                "selected Channel API does not implement the requested utility operation",
+            ));
         }
     }
-    if upstream_protocol == UpstreamProtocol::Anthropic {
-        enforce_anthropic_version_header(&mut headers);
+    if matches!(
+        operation.request_operation,
+        RequestOperation::Embedding | RequestOperation::Rerank
+    ) {
+        if let Some(object) = data.as_object_mut() {
+            object.insert(
+                "model".to_string(),
+                Value::String(upstream_model(target).to_string()),
+            );
+        }
     }
-    Ok(headers)
+    let channel_target = resolve_target(target, ChannelRequestMode::NonStream)?;
+    let mut headers = build_headers(
+        original_headers,
+        operation.downstream_protocol,
+        channel_target.upstream_protocol(),
+    );
+    apply_upstream_accept_encoding(&mut headers, false);
+    let upstream_protocol = channel_target.upstream_protocol();
+    let usage_profile =
+        UsageProducerProfile::for_request(upstream_protocol, operation.request_operation)
+            .map_err(|error| usage_profile_error(error.to_string()))?;
+    let input_image_count = materialized_input_image_count(upstream_protocol, &data)?;
+    Ok(MaterializedRequest {
+        final_url: channel_target.url().to_string(),
+        final_headers: headers,
+        final_body: serialize_body(&data)?,
+        response_mode: ProxyResponseMode::Utility {
+            downstream_protocol: operation.downstream_protocol,
+            upstream_protocol,
+            kind: operation.response_kind(),
+        },
+        usage_profile,
+        input_image_count,
+        channel_target,
+    })
 }
 
 pub(in crate::proxy) fn apply_provider_authentication(
     headers: &mut HeaderMap,
-    source: &CacheUpstreamSource,
-    upstream_protocol: UpstreamProtocol,
+    target: &ChannelRequestTarget,
     credential: &ProviderCredential,
 ) -> Result<(), ProxyError> {
-    apply_provider_request_auth_header(headers, source, upstream_protocol, credential).map_err(
-        |error| {
-            ProxyError::gateway(
-                ProxyErrorCode::ProviderConfigurationError,
-                ExecutionStage::Materialize,
-                ResponseVisibility::NotVisible,
-                None,
-                error.to_string(),
-            )
-        },
-    )
+    apply_channel_request_authentication(headers, target, credential).map_err(adapter_error)
 }
 
 pub(in crate::proxy) fn apply_gateway_request_identity(
@@ -177,409 +292,6 @@ pub(in crate::proxy) fn apply_gateway_request_identity(
         HeaderValue::from_str(request_context.request_id.as_str())
             .expect("generated request id must be a valid header value"),
     );
-}
-
-fn resolve_real_model_name(model: &CacheModel) -> &str {
-    model
-        .real_model_name
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&model.model_name)
-}
-
-fn ensure_request_body_object(data: &mut Value) {
-    if !matches!(data, Value::Object(_)) {
-        *data = Value::Object(Map::new());
-    }
-}
-
-async fn prepare_llm_request(
-    provider: &CacheProvider,
-    source: &CacheUpstreamSource,
-    model: &CacheModel,
-    mut data: Value,
-    original_headers: &HeaderMap,
-    request_patches: &[RuntimeResolvedRequestPatch],
-    downstream_protocol: DownstreamProtocol,
-    upstream_protocol: UpstreamProtocol,
-    path: &str,
-    resolved_target_url: Option<&str>,
-) -> Result<(String, HeaderMap, Value), ProxyError> {
-    debug!(
-        "Preparing LLM request for provider: {}, model: {}",
-        provider.name, model.model_name
-    );
-
-    let target_url = match resolved_target_url {
-        Some(target_url) => target_url.to_string(),
-        None => join_base_url_and_operation_path(&source.base_url, path).map_err(|error| {
-            ProxyError::gateway(
-                ProxyErrorCode::ProviderConfigurationError,
-                ExecutionStage::Materialize,
-                ResponseVisibility::NotVisible,
-                None,
-                format!("failed to resolve target URL: {error}"),
-            )
-        })?,
-    };
-    let mut url = Url::parse(&target_url).map_err(|error| {
-        ProxyError::gateway(
-            ProxyErrorCode::ProviderConfigurationError,
-            ExecutionStage::Materialize,
-            ResponseVisibility::NotVisible,
-            None,
-            format!("failed to parse target url: {error}"),
-        )
-    })?;
-    let mut headers = build_new_headers(original_headers, downstream_protocol, upstream_protocol)?;
-
-    ensure_request_body_object(&mut data);
-    if let Value::Object(obj) = &mut data {
-        obj.insert("model".to_string(), json!(resolve_real_model_name(model)));
-    }
-
-    data = finalize_request_data(data, upstream_protocol, &source.profile_type, path);
-    apply_request_patches(&mut data, &mut url, &mut headers, request_patches)?;
-    if upstream_protocol == UpstreamProtocol::Anthropic {
-        enforce_anthropic_version_header(&mut headers);
-    }
-
-    Ok((url.to_string(), headers, data))
-}
-
-async fn prepare_generation_request(
-    provider: &CacheProvider,
-    source: &CacheUpstreamSource,
-    model: &CacheModel,
-    data: Value,
-    original_headers: &HeaderMap,
-    request_patches: &[RuntimeResolvedRequestPatch],
-    downstream_protocol: DownstreamProtocol,
-    upstream_protocol: UpstreamProtocol,
-    is_stream: bool,
-    operation_url: Option<&str>,
-) -> Result<PreparedGenerationRequest, ProxyError> {
-    match select_generation_prepare_kind(upstream_protocol, is_stream)? {
-        GenerationPrepareKind::Llm { path } => {
-            let (final_url, final_headers, final_body_value) = prepare_llm_request(
-                provider,
-                source,
-                model,
-                data,
-                original_headers,
-                request_patches,
-                downstream_protocol,
-                upstream_protocol,
-                path,
-                operation_url,
-            )
-            .await?;
-            Ok(PreparedGenerationRequest {
-                final_url,
-                final_headers,
-                final_body_value,
-            })
-        }
-        GenerationPrepareKind::Gemini { operation } => {
-            let (final_url, final_headers, final_body_value) = prepare_gemini_generation_request(
-                provider,
-                source,
-                model,
-                data,
-                original_headers,
-                request_patches,
-                operation,
-            )
-            .await?;
-            Ok(PreparedGenerationRequest {
-                final_url,
-                final_headers,
-                final_body_value,
-            })
-        }
-    }
-}
-
-async fn prepare_simple_gemini_request(
-    provider: &CacheProvider,
-    source: &CacheUpstreamSource,
-    model: &CacheModel,
-    mut data: Value,
-    original_headers: &HeaderMap,
-    request_patches: &[RuntimeResolvedRequestPatch],
-    operation: GeminiModelOperation,
-) -> Result<(String, HeaderMap, Value), ProxyError> {
-    debug!(
-        "Preparing simple Gemini request for provider: {}, model: {}, action: {}",
-        provider.name,
-        model.model_name,
-        operation.action()
-    );
-
-    let real_model_name = resolve_real_model_name(model);
-    let mut url = build_gemini_operation_url(source, real_model_name, operation)?;
-    let mut headers = sanitize_gemini_request_headers(original_headers);
-    remove_unsupported_observability_headers(&mut headers);
-    apply_request_patches(&mut data, &mut url, &mut headers, request_patches)?;
-    validate_gemini_pre_auth_target(&url, &headers, operation).map_err(|error| {
-        ProxyError::gateway(
-            ProxyErrorCode::ProviderConfigurationError,
-            ExecutionStage::Patch,
-            ResponseVisibility::NotVisible,
-            None,
-            format!("final Gemini target validation failed: {error}"),
-        )
-    })?;
-
-    Ok((url.to_string(), headers, data))
-}
-
-async fn prepare_gemini_generation_request(
-    provider: &CacheProvider,
-    source: &CacheUpstreamSource,
-    model: &CacheModel,
-    mut data: Value,
-    original_headers: &HeaderMap,
-    request_patches: &[RuntimeResolvedRequestPatch],
-    operation: GeminiModelOperation,
-) -> Result<(String, HeaderMap, Value), ProxyError> {
-    debug!(
-        "Preparing Gemini LLM request for provider: {}, model: {}",
-        provider.name, model.model_name
-    );
-
-    let real_model_name = resolve_real_model_name(model);
-    debug_assert!(matches!(
-        operation,
-        GeminiModelOperation::GenerateContent | GeminiModelOperation::StreamGenerateContent
-    ));
-    let mut url = build_gemini_operation_url(source, real_model_name, operation)?;
-    let mut headers = sanitize_gemini_request_headers(original_headers);
-    remove_unsupported_observability_headers(&mut headers);
-
-    apply_request_patches(&mut data, &mut url, &mut headers, request_patches)?;
-    validate_gemini_pre_auth_target(&url, &headers, operation).map_err(|error| {
-        ProxyError::gateway(
-            ProxyErrorCode::ProviderConfigurationError,
-            ExecutionStage::Patch,
-            ResponseVisibility::NotVisible,
-            None,
-            format!("final Gemini target validation failed: {error}"),
-        )
-    })?;
-
-    Ok((url.to_string(), headers, data))
-}
-
-pub(in crate::proxy) async fn materialize_generation_request(
-    target: &ExecutionTarget,
-    data: Value,
-    downstream_protocol: DownstreamProtocol,
-    is_stream: bool,
-    original_headers: &HeaderMap,
-    request_patches: &[RuntimeResolvedRequestPatch],
-    operation_url: Option<&str>,
-) -> Result<MaterializedRequest, ProxyError> {
-    let upstream_protocol = target.upstream_protocol;
-    let mut prepared_request = prepare_generation_request(
-        &target.provider,
-        &target.upstream_source,
-        &target.model,
-        data,
-        original_headers,
-        request_patches,
-        downstream_protocol,
-        upstream_protocol,
-        is_stream,
-        operation_url,
-    )
-    .await?;
-    if let Err(error) = validate_final_generation_request_for_downstream(
-        &prepared_request.final_body_value,
-        downstream_protocol,
-        upstream_protocol,
-        &target.upstream_source.profile_type,
-    ) {
-        return Err(ProxyError::gateway(
-            ProxyErrorCode::ProviderConfigurationError,
-            ExecutionStage::Patch,
-            ResponseVisibility::NotVisible,
-            None,
-            format!("final target Profile validation failed at {error}"),
-        ));
-    }
-    apply_upstream_accept_encoding(&mut prepared_request.final_headers, is_stream);
-    let final_url = prepared_request.final_url;
-    let final_body_value = prepared_request.final_body_value;
-    let input_image_count = materialized_input_image_count(upstream_protocol, &final_body_value)?;
-    let usage_profile = UsageProducerProfile::for_request(
-        upstream_protocol,
-        cyder_domain::enums::RequestOperation::Generation,
-    )
-    .map_err(|error| usage_profile_error(error.to_string()))?;
-    let final_body = Bytes::from(serde_json::to_vec(&final_body_value).map_err(|err| {
-        protocol_transform_error(
-            ExecutionStage::Materialize,
-            ResponseVisibility::NotVisible,
-            "Failed to serialize final request body",
-            err,
-        )
-    })?);
-    Ok(MaterializedRequest {
-        final_url,
-        final_headers: prepared_request.final_headers,
-        final_body,
-        response_mode: ProxyResponseMode::Generation {
-            downstream_protocol,
-            upstream_protocol,
-        },
-        usage_profile,
-        input_image_count,
-    })
-}
-
-pub(in crate::proxy) fn preflight_generation_request(
-    transform_context: &cyder_transform::TransformContext,
-    target: &ExecutionTarget,
-    data: Value,
-    downstream_protocol: DownstreamProtocol,
-    is_stream: bool,
-) -> Result<TransformSuccess<Value>, PreflightGenerationFailure> {
-    let mut transformed = transform_request_data(
-        transform_context,
-        data,
-        downstream_protocol,
-        target.upstream_protocol,
-        is_stream,
-    )
-    .map_err(|transform_failure| PreflightGenerationFailure {
-        proxy_error: classify_transform_failure(&transform_failure, ResponseVisibility::NotVisible),
-        transform_failure,
-    })?;
-
-    if matches!(
-        target.upstream_protocol,
-        UpstreamProtocol::Openai | UpstreamProtocol::Responses | UpstreamProtocol::Anthropic
-    ) {
-        if let Value::Object(object) = &mut transformed.value {
-            object.insert(
-                "model".to_string(),
-                json!(resolve_real_model_name(&target.model)),
-            );
-            if target.upstream_protocol == UpstreamProtocol::Responses {
-                object.insert("stream".to_string(), json!(is_stream));
-            }
-        }
-    }
-
-    if let Err(error) = validate_final_generation_request_for_downstream(
-        &transformed.value,
-        downstream_protocol,
-        target.upstream_protocol,
-        &target.upstream_source.profile_type,
-    ) {
-        let mut transform_failure = transform_failure(
-            TransformFailureOrigin::DownstreamInput,
-            TransformPhase::RequestEncode,
-            TransformSemanticUnit::RequestEnvelope,
-            TransformReasonCode::InvalidProtocolShape,
-            None,
-        );
-        transform_failure.summary =
-            merge_transform_summaries([transformed.summary.clone(), transform_failure.summary]);
-        return Err(PreflightGenerationFailure {
-            proxy_error: ProxyError::gateway(
-                ProxyErrorCode::InvalidRequestError,
-                ExecutionStage::Parse,
-                ResponseVisibility::NotVisible,
-                None,
-                format!("target Profile validation failed at {error}"),
-            ),
-            transform_failure,
-        });
-    }
-
-    Ok(transformed)
-}
-
-#[cfg(test)]
-mod tests;
-
-pub(in crate::proxy) async fn materialize_utility_request(
-    target: &ExecutionTarget,
-    operation: &UtilityOperation,
-    data: Value,
-    original_headers: &HeaderMap,
-    operation_url: Option<&str>,
-) -> Result<MaterializedRequest, ProxyError> {
-    match operation.upstream_operation() {
-        Some(crate::service::upstream_profile::UpstreamOperation::Embeddings) => {
-            validate_embeddings_request(&data, target.upstream_source.profile_type)?;
-        }
-        Some(crate::service::upstream_profile::UpstreamOperation::Rerank) => {
-            validate_rerank_request(&data, target.upstream_source.profile_type)?;
-        }
-        Some(crate::service::upstream_profile::UpstreamOperation::ChatCompletions) | None => {}
-    }
-    if operation.protocol == UtilityProtocol::GeminiCompatible {
-        validate_gemini_count_tokens_request(&data)?;
-    }
-    let (final_url, mut final_headers, final_body_value) = match operation.protocol {
-        UtilityProtocol::OpenaiCompatible => {
-            prepare_llm_request(
-                &target.provider,
-                &target.upstream_source,
-                &target.model,
-                data,
-                original_headers,
-                &[],
-                operation.downstream_protocol,
-                target.upstream_protocol,
-                &operation.downstream_path,
-                operation_url,
-            )
-            .await?
-        }
-        UtilityProtocol::GeminiCompatible => {
-            prepare_simple_gemini_request(
-                &target.provider,
-                &target.upstream_source,
-                &target.model,
-                data,
-                original_headers,
-                &[],
-                GeminiModelOperation::CountTokens,
-            )
-            .await?
-        }
-    };
-    apply_upstream_accept_encoding(&mut final_headers, false);
-    let input_image_count =
-        materialized_input_image_count(target.upstream_protocol, &final_body_value)?;
-    let usage_profile =
-        UsageProducerProfile::for_request(target.upstream_protocol, operation.request_operation)
-            .map_err(|error| usage_profile_error(error.to_string()))?;
-    let final_body = Bytes::from(serde_json::to_vec(&final_body_value).map_err(|err| {
-        protocol_transform_error(
-            ExecutionStage::Materialize,
-            ResponseVisibility::NotVisible,
-            "Failed to serialize final request body",
-            err,
-        )
-    })?);
-
-    Ok(MaterializedRequest {
-        final_url,
-        final_headers,
-        final_body,
-        response_mode: ProxyResponseMode::Utility {
-            downstream_protocol: operation.downstream_protocol,
-            upstream_protocol: target.upstream_protocol,
-            kind: operation.response_kind(),
-        },
-        usage_profile,
-        input_image_count,
-    })
 }
 
 fn usage_profile_error(reason: String) -> ProxyError {
@@ -640,3 +352,6 @@ fn is_gemini_image_part(part: &Value) -> bool {
                 .is_some_and(|mime| mime.starts_with("image/"))
         })
 }
+
+#[cfg(test)]
+mod tests;

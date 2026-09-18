@@ -9,10 +9,10 @@ use super::{
     cost_fact::{CostFactRow, decode_aggregate as decode_cost_fact},
     cost_usd::{CostUsdFactRow, PersistedUsdCostFact, decode_fact_row as decode_cost_usd_fact},
     error::PersistenceError,
-    reported_cost_evidence::{
-        ReportedCostEvidenceRow, decode_row as decode_reported_cost_evidence,
+    request_record::{
+        RequestChannelApiHistory, RequestChannelApiSnapshotRow, TerminalRequestRecordDetailRow,
+        TerminalRequestRecordRow, decode_channel_snapshot,
     },
-    request_record::{TerminalRequestRecordDetailRow, TerminalRequestRecordRow},
     runtime::{
         DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
     },
@@ -22,6 +22,7 @@ use {
     crate::db_object_no_default,
     crate::schema::db_enum::{DbNullableUpstreamProtocol, DbRequestOperation},
     cyder_domain::canonical::ContentDigest,
+    cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
     cyder_domain::cost::{
         analysis::{
             COST_ANALYSIS_MEASURE_DETAIL_SCHEMA_VERSION_V1, CostAnalysisFilter,
@@ -52,8 +53,7 @@ pub struct RequestProjectionSource {
     pub provider_version_id: Option<i64>,
     pub model_id: Option<i64>,
     pub model_version_id: Option<i64>,
-    pub source_id: Option<i64>,
-    pub source_version_id: Option<i64>,
+    pub channel_api: Option<RequestChannelApiHistory>,
     pub provider_credential_id: Option<i64>,
     pub logical_model_id: Option<i64>,
     pub logical_model_version_id: Option<i64>,
@@ -76,6 +76,7 @@ impl RequestProjectionSource {
         row: &TerminalRequestRecordRow,
         detail: &TerminalRequestRecordDetailRow,
         model_kind: Option<ModelKind>,
+        snapshot: Option<RequestChannelApiSnapshotRow>,
     ) -> Result<Self, CostAnalysisRepositoryError> {
         if !matches!(
             row.requested_model_namespace.as_str(),
@@ -89,6 +90,75 @@ impl RequestProjectionSource {
         if detail.request_record_id != row.record_id {
             return Err(integrity("RequestRecord parent/detail identity mismatch"));
         }
+        match (
+            detail.upstream_request_sent_at,
+            row.upstream_request_sent_after_ms,
+        ) {
+            (None, None) if row.upstream_protocol.is_none() => {}
+            (Some(_sent), Some(offset)) if offset >= 0 && offset <= row.total_duration_ms => {}
+            _ => {
+                return Err(integrity(
+                    "projection dispatch wall time/offset shape mismatch",
+                ));
+            }
+        }
+        let channel_api = match (row.channel_snapshot_record_id, snapshot) {
+            (None, None)
+                if row.provider_credential_id.is_none()
+                    && row.upstream_request_sent_after_ms.is_none() =>
+            {
+                None
+            }
+            (Some(marker), Some(snapshot))
+                if marker == row.record_id && snapshot.request_record_id == row.record_id =>
+            {
+                let api = decode_channel_snapshot(snapshot)
+                    .map_err(|_| integrity("invalid frozen channel API projection source"))?;
+                let identity = api.identity;
+                let downstream_wire = match row.downstream_protocol {
+                    DownstreamProtocol::Openai => UpstreamProtocol::Openai,
+                    DownstreamProtocol::Responses => UpstreamProtocol::Responses,
+                    DownstreamProtocol::Anthropic => UpstreamProtocol::Anthropic,
+                    DownstreamProtocol::Gemini => UpstreamProtocol::Gemini,
+                };
+                if Some(identity.provider_id()) != row.provider_id
+                    || Some(identity.provider_version_id()) != row.provider_version_id
+                    || Some(identity.model_id()) != row.model_id
+                    || Some(identity.model_version_id()) != row.model_version_id
+                    || identity.request_contract().operation() != row.operation
+                    || api.selection_reason
+                        == cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
+                        && identity.request_contract().wire_protocol() != downstream_wire
+                    || api
+                        .provider_credential
+                        .as_ref()
+                        .map(|credential| credential.id)
+                        != row.provider_credential_id
+                    || row
+                        .upstream_protocol
+                        .is_some_and(|wire| wire != identity.request_contract().wire_protocol())
+                    || row.upstream_request_sent_after_ms.is_some()
+                        && (api.provider_credential.is_none()
+                            || api.actual_upstream_method.is_none()
+                            || api.actual_upstream_url.is_none()
+                            || row.operation == RequestOperation::Generation
+                                && !api
+                                    .request_patch
+                                    .as_ref()
+                                    .is_some_and(|patch| patch.executable))
+                {
+                    return Err(integrity(
+                        "frozen channel API projection owner/dispatch mismatch",
+                    ));
+                }
+                Some(api)
+            }
+            _ => {
+                return Err(integrity(
+                    "missing or extraneous frozen channel API projection source",
+                ));
+            }
+        };
         Ok(Self {
             request_record_id: row.record_id,
             request_id: row.request_id.clone(),
@@ -99,8 +169,7 @@ impl RequestProjectionSource {
             provider_version_id: row.provider_version_id,
             model_id: row.model_id,
             model_version_id: row.model_version_id,
-            source_id: row.source_id,
-            source_version_id: row.source_version_id,
+            channel_api,
             provider_credential_id: row.provider_credential_id,
             logical_model_id: row.logical_model_id,
             logical_model_version_id: row.logical_model_version_id,
@@ -133,7 +202,6 @@ pub struct CostAnalysisSourceSnapshot {
     pub usage: Option<UsageFact>,
     pub latest_cost_fact: LatestCostFactSource,
     pub latest_usd_cost_fact: LatestUsdCostFactSource,
-    pub reported: Option<super::reported_cost_evidence::PersistedReportedCostEvidence>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,7 +221,6 @@ mod source_postgres_models {
     pub(super) use super::_postgres_model::*;
     pub(super) use crate::cost_fact::_postgres_model::*;
     pub(super) use crate::cost_usd::_postgres_model::*;
-    pub(super) use crate::reported_cost_evidence::_postgres_model::*;
     pub(super) use crate::request_record::_postgres_model::*;
     pub(super) use crate::usage_fact::_postgres_model::*;
 }
@@ -162,7 +229,6 @@ mod source_sqlite_models {
     pub(super) use super::_sqlite_model::*;
     pub(super) use crate::cost_fact::_sqlite_model::*;
     pub(super) use crate::cost_usd::_sqlite_model::*;
-    pub(super) use crate::reported_cost_evidence::_sqlite_model::*;
     pub(super) use crate::request_record::_sqlite_model::*;
     pub(super) use crate::usage_fact::_sqlite_model::*;
 }
@@ -182,7 +248,6 @@ db_object_no_default! {
         pub api_key_id: i64,
         pub provider_id: Option<i64>,
         pub model_id: Option<i64>,
-        pub source_id: Option<i64>,
         pub logical_model_id: Option<i64>,
         pub requested_model_namespace: String,
         pub requested_model_variant: String,
@@ -196,6 +261,8 @@ db_object_no_default! {
         pub usage_finality: Option<i16>,
         pub rating_status: Option<String>,
         pub local_currency_code: Option<String>,
+        pub channel_type: Option<String>,
+        pub api_id: Option<String>,
     }
 
     #[derive(Queryable, Selectable, Insertable, Identifiable, Debug, Clone, PartialEq, Eq)]
@@ -223,10 +290,6 @@ db_object_no_default! {
         pub image_output_tokens_source: Option<i16>,
         pub calculated_amount_picos: Option<i64>,
         pub known_subtotal_amount_picos: Option<i64>,
-        pub reported_profile: String,
-        pub reported_state: String,
-        pub reported_currency_code: Option<String>,
-        pub reported_amount_picos: Option<i64>,
         pub detail_schema_version: i16,
         pub detail_sha256: Vec<u8>,
         pub detail_payload: String,
@@ -358,7 +421,6 @@ pub struct CostAnalysisLiveEntities {
     provider_ids: BTreeSet<i64>,
     model_ids: BTreeSet<i64>,
     logical_model_ids: BTreeSet<i64>,
-    source_provider_ids: BTreeMap<i64, i64>,
     rate_card_ids: BTreeSet<i64>,
 }
 
@@ -373,12 +435,6 @@ impl CostAnalysisLiveEntities {
 
     pub fn logical_model_exists(&self, id: Option<i64>) -> bool {
         id.is_some_and(|id| self.logical_model_ids.contains(&id))
-    }
-
-    pub fn source_exists(&self, id: Option<i64>, provider_id: Option<i64>) -> bool {
-        id.zip(provider_id).is_some_and(|(id, provider_id)| {
-            self.source_provider_ids.get(&id) == Some(&provider_id)
-        })
     }
 
     pub fn rate_card_exists(&self, id: Option<i64>) -> bool {
@@ -461,7 +517,7 @@ struct RawSourceBatch {
     usages: Vec<(UsageFactRow, RequestOperation, Option<UpstreamProtocol>)>,
     cost_facts: Vec<CostFactRow>,
     usd_cost_facts: Vec<CostUsdFactRow>,
-    reported: Vec<ReportedCostEvidenceRow>,
+    channel_apis: Vec<RequestChannelApiSnapshotRow>,
     model_kinds: BTreeMap<i64, ModelKind>,
     logical_model_kinds: BTreeMap<i64, ModelKind>,
 }
@@ -477,8 +533,16 @@ macro_rules! apply_cost_analysis_filters {
         if let Some(value) = $filters.model_id {
             $query = $query.filter(cost_analysis_request_projection::dsl::model_id.eq(value));
         }
-        if let Some(value) = $filters.source_id {
-            $query = $query.filter(cost_analysis_request_projection::dsl::source_id.eq(value));
+        if let Some(value) = $filters.channel_type {
+            $query = $query.filter(
+                cost_analysis_request_projection::dsl::channel_type
+                    .eq(channel_storage_name(value)?),
+            );
+        }
+        if let Some(value) = $filters.api_id {
+            $query = $query.filter(
+                cost_analysis_request_projection::dsl::api_id.eq(channel_storage_name(value)?),
+            );
         }
         if let Some(value) = $filters.logical_model_id {
             $query =
@@ -613,6 +677,38 @@ const fn rating_status_name(value: RatingStatus) -> &'static str {
 
 pub struct CostAnalysisRepository;
 
+fn channel_storage_name<T: Serialize>(value: T) -> Result<String, CostAnalysisRepositoryError> {
+    serde_json::to_value(value)
+        .map_err(|_| integrity("invalid channel/API filter"))?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| integrity("invalid channel/API filter"))
+}
+
+fn validate_projected_channel_api(
+    parent: &CostAnalysisRequestProjectionRow,
+) -> Result<(), CostAnalysisRepositoryError> {
+    match (&parent.channel_type, &parent.api_id) {
+        (None, None) if !parent.upstream_dispatched => Ok(()),
+        (Some(channel), Some(api)) if parent.provider_id.is_some() && parent.model_id.is_some() => {
+            let channel_type: ChannelType =
+                serde_json::from_value(serde_json::Value::String(channel.clone()))
+                    .map_err(|_| integrity("invalid projected channel type"))?;
+            let api_id: ChannelApiId =
+                serde_json::from_value(serde_json::Value::String(api.clone()))
+                    .map_err(|_| integrity("invalid projected API ID"))?;
+            ChannelApiIdentity {
+                channel_type,
+                api_id,
+            }
+            .definition()
+            .map_err(|_| integrity("projected API does not belong to its frozen channel"))?;
+            Ok(())
+        }
+        _ => Err(integrity("incomplete projected channel API identity")),
+    }
+}
+
 mod projection_write;
 mod query;
 mod rebuild;
@@ -625,15 +721,16 @@ fn validate_projection(
 ) -> Result<(), CostAnalysisRepositoryError> {
     let parent = &projection.parent;
     let measure = &projection.measure;
+    validate_projected_channel_api(parent)?;
     if parent.request_record_id <= 0
         || parent.projection_epoch <= 0
-        || !(0..=7).contains(&parent.source_presence_mask)
+        || !(0..=3).contains(&parent.source_presence_mask)
         || parent.source_fingerprint.len() != 32
         || parent.source_changed_at < 0
         || parent.projected_at < parent.source_changed_at
         || parent.cost_event_at < 0
         || parent.api_key_id <= 0
-        || [parent.provider_id, parent.model_id, parent.source_id]
+        || [parent.provider_id, parent.model_id]
             .into_iter()
             .flatten()
             .any(|value| value <= 0)
@@ -706,10 +803,7 @@ fn validate_projection(
     }
 
     let cost_present = parent.rating_status.is_some();
-    let reported_present = measure.reported_profile != "NONE";
-    let expected_mask = i16::from(usage_present)
-        | (i16::from(cost_present) << 1)
-        | (i16::from(reported_present) << 2);
+    let expected_mask = i16::from(usage_present) | (i16::from(cost_present) << 1);
     if parent.source_presence_mask != expected_mask {
         return Err(integrity("cost analysis source presence mask mismatch"));
     }
@@ -750,30 +844,6 @@ fn validate_projection(
     if !valid_local_shape {
         return Err(integrity("invalid cost analysis local amount shape"));
     }
-    let valid_reported_shape = match measure.reported_state.as_str() {
-        "NOT_CONFIGURED" => {
-            measure.reported_profile == "NONE"
-                && measure.reported_currency_code.is_none()
-                && measure.reported_amount_picos.is_none()
-        }
-        "ABSENT" | "INVALID" => {
-            measure.reported_profile != "NONE"
-                && measure.reported_currency_code.is_some()
-                && measure.reported_amount_picos.is_none()
-        }
-        "REPORTED" => {
-            measure.reported_profile != "NONE"
-                && measure.reported_currency_code.is_some()
-                && measure
-                    .reported_amount_picos
-                    .is_some_and(|value| value >= 0)
-        }
-        _ => false,
-    };
-    if !valid_reported_shape {
-        return Err(integrity("invalid cost analysis reported amount shape"));
-    }
-
     let valid_usd_shape = match measure.usd_coverage.as_deref() {
         None => measure.usd_amount_picos.is_none() && measure.usd_capture_source.is_none(),
         Some("COMPLETE" | "PARTIAL") => {
@@ -808,15 +878,10 @@ fn validate_analysis_query(
 ) -> Result<(), CostAnalysisRepositoryError> {
     if active_epoch <= 0
         || CostAnalysisTimeRange::try_new(range.start_time, range.end_time) != Ok(range)
-        || [
-            filters.api_key_id,
-            filters.provider_id,
-            filters.model_id,
-            filters.source_id,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|value| value <= 0)
+        || [filters.api_key_id, filters.provider_id, filters.model_id]
+            .into_iter()
+            .flatten()
+            .any(|value| value <= 0)
         || filters.validate().is_err()
     {
         return Err(integrity("invalid cost analysis query scope"));

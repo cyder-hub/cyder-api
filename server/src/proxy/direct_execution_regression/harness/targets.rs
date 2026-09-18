@@ -674,8 +674,6 @@ async fn assert_stream_failure_retains_usage_fact_with_rating(
         &router.app_state,
         log,
         expected_rating_status,
-        ReportedCostProfile::None,
-        ReportedCostState::Absent,
         case_name,
     )
     .await;

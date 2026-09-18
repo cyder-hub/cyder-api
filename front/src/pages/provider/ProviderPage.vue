@@ -31,7 +31,6 @@ const balanceDetailsProviderId = ref<number | null>(null);
 
 const {
   providers,
-  sourcesByProviderId,
   isLoading,
   error,
   providerRuntimeLevelMap,
@@ -45,10 +44,6 @@ const {
 
 const openProviderEdit = (provider: ProviderSummaryItem) => {
   void router.push(`/provider/edit/${provider.id}`);
-};
-
-const openProviderSources = (provider: ProviderSummaryItem) => {
-  void router.push({ path: `/provider/edit/${provider.id}`, query: { tab: "sources" } });
 };
 
 const openProviderRecords = (provider: ProviderSummaryItem) => {
@@ -150,7 +145,6 @@ const queryBalances = () => {
         class="md:hidden"
         :providers="providers"
         :runtime-levels="providerRuntimeLevelMap"
-        :sources-by-provider-id="sourcesByProviderId"
         :provider-state-label="providerStateLabel"
         :provider-state-class="providerStateClass"
         :runtime-level-label="runtimeLevelLabel"
@@ -158,7 +152,6 @@ const queryBalances = () => {
         :balances="balances"
         :balance-loading="balanceLoading"
         @edit="openProviderEdit"
-        @sources="openProviderSources"
         @records="openProviderRecords"
         @delete="deleteProvider"
         @balance-details="openBalanceDetails"
@@ -168,7 +161,6 @@ const queryBalances = () => {
         class="hidden md:block"
         :providers="providers"
         :runtime-levels="providerRuntimeLevelMap"
-        :sources-by-provider-id="sourcesByProviderId"
         :provider-state-label="providerStateLabel"
         :provider-state-class="providerStateClass"
         :runtime-level-label="runtimeLevelLabel"
@@ -176,7 +168,6 @@ const queryBalances = () => {
         :balances="balances"
         :balance-loading="balanceLoading"
         @edit="openProviderEdit"
-        @sources="openProviderSources"
         @records="openProviderRecords"
         @delete="deleteProvider"
         @balance-details="openBalanceDetails"

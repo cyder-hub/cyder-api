@@ -44,12 +44,14 @@ pub const MAX_PRICING_PAYLOAD_BYTES: usize = MAX_PRICING_ENVELOPE_CANONICAL_BYTE
     + MAX_PRICING_SCHEDULE_METADATA_CANONICAL_BYTES
     + crate::cost::rate_card::MAX_SCHEDULE_WINDOWS * MAX_PRICING_WINDOW_CANONICAL_BYTES;
 
+/// Frozen historical payload budget; not a current cost collection capability.
 pub const MAX_REPORTED_COST_PAYLOAD_BYTES: usize = 1_024
-    + crate::cost::rating::MAX_REPORTED_COST_RAW_SCALAR_CHARS
+    + crate::cost::rating::history::MAX_REPORTED_COST_RAW_SCALAR_CHARS
         * MAX_JSON_ESCAPE_BYTES_PER_INPUT_BYTE
-    + crate::cost::rating::MAX_REPORTED_COST_ERROR_CODE_CHARS
+    + crate::cost::rating::history::MAX_REPORTED_COST_ERROR_CODE_CHARS
         * MAX_JSON_ESCAPE_BYTES_PER_INPUT_BYTE
-    + crate::cost::rating::MAX_REPORTED_COST_DETAILS_BYTES * MAX_JSON_ESCAPE_BYTES_PER_INPUT_BYTE;
+    + crate::cost::rating::history::MAX_REPORTED_COST_DETAILS_BYTES
+        * MAX_JSON_ESCAPE_BYTES_PER_INPUT_BYTE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayloadKind {
@@ -284,12 +286,13 @@ mod tests {
     }
 
     #[test]
-    fn patch_and_reported_cost_bounds_are_explicit_safe_formulas() {
+    fn patch_and_historical_reported_cost_bounds_are_explicit_safe_formulas() {
         assert_eq!(MAX_REQUEST_PATCH_PAYLOAD_BYTES, 9_592_320);
         assert_eq!(MAX_REPORTED_COST_PAYLOAD_BYTES, 100_480);
         assert!(MAX_REQUEST_PATCH_PAYLOAD_BYTES > MAX_REQUEST_PATCH_VALUE_BYTES);
         assert!(
-            MAX_REPORTED_COST_PAYLOAD_BYTES > crate::cost::rating::MAX_REPORTED_COST_DETAILS_BYTES
+            MAX_REPORTED_COST_PAYLOAD_BYTES
+                > crate::cost::rating::history::MAX_REPORTED_COST_DETAILS_BYTES
         );
     }
 

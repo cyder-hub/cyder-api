@@ -16,7 +16,6 @@ import {
 import type {
   ProviderBalanceItemResult,
   ProviderSummaryItem,
-  UpstreamSource,
 } from "@/services/types";
 import ProviderBalanceCell from "./ProviderBalanceCell.vue";
 import type {
@@ -29,7 +28,6 @@ import type {
 
 defineProps<{
   providers: ProviderSummaryItem[];
-  sourcesByProviderId: Map<number, UpstreamSource[]>;
   runtimeLevels: ProviderRuntimeLevelMap;
   providerStateLabel: ProviderLabelResolver;
   providerStateClass: ProviderBadgeClassResolver;
@@ -41,7 +39,6 @@ defineProps<{
 
 defineEmits<{
   edit: [provider: ProviderSummaryItem];
-  sources: [provider: ProviderSummaryItem];
   records: [provider: ProviderSummaryItem];
   delete: [provider: ProviderSummaryItem];
   balanceDetails: [provider: ProviderSummaryItem];
@@ -68,13 +65,8 @@ const { t } = useI18n();
       </template>
 
       <div class="flex flex-wrap gap-1.5">
-        <Badge
-          v-for="source in sourcesByProviderId.get(provider.id) ?? []"
-          :key="source.id"
-          :variant="source.is_default ? 'default' : 'outline'"
-          :class="!source.is_enabled && 'opacity-50 line-through'"
-        >
-          {{ source.profile_type }}
+        <Badge variant="outline">
+          {{ t(`providerEditPage.channel.types.${provider.channel_type}`) }}
         </Badge>
       </div>
 
@@ -97,7 +89,6 @@ const { t } = useI18n();
           <DropdownMenuContent align="end">
             <DropdownMenuGroup>
               <DropdownMenuItem @select="$emit('edit', provider)">{{ t("common.edit") }}</DropdownMenuItem>
-              <DropdownMenuItem @select="$emit('sources', provider)">{{ t("providerPage.sources.manage") }}</DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>

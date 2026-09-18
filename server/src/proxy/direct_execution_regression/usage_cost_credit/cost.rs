@@ -221,9 +221,9 @@ fn cost_analysis_background_reconciliation_and_rebuild_preserve_concurrent_proxy
 }
 
 #[test]
-fn openrouter_invalid_reported_cost_does_not_change_response_or_local_cost() {
+fn unknown_usage_cost_extension_does_not_change_response_or_local_cost() {
     assert_openai_compatible_terminal_choice_usage(
-        "openrouter-openai-compatible-invalid-reported-cost",
+        "openai-compatible-unknown-usage-cost-extension",
         json!({
             "id": "gen-invalid-cost",
             "object": "chat.completion.chunk",
@@ -243,8 +243,6 @@ fn openrouter_invalid_reported_cost_does_not_change_response_or_local_cost() {
                 "completion_tokens_details": {"reasoning_tokens": 0}
             }
         }),
-        ReportedCostProfile::OpenrouterUsageCostUsd,
-        ReportedCostState::Invalid,
         18,
         13,
         0,

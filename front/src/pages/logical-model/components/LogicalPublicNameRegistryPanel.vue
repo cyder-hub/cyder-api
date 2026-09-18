@@ -55,7 +55,7 @@ defineEmits<{ refresh: [] }>();
         <div v-for="diagnostic in report.diagnostics" :key="`${diagnostic.key.kind}-${diagnostic.key.public_name}-${diagnostic.key.variant_ids.join('-')}`" class="border-t border-red-100 pt-2 first:border-0 first:pt-0">
           <p class="text-xs font-medium text-red-800">{{ $t(`publicNameImpact.diagnostic.${diagnostic.key.kind}`) }}</p>
           <p class="mt-1 break-all font-mono text-[11px] text-red-700">
-            {{ diagnostic.key.public_name || "-" }} · Logical {{ diagnostic.key.logical_model_ids.map((id) => `#${id}`).join(", ") || "-" }} · Source {{ diagnostic.key.source_ids.map((id) => `#${id}`).join(", ") || "-" }} · Variant {{ diagnostic.key.variant_ids.map((id) => `#${id}`).join(", ") || "-" }}
+            {{ diagnostic.key.public_name || "-" }} · Logical {{ diagnostic.key.logical_model_ids.map((id) => `#${id}`).join(", ") || "-" }} · Provider {{ diagnostic.key.provider_ids.map((id) => `#${id}`).join(", ") || "-" }} · Variant {{ diagnostic.key.variant_ids.map((id) => `#${id}`).join(", ") || "-" }}
           </p>
         </div>
       </div>
@@ -65,7 +65,7 @@ defineEmits<{ refresh: [] }>();
           <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div class="min-w-0">
               <p class="break-all font-mono text-sm font-medium text-gray-900">{{ family.base_name }}</p>
-              <p class="mt-1 text-xs text-gray-500">Logical #{{ family.logical_model_id }} · {{ $t("logicalModelPage.registry.sourceCount", { count: family.declared_source_ids.length }) }}</p>
+              <p class="mt-1 text-xs text-gray-500">Logical #{{ family.logical_model_id }} · Provider {{ family.provider_id ? `#${family.provider_id}` : "-" }} · {{ $t("logicalModelPage.registry.contractCount", { count: family.declared_request_contracts.length }) }}</p>
             </div>
             <Badge variant="outline" class="w-fit font-mono text-[11px]">{{ $t("logicalModelPage.registry.nameCount", { count: family.entries.length }) }}</Badge>
           </div>
@@ -75,7 +75,7 @@ defineEmits<{ refresh: [] }>();
             </Badge>
           </div>
           <div v-for="entry in family.entries.filter((item) => item.provenance.length)" :key="`${entry.public_name}-provenance`" class="mt-2 break-words font-mono text-[11px] text-gray-500">
-            {{ entry.public_name }}: {{ entry.provenance.map((item) => `Source #${item.source_id} / Variant #${item.variant_id}`).join(" · ") }}
+            {{ entry.public_name }}: {{ entry.provenance.map((item) => `Provider #${item.provider_id} / ${item.request_contract} / Variant #${item.variant_id}`).join(" · ") }}
           </div>
         </article>
       </div>

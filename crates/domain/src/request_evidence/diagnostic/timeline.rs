@@ -7,13 +7,13 @@ use crate::{
     canonical::{CanonicalJsonCodec, CanonicalJsonError, ContentDigest, ContentDigestError},
     payload::MAX_DIAGNOSTIC_PAYLOAD_BYTES,
     request_evidence::{
-        DiagnosticDetailV3, DiagnosticEventV3, DiagnosticValidationError, RequestRecordId,
+        DiagnosticDetailV4, DiagnosticEventV4, DiagnosticValidationError, RequestRecordId,
         TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformReasonCode,
         TransformSegmentV3,
     },
 };
 
-pub const DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1: u32 = 1;
+pub const DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2: u32 = 2;
 pub const DIAGNOSTIC_TIMELINE_DIGEST_DOMAIN: &str = "request-diagnostic-timeline";
 pub const MAX_TRANSFORM_ISSUE_PROJECTIONS_PER_SEGMENT: usize = 32;
 
@@ -113,19 +113,19 @@ pub struct DiagnosticTransformProjections {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiagnosticTimelineV1 {
+pub struct DiagnosticTimelineV2 {
     request_id: RequestRecordId,
-    events: Vec<DiagnosticEventV3>,
+    events: Vec<DiagnosticEventV4>,
     canonical_payload: String,
     digest: ContentDigest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DiagnosticTimelineWireV1 {
+struct DiagnosticTimelineWireV2 {
     schema_version: u32,
     request_id: RequestRecordId,
-    events: Vec<DiagnosticEventV3>,
+    events: Vec<DiagnosticEventV4>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -144,21 +144,21 @@ pub enum DiagnosticTimelineError {
     Digest(#[from] ContentDigestError),
 }
 
-impl DiagnosticTimelineV1 {
+impl DiagnosticTimelineV2 {
     pub fn from_final_events(
         request_id: RequestRecordId,
-        events: Vec<DiagnosticEventV3>,
+        events: Vec<DiagnosticEventV4>,
     ) -> Result<Self, DiagnosticTimelineError> {
         validate_events(&request_id, &events)?;
-        let wire = DiagnosticTimelineWireV1 {
-            schema_version: DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1,
+        let wire = DiagnosticTimelineWireV2 {
+            schema_version: DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2,
             request_id: request_id.clone(),
             events: events.clone(),
         };
         let canonical = timeline_codec().encode(&wire)?;
         let digest = ContentDigest::compute(
             DIAGNOSTIC_TIMELINE_DIGEST_DOMAIN,
-            DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1,
+            DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2,
             &canonical,
         )?;
         let canonical_payload = String::from_utf8(canonical.into_vec())
@@ -175,10 +175,10 @@ impl DiagnosticTimelineV1 {
         payload_schema_version: u32,
         payload: &str,
     ) -> Result<Self, DiagnosticTimelineError> {
-        if payload_schema_version != DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1 {
+        if payload_schema_version != DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2 {
             return Err(DiagnosticTimelineError::UnsupportedSchemaVersion);
         }
-        let wire: DiagnosticTimelineWireV1 = timeline_codec().decode(payload.as_bytes())?;
+        let wire: DiagnosticTimelineWireV2 = timeline_codec().decode(payload.as_bytes())?;
         if wire.schema_version != payload_schema_version {
             return Err(DiagnosticTimelineError::UnsupportedSchemaVersion);
         }
@@ -190,14 +190,14 @@ impl DiagnosticTimelineV1 {
     }
 
     pub const fn schema_version(&self) -> u32 {
-        DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1
+        DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2
     }
 
     pub fn request_id(&self) -> &RequestRecordId {
         &self.request_id
     }
 
-    pub fn events(&self) -> &[DiagnosticEventV3] {
+    pub fn events(&self) -> &[DiagnosticEventV4] {
         &self.events
     }
 
@@ -223,20 +223,113 @@ fn timeline_codec() -> CanonicalJsonCodec {
 
 fn validate_events(
     request_id: &RequestRecordId,
-    events: &[DiagnosticEventV3],
+    events: &[DiagnosticEventV4],
 ) -> Result<(), DiagnosticTimelineError> {
-    if events.len() > super::MAX_DIAGNOSTIC_EVENTS_V3 {
+    RequestRecordId::parse(request_id.as_str())
+        .map_err(|_| DiagnosticTimelineError::InvalidCollection)?;
+    if events.len() > super::MAX_DIAGNOSTIC_EVENTS_V4 {
         return Err(DiagnosticTimelineError::InvalidCollection);
     }
     for (index, event) in events.iter().enumerate() {
         event.validate_persisted(request_id, index + 1)?;
     }
+    validate_collection_budgets(events)?;
     derive_transform_projections(events)?;
     Ok(())
 }
 
+fn validate_collection_budgets(
+    events: &[DiagnosticEventV4],
+) -> Result<(), DiagnosticTimelineError> {
+    use super::{DiagnosticScopeV4, contract::*};
+
+    let mut singleton_scopes = BTreeSet::new();
+    let mut usage_reasons = BTreeSet::new();
+    let mut patch_evaluations = 0;
+    let mut patch_layers = 0;
+    let mut patch_layer_origins = BTreeSet::new();
+    let mut patch_details = 0;
+    let mut transform_details = BTreeMap::<TransformSegmentV3, Vec<DiagnosticDetailV4>>::new();
+    let mut active_transform_segment = None;
+    for (index, event) in events.iter().enumerate() {
+        if active_transform_segment.is_some()
+            && !matches!(
+                event.detail(),
+                DiagnosticDetailV4::TransformIssueGrouped(_)
+                    | DiagnosticDetailV4::TransformSegmentSummarized(_)
+            )
+        {
+            return Err(DiagnosticTimelineError::InvalidCollection);
+        }
+        match event.detail() {
+            DiagnosticDetailV4::PatchEvaluated(_) => patch_evaluations += 1,
+            DiagnosticDetailV4::PatchLayer(detail) => {
+                if !patch_layer_origins.insert(detail.origin.as_str()) {
+                    return Err(DiagnosticTimelineError::InvalidCollection);
+                }
+                patch_layers += 1;
+            }
+            DiagnosticDetailV4::PatchRuleApplied(_)
+            | DiagnosticDetailV4::PatchRuleOverridden(_)
+            | DiagnosticDetailV4::PatchConflict(_) => patch_details += 1,
+            DiagnosticDetailV4::UsageObservationDegraded(detail) => {
+                if !usage_reasons.insert(detail.reason) {
+                    return Err(DiagnosticTimelineError::InvalidCollection);
+                }
+            }
+            DiagnosticDetailV4::TransformIssueGrouped(detail) => {
+                if active_transform_segment.is_some_and(|segment| segment != detail.segment) {
+                    return Err(DiagnosticTimelineError::InvalidCollection);
+                }
+                active_transform_segment = Some(detail.segment);
+                transform_details
+                    .entry(detail.segment)
+                    .or_default()
+                    .push(event.detail().clone());
+            }
+            DiagnosticDetailV4::TransformSegmentSummarized(detail) => {
+                if active_transform_segment.is_some_and(|segment| segment != detail.segment) {
+                    return Err(DiagnosticTimelineError::InvalidCollection);
+                }
+                active_transform_segment = None;
+                transform_details
+                    .entry(detail.segment)
+                    .or_default()
+                    .push(event.detail().clone());
+            }
+            DiagnosticDetailV4::CollectionTruncated(detail) => {
+                if index + 1 != events.len() || detail.recorded as usize != index {
+                    return Err(DiagnosticTimelineError::InvalidCollection);
+                }
+            }
+            _ => {
+                if !singleton_scopes.insert(event.scope().as_str()) {
+                    return Err(DiagnosticTimelineError::InvalidCollection);
+                }
+            }
+        }
+    }
+    if active_transform_segment.is_some()
+        || patch_evaluations > MAX_PATCH_EVALUATION_EVENTS_V4
+        || patch_layers > MAX_PATCH_LAYER_EVENTS_V4
+        || patch_details > MAX_PATCH_DETAIL_EVENTS_V4
+        || transform_details.values().map(Vec::len).sum::<usize>() > MAX_TRANSFORM_EVENTS_V4
+        || events
+            .iter()
+            .filter(|event| event.scope() != DiagnosticScopeV4::Evidence)
+            .count()
+            > MAX_RECORDED_DECISION_EVENTS_V4
+    {
+        return Err(DiagnosticTimelineError::InvalidCollection);
+    }
+    for (segment, details) in transform_details {
+        super::collector::validate_transform_batch(segment, &details)?;
+    }
+    Ok(())
+}
+
 fn derive_transform_projections(
-    events: &[DiagnosticEventV3],
+    events: &[DiagnosticEventV4],
 ) -> Result<DiagnosticTransformProjections, DiagnosticTimelineError> {
     let mut segments = BTreeMap::new();
     let mut issues = Vec::new();
@@ -246,7 +339,7 @@ fn derive_transform_projections(
 
     for event in events {
         match event.detail() {
-            DiagnosticDetailV3::TransformSegmentSummarized(detail) => {
+            DiagnosticDetailV4::TransformSegmentSummarized(detail) => {
                 let segment = TransformProjectionSegment::from(detail.segment);
                 if segments
                     .insert(
@@ -266,7 +359,7 @@ fn derive_transform_projections(
                         .map_err(|_| DiagnosticTimelineError::InvalidCollection)?,
                 );
             }
-            DiagnosticDetailV3::TransformIssueGrouped(detail) => {
+            DiagnosticDetailV4::TransformIssueGrouped(detail) => {
                 let segment = TransformProjectionSegment::from(detail.segment);
                 let next = issue_counts.entry(segment).or_default();
                 *next += 1;
@@ -315,22 +408,22 @@ fn derive_transform_projections(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::request_evidence::{DiagnosticCollectorV3, DiagnosticEventKindV3};
+    use crate::request_evidence::{DiagnosticCollectorV4, DiagnosticEventKindV4};
 
-    fn full_timeline() -> DiagnosticTimelineV1 {
+    fn full_timeline() -> DiagnosticTimelineV2 {
         let request_id =
             RequestRecordId::parse("1694d077-cbf4-4b34-b58f-3377233a5f8f").expect("request id");
-        let events = DiagnosticCollectorV3::full_contract_for_test(request_id.clone(), "safe.path")
+        let events = DiagnosticCollectorV4::full_contract_for_test(request_id.clone(), "safe.path")
             .into_events();
-        DiagnosticTimelineV1::from_final_events(request_id, events).expect("Timeline")
+        DiagnosticTimelineV2::from_final_events(request_id, events).expect("Timeline")
     }
 
     #[test]
     fn canonical_timeline_round_trips_and_projects_only_final_events() {
         let timeline = full_timeline();
         assert!(timeline.canonical_payload().len() <= MAX_DIAGNOSTIC_PAYLOAD_BYTES);
-        let decoded = DiagnosticTimelineV1::decode(
-            DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1,
+        let decoded = DiagnosticTimelineV2::decode(
+            DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2,
             timeline.canonical_payload(),
         )
         .expect("Timeline decode");
@@ -341,7 +434,7 @@ mod tests {
         let final_issue_count = decoded
             .events()
             .iter()
-            .filter(|event| event.kind() == DiagnosticEventKindV3::TransformIssueGrouped)
+            .filter(|event| event.kind() == DiagnosticEventKindV4::TransformIssueGrouped)
             .count();
         assert_eq!(projections.segments.len(), 2);
         assert_eq!(projections.issues.len(), final_issue_count);
@@ -358,7 +451,7 @@ mod tests {
     fn decoder_rejects_unknown_schema_unknown_fields_and_derived_summary_tampering() {
         let timeline = full_timeline();
         assert_eq!(
-            DiagnosticTimelineV1::decode(2, timeline.canonical_payload()),
+            DiagnosticTimelineV2::decode(1, timeline.canonical_payload()),
             Err(DiagnosticTimelineError::UnsupportedSchemaVersion)
         );
 
@@ -372,8 +465,8 @@ mod tests {
             .canonicalize(&serde_json::to_vec(&unknown).expect("unknown JSON"))
             .expect("canonical unknown JSON");
         assert!(
-            DiagnosticTimelineV1::decode(
-                DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1,
+            DiagnosticTimelineV2::decode(
+                DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2,
                 std::str::from_utf8(unknown.as_slice()).expect("UTF-8"),
             )
             .is_err()
@@ -382,12 +475,13 @@ mod tests {
         let mut tampered: serde_json::Value =
             serde_json::from_str(timeline.canonical_payload()).expect("Timeline JSON");
         tampered["events"][0]["summary"]["value"] = serde_json::json!("forged summary");
+        tampered["events"][0]["summary"]["original_bytes"] = serde_json::json!(14);
         let tampered = timeline_codec()
             .canonicalize(&serde_json::to_vec(&tampered).expect("tampered JSON"))
             .expect("canonical tampered JSON");
         assert!(matches!(
-            DiagnosticTimelineV1::decode(
-                DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1,
+            DiagnosticTimelineV2::decode(
+                DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2,
                 std::str::from_utf8(tampered.as_slice()).expect("UTF-8"),
             ),
             Err(DiagnosticTimelineError::InvalidEvent(_))
@@ -398,7 +492,7 @@ mod tests {
     fn decoder_enforces_the_payload_byte_budget_before_parsing() {
         let oversized = " ".repeat(MAX_DIAGNOSTIC_PAYLOAD_BYTES + 1);
         assert_eq!(
-            DiagnosticTimelineV1::decode(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V1, &oversized),
+            DiagnosticTimelineV2::decode(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2, &oversized),
             Err(DiagnosticTimelineError::Canonical(
                 CanonicalJsonError::InputTooLarge
             ))

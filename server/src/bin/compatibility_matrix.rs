@@ -7,14 +7,14 @@ use std::{
     process::ExitCode,
 };
 
-use cyder_api::service::upstream_profile::upstream_runtime_profile;
 use cyder_domain::{
-    enums::{DownstreamProtocol, RequestOperation, UpstreamProfileType, UpstreamProtocol},
+    channel::{ChannelApiId, ChannelType},
+    enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
     usage::{UsageDetail, UsageMeter, UsageProducerProfile},
 };
 use serde::Deserialize;
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 const SOURCE_RELATIVE_PATH: &str = "docs/protocol-compatibility.yaml";
 const GENERATED_RELATIVE_PATH: &str = "docs/protocol-compatibility.md";
 

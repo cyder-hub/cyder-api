@@ -105,9 +105,9 @@ fn model_resolution_preserves_logical_miss_and_direct_capability_error_codes() {
             );
             assert!(record.provider_id.is_none());
             assert!(record.model_id.is_none());
-            assert!(record.source_id.is_none());
+            assert!(record.provider_id.is_none());
             assert!(record.provider_key_id.is_none());
-            assert!(record.upstream_request_target.is_none());
+            assert!(record.actual_upstream_url_for_test().is_none());
         }
 
         assert!(upstream.requests().await.is_empty());
@@ -272,13 +272,6 @@ fn ollama_openai_compatible_recipe_targets_v1_embeddings_once() {
             )
             .await;
             router.replace_provider_secret("ollama-local").await;
-            router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    embeddings_enabled: Some(true),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
-                .await;
 
             let request = json!({
                 "model": router.requested_model(),
@@ -324,8 +317,8 @@ fn ollama_openai_compatible_recipe_targets_v1_embeddings_once() {
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.upstream_protocol, Some(UpstreamProtocol::Openai));
             assert_eq!(
-                log.source_profile_type,
-                Some(UpstreamProfileType::OpenaiCompatible)
+                log.channel_type_for_test(),
+                Some(ChannelType::OpenaiCompatible)
             );
             assert_eq!(log.model_kind, Some(ModelKind::Embedding));
             let serialized_log =
@@ -344,12 +337,12 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
         .find(|(name, _)| *name == "openai")
         .map(|(_, fixture)| fixture)
         .expect("openai fixture");
-    for profile_type in [
-        UpstreamProfileType::Openai,
-        UpstreamProfileType::OpenaiCompatible,
-        UpstreamProfileType::GeminiOpenai,
+    for channel_type in [
+        ChannelType::Openai,
+        ChannelType::OpenaiCompatible,
+        ChannelType::Gemini,
     ] {
-        let case_name = format!("embeddings-profile-{profile_type:?}");
+        let case_name = format!("embeddings-profile-{channel_type:?}");
         let fixture = fixture.clone();
         run_case(&case_name, move |context| async move {
             let upstream_response =
@@ -369,20 +362,13 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
                 ModelKind::Embedding,
             )
             .await;
-            if profile_type != UpstreamProfileType::Openai {
+            if channel_type != ChannelType::Openai {
                 router
-                    .replace_default_openai_profile_in_place(&upstream.base_url, profile_type)
+                    .replace_channel_type(&upstream.base_url, channel_type)
                     .await;
             }
-            router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    embeddings_enabled: Some(true),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
-                .await;
-            let request = match profile_type {
-                UpstreamProfileType::Openai => json!({
+            let request = match channel_type {
+                ChannelType::Openai => json!({
                     "model": router.requested_model(),
                     "input": [[1, 2], [3, 4]],
                     "encoding_format": "base64",
@@ -390,14 +376,14 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
                     "user": "direct-regression",
                     "future_extension": {"preserve": true}
                 }),
-                UpstreamProfileType::OpenaiCompatible => json!({
+                ChannelType::OpenaiCompatible => json!({
                     "model": router.requested_model(),
                     "input": ["hello", "world"],
                     "encoding_format": {"vendor": "private"},
                     "dimensions": "provider-default",
                     "vendor_extension": [1, 2, 3]
                 }),
-                UpstreamProfileType::GeminiOpenai => json!({
+                ChannelType::Gemini => json!({
                     "model": router.requested_model(),
                     "input": "hello"
                 }),
@@ -412,7 +398,7 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
                 )
                 .await;
 
-            assert_eq!(response.status(), StatusCode::OK, "{profile_type:?}");
+            assert_eq!(response.status(), StatusCode::OK, "{channel_type:?}");
             assert_eq!(
                 response
                     .headers()
@@ -427,9 +413,16 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
             assert_eq!(downstream_body.as_ref(), upstream_response.as_slice());
 
             let requests = upstream.requests().await;
-            assert_eq!(requests.len(), 1, "{profile_type:?}");
+            assert_eq!(requests.len(), 1, "{channel_type:?}");
             assert_eq!(requests[0].method, Method::POST);
-            assert_eq!(requests[0].path, "/v1/embeddings");
+            assert_eq!(
+                requests[0].path,
+                match channel_type {
+                    ChannelType::Gemini => "/v1beta/openai/embeddings",
+                    ChannelType::Openai | ChannelType::OpenaiCompatible => "/v1/embeddings",
+                    _ => unreachable!("the test enumerates embedding-capable channels"),
+                }
+            );
             let upstream_body: Value = serde_json::from_slice(&requests[0].body)
                 .expect("embeddings upstream request should be JSON");
             assert_eq!(upstream_body["model"], UPSTREAM_MODEL);
@@ -444,7 +437,7 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
 
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.model_kind, Some(ModelKind::Embedding));
-            assert_eq!(log.source_profile_type, Some(profile_type));
+            assert_eq!(log.channel_type_for_test(), Some(channel_type));
             let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
                 log.internal_record_id(),
@@ -529,11 +522,11 @@ fn incompatible_utility_targets_are_rejected_before_any_upstream_call() {
         .find(|(name, _)| *name == "openai")
         .map(|(_, fixture)| fixture)
         .expect("openai fixture");
-    let gemini_fixture = fixtures()
+    let anthropic_fixture = anthropic_target_fixtures()
         .into_iter()
-        .find(|(name, _)| *name == "gemini")
+        .find(|(name, _)| *name == "anthropic")
         .map(|(_, fixture)| fixture)
-        .expect("gemini fixture");
+        .expect("anthropic fixture");
 
     run_case("utility-zero-upstream", move |context| async move {
         let upstream = TestUpstream::spawn(ScriptedReply::Json {
@@ -542,23 +535,23 @@ fn incompatible_utility_targets_are_rejected_before_any_upstream_call() {
         })
         .await;
 
-        let gemini_target =
-            RouterFixture::new(context.clone(), &gemini_fixture, &upstream.base_url).await;
+        let anthropic_target =
+            RouterFixture::new(context.clone(), &anthropic_fixture, &upstream.base_url).await;
         for (path, body) in [
             (
                 "/openai/v1/embeddings",
-                json!({"model": gemini_target.requested_model(), "input": "hello"}),
+                json!({"model": anthropic_target.requested_model(), "input": "hello"}),
             ),
             (
                 "/openai/v1/rerank",
                 json!({
-                    "model": gemini_target.requested_model(),
+                    "model": anthropic_target.requested_model(),
                     "query": "hello",
                     "documents": ["world"]
                 }),
             ),
         ] {
-            let response = gemini_target
+            let response = anthropic_target
                 .send_raw_post(path.to_string(), body, DownstreamAuth::Bearer)
                 .await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
@@ -598,21 +591,13 @@ fn openai_wire_chat_uses_the_frozen_source_operation_path_and_bearer_auth() {
             TestUpstream::spawn_json(StatusCode::OK, fixture.non_stream.upstream_response.clone())
                 .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router
-            .update_source_operation(UpdateUpstreamSourceData {
-                chat_completions_path_override: Some(Some("custom/chat/".to_string())),
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
-            .await;
-
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
             .await;
         assert_eq!(response.status(), StatusCode::OK);
         let requests = upstream.requests().await;
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].path, "/v1/custom/chat");
+        assert_eq!(requests[0].path, "/v1/chat/completions");
         assert_eq!(
             requests[0]
                 .headers
@@ -638,13 +623,7 @@ fn disabled_or_invalid_source_operation_fails_before_decryption_and_upstream_acc
                 .await;
 
         let disabled = RouterFixture::new(context.clone(), &fixture, &upstream.base_url).await;
-        disabled
-            .update_source_operation(UpdateUpstreamSourceData {
-                chat_completions_enabled: Some(false),
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
-            .await;
+        disabled.set_provider_enabled(false).await;
         disabled
             .app_state
             .secret_encryption()
@@ -670,15 +649,11 @@ fn disabled_or_invalid_source_operation_fails_before_decryption_and_upstream_acc
         .expect("disabled Source operation should persist RequestRecord");
         assert_eq!(disabled_record.terminal_stage, ExecutionStage::Capability);
         assert!(disabled_record.provider_key_id.is_none());
-        assert!(disabled_record.upstream_request_target.is_none());
+        assert!(disabled_record.actual_upstream_url_for_test().is_none());
 
         let invalid = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         invalid
-            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
-                chat_completions_path_override: Some(Some("../chat".to_string())),
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .corrupt_channel_base_url_for_test("http://user:secret@127.0.0.1:1/v1")
             .await;
         invalid
             .app_state
@@ -707,9 +682,9 @@ fn disabled_or_invalid_source_operation_fails_before_decryption_and_upstream_acc
         assert_eq!(invalid_record.error_code.as_deref(), Some("server_error"));
         assert!(invalid_record.provider_id.is_none());
         assert!(invalid_record.model_id.is_none());
-        assert!(invalid_record.source_id.is_none());
+        assert!(invalid_record.provider_id.is_none());
         assert!(invalid_record.provider_key_id.is_none());
-        assert!(invalid_record.upstream_request_target.is_none());
+        assert!(invalid_record.actual_upstream_url_for_test().is_none());
 
         assert!(
             upstream.requests().await.is_empty(),
@@ -767,11 +742,11 @@ fn utility_operation_and_profile_guards_run_after_kind_but_before_decryption() {
         .find(|(name, _)| *name == "openai")
         .map(|(_, fixture)| fixture)
         .expect("openai fixture");
-    let gemini_fixture = fixtures()
+    let anthropic_fixture = anthropic_target_fixtures()
         .into_iter()
-        .find(|(name, _)| *name == "gemini")
+        .find(|(name, _)| *name == "anthropic")
         .map(|(_, fixture)| fixture)
-        .expect("gemini fixture");
+        .expect("anthropic fixture");
     run_case("utility-static-guards", move |context| async move {
         let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"unexpected": true})).await;
 
@@ -783,11 +758,7 @@ fn utility_operation_and_profile_guards_run_after_kind_but_before_decryption() {
         )
         .await;
         disabled_embedding
-            .update_source_operation(UpdateUpstreamSourceData {
-                embeddings_enabled: Some(false),
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .replace_channel_type(&upstream.base_url, ChannelType::ResponsesCompatible)
             .await;
         disabled_embedding
             .app_state
@@ -842,7 +813,7 @@ fn utility_operation_and_profile_guards_run_after_kind_but_before_decryption() {
 
         let wrong_profile = RouterFixture::new_with_model_kind(
             context,
-            &gemini_fixture,
+            &anthropic_fixture,
             &upstream.base_url,
             ModelKind::Embedding,
         )
@@ -908,10 +879,12 @@ fn models_routes_apply_static_kind_and_source_operation_filters_without_exposing
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: Some("fast".to_string()),
                     enabled: true,

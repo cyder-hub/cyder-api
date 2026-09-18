@@ -17,7 +17,7 @@ pub(crate) use stream::{
 pub(crate) use stream::{
     transform_unified_chunk_to_openai_events, transform_unified_stream_events_to_openai_events,
 };
-pub(crate) use target::validate_openai_target_request;
+pub(crate) use target::{validate_known_content, validate_openai_target_request};
 pub(crate) use usage::observe_openai_response_usage;
 pub use usage::{
     observe_openai_embedding_usage_bytes, observe_openai_rerank_usage_bytes,

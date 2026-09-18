@@ -1,15 +1,49 @@
-use super::{
-    COST_ANALYSIS_USD_PROJECTION_VERSION, CURRENT_TABLE_NAMES, PROVIDER_BALANCE_QUERY_VERSION,
-    R97_PORTABLE_V2_ONLY_VERSION, REQUEST_USD_COST_VERSION, SQLITE_CLEAN_BASELINE_MIGRATIONS,
-    TERMINAL_BASELINE_VERSION, TERMINAL_TABLE_NAMES, open_test_sqlite_connection,
+//! Current channel-loader coverage. Old SQL below is restricted upgrade input:
+//! only the exact terminal chain is admitted; incomplete prefixes are rejected.
+
+use diesel::{
+    Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
+    connection::SimpleConnection, sql_types::BigInt,
+};
+
+use crate::{
+    TestDatabase, bootstrap::CHANNEL_BASELINE_VERSION, open_test_sqlite_connection,
     run_postgres_migrations, run_sqlite_migrations,
 };
-use diesel::{
-    Connection, PgConnection, QueryableByName, RunQueryDsl,
-    connection::SimpleConnection,
-    sql_types::{BigInt, Text},
-};
-use diesel_migrations::MigrationHarness;
+
+const MARKER_SQL: &str = "CREATE TABLE IF NOT EXISTS __diesel_schema_migrations (
+    version VARCHAR(50) PRIMARY KEY NOT NULL,
+    run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);";
+const VERSIONS: [&str; 5] = [
+    "20260907090000",
+    "20260911090000",
+    "20260915090000",
+    "20260915100000",
+    "20260915120000",
+];
+const LEGACY_SQLITE: [&str; 5] = [
+    include_str!("../migrations/sqlite_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"),
+    include_str!(
+        "../migrations/sqlite_clean/2026-09-11-090000_r97_portable_resource_v2_only/up.sql"
+    ),
+    include_str!("../migrations/sqlite_clean/2026-09-15-090000_request_usd_cost/up.sql"),
+    include_str!(
+        "../migrations/sqlite_clean/2026-09-15-100000_cost_analysis_usd_projection/up.sql"
+    ),
+    include_str!("../migrations/sqlite_clean/2026-09-15-120000_provider_balance_query/up.sql"),
+];
+const LEGACY_POSTGRES: [&str; 5] = [
+    include_str!("../migrations/postgres_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"),
+    include_str!(
+        "../migrations/postgres_clean/2026-09-11-090000_r97_portable_resource_v2_only/up.sql"
+    ),
+    include_str!("../migrations/postgres_clean/2026-09-15-090000_request_usd_cost/up.sql"),
+    include_str!(
+        "../migrations/postgres_clean/2026-09-15-100000_cost_analysis_usd_projection/up.sql"
+    ),
+    include_str!("../migrations/postgres_clean/2026-09-15-120000_provider_balance_query/up.sql"),
+];
 
 #[derive(QueryableByName)]
 struct CountRow {
@@ -17,932 +51,628 @@ struct CountRow {
     count: i64,
 }
 
-#[derive(QueryableByName)]
-struct TextRow {
-    #[diesel(sql_type = Text)]
-    value: String,
-}
-
-fn count(connection: &mut diesel::SqliteConnection, sql: &str) -> i64 {
+fn count(connection: &mut SqliteConnection, sql: &str) -> i64 {
     diesel::sql_query(sql)
         .get_result::<CountRow>(connection)
-        .expect("count query should succeed")
+        .unwrap()
         .count
 }
 
-fn insert_receipt(connection: &mut diesel::SqliteConnection) {
-    connection
-        .batch_execute(
-            "INSERT INTO portable_config_import_receipt (
-                manifest_id, package_digest, container_version, resource_schema_version,
-                exported_at, applied_at, payload_schema_version, summary_payload, summary_sha256
-             ) VALUES (
-                '123e4567-e89b-42d3-a456-426614174099', zeroblob(32), 1, 2,
-                1, 2, 1, '{}', zeroblob(32)
-             );",
-        )
-        .expect("receipt fixture should insert");
+fn legacy_prefix(sql: &[&str], prefix: usize) -> String {
+    let mut fixture = MARKER_SQL.to_owned();
+    for (statement, version) in sql.iter().zip(VERSIONS).take(prefix) {
+        fixture.push_str(statement);
+        fixture.push_str(&format!(
+            "\nINSERT INTO __diesel_schema_migrations(version) VALUES ('{version}');\n"
+        ));
+    }
+    fixture
 }
 
-fn install_sqlite_terminal_baseline(connection: &mut diesel::SqliteConnection) {
-    connection
-        .batch_execute(include_str!(
-            "../migrations/sqlite_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"
-        ))
-        .expect("terminal baseline fixture should install");
-    connection
-        .batch_execute(&format!(
-            "CREATE TABLE __diesel_schema_migrations (
-                version VARCHAR(50) PRIMARY KEY NOT NULL,
-                run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-             );
-             INSERT INTO __diesel_schema_migrations (version)
-             VALUES ('{TERMINAL_BASELINE_VERSION}');"
-        ))
-        .expect("terminal baseline version should register");
+fn postgres_fixture(sql: &str) -> String {
+    sql.replace("{{TRUE}}", "TRUE")
+        .replace("{{FALSE}}", "FALSE")
+        .replace("{{BLOB8}}", "decode(repeat('00',8),'hex')")
+        .replace("{{BLOB32}}", "decode(repeat('00',32),'hex')")
 }
 
-fn sqlite_valid_graph() -> String {
+fn reset_dedicated_postgres_connection() -> (String, PgConnection) {
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL")
+        .expect("CYDER_TEST_POSTGRES_URL must select the dedicated PostgreSQL 17 database");
+    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_schema_test", "postgres");
+    let connection = PgConnection::establish(&url)
+        .expect("dedicated PostgreSQL 17 migration smoke database should connect");
+    (url, connection)
+}
+
+#[test]
+fn empty_sqlite_target_installs_only_the_channel_baseline_and_restarts() {
+    let (_temporary, mut connection) = open_test_sqlite_connection("channel-loader.sqlite");
+    run_sqlite_migrations(&mut connection).unwrap();
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            &format!(
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version='{CHANNEL_BASELINE_VERSION}'"
+            )
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name <> '__diesel_schema_migrations'"
+        ),
+        50
+    );
+    run_sqlite_migrations(&mut connection).unwrap();
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
+        ),
+        1
+    );
+}
+
+#[test]
+fn sqlite_restart_preserves_live_config_and_provider_balance_settings() {
+    let (_temporary, mut connection) = open_test_sqlite_connection("channel-config-restart.sqlite");
+    run_sqlite_migrations(&mut connection).unwrap();
+    let graph = include_str!("../tests/fixtures/channel_schema/config_graph.sql")
+        .replace("{{TRUE}}", "1")
+        .replace("{{FALSE}}", "0")
+        .replace("{{BLOB8}}", "zeroblob(8)")
+        .replace("{{BLOB32}}", "zeroblob(32)");
+    connection
+        .batch_execute(&format!("BEGIN; {graph} COMMIT;"))
+        .unwrap();
+    connection.batch_execute(
+        "UPDATE provider SET balance_query_config_json=
+         '{\"url\":\"https://balance.example.test/v1\",\"auth_type\":\"BEARER_API_KEY\",\"currency\":\"USD\",\"use_proxy\":false,\"expression\":\"num(\\\"/balance\\\")\"}'
+         WHERE id=1;"
+    ).unwrap();
+    run_sqlite_migrations(&mut connection).unwrap();
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM provider WHERE id=1 AND balance_query_config_json IS NOT NULL"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&mut connection, "SELECT COUNT(*) AS count FROM model"),
+        2
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM provider_credential"
+        ),
+        2
+    );
+}
+
+#[test]
+fn sqlite_empty_valid_bookkeeping_is_retryable_but_unknown_registration_is_not() {
+    let (_temporary, mut connection) = open_test_sqlite_connection("channel-marker.sqlite");
+    connection.batch_execute(MARKER_SQL).unwrap();
+    run_sqlite_migrations(&mut connection).unwrap();
+
+    let (_temporary, mut connection) =
+        open_test_sqlite_connection("channel-unknown-version.sqlite");
+    connection.batch_execute(MARKER_SQL).unwrap();
+    connection
+        .batch_execute("INSERT INTO __diesel_schema_migrations(version) VALUES ('20260101000000');")
+        .unwrap();
+    assert!(run_sqlite_migrations(&mut connection).is_err());
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn sqlite_incomplete_legacy_prefixes_are_rejected_without_writes() {
+    for prefix in 1..5 {
+        let (_temporary, mut connection) = open_test_sqlite_connection("legacy-refusal.sqlite");
+        connection
+            .batch_execute(&legacy_prefix(&LEGACY_SQLITE, prefix))
+            .unwrap();
+        let graph = include_str!("../tests/fixtures/r99_schema/valid_graph.sql")
+            .replace("{{TRUE}}", "1")
+            .replace("{{FALSE}}", "0")
+            .replace("{{BLOB8}}", "zeroblob(8)")
+            .replace("{{BLOB32}}", "zeroblob(32)");
+        connection
+            .batch_execute(&format!("BEGIN; {graph} COMMIT;"))
+            .unwrap();
+        let error = run_sqlite_migrations(&mut connection).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("incomplete retired migration chain"),
+            "prefix {prefix}: {error}"
+        );
+        assert_eq!(
+            count(&mut connection, "SELECT COUNT(*) AS count FROM provider"),
+            2
+        );
+        assert_eq!(
+            count(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM request_record"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
+            ),
+            prefix as i64
+        );
+    }
+}
+
+#[test]
+fn sqlite_complete_terminal_legacy_schema_upgrades_in_place_and_preserves_unrelated_domains() {
+    let (_temporary, mut connection) = open_test_sqlite_connection("legacy-upgrade.sqlite");
+    connection
+        .batch_execute(&legacy_prefix(&LEGACY_SQLITE, VERSIONS.len()))
+        .unwrap();
     let graph = include_str!("../tests/fixtures/r99_schema/valid_graph.sql")
         .replace("{{TRUE}}", "1")
         .replace("{{FALSE}}", "0")
         .replace("{{BLOB8}}", "zeroblob(8)")
         .replace("{{BLOB32}}", "zeroblob(32)");
-    format!("BEGIN;\n{graph}\nCOMMIT;")
-}
-
-fn table_counts(connection: &mut diesel::SqliteConnection) -> Vec<(&'static str, i64)> {
-    TERMINAL_TABLE_NAMES
-        .iter()
-        .map(|table| {
-            (
-                *table,
-                count(
-                    connection,
-                    &format!("SELECT COUNT(*) AS count FROM {table}"),
-                ),
-            )
-        })
-        .collect()
-}
-
-fn v2_receipt_projection(connection: &mut diesel::SqliteConnection) -> String {
-    diesel::sql_query(
-        "SELECT manifest_id || '|' || lower(hex(package_digest)) || '|' ||
-                container_version || '|' || resource_schema_version || '|' ||
-                exported_at || '|' || applied_at || '|' || payload_schema_version || '|' ||
-                summary_payload || '|' || lower(hex(summary_sha256)) AS value
-         FROM portable_config_import_receipt WHERE resource_schema_version = 2",
-    )
-    .get_result::<TextRow>(connection)
-    .expect("V2 receipt projection should load")
-    .value
-}
-
-#[test]
-fn empty_sqlite_target_installs_the_baseline_and_known_increment() {
-    let (_temp, mut connection) = open_test_sqlite_connection("r99-empty.sqlite");
-    run_sqlite_migrations(&mut connection).expect("empty target should initialize");
-
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM sqlite_master
-             WHERE type='table' AND name NOT LIKE 'sqlite_%'
-               AND name <> '__diesel_schema_migrations'",
-        ),
-        i64::try_from(CURRENT_TABLE_NAMES.len()).unwrap()
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version = '{TERMINAL_BASELINE_VERSION}'"
-            ),
-        ),
-        1
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version = '{R97_PORTABLE_V2_ONLY_VERSION}'"
-            ),
-        ),
-        1
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version = '{REQUEST_USD_COST_VERSION}'"
-            ),
-        ),
-        1
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version = '{COST_ANALYSIS_USD_PROJECTION_VERSION}'"
-            ),
-        ),
-        1
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version = '{PROVIDER_BALANCE_QUERY_VERSION}'"
-            ),
-        ),
-        1
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
-        ),
-        5
-    );
-}
-
-#[test]
-fn r97_sqlite_baseline_upgrade_deletes_only_v1_receipts_and_preserves_all_other_rows() {
-    let (_temp, mut connection) = open_test_sqlite_connection("r97-upgrade.sqlite");
-    install_sqlite_terminal_baseline(&mut connection);
     connection
-        .batch_execute(&sqlite_valid_graph())
-        .expect("representative configuration, Key, and business facts should insert");
+        .batch_execute(&format!("BEGIN; {graph} COMMIT;"))
+        .unwrap();
     connection
         .batch_execute(
-            "INSERT INTO portable_config_import_receipt VALUES
-                ('123e4567-e89b-42d3-a456-426614174091', x'1111111111111111111111111111111111111111111111111111111111111111', 1, 1, 10, 11, 1, '{\"legacy\":true}', x'1111111111111111111111111111111111111111111111111111111111111111'),
-                ('123e4567-e89b-42d3-a456-426614174092', x'2222222222222222222222222222222222222222222222222222222222222222', 1, 2, 20, 21, 1, '{\"current\":true}', x'2222222222222222222222222222222222222222222222222222222222222222');",
-        )
-        .expect("mixed baseline receipts should insert");
-    let before_counts = table_counts(&mut connection);
-    let before_v2 = v2_receipt_projection(&mut connection);
-
-    run_sqlite_migrations(&mut connection).expect("known baseline should apply the R9.7 increment");
-
-    let after_counts = table_counts(&mut connection);
-    for ((table, before), (_, after)) in before_counts.iter().zip(&after_counts) {
-        if *table == "portable_config_import_receipt" {
-            assert_eq!((*before, *after), (2, 1));
-        } else {
-            assert_eq!(before, after, "migration changed rows in {table}");
-        }
-    }
-    assert_eq!(v2_receipt_projection(&mut connection), before_v2);
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM portable_config_import_receipt WHERE resource_schema_version = 1",
-        ),
-        0
-    );
-    assert!(
-        connection
-            .batch_execute(
-                "INSERT INTO portable_config_import_receipt VALUES
-                 ('123e4567-e89b-42d3-a456-426614174093', zeroblob(32), 1, 1, 1, 2, 1, '{}', zeroblob(32));"
-            )
-            .is_err(),
-        "new Resource V1 receipts must be rejected"
-    );
-    assert!(
-        connection
-            .batch_execute("UPDATE portable_config_import_receipt SET applied_at = 22;")
-            .is_err()
-    );
-    assert!(
-        connection
-            .batch_execute("DELETE FROM portable_config_import_receipt;")
-            .is_err()
-    );
-    run_sqlite_migrations(&mut connection)
-        .expect("completed increment should restart idempotently");
-    assert_eq!(v2_receipt_projection(&mut connection), before_v2);
-}
-
-#[test]
-fn r97_sqlite_upgrade_accepts_no_receipt_only_v1_and_only_v2_baselines() {
-    for (name, receipt_sql, expected_receipts) in [
-        ("none", "", 0),
-        (
-            "v1",
-            "INSERT INTO portable_config_import_receipt VALUES
-             ('123e4567-e89b-42d3-a456-426614174081', zeroblob(32), 1, 1, 1, 2, 1, '{}', zeroblob(32));",
-            0,
-        ),
-        (
-            "v2",
-            "INSERT INTO portable_config_import_receipt VALUES
-             ('123e4567-e89b-42d3-a456-426614174082', zeroblob(32), 1, 2, 1, 2, 1, '{}', zeroblob(32));",
-            1,
-        ),
-    ] {
-        let (_temp, mut connection) = open_test_sqlite_connection(&format!("r97-{name}.sqlite"));
-        install_sqlite_terminal_baseline(&mut connection);
-        connection.batch_execute(&sqlite_valid_graph()).unwrap();
-        if !receipt_sql.is_empty() {
-            connection.batch_execute(receipt_sql).unwrap();
-        }
-
-        run_sqlite_migrations(&mut connection).expect("known baseline shape should upgrade");
-
-        assert_eq!(
-            count(
-                &mut connection,
-                "SELECT COUNT(*) AS count FROM portable_config_import_receipt",
-            ),
-            expected_receipts
-        );
-        assert_eq!(
-            count(&mut connection, "SELECT COUNT(*) AS count FROM provider"),
-            2,
-            "receipt cleanup must not imply an empty configuration"
-        );
-    }
-}
-
-#[test]
-fn r97_sqlite_failed_increment_rolls_back_rows_schema_triggers_and_version() {
-    let (_temp, mut connection) = open_test_sqlite_connection("r97-rollback.sqlite");
-    install_sqlite_terminal_baseline(&mut connection);
-    connection
-        .batch_execute(
-            "INSERT INTO portable_config_import_receipt VALUES
-             ('123e4567-e89b-42d3-a456-426614174094', zeroblob(32), 1, 1, 1, 2, 1, '{}', zeroblob(32));
-             CREATE TABLE portable_config_import_receipt_r97 (collision INTEGER);",
+            "BEGIN;
+             INSERT INTO api_key_version_acl_rule (
+                 api_key_version_id, rule_order, is_enabled, effect, target_kind,
+                 provider_id, model_id, logical_model_id, note
+             ) VALUES (161, 1, 1, 'ALLOW', 'PROVIDER', 1, NULL, NULL, 'retired target');
+             INSERT INTO api_key_quota_rollup (
+                 api_key_id, window_kind, window_start, request_count,
+                 known_token_lower_bound, token_usage_gap_count
+             ) VALUES (61, 'DAY', 0, 3, 7, 1);
+             INSERT INTO manager_credential (
+                 singleton_id, password_verifier, credential_epoch, created_at, updated_at
+             ) VALUES (
+                 1, '01234567890123456789', '00000000-0000-4000-8000-000000000001', 1, 1
+             );
+             INSERT INTO manager_auth_instance (
+                 id, current_refresh_jti, refresh_generation, session_version,
+                 signing_key_id, credential_epoch, created_at, last_rotated_at,
+                 idle_expires_at, absolute_expires_at, revoked_at, revoked_reason
+             ) VALUES (
+                 1, 'refresh-jti', 0, 1, 'signing-key',
+                 '00000000-0000-4000-8000-000000000001', 1, 1, 10, 20, NULL, NULL
+             );
+             INSERT INTO manager_totp_recovery_code (code_id, code_verifier, created_at)
+             VALUES ('ABCD', '01234567890123456789', 1);
+             UPDATE credit_balance_projection
+             SET revision=1, available_amount_picos=1000000, updated_at=30
+             WHERE credit_account_id=501;
+             INSERT INTO credit_adjustment_receipt (
+                 operation_id, credit_account_id, operation, requested_amount_picos,
+                 applied_delta_picos, resulting_available_amount_picos,
+                 balance_revision, reason, created_at
+             ) VALUES (
+                 '00000000-0000-4000-8000-000000000002', 501, 'ADD', 1000000,
+                 1000000, 1000000, 1, 'preserved manual credit', 30
+             );
+             INSERT INTO credit_transaction (
+                 id, credit_account_id, kind, amount_picos, manager_operation_id,
+                 request_record_id, replenishment_cycle_id, created_at
+             ) VALUES (
+                 1, 501, 'MANUAL_ADD', 1000000,
+                 '00000000-0000-4000-8000-000000000002', NULL, NULL, 30
+             );
+             INSERT INTO credit_settlement (
+                 request_record_id, schema_version, api_key_id, credit_account_id,
+                 fx_rate_fact_id, status, account_currency_code,
+                 converted_amount_picos, failure_reason, created_at
+             ) VALUES (
+                 701, 1, 61, 501, 611, 'UNSETTLED', 'USD', NULL, 'RATING_FAILED', 30
+             );
+             COMMIT;",
         )
         .unwrap();
 
-    assert!(
-        connection
-            .run_pending_migrations(SQLITE_CLEAN_BASELINE_MIGRATIONS)
-            .is_err()
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM portable_config_import_receipt WHERE resource_schema_version = 1",
-        ),
-        1
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version = '{R97_PORTABLE_V2_ONLY_VERSION}'"
-            ),
-        ),
-        0
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM sqlite_master WHERE type='trigger' AND name IN ('trg_immutable_portable_receipt_update','trg_immutable_portable_receipt_delete')",
-        ),
-        2
-    );
-    assert!(
-        connection
-            .batch_execute("DELETE FROM portable_config_import_receipt;")
-            .is_err(),
-        "rollback must restore immutable receipt triggers"
-    );
-}
-
-#[test]
-fn cost_analysis_projection_upgrade_invalidates_existing_derived_rows() {
-    let (_temp, mut connection) =
-        open_test_sqlite_connection("cost-analysis-projection-upgrade.sqlite");
-    install_sqlite_terminal_baseline(&mut connection);
-    connection
-        .batch_execute(&sqlite_valid_graph())
-        .expect("request source fixture should insert");
-    connection
-        .batch_execute(
-            "INSERT INTO cost_analysis_request_projection (
-                request_record_id, projection_epoch, source_presence_mask,
-                source_fingerprint, source_changed_at, projected_at, cost_event_at,
-                api_key_id, provider_id, model_id, source_id, logical_model_id,
-                requested_model_namespace, requested_model_variant, downstream_protocol,
-                upstream_protocol, model_kind, request_status, upstream_dispatched,
-                usage_billability, usage_completeness, usage_finality, rating_status,
-                local_currency_code
-             ) VALUES (
-                701, 1, 2, zeroblob(32), 30, 31, 20,
-                61, 1, 21, 11, NULL, 'PHYSICAL', 'BASE', 'OPENAI', 'OPENAI',
-                'CHAT', 'ERROR', 1, NULL, NULL, NULL, 'RATING_FAILED', NULL
-             );
-             INSERT INTO cost_analysis_measure_projection (
-                request_record_id, token_uncached_input_quantity, token_uncached_input_source,
-                token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity,
-                token_cache_read_source, token_output_quantity, token_output_source,
-                image_input_count_quantity, image_input_count_source, image_output_count_quantity,
-                image_output_count_source, reasoning_output_tokens_quantity,
-                reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source,
-                image_output_tokens_quantity, image_output_tokens_source, calculated_amount_picos,
-                known_subtotal_amount_picos, reported_profile, reported_state,
-                reported_currency_code, reported_amount_picos, detail_schema_version,
-                detail_sha256, detail_payload
-             ) VALUES (
-                701, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                'NONE', 'NOT_CONFIGURED', NULL, NULL, 1, zeroblob(32), '{}'
-             );",
-        )
-        .expect("old projection fixture should insert");
-
-    run_sqlite_migrations(&mut connection).expect("projection upgrade should apply");
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM cost_analysis_projection_state
-             WHERE mode = 'REBUILD_FAILED' AND health = 'DEGRADED'",
-        ),
-        1
-    );
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM pragma_table_info('cost_analysis_measure_projection')
-             WHERE name IN ('usd_coverage', 'usd_amount_picos', 'usd_capture_source')",
-        ),
-        3
-    );
-    run_sqlite_migrations(&mut connection).expect("projection upgrade should restart idempotently");
-}
-
-#[test]
-fn exact_current_sqlite_schema_restarts_without_changing_business_data() {
-    let (_temp, mut connection) = open_test_sqlite_connection("r99-restart.sqlite");
     run_sqlite_migrations(&mut connection).unwrap();
-    insert_receipt(&mut connection);
 
-    run_sqlite_migrations(&mut connection).expect("exact current schema should restart");
-
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM portable_config_import_receipt",
-        ),
-        1
-    );
-}
-
-#[test]
-fn sqlite_restart_accepts_the_pre_balance_migration_prefix() {
-    let (_temp, mut connection) = open_test_sqlite_connection("usd-prefix-restart.sqlite");
-    run_sqlite_migrations(&mut connection).expect("current schema should initialize");
-    connection
-        .revert_last_migration(SQLITE_CLEAN_BASELINE_MIGRATIONS)
-        .expect("balance migration should revert to the known pre-balance prefix");
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
-        ),
-        4
-    );
     assert_eq!(
         count(
             &mut connection,
             &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version = '{COST_ANALYSIS_USD_PROJECTION_VERSION}'"
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version='{CHANNEL_BASELINE_VERSION}'"
+            )
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
+        ),
+        1
+    );
+    for (table, expected) in [
+        ("api_key", 2),
+        ("api_key_version", 2),
+        ("api_key_credential", 2),
+        ("api_key_quota_rollup", 1),
+        ("api_key_version_acl_rule", 0),
+        ("credit_account", 2),
+        ("credit_balance_projection", 2),
+        ("credit_adjustment_receipt", 1),
+        ("credit_transaction", 1),
+        ("credit_settlement", 0),
+        ("rate_card", 1),
+        ("rate_card_version", 1),
+        ("manager_credential", 1),
+        ("manager_auth_instance", 1),
+        ("manager_totp_recovery_code", 1),
+        ("fx_rate_source_state", 1),
+        ("fx_rate_observation", 1),
+        ("fx_rate_fact", 1),
+    ] {
+        assert_eq!(
+            count(
+                &mut connection,
+                &format!("SELECT COUNT(*) AS count FROM {table}")
             ),
-        ),
-        1
-    );
-
-    run_sqlite_migrations(&mut connection)
-        .expect("the pre-balance prefix should apply the balance migration");
-    assert_eq!(
-        count(
-            &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version = '{PROVIDER_BALANCE_QUERY_VERSION}'"
+            expected,
+            "{table}"
+        );
+    }
+    for table in [
+        "provider",
+        "model",
+        "logical_model",
+        "request_patch_variant",
+        "request_record",
+        "usage_fact",
+        "cost_fact",
+    ] {
+        assert_eq!(
+            count(
+                &mut connection,
+                &format!("SELECT COUNT(*) AS count FROM {table}")
             ),
-        ),
-        1
-    );
-}
-
-#[test]
-fn provider_balance_sqlite_migration_preserves_rows_and_documents_rollback_loss() {
-    let (_temp, mut connection) = open_test_sqlite_connection("provider-balance-migration.sqlite");
-    run_sqlite_migrations(&mut connection).expect("current schema should initialize");
-    connection
-        .batch_execute(&sqlite_valid_graph())
-        .expect("representative graph should insert");
-    connection
-        .batch_execute(
-            "UPDATE provider
-             SET balance_query_config_json =
-                '{\"url\":\"https://balance.example.test/v1\",\"auth_type\":\"BEARER_API_KEY\",\"currency\":\"USD\",\"use_proxy\":false,\"expression\":\"num(\\\"/balance\\\")\"}'
-             WHERE id = 1;",
-        )
-        .expect("current balance config should store");
-    run_sqlite_migrations(&mut connection).expect("current schema should restart idempotently");
+            0,
+            "{table}"
+        );
+    }
+    for retired in [
+        "upstream_source",
+        "upstream_source_version",
+        "model_version_source_binding",
+        "reported_cost_evidence",
+        "portable_config_import_receipt",
+    ] {
+        assert_eq!(
+            count(
+                &mut connection,
+                &format!(
+                    "SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='{retired}'"
+                )
+            ),
+            0,
+            "{retired}"
+        );
+    }
     assert_eq!(
         count(
             &mut connection,
-            "SELECT COUNT(*) AS count FROM provider
-             WHERE id = 1 AND balance_query_config_json IS NOT NULL",
-        ),
-        1
-    );
-
-    connection
-        .revert_last_migration(SQLITE_CLEAN_BASELINE_MIGRATIONS)
-        .expect("balance migration should roll back");
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM pragma_table_info('provider')
-             WHERE name = 'balance_query_config_json'",
+            "SELECT COUNT(*) AS count FROM pragma_foreign_key_check"
         ),
         0
     );
-    assert_eq!(
-        count(&mut connection, "SELECT COUNT(*) AS count FROM provider"),
-        2
-    );
+    run_sqlite_migrations(&mut connection).unwrap();
+}
 
-    run_sqlite_migrations(&mut connection).expect("rolled-back schema should re-upgrade");
+#[test]
+fn sqlite_legacy_upgrade_rolls_back_before_commit_when_preserved_rows_violate_foreign_keys() {
+    let (_temporary, mut connection) = open_test_sqlite_connection("legacy-invalid-data.sqlite");
+    connection
+        .batch_execute(&legacy_prefix(&LEGACY_SQLITE, VERSIONS.len()))
+        .unwrap();
+    let graph = include_str!("../tests/fixtures/r99_schema/valid_graph.sql")
+        .replace("{{TRUE}}", "1")
+        .replace("{{FALSE}}", "0")
+        .replace("{{BLOB8}}", "zeroblob(8)")
+        .replace("{{BLOB32}}", "zeroblob(32)");
+    connection
+        .batch_execute(&format!("BEGIN; {graph} COMMIT;"))
+        .unwrap();
+    connection
+        .batch_execute(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO api_key_quota_rollup (
+                 api_key_id, window_kind, window_start, request_count,
+                 known_token_lower_bound, token_usage_gap_count
+             ) VALUES (999999, 'DAY', 0, 0, 0, 0);",
+        )
+        .unwrap();
+
+    let error = run_sqlite_migrations(&mut connection).unwrap_err();
+    assert!(
+        error.to_string().contains("CHECK constraint failed"),
+        "{error}"
+    );
     assert_eq!(
         count(
             &mut connection,
-            "SELECT COUNT(*) AS count FROM provider
-             WHERE balance_query_config_json IS NULL",
+            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
         ),
-        2,
-        "down migration intentionally discards only the current balance-query config"
+        VERSIONS.len() as i64
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='upstream_source'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM pragma_foreign_key_check"
+        ),
+        1
     );
 }
 
 #[test]
-fn old_or_unknown_sqlite_schema_is_rejected_without_writes() {
-    for (name, sql) in [
-        (
-            "old",
-            "CREATE TABLE provider (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-             INSERT INTO provider VALUES (7, 'preserve-old');",
-        ),
-        (
-            "unknown",
-            "CREATE TABLE mystery (marker TEXT NOT NULL);
-             INSERT INTO mystery VALUES ('preserve-unknown');",
-        ),
+fn sqlite_current_schema_missing_a_column_index_trigger_or_registration_is_rejected() {
+    for alteration in [
+        "DROP INDEX uq_provider_live_name;",
+        "DROP TRIGGER trg_immutable_provider_version_update;",
+        "ALTER TABLE provider DROP COLUMN balance_query_config_json;",
+        "DELETE FROM __diesel_schema_migrations;",
+        "INSERT INTO __diesel_schema_migrations(version) VALUES ('20260101000000');",
     ] {
-        let (_temp, mut connection) = open_test_sqlite_connection(&format!("r99-{name}.sqlite"));
-        connection.batch_execute(sql).unwrap();
+        let (_temporary, mut connection) = open_test_sqlite_connection("channel-partial.sqlite");
+        run_sqlite_migrations(&mut connection).unwrap();
+        connection.batch_execute(alteration).unwrap();
+        assert!(
+            run_sqlite_migrations(&mut connection).is_err(),
+            "{alteration}"
+        );
+        assert_eq!(
+            count(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM fx_rate_source_state"
+            ),
+            1
+        );
+    }
+}
 
-        let error = run_sqlite_migrations(&mut connection)
-            .expect_err("existing non-current schema must be rejected");
+#[test]
+fn sqlite_unknown_or_marker_view_schema_is_rejected_before_registration_reads() {
+    for fixture in [
+        "CREATE TABLE mystery (id INTEGER PRIMARY KEY); INSERT INTO mystery VALUES (1);",
+        "CREATE TABLE sqlitex_user_data (id INTEGER PRIMARY KEY);",
+        "CREATE VIEW unexpected_view AS SELECT 1 AS id;",
+        "CREATE VIEW __diesel_schema_migrations AS SELECT nonexistent_function() AS version;",
+        "CREATE TABLE __diesel_schema_migrations(version TEXT);",
+    ] {
+        let (_temporary, mut connection) = open_test_sqlite_connection("unknown-catalog.sqlite");
+        connection.batch_execute(fixture).unwrap();
+        let error = run_sqlite_migrations(&mut connection).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown or partial schema"),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("nonexistent_function"));
+    }
+}
+
+#[test]
+#[ignore = "requires PostgreSQL 17 dedicated loopback cyder_schema_test"]
+fn postgres_channel_loader_installs_restarts_and_preserves_financial_schema() {
+    let (url, mut connection) = reset_dedicated_postgres_connection();
+    run_postgres_migrations(&mut connection).unwrap();
+    run_postgres_migrations(&mut connection).unwrap();
+    let count = diesel::sql_query("SELECT COUNT(*) AS count FROM __diesel_schema_migrations")
+        .get_result::<CountRow>(&mut connection)
+        .unwrap()
+        .count;
+    assert_eq!(count, 1);
+    let usd_columns = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema=current_schema()
+         AND table_name='cost_analysis_measure_projection'
+         AND column_name IN ('usd_coverage','usd_amount_picos','usd_capture_source')"
+    ).get_result::<CountRow>(&mut connection).unwrap().count;
+    assert_eq!(usd_columns, 3);
+    drop(connection);
+    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_schema_test", "postgres");
+}
+
+#[test]
+#[ignore = "requires PostgreSQL 17 dedicated loopback cyder_schema_test"]
+fn postgres_incomplete_legacy_prefixes_are_refused_without_upgrading() {
+    for prefix in 1..5 {
+        let mut connection = crate::channel_migration_smoke_tests::isolated_postgres_connection();
+        connection
+            .batch_execute(&legacy_prefix(&LEGACY_POSTGRES, prefix))
+            .unwrap();
+        let error = run_postgres_migrations(&mut connection).unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("old, unknown, or partial schema")
+                .contains("incomplete retired migration chain"),
+            "prefix {prefix}: {error}"
         );
-        assert_eq!(
-            count(
-                &mut connection,
-                &format!(
-                    "SELECT COUNT(*) AS count FROM {name_table}",
-                    name_table = if name == "old" { "provider" } else { "mystery" }
-                ),
-            ),
-            1
-        );
-        assert_eq!(
-            count(
-                &mut connection,
-                "SELECT COUNT(*) AS count FROM sqlite_master
-                 WHERE type='table' AND name='__diesel_schema_migrations'",
-            ),
-            0,
-            "rejection must happen before Diesel writes its migration table"
-        );
+        let registered =
+            diesel::sql_query("SELECT COUNT(*) AS count FROM __diesel_schema_migrations")
+                .get_result::<CountRow>(&mut connection)
+                .unwrap()
+                .count;
+        assert_eq!(registered, prefix as i64);
+        connection.batch_execute("ROLLBACK;").unwrap();
     }
 }
 
 #[test]
-fn unknown_migration_registration_on_an_empty_target_is_rejected_unchanged() {
-    let (_temp, mut connection) = open_test_sqlite_connection("r99-version.sqlite");
+#[ignore = "requires PostgreSQL 17 dedicated loopback cyder_schema_test"]
+fn postgres_complete_terminal_legacy_schema_upgrades_in_place_and_preserves_unrelated_domains() {
+    let (url, mut connection) = reset_dedicated_postgres_connection();
     connection
-        .batch_execute(
-            "CREATE TABLE __diesel_schema_migrations (
-                version VARCHAR(50) PRIMARY KEY NOT NULL,
-                run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-             );
-             INSERT INTO __diesel_schema_migrations (version) VALUES ('20260101000000');",
-        )
+        .batch_execute(&legacy_prefix(&LEGACY_POSTGRES, VERSIONS.len()))
         .unwrap();
+    let graph = postgres_fixture(include_str!("../tests/fixtures/r99_schema/valid_graph.sql"));
+    connection.batch_execute(&graph).unwrap();
 
-    assert!(run_sqlite_migrations(&mut connection).is_err());
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-             WHERE version='20260101000000'",
-        ),
-        1
-    );
-}
+    run_postgres_migrations(&mut connection).unwrap();
 
-#[test]
-fn missing_baseline_migration_registration_is_rejected_without_writes() {
-    let (_temp, mut connection) = open_test_sqlite_connection("r97-missing-baseline.sqlite");
-    run_sqlite_migrations(&mut connection).unwrap();
-    insert_receipt(&mut connection);
-    connection
-        .batch_execute(&format!(
-            "DELETE FROM __diesel_schema_migrations WHERE version = '{TERMINAL_BASELINE_VERSION}';"
-        ))
-        .unwrap();
-
-    assert!(run_sqlite_migrations(&mut connection).is_err());
+    let count_pg = |connection: &mut PgConnection, sql: &str| {
+        diesel::sql_query(sql)
+            .get_result::<CountRow>(connection)
+            .unwrap()
+            .count
+    };
     assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM portable_config_import_receipt",
-        ),
-        1
-    );
-    assert_eq!(
-        count(
+        count_pg(
             &mut connection,
             &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version = '{R97_PORTABLE_V2_ONLY_VERSION}'"
-            ),
-        ),
-        1
-    );
-}
-
-#[test]
-fn partial_current_sqlite_schema_is_rejected_without_touching_surviving_rows() {
-    let (_temp, mut connection) = open_test_sqlite_connection("r99-partial.sqlite");
-    run_sqlite_migrations(&mut connection).unwrap();
-    insert_receipt(&mut connection);
-    connection
-        .batch_execute("DROP TABLE metric_http_status_rollup_minute;")
-        .unwrap();
-
-    assert!(run_sqlite_migrations(&mut connection).is_err());
-    assert_eq!(
-        count(
-            &mut connection,
-            "SELECT COUNT(*) AS count FROM portable_config_import_receipt",
+                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version='{CHANNEL_BASELINE_VERSION}'"
+            )
         ),
         1
     );
     assert_eq!(
-        count(
+        count_pg(
             &mut connection,
-            &format!(
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations
-                 WHERE version='{TERMINAL_BASELINE_VERSION}'"
-            ),
+            "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
         ),
         1
     );
-}
-
-fn postgres_count(connection: &mut PgConnection, sql: &str) -> i64 {
-    diesel::sql_query(sql)
-        .get_result::<CountRow>(connection)
-        .expect("PostgreSQL count query should succeed")
-        .count
-}
-
-fn reset_postgres_schema(connection: &mut PgConnection, schema: &str) {
-    connection
-        .batch_execute(&format!(
-            "SET search_path TO public;
-             DROP SCHEMA IF EXISTS {schema} CASCADE;
-             CREATE SCHEMA {schema};
-             SET search_path TO {schema};"
-        ))
-        .expect("isolated PostgreSQL schema should reset");
-}
-
-fn install_postgres_terminal_baseline(connection: &mut PgConnection) {
-    connection
-        .batch_execute(include_str!(
-            "../migrations/postgres_clean/2026-09-07-090000_r99_terminal_baseline/up.sql"
-        ))
-        .expect("PostgreSQL terminal baseline fixture should install");
-    connection
-        .batch_execute(&format!(
-            "CREATE TABLE __diesel_schema_migrations (
-                version VARCHAR(50) PRIMARY KEY NOT NULL,
-                run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-             );
-             INSERT INTO __diesel_schema_migrations (version)
-             VALUES ('{TERMINAL_BASELINE_VERSION}');"
-        ))
-        .expect("PostgreSQL terminal baseline version should register");
-}
-
-fn postgres_valid_graph() -> String {
-    let graph = include_str!("../tests/fixtures/r99_schema/valid_graph.sql")
-        .replace("{{TRUE}}", "TRUE")
-        .replace("{{FALSE}}", "FALSE")
-        .replace("{{BLOB8}}", "decode(repeat('00', 8), 'hex')")
-        .replace("{{BLOB32}}", "decode(repeat('00', 32), 'hex')");
-    format!("BEGIN;\n{graph}\nCOMMIT;")
-}
-
-fn postgres_table_counts(connection: &mut PgConnection) -> Vec<(&'static str, i64)> {
-    TERMINAL_TABLE_NAMES
-        .iter()
-        .map(|table| {
-            (
-                *table,
-                postgres_count(
-                    connection,
-                    &format!("SELECT COUNT(*) AS count FROM {table}"),
-                ),
-            )
-        })
-        .collect()
-}
-
-fn postgres_v2_receipt_projection(connection: &mut PgConnection) -> String {
-    diesel::sql_query(
-        "SELECT manifest_id || '|' || encode(package_digest, 'hex') || '|' ||
-                container_version || '|' || resource_schema_version || '|' ||
-                exported_at || '|' || applied_at || '|' || payload_schema_version || '|' ||
-                summary_payload || '|' || encode(summary_sha256, 'hex') AS value
-         FROM portable_config_import_receipt WHERE resource_schema_version = 2",
-    )
-    .get_result::<TextRow>(connection)
-    .expect("PostgreSQL V2 receipt projection should load")
-    .value
-}
-
-#[test]
-#[ignore = "requires PostgreSQL 17 dedicated cyder_schema_test"]
-fn r97_postgres_migrations_cover_upgrade_restart_rejection_and_rollback() {
-    let database_url = std::env::var("CYDER_TEST_POSTGRES_URL")
-        .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PostgreSQL test database");
-    let mut connection = PgConnection::establish(&database_url).unwrap();
-    let database = diesel::sql_query("SELECT current_database()::text AS value")
-        .get_result::<TextRow>(&mut connection)
-        .unwrap()
-        .value;
-    let version = diesel::sql_query("SELECT current_setting('server_version_num') AS value")
-        .get_result::<TextRow>(&mut connection)
-        .unwrap()
-        .value
-        .parse::<i64>()
-        .unwrap();
-    assert_eq!(database, "cyder_schema_test");
-    assert_eq!(version / 10_000, 17);
-
-    let schema = format!("r97_migration_{}", std::process::id());
-    reset_postgres_schema(&mut connection, &schema);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_postgres_migrations(&mut connection)
-            .expect("empty PostgreSQL schema should initialize");
+    for (table, expected) in [
+        ("api_key", 2),
+        ("api_key_version", 2),
+        ("api_key_credential", 2),
+        ("credit_account", 2),
+        ("credit_balance_projection", 2),
+        ("rate_card", 1),
+        ("rate_card_version", 1),
+        ("fx_rate_source_state", 1),
+        ("fx_rate_observation", 1),
+        ("fx_rate_fact", 1),
+    ] {
         assert_eq!(
-            postgres_count(
+            count_pg(
                 &mut connection,
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
+                &format!("SELECT COUNT(*) AS count FROM {table}")
             ),
-            5
+            expected,
+            "{table}"
         );
+    }
+    for table in [
+        "provider",
+        "model",
+        "logical_model",
+        "request_patch_variant",
+        "request_record",
+        "usage_fact",
+        "cost_fact",
+        "credit_settlement",
+    ] {
         assert_eq!(
-            postgres_count(
+            count_pg(
                 &mut connection,
-                "SELECT COUNT(*) AS count FROM information_schema.columns
-                 WHERE table_schema = current_schema() AND table_name = 'provider'
-                   AND column_name = 'balance_query_config_json'",
+                &format!("SELECT COUNT(*) AS count FROM {table}")
             ),
-            1
+            0,
+            "{table}"
         );
-        connection
-            .revert_last_migration(super::POSTGRES_CLEAN_BASELINE_MIGRATIONS)
-            .expect("PostgreSQL balance migration should roll back");
+    }
+    for retired in [
+        "upstream_source",
+        "upstream_source_version",
+        "model_version_source_binding",
+        "reported_cost_evidence",
+        "portable_config_import_receipt",
+    ] {
         assert_eq!(
-            postgres_count(
+            count_pg(
                 &mut connection,
-                "SELECT COUNT(*) AS count FROM information_schema.columns
-                 WHERE table_schema = current_schema() AND table_name = 'provider'
-                   AND column_name = 'balance_query_config_json'",
-            ),
-            0
-        );
-        run_postgres_migrations(&mut connection)
-            .expect("PostgreSQL pre-balance prefix should re-upgrade");
-        connection
-            .batch_execute(
-                "INSERT INTO portable_config_import_receipt (
-                    manifest_id, package_digest, container_version, resource_schema_version,
-                    exported_at, applied_at, payload_schema_version, summary_payload, summary_sha256
-                 ) VALUES (
-                    '123e4567-e89b-42d3-a456-426614174098', decode(repeat('00',32),'hex'),
-                    1, 2, 1, 2, 1, '{}', decode(repeat('00',32),'hex')
-                 );",
-            )
-            .unwrap();
-        run_postgres_migrations(&mut connection).expect("current PostgreSQL schema should restart");
-        connection
-            .batch_execute("DROP TABLE metric_http_status_rollup_minute;")
-            .unwrap();
-        assert!(run_postgres_migrations(&mut connection).is_err());
-        assert_eq!(
-            postgres_count(
-                &mut connection,
-                "SELECT COUNT(*) AS count FROM portable_config_import_receipt",
-            ),
-            1
-        );
-
-        reset_postgres_schema(&mut connection, &schema);
-        install_postgres_terminal_baseline(&mut connection);
-        connection.batch_execute(&postgres_valid_graph()).unwrap();
-        connection
-            .batch_execute(
-                "INSERT INTO portable_config_import_receipt VALUES
-                    ('123e4567-e89b-42d3-a456-426614174091', decode(repeat('11',32),'hex'), 1, 1, 10, 11, 1, '{\"legacy\":true}', decode(repeat('11',32),'hex')),
-                    ('123e4567-e89b-42d3-a456-426614174092', decode(repeat('22',32),'hex'), 1, 2, 20, 21, 1, '{\"current\":true}', decode(repeat('22',32),'hex'));",
-            )
-            .unwrap();
-        let before_counts = postgres_table_counts(&mut connection);
-        let before_v2 = postgres_v2_receipt_projection(&mut connection);
-        run_postgres_migrations(&mut connection).expect("known PostgreSQL baseline should upgrade");
-        let after_counts = postgres_table_counts(&mut connection);
-        for ((table, before), (_, after)) in before_counts.iter().zip(&after_counts) {
-            if *table == "portable_config_import_receipt" {
-                assert_eq!((*before, *after), (2, 1));
-            } else {
-                assert_eq!(
-                    before, after,
-                    "PostgreSQL migration changed rows in {table}"
-                );
-            }
-        }
-        assert_eq!(postgres_v2_receipt_projection(&mut connection), before_v2);
-        assert!(
-            connection
-                .batch_execute(
-                    "INSERT INTO portable_config_import_receipt VALUES
-                     ('123e4567-e89b-42d3-a456-426614174093', decode(repeat('33',32),'hex'), 1, 1, 1, 2, 1, '{}', decode(repeat('33',32),'hex'));"
+                &format!(
+                    "SELECT COUNT(*) AS count FROM pg_catalog.pg_class WHERE relnamespace=current_schema()::regnamespace AND relname='{retired}'"
                 )
-                .is_err()
-        );
-        assert!(
-            connection
-                .batch_execute("UPDATE portable_config_import_receipt SET applied_at = 22;")
-                .is_err()
-        );
-        assert!(
-            connection
-                .batch_execute("DELETE FROM portable_config_import_receipt;")
-                .is_err()
-        );
-        run_postgres_migrations(&mut connection)
-            .expect("current PostgreSQL schema should be idempotent");
-        assert_eq!(postgres_v2_receipt_projection(&mut connection), before_v2);
-
-        for (name, receipt_sql, expected_receipts) in [
-            ("none", "", 0),
-            (
-                "v1",
-                "INSERT INTO portable_config_import_receipt VALUES
-                 ('123e4567-e89b-42d3-a456-426614174081', decode(repeat('41',32),'hex'), 1, 1, 1, 2, 1, '{}', decode(repeat('41',32),'hex'));",
-                0,
             ),
-            (
-                "v2",
-                "INSERT INTO portable_config_import_receipt VALUES
-                 ('123e4567-e89b-42d3-a456-426614174082', decode(repeat('42',32),'hex'), 1, 2, 1, 2, 1, '{}', decode(repeat('42',32),'hex'));",
-                1,
-            ),
-        ] {
-            reset_postgres_schema(&mut connection, &schema);
-            install_postgres_terminal_baseline(&mut connection);
-            connection.batch_execute(&postgres_valid_graph()).unwrap();
-            if !receipt_sql.is_empty() {
-                connection.batch_execute(receipt_sql).unwrap();
-            }
-            run_postgres_migrations(&mut connection)
-                .unwrap_or_else(|error| panic!("PostgreSQL {name} receipt upgrade failed: {error}"));
-            assert_eq!(
-                postgres_count(
-                    &mut connection,
-                    "SELECT COUNT(*) AS count FROM portable_config_import_receipt",
-                ),
-                expected_receipts
-            );
-            assert_eq!(
-                postgres_count(&mut connection, "SELECT COUNT(*) AS count FROM provider"),
-                2
-            );
-        }
+            0,
+            "{retired}"
+        );
+    }
+    run_postgres_migrations(&mut connection).unwrap();
+    drop(connection);
+    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_schema_test", "postgres");
+}
 
-        reset_postgres_schema(&mut connection, &schema);
-        connection
-            .batch_execute(
-                "CREATE TABLE __diesel_schema_migrations (
-                    version VARCHAR(50) PRIMARY KEY NOT NULL,
-                    run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-                 );
-                 INSERT INTO __diesel_schema_migrations (version) VALUES ('20260101000000');",
-            )
-            .unwrap();
+#[test]
+#[ignore = "requires PostgreSQL 17 dedicated loopback cyder_schema_test"]
+fn postgres_non_table_relations_and_function_only_schemas_are_not_empty() {
+    for fixture in [
+        "CREATE VIEW unexpected_relation AS SELECT 1 AS id;",
+        "CREATE MATERIALIZED VIEW unexpected_relation AS SELECT 1 AS id;",
+        "CREATE SEQUENCE unexpected_relation;",
+        "CREATE FUNCTION unexpected_function() RETURNS integer LANGUAGE SQL AS 'SELECT 1';",
+    ] {
+        let mut connection = crate::channel_migration_smoke_tests::isolated_postgres_connection();
+        connection.batch_execute(fixture).unwrap();
         assert!(run_postgres_migrations(&mut connection).is_err());
-        assert_eq!(
-            postgres_count(
-                &mut connection,
-                "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version = '20260101000000'",
-            ),
-            1
-        );
+        let marker = diesel::sql_query(
+            "SELECT COUNT(*) AS count FROM pg_catalog.pg_class WHERE relnamespace=current_schema()::regnamespace
+             AND relname='__diesel_schema_migrations'"
+        ).get_result::<CountRow>(&mut connection).unwrap().count;
+        assert_eq!(marker, 0);
+        connection.batch_execute("ROLLBACK;").unwrap();
+    }
+}
 
-        reset_postgres_schema(&mut connection, &schema);
-        install_postgres_terminal_baseline(&mut connection);
-        connection
-            .batch_execute(&format!(
-                "DELETE FROM __diesel_schema_migrations WHERE version = '{TERMINAL_BASELINE_VERSION}';
-                 INSERT INTO __diesel_schema_migrations (version) VALUES ('{R97_PORTABLE_V2_ONLY_VERSION}');"
-            ))
-            .unwrap();
-        assert!(run_postgres_migrations(&mut connection).is_err());
-        assert_eq!(
-            postgres_count(
-                &mut connection,
-                &format!(
-                    "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version = '{R97_PORTABLE_V2_ONLY_VERSION}'"
-                ),
-            ),
-            1
-        );
-
-        reset_postgres_schema(&mut connection, &schema);
-        install_postgres_terminal_baseline(&mut connection);
-        connection
-            .batch_execute(
-                "INSERT INTO portable_config_import_receipt VALUES
-                 ('123e4567-e89b-42d3-a456-426614174094', decode(repeat('44',32),'hex'), 1, 1, 1, 2, 1, '{}', decode(repeat('44',32),'hex'));
-                 ALTER TABLE portable_config_import_receipt
-                 RENAME CONSTRAINT portable_config_import_receipt_resource_schema_version_check
-                 TO portable_config_import_receipt_resource_schema_version_fault;",
-            )
-            .unwrap();
-        assert!(run_postgres_migrations(&mut connection).is_err());
-        assert_eq!(
-            postgres_count(
-                &mut connection,
-                "SELECT COUNT(*) AS count FROM portable_config_import_receipt WHERE resource_schema_version = 1",
-            ),
-            1
-        );
-        assert_eq!(
-            postgres_count(
-                &mut connection,
-                &format!(
-                    "SELECT COUNT(*) AS count FROM __diesel_schema_migrations WHERE version = '{R97_PORTABLE_V2_ONLY_VERSION}'"
-                ),
-            ),
-            0
-        );
-        assert_eq!(
-            postgres_count(
-                &mut connection,
-                "SELECT COUNT(*) AS count FROM information_schema.triggers
-                 WHERE event_object_schema = current_schema()
-                   AND trigger_name = 'trg_immutable_portable_receipt'",
-            ),
-            2,
-            "the UPDATE and DELETE trigger events must both survive rollback"
-        );
+#[test]
+#[ignore = "requires PostgreSQL 17 dedicated loopback cyder_schema_test"]
+fn postgres_missing_constraints_or_disabled_fk_triggers_are_refused() {
+    for alteration in [
+        "ALTER TABLE model_version DROP CONSTRAINT model_version_provider_id_model_id_fkey;",
+        "ALTER TABLE model_version DISABLE TRIGGER ALL;",
+        "DROP FUNCTION r101_channel_snapshot_matches_record() CASCADE;",
+        "ALTER TABLE provider ALTER COLUMN provider_key DROP NOT NULL;",
+    ] {
+        let (url, mut connection) = reset_dedicated_postgres_connection();
+        run_postgres_migrations(&mut connection).unwrap();
+        connection.batch_execute(alteration).unwrap();
         assert!(
-            connection
-                .batch_execute("DELETE FROM portable_config_import_receipt;")
-                .is_err(),
-            "rollback must restore the immutable receipt trigger"
+            run_postgres_migrations(&mut connection).is_err(),
+            "{alteration}"
         );
-    }));
-    connection
-        .batch_execute(&format!(
-            "SET search_path TO public; DROP SCHEMA IF EXISTS {schema} CASCADE;"
-        ))
-        .unwrap();
-    if let Err(payload) = result {
-        std::panic::resume_unwind(payload);
+        drop(connection);
+        TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_schema_test", "postgres");
     }
 }

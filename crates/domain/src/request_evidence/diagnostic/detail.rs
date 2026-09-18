@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use strum_macros::EnumString;
 
 use crate::{
     enums::{DownstreamProtocol, RequestPatchOperation, RequestPatchPlacement},
@@ -13,97 +12,47 @@ use crate::{
 };
 
 use super::contract::{
-    DiagnosticEventKindV3, DiagnosticScopeV3, DiagnosticSummaryV1, DiagnosticTextV1,
-    DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V3, MAX_PATCH_LAYER_EVENTS_V3,
-    MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V3, invalid,
+    DiagnosticEventKindV4, DiagnosticScopeV4, DiagnosticSummaryV1, DiagnosticTextV1,
+    DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V4, MAX_PATCH_LAYER_EVENTS_V4,
+    MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V4, invalid,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SourceSelectionModeV1 {
-    InheritAll,
-    Explicit,
-}
-
-impl SourceSelectionModeV1 {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::InheritAll => "INHERIT_ALL",
-            Self::Explicit => "EXPLICIT",
-        }
-    }
-}
+use crate::channel::{ApiRequestContractId, ChannelType, FrozenChannelApiIdentity};
+use crate::request_evidence::ChannelApiSelectionReason;
+use crate::request_patch::RequestPatchApplicability;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SourceSelectionReasonV1 {
-    ProtocolMatch,
-    ProviderDefaultTransform,
-    ModelDefaultTransform,
-}
-
-impl SourceSelectionReasonV1 {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ProtocolMatch => "PROTOCOL_MATCH",
-            Self::ProviderDefaultTransform => "PROVIDER_DEFAULT_TRANSFORM",
-            Self::ModelDefaultTransform => "MODEL_DEFAULT_TRANSFORM",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SourceSelectionFailureV1 {
-    InvalidModeBindingState,
-    BindingProviderMismatch,
-    BindingSourceMissing,
-    DuplicateSource,
-    DuplicateDefault,
-    ExplicitEmpty,
-    NoEnabledSource,
-    NoProtocolMatch,
-    ProviderDefaultMissing,
-    ProviderDefaultUnavailable,
-    ModelDefaultMissing,
-    ModelDefaultUnavailable,
-}
-
-impl SourceSelectionFailureV1 {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidModeBindingState => "INVALID_MODE_BINDING_STATE",
-            Self::BindingProviderMismatch => "BINDING_PROVIDER_MISMATCH",
-            Self::BindingSourceMissing => "BINDING_SOURCE_MISSING",
-            Self::DuplicateSource => "DUPLICATE_SOURCE",
-            Self::DuplicateDefault => "DUPLICATE_DEFAULT",
-            Self::ExplicitEmpty => "EXPLICIT_EMPTY",
-            Self::NoEnabledSource => "NO_ENABLED_SOURCE",
-            Self::NoProtocolMatch => "NO_PROTOCOL_MATCH",
-            Self::ProviderDefaultMissing => "PROVIDER_DEFAULT_MISSING",
-            Self::ProviderDefaultUnavailable => "PROVIDER_DEFAULT_UNAVAILABLE",
-            Self::ModelDefaultMissing => "MODEL_DEFAULT_MISSING",
-            Self::ModelDefaultUnavailable => "MODEL_DEFAULT_UNAVAILABLE",
-        }
-    }
+pub enum ChannelApiPlanningFailureV2 {
+    InstanceUnavailable,
+    UnsupportedOperation,
+    NoLegalApi,
+    AmbiguousApi,
+    UnsupportedRequestContract,
+    InvalidPatch,
+    UnsupportedControlField,
+    CriticalSemanticMismatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceSelectedDetailV1 {
-    pub mode: SourceSelectionModeV1,
+#[serde(deny_unknown_fields)]
+pub struct ChannelApiSelectedDetailV2 {
+    pub identity: FrozenChannelApiIdentity,
     pub downstream_protocol: DownstreamProtocol,
-    pub reason: SourceSelectionReasonV1,
-    pub source_id: i64,
+    pub reason: ChannelApiSelectionReason,
     pub total_count: u32,
     pub eligible_count: u32,
     pub protocol_match_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceSelectionFailedDetailV1 {
-    pub mode: SourceSelectionModeV1,
+#[serde(deny_unknown_fields)]
+pub struct ChannelApiPlanningFailedDetailV2 {
+    pub provider_id: i64,
+    pub channel_type: ChannelType,
+    pub operation: crate::enums::RequestOperation,
     pub downstream_protocol: DownstreamProtocol,
-    pub failure: SourceSelectionFailureV1,
+    pub failure: ChannelApiPlanningFailureV2,
     pub total_count: u32,
     pub eligible_count: u32,
     pub protocol_match_count: u32,
@@ -158,6 +107,7 @@ impl AclRuleScopeV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AclDecisionDetailV1 {
     pub origin: AclDecisionOriginV1,
     pub effect: AclEffectV1,
@@ -222,6 +172,7 @@ impl GovernanceFailureKindV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GovernanceRejectedDetailV1 {
     pub dimension: GovernanceDimensionV1,
     pub limit: i64,
@@ -230,6 +181,7 @@ pub struct GovernanceRejectedDetailV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GovernanceFailedDetailV1 {
     pub failure: GovernanceFailureKindV1,
 }
@@ -267,6 +219,7 @@ impl ProviderKeySelectionFailureV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderKeySelectedDetailV1 {
     pub strategy: ProviderKeySelectionStrategyV1,
     pub eligible_count: u32,
@@ -274,6 +227,7 @@ pub struct ProviderKeySelectedDetailV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderKeySelectionFailedDetailV1 {
     pub strategy: ProviderKeySelectionStrategyV1,
     pub eligible_count: u32,
@@ -282,19 +236,19 @@ pub struct ProviderKeySelectionFailedDetailV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PatchVariantOriginV1 {
-    SourceBase,
+pub enum PatchVariantOriginV2 {
+    ProviderBase,
     ModelBase,
-    SourceSuffix,
+    ProviderSuffix,
     ModelSuffix,
 }
 
-impl PatchVariantOriginV1 {
+impl PatchVariantOriginV2 {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::SourceBase => "SOURCE_BASE",
+            Self::ProviderBase => "PROVIDER_BASE",
             Self::ModelBase => "MODEL_BASE",
-            Self::SourceSuffix => "SOURCE_SUFFIX",
+            Self::ProviderSuffix => "PROVIDER_SUFFIX",
             Self::ModelSuffix => "MODEL_SUFFIX",
         }
     }
@@ -302,12 +256,12 @@ impl PatchVariantOriginV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PatchEvaluationFailureKindV1 {
+pub enum PatchEvaluationFailureKindV2 {
     Conflict,
     InvalidConfiguration,
 }
 
-impl PatchEvaluationFailureKindV1 {
+impl PatchEvaluationFailureKindV2 {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Conflict => "CONFLICT",
@@ -357,8 +311,11 @@ impl PatchTargetRelationV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatchEvaluatedDetailV1 {
-    pub source_id: i64,
+#[serde(deny_unknown_fields)]
+pub struct PatchEvaluatedDetailV2 {
+    pub provider_id: i64,
+    pub request_contract: ApiRequestContractId,
+    pub applicability: RequestPatchApplicability,
     pub model_id: Option<i64>,
     pub suffix: Option<DiagnosticTextV1>,
     pub executable: bool,
@@ -366,14 +323,16 @@ pub struct PatchEvaluatedDetailV1 {
     pub applied_count: u32,
     pub overridden_count: u32,
     pub conflict_count: u32,
-    pub failure: Option<PatchEvaluationFailureKindV1>,
+    pub failure: Option<PatchEvaluationFailureKindV2>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatchLayerDetailV1 {
+#[serde(deny_unknown_fields)]
+pub struct PatchLayerDetailV2 {
+    pub applicability: RequestPatchApplicability,
     pub variant_id: i64,
     pub version_id: i64,
-    pub origin: PatchVariantOriginV1,
+    pub origin: PatchVariantOriginV2,
     pub status: PatchLayerStatusV1,
     pub rule_count: u32,
     pub enabled: bool,
@@ -381,11 +340,12 @@ pub struct PatchLayerDetailV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatchRuleAppliedDetailV1 {
+#[serde(deny_unknown_fields)]
+pub struct PatchRuleAppliedDetailV2 {
     pub variant_id: i64,
     pub version_id: i64,
     pub rule_ordinal: u16,
-    pub origin: PatchVariantOriginV1,
+    pub origin: PatchVariantOriginV2,
     pub placement: RequestPatchPlacement,
     pub target: DiagnosticTextV1,
     pub action: RequestPatchOperation,
@@ -393,11 +353,12 @@ pub struct PatchRuleAppliedDetailV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatchRuleOverriddenDetailV1 {
+#[serde(deny_unknown_fields)]
+pub struct PatchRuleOverriddenDetailV2 {
     pub variant_id: i64,
     pub version_id: i64,
     pub rule_ordinal: u16,
-    pub origin: PatchVariantOriginV1,
+    pub origin: PatchVariantOriginV2,
     pub placement: RequestPatchPlacement,
     pub target: DiagnosticTextV1,
     pub action: RequestPatchOperation,
@@ -407,15 +368,16 @@ pub struct PatchRuleOverriddenDetailV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatchConflictDetailV1 {
+#[serde(deny_unknown_fields)]
+pub struct PatchConflictDetailV2 {
     pub lower_variant_id: i64,
     pub lower_version_id: i64,
     pub lower_rule_ordinal: u16,
-    pub lower_origin: PatchVariantOriginV1,
+    pub lower_origin: PatchVariantOriginV2,
     pub higher_variant_id: i64,
     pub higher_version_id: i64,
     pub higher_rule_ordinal: u16,
-    pub higher_origin: PatchVariantOriginV1,
+    pub higher_origin: PatchVariantOriginV2,
     pub placement: RequestPatchPlacement,
     pub lower_target: DiagnosticTextV1,
     pub higher_target: DiagnosticTextV1,
@@ -423,6 +385,7 @@ pub struct PatchConflictDetailV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CollectionTruncatedDetailV1 {
     pub limit: u32,
     pub observed: u64,
@@ -433,34 +396,10 @@ pub struct CollectionTruncatedDetailV1 {
     pub omitted_conflict: u64,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, EnumString,
-)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
-pub enum TransformSegmentV3 {
-    Request,
-    NonStreamResponse,
-    StreamResponse,
-}
-
-impl TransformSegmentV3 {
-    pub const ALL: [Self; 3] = [Self::Request, Self::NonStreamResponse, Self::StreamResponse];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Request => "REQUEST",
-            Self::NonStreamResponse => "NON_STREAM_RESPONSE",
-            Self::StreamResponse => "STREAM_RESPONSE",
-        }
-    }
-
-    pub(super) const fn is_response(self) -> bool {
-        matches!(self, Self::NonStreamResponse | Self::StreamResponse)
-    }
-}
+pub use crate::request_evidence::TransformSegmentV3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TransformSegmentSummaryDetailV3 {
     pub segment: TransformSegmentV3,
     pub total_fact_count: u64,
@@ -511,7 +450,7 @@ impl TransformSegmentSummaryDetailV3 {
                 "must describe the bounded raw diagnostic window",
             ));
         }
-        if self.issue_group_retained_count as usize > MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V3 {
+        if self.issue_group_retained_count as usize > MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V4 {
             return Err(invalid(
                 "transform.issue_group_retained_count",
                 "cannot exceed the per-segment Issue limit",
@@ -553,6 +492,7 @@ impl TransformSegmentSummaryDetailV3 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TransformIssueDetailV3 {
     pub segment: TransformSegmentV3,
     pub phase: TransformPhase,
@@ -571,6 +511,12 @@ impl TransformIssueDetailV3 {
             return Err(invalid(
                 "transform.issue.occurrence_count",
                 "must be positive",
+            ));
+        }
+        if self.first_internal_sequence == 0 {
+            return Err(invalid(
+                "transform.issue.first_internal_sequence",
+                "must start at one",
             ));
         }
         if !matches!(
@@ -639,6 +585,7 @@ impl TransformIssueDetailV3 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageObservationDegradedDetailV1 {
     pub reason: UsageIssueReason,
     pub affected_fields: UsageFieldSet,
@@ -682,6 +629,7 @@ impl BillingDiagnosticReasonV1 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BillingDecisionDetailV1 {
     pub reason: BillingDiagnosticReasonV1,
 }
@@ -690,11 +638,12 @@ pub struct BillingDecisionDetailV1 {
 #[serde(
     tag = "detail_kind",
     content = "detail",
-    rename_all = "SCREAMING_SNAKE_CASE"
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
 )]
-pub enum DiagnosticDetailV3 {
-    SourceSelected(SourceSelectedDetailV1),
-    SourceSelectionFailed(SourceSelectionFailedDetailV1),
+pub enum DiagnosticDetailV4 {
+    ChannelApiSelected(ChannelApiSelectedDetailV2),
+    ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV2),
     AclAllowed(AclDecisionDetailV1),
     AclDenied(AclDecisionDetailV1),
     GovernanceAdmitted,
@@ -702,11 +651,11 @@ pub enum DiagnosticDetailV3 {
     GovernanceFailed(GovernanceFailedDetailV1),
     ProviderKeySelected(ProviderKeySelectedDetailV1),
     ProviderKeySelectionFailed(ProviderKeySelectionFailedDetailV1),
-    PatchEvaluated(PatchEvaluatedDetailV1),
-    PatchLayer(PatchLayerDetailV1),
-    PatchRuleApplied(PatchRuleAppliedDetailV1),
-    PatchRuleOverridden(PatchRuleOverriddenDetailV1),
-    PatchConflict(PatchConflictDetailV1),
+    PatchEvaluated(PatchEvaluatedDetailV2),
+    PatchLayer(PatchLayerDetailV2),
+    PatchRuleApplied(PatchRuleAppliedDetailV2),
+    PatchRuleOverridden(PatchRuleOverriddenDetailV2),
+    PatchConflict(PatchConflictDetailV2),
     TransformSegmentSummarized(TransformSegmentSummaryDetailV3),
     TransformIssueGrouped(TransformIssueDetailV3),
     UsageObservationDegraded(UsageObservationDegradedDetailV1),
@@ -714,89 +663,130 @@ pub enum DiagnosticDetailV3 {
     CollectionTruncated(CollectionTruncatedDetailV1),
 }
 
-impl DiagnosticDetailV3 {
-    pub const fn scope(&self) -> DiagnosticScopeV3 {
+impl DiagnosticDetailV4 {
+    pub const fn scope(&self) -> DiagnosticScopeV4 {
         match self {
-            Self::SourceSelected(_) | Self::SourceSelectionFailed(_) => DiagnosticScopeV3::Source,
-            Self::AclAllowed(_) | Self::AclDenied(_) => DiagnosticScopeV3::ApiKeyAcl,
+            Self::ChannelApiSelected(_) | Self::ChannelApiPlanningFailed(_) => {
+                DiagnosticScopeV4::ChannelApi
+            }
+            Self::AclAllowed(_) | Self::AclDenied(_) => DiagnosticScopeV4::ApiKeyAcl,
             Self::GovernanceAdmitted | Self::GovernanceRejected(_) | Self::GovernanceFailed(_) => {
-                DiagnosticScopeV3::ApiKeyGovernance
+                DiagnosticScopeV4::ApiKeyGovernance
             }
             Self::ProviderKeySelected(_) | Self::ProviderKeySelectionFailed(_) => {
-                DiagnosticScopeV3::ProviderKey
+                DiagnosticScopeV4::ProviderKey
             }
             Self::PatchEvaluated(_)
             | Self::PatchLayer(_)
             | Self::PatchRuleApplied(_)
             | Self::PatchRuleOverridden(_)
-            | Self::PatchConflict(_) => DiagnosticScopeV3::RequestPatch,
+            | Self::PatchConflict(_) => DiagnosticScopeV4::RequestPatch,
             Self::TransformSegmentSummarized(_) | Self::TransformIssueGrouped(_) => {
-                DiagnosticScopeV3::Transform
+                DiagnosticScopeV4::Transform
             }
-            Self::UsageObservationDegraded(_) => DiagnosticScopeV3::Usage,
-            Self::BillingDecision(_) => DiagnosticScopeV3::Billing,
-            Self::CollectionTruncated(_) => DiagnosticScopeV3::Evidence,
+            Self::UsageObservationDegraded(_) => DiagnosticScopeV4::Usage,
+            Self::BillingDecision(_) => DiagnosticScopeV4::Billing,
+            Self::CollectionTruncated(_) => DiagnosticScopeV4::Evidence,
         }
     }
 
-    pub const fn kind(&self) -> DiagnosticEventKindV3 {
+    pub const fn kind(&self) -> DiagnosticEventKindV4 {
         match self {
-            Self::SourceSelected(_) => DiagnosticEventKindV3::SourceSelected,
-            Self::SourceSelectionFailed(_) => DiagnosticEventKindV3::SourceSelectionFailed,
-            Self::AclAllowed(_) => DiagnosticEventKindV3::AclAllowed,
-            Self::AclDenied(_) => DiagnosticEventKindV3::AclDenied,
-            Self::GovernanceAdmitted => DiagnosticEventKindV3::GovernanceAdmitted,
-            Self::GovernanceRejected(_) => DiagnosticEventKindV3::GovernanceRejected,
-            Self::GovernanceFailed(_) => DiagnosticEventKindV3::GovernanceFailed,
-            Self::ProviderKeySelected(_) => DiagnosticEventKindV3::ProviderKeySelected,
+            Self::ChannelApiSelected(_) => DiagnosticEventKindV4::ChannelApiSelected,
+            Self::ChannelApiPlanningFailed(_) => DiagnosticEventKindV4::ChannelApiPlanningFailed,
+            Self::AclAllowed(_) => DiagnosticEventKindV4::AclAllowed,
+            Self::AclDenied(_) => DiagnosticEventKindV4::AclDenied,
+            Self::GovernanceAdmitted => DiagnosticEventKindV4::GovernanceAdmitted,
+            Self::GovernanceRejected(_) => DiagnosticEventKindV4::GovernanceRejected,
+            Self::GovernanceFailed(_) => DiagnosticEventKindV4::GovernanceFailed,
+            Self::ProviderKeySelected(_) => DiagnosticEventKindV4::ProviderKeySelected,
             Self::ProviderKeySelectionFailed(_) => {
-                DiagnosticEventKindV3::ProviderKeySelectionFailed
+                DiagnosticEventKindV4::ProviderKeySelectionFailed
             }
-            Self::PatchEvaluated(_) => DiagnosticEventKindV3::PatchEvaluated,
-            Self::PatchLayer(_) => DiagnosticEventKindV3::PatchLayer,
-            Self::PatchRuleApplied(_) => DiagnosticEventKindV3::PatchRuleApplied,
-            Self::PatchRuleOverridden(_) => DiagnosticEventKindV3::PatchRuleOverridden,
-            Self::PatchConflict(_) => DiagnosticEventKindV3::PatchConflict,
+            Self::PatchEvaluated(_) => DiagnosticEventKindV4::PatchEvaluated,
+            Self::PatchLayer(_) => DiagnosticEventKindV4::PatchLayer,
+            Self::PatchRuleApplied(_) => DiagnosticEventKindV4::PatchRuleApplied,
+            Self::PatchRuleOverridden(_) => DiagnosticEventKindV4::PatchRuleOverridden,
+            Self::PatchConflict(_) => DiagnosticEventKindV4::PatchConflict,
             Self::TransformSegmentSummarized(_) => {
-                DiagnosticEventKindV3::TransformSegmentSummarized
+                DiagnosticEventKindV4::TransformSegmentSummarized
             }
-            Self::TransformIssueGrouped(_) => DiagnosticEventKindV3::TransformIssueGrouped,
-            Self::UsageObservationDegraded(_) => DiagnosticEventKindV3::UsageObservationDegraded,
-            Self::BillingDecision(_) => DiagnosticEventKindV3::BillingDecision,
-            Self::CollectionTruncated(_) => DiagnosticEventKindV3::CollectionTruncated,
+            Self::TransformIssueGrouped(_) => DiagnosticEventKindV4::TransformIssueGrouped,
+            Self::UsageObservationDegraded(_) => DiagnosticEventKindV4::UsageObservationDegraded,
+            Self::BillingDecision(_) => DiagnosticEventKindV4::BillingDecision,
+            Self::CollectionTruncated(_) => DiagnosticEventKindV4::CollectionTruncated,
         }
     }
 
     pub fn validate(&self) -> Result<(), DiagnosticValidationError> {
         match self {
-            Self::SourceSelected(detail) => {
-                positive_id("source.source_id", detail.source_id)?;
-                validate_source_counts(
+            Self::ChannelApiSelected(detail) => {
+                validate_channel_counts(
+                    detail.identity.api().channel_type,
                     detail.total_count,
                     detail.eligible_count,
                     detail.protocol_match_count,
                 )?;
                 if detail.eligible_count == 0 {
                     return Err(invalid(
-                        "source.eligible_count",
-                        "must be positive when a Source is selected",
+                        "channel.eligible_count",
+                        "must be positive for a selected API",
                     ));
                 }
-                if detail.reason == SourceSelectionReasonV1::ProtocolMatch
-                    && detail.protocol_match_count == 0
+                if (detail.reason == ChannelApiSelectionReason::OnlyLegalApi
+                    && detail.eligible_count != 1)
+                    || (detail.reason == ChannelApiSelectionReason::ChannelDefault
+                        && !detail
+                            .identity
+                            .api()
+                            .definition()
+                            .map_err(|_| {
+                                invalid("channel.identity", "must identify a declared API")
+                            })?
+                            .is_default_generation)
                 {
                     return Err(invalid(
-                        "source.protocol_match_count",
-                        "must be positive for PROTOCOL_MATCH",
+                        "channel.reason",
+                        "must agree with the eligible set and selected API",
                     ));
+                }
+                if detail.reason == ChannelApiSelectionReason::ProtocolMatch {
+                    let wire = match detail.downstream_protocol {
+                        DownstreamProtocol::Openai => crate::enums::UpstreamProtocol::Openai,
+                        DownstreamProtocol::Responses => crate::enums::UpstreamProtocol::Responses,
+                        DownstreamProtocol::Anthropic => crate::enums::UpstreamProtocol::Anthropic,
+                        DownstreamProtocol::Gemini => crate::enums::UpstreamProtocol::Gemini,
+                    };
+                    if detail.protocol_match_count == 0
+                        || detail.identity.request_contract().wire_protocol() != wire
+                    {
+                        return Err(invalid(
+                            "channel.protocol_match_count",
+                            "must identify a genuinely matching selected wire",
+                        ));
+                    }
                 }
                 Ok(())
             }
-            Self::SourceSelectionFailed(detail) => validate_source_counts(
-                detail.total_count,
-                detail.eligible_count,
-                detail.protocol_match_count,
-            ),
+            Self::ChannelApiPlanningFailed(detail) => {
+                positive_id("channel.provider_id", detail.provider_id)?;
+                if (detail.failure == ChannelApiPlanningFailureV2::NoLegalApi
+                    && detail.eligible_count != 0)
+                    || (detail.failure == ChannelApiPlanningFailureV2::AmbiguousApi
+                        && detail.eligible_count < 2)
+                {
+                    return Err(invalid(
+                        "channel.failure",
+                        "must agree with the eligible API count",
+                    ));
+                }
+                validate_channel_counts(
+                    detail.channel_type,
+                    detail.total_count,
+                    detail.eligible_count,
+                    detail.protocol_match_count,
+                )
+            }
             Self::AclAllowed(detail) => validate_acl(detail, AclEffectV1::Allow),
             Self::AclDenied(detail) => validate_acl(detail, AclEffectV1::Deny),
             Self::GovernanceAdmitted => Ok(()),
@@ -880,19 +870,20 @@ impl DiagnosticDetailV3 {
 
     pub fn summary(&self) -> DiagnosticSummaryV1 {
         let value = match self {
-            Self::SourceSelected(detail) => format!(
-                "Selected Source {} using {} mode ({}, {}/{} eligible, {} protocol matches).",
-                detail.source_id,
-                detail.mode.as_str(),
+            Self::ChannelApiSelected(detail) => format!(
+                "Selected {:?}/{:?} for instance {} ({}, {}/{} eligible, {} protocol matches).",
+                detail.identity.api().channel_type,
+                detail.identity.api().api_id,
+                detail.identity.provider_id(),
                 detail.reason.as_str(),
                 detail.eligible_count,
                 detail.total_count,
                 detail.protocol_match_count,
             ),
-            Self::SourceSelectionFailed(detail) => format!(
-                "Source selection failed in {} mode ({}, {}/{} eligible, {} protocol matches).",
-                detail.mode.as_str(),
-                detail.failure.as_str(),
+            Self::ChannelApiPlanningFailed(detail) => format!(
+                "Channel API planning failed for instance {} ({:?}, {}/{} eligible, {} protocol matches).",
+                detail.provider_id,
+                detail.failure,
                 detail.eligible_count,
                 detail.total_count,
                 detail.protocol_match_count,
@@ -923,8 +914,8 @@ impl DiagnosticDetailV3 {
                 detail.failure.as_str(),
             ),
             Self::PatchEvaluated(detail) => format!(
-                "Evaluated Request Patch for Source {} ({} layers, {} applied, {} overridden, {} conflicts, executable {}).",
-                detail.source_id,
+                "Evaluated Request Patch for instance {} ({} layers, {} applied, {} overridden, {} conflicts, executable {}).",
+                detail.provider_id,
                 detail.relevant_layer_count,
                 detail.applied_count,
                 detail.overridden_count,
@@ -1002,20 +993,30 @@ fn positive_id(field: &'static str, value: i64) -> Result<(), DiagnosticValidati
     Ok(())
 }
 
-fn validate_source_counts(
+fn validate_channel_counts(
+    channel_type: ChannelType,
     total_count: u32,
     eligible_count: u32,
     protocol_match_count: u32,
 ) -> Result<(), DiagnosticValidationError> {
+    if usize::try_from(total_count)
+        .ok()
+        .is_none_or(|count| count > channel_type.definition().apis.len())
+    {
+        return Err(invalid(
+            "channel.total_count",
+            "cannot exceed the finite code-owned API set",
+        ));
+    }
     if eligible_count > total_count {
         return Err(invalid(
-            "source.eligible_count",
+            "channel.eligible_count",
             "cannot exceed total_count",
         ));
     }
     if protocol_match_count > eligible_count {
         return Err(invalid(
-            "source.protocol_match_count",
+            "channel.protocol_match_count",
             "cannot exceed eligible_count",
         ));
     }
@@ -1061,13 +1062,25 @@ fn validate_governance_rejection(
 }
 
 fn validate_patch_evaluation(
-    detail: &PatchEvaluatedDetailV1,
+    detail: &PatchEvaluatedDetailV2,
 ) -> Result<(), DiagnosticValidationError> {
-    positive_id("patch.source_id", detail.source_id)?;
+    positive_id("patch.provider_id", detail.provider_id)?;
+    if !detail.request_contract.accepts_patch() {
+        return Err(invalid(
+            "patch.request_contract",
+            "utility contracts do not accept Patch",
+        ));
+    }
+    if detail.executable && detail.applicability != RequestPatchApplicability::Applicable {
+        return Err(invalid(
+            "patch.applicability",
+            "inapplicable Patch cannot be executable",
+        ));
+    }
     if let Some(model_id) = detail.model_id {
         positive_id("patch.model_id", model_id)?;
     }
-    if detail.relevant_layer_count as usize > MAX_PATCH_LAYER_EVENTS_V3 {
+    if detail.relevant_layer_count as usize > MAX_PATCH_LAYER_EVENTS_V4 {
         return Err(invalid("patch.relevant_layer_count", "cannot exceed four"));
     }
     if detail.executable == detail.failure.is_some() {
@@ -1076,23 +1089,38 @@ fn validate_patch_evaluation(
             "must be absent exactly when evaluation is executable",
         ));
     }
+    if (detail.executable && detail.conflict_count != 0)
+        || (detail.failure == Some(PatchEvaluationFailureKindV2::Conflict)
+            && detail.conflict_count == 0)
+    {
+        return Err(invalid(
+            "patch.conflict_count",
+            "must agree with executability and conflict failure",
+        ));
+    }
     Ok(())
 }
 
-fn validate_patch_layer(detail: &PatchLayerDetailV1) -> Result<(), DiagnosticValidationError> {
+fn validate_patch_layer(detail: &PatchLayerDetailV2) -> Result<(), DiagnosticValidationError> {
     positive_id("patch.variant_id", detail.variant_id)?;
     positive_id("patch.version_id", detail.version_id)?;
     if detail.tombstone {
-        if detail.enabled || detail.origin != PatchVariantOriginV1::ModelSuffix {
+        if detail.enabled || detail.origin != PatchVariantOriginV2::ModelSuffix {
             return Err(invalid(
                 "patch.tombstone",
                 "must be a disabled MODEL_SUFFIX Variant",
             ));
         }
-    } else if !detail.enabled {
+    }
+    if !detail.enabled
+        && !matches!(
+            detail.status,
+            PatchLayerStatusV1::Dormant | PatchLayerStatusV1::Masked
+        )
+    {
         return Err(invalid(
-            "patch.enabled",
-            "disabled non-tombstone layers are not diagnostic facts",
+            "patch.status",
+            "disabled layers must remain dormant or masked",
         ));
     }
     Ok(())
@@ -1101,10 +1129,12 @@ fn validate_patch_layer(detail: &PatchLayerDetailV1) -> Result<(), DiagnosticVal
 fn validate_truncation(
     detail: &CollectionTruncatedDetailV1,
 ) -> Result<(), DiagnosticValidationError> {
-    if detail.limit as usize != MAX_DIAGNOSTIC_EVENTS_V3 {
-        return Err(invalid("truncation.limit", "must equal the V3 event cap"));
+    if detail.limit as usize != MAX_DIAGNOSTIC_EVENTS_V4 {
+        return Err(invalid("truncation.limit", "must equal the V4 event cap"));
     }
-    if detail.recorded as u64 + detail.omitted != detail.observed {
+    if detail.recorded as usize >= MAX_DIAGNOSTIC_EVENTS_V4
+        || u64::from(detail.recorded).checked_add(detail.omitted) != Some(detail.observed)
+    {
         return Err(invalid(
             "truncation.counts",
             "recorded plus omitted must equal observed",
@@ -1113,9 +1143,9 @@ fn validate_truncation(
     if detail.omitted == 0
         || detail
             .omitted_applied
-            .saturating_add(detail.omitted_overridden)
-            .saturating_add(detail.omitted_conflict)
-            > detail.omitted
+            .checked_add(detail.omitted_overridden)
+            .and_then(|sum| sum.checked_add(detail.omitted_conflict))
+            .is_none_or(|sum| sum > detail.omitted)
     {
         return Err(invalid(
             "truncation.omitted",

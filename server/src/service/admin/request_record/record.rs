@@ -3,14 +3,14 @@ use serde::Serialize;
 use {
     cyder_database::cost_fact::RequestCostSummary,
     cyder_database::request_record::{
-        RequestApiKeyHistory, RequestLogicalModelHistory, RequestModelHistory,
-        RequestProviderCredentialHistory, RequestProviderHistory, RequestRecordListRow,
-        RequestRecordRow, RequestTargetHistory,
+        RequestApiKeyHistory, RequestChannelApiHistory, RequestLogicalModelHistory,
+        RequestModelHistory, RequestProviderHistory, RequestRecordListRow, RequestRecordRow,
+        RequestTargetHistory,
     },
     cyder_domain::enums::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, RequestOperation,
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase, UpstreamOutcome,
-        UpstreamProfileType, UpstreamProtocol,
+        UpstreamProtocol,
     },
     cyder_domain::logical_model::{
         RequestedModelIdentity, RequestedModelNamespace, RequestedModelVariant,
@@ -68,37 +68,23 @@ struct HistoricalModelResponse {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct HistoricalSourceSummaryResponse {
-    id: i64,
-    version_id: i64,
-    version_no: i64,
-    profile_type: UpstreamProfileType,
-    upstream_protocol: UpstreamProtocol,
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
-struct HistoricalSourceResponse {
-    id: i64,
-    version_id: i64,
-    version_no: i64,
-    profile_type: UpstreamProfileType,
-    upstream_protocol: UpstreamProtocol,
-    selection_reason: Option<String>,
-    provider_credential: Option<HistoricalCredentialResponse>,
+struct HistoricalChannelApiSummaryResponse {
+    identity: cyder_domain::channel::FrozenChannelApiIdentity,
+    selection_reason: cyder_domain::request_evidence::ChannelApiSelectionReason,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct HistoricalTargetSummaryResponse {
     provider: HistoricalProviderResponse,
     model: HistoricalModelResponse,
-    source: Option<HistoricalSourceSummaryResponse>,
+    channel_api: Option<HistoricalChannelApiSummaryResponse>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct HistoricalTargetResponse {
     provider: HistoricalProviderResponse,
     model: HistoricalModelResponse,
-    source: Option<HistoricalSourceResponse>,
+    channel_api: Option<RequestChannelApiHistory>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -310,14 +296,6 @@ pub(crate) struct RequestRecordDetailView {
     usage_fact: Option<UsageFactResponse>,
 }
 
-fn historical_credential(value: RequestProviderCredentialHistory) -> HistoricalCredentialResponse {
-    HistoricalCredentialResponse {
-        id: value.id,
-        key_prefix: value.key_prefix,
-        key_last4: value.key_last4,
-    }
-}
-
 fn historical_api_key(value: RequestApiKeyHistory) -> HistoricalApiKeyResponse {
     HistoricalApiKeyResponse {
         id: value.id,
@@ -367,32 +345,20 @@ fn historical_target_summary(value: RequestTargetHistory) -> HistoricalTargetSum
     HistoricalTargetSummaryResponse {
         provider: historical_provider(value.provider),
         model: historical_model(value.model),
-        source: value.source.map(|source| HistoricalSourceSummaryResponse {
-            id: source.id,
-            version_id: source.version_id,
-            version_no: source.version_no,
-            profile_type: source.profile_type,
-            upstream_protocol: source.upstream_protocol,
-        }),
+        channel_api: value
+            .channel_api
+            .map(|channel_api| HistoricalChannelApiSummaryResponse {
+                identity: channel_api.identity,
+                selection_reason: channel_api.selection_reason,
+            }),
     }
 }
 
-fn historical_target(
-    value: RequestTargetHistory,
-    selection_reason: Option<String>,
-) -> HistoricalTargetResponse {
+fn historical_target(value: RequestTargetHistory) -> HistoricalTargetResponse {
     HistoricalTargetResponse {
         provider: historical_provider(value.provider),
         model: historical_model(value.model),
-        source: value.source.map(|source| HistoricalSourceResponse {
-            id: source.id,
-            version_id: source.version_id,
-            version_no: source.version_no,
-            profile_type: source.profile_type,
-            upstream_protocol: source.upstream_protocol,
-            selection_reason,
-            provider_credential: source.provider_credential.map(historical_credential),
-        }),
+        channel_api: value.channel_api,
     }
 }
 
@@ -659,21 +625,23 @@ impl TryFrom<(RequestRecordRow, Option<UsageFact>)> for RequestRecordDetailView 
             row.base_requested_model_name,
             row.resolved_patch_suffix,
         )?;
-        let request_target = match (
-            row.upstream_request_target,
-            row.upstream_request_target_truncated,
-            row.upstream_request_target_original_bytes,
-        ) {
-            (None, None, None) => None,
-            (Some(value), Some(truncated), Some(original_bytes)) => {
-                Some(RequestTargetMetadataResponse {
-                    value,
-                    truncated,
-                    original_bytes,
+        let request_target = row
+            .target
+            .as_ref()
+            .and_then(|target| target.channel_api.as_ref())
+            .and_then(|channel_api| {
+                channel_api.actual_upstream_url.as_ref().map(|value| {
+                    RequestTargetMetadataResponse {
+                        value: value.clone(),
+                        truncated: channel_api
+                            .actual_upstream_url_truncated
+                            .expect("decoded Channel API URL has truncation metadata"),
+                        original_bytes: channel_api
+                            .actual_upstream_url_original_bytes
+                            .expect("decoded Channel API URL has byte metadata"),
+                    }
                 })
-            }
-            _ => return Err(inconsistent_record("upstream request-target")),
-        };
+            });
         match (
             row.error_code.as_ref(),
             row.error_http_status,
@@ -685,15 +653,6 @@ impl TryFrom<(RequestRecordRow, Option<UsageFact>)> for RequestRecordDetailView 
                 if row.timeout_phase.is_none() && row.retry_after_seconds.is_none() => {}
             (Some(_), Some(_), Some(_), Some(_), Some(_)) => {}
             _ => return Err(inconsistent_record("error classification")),
-        }
-        if row
-            .target
-            .as_ref()
-            .and_then(|target| target.source.as_ref())
-            .is_some()
-            != row.source_selection_reason.is_some()
-        {
-            return Err(inconsistent_record("Source selection history"));
         }
         let method = if row.operation == RequestOperation::ModelsList {
             "GET"
@@ -716,9 +675,7 @@ impl TryFrom<(RequestRecordRow, Option<UsageFact>)> for RequestRecordDetailView 
             },
             requested_model,
             logical_model: row.logical_model.map(historical_logical_model),
-            target: row
-                .target
-                .map(|target| historical_target(target, row.source_selection_reason)),
+            target: row.target.map(historical_target),
             upstream: RequestRecordUpstreamResponse {
                 protocol: row.upstream_protocol,
                 outcome: row.upstream_outcome,

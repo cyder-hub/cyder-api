@@ -30,7 +30,7 @@ const common = (
   scope,
   stage,
   kind,
-  event_schema_version: 3,
+  event_schema_version: 4,
   occurred_after_ms: occurredAfterMs,
   summary: `summary-${kind}`,
   summary_truncated: false,
@@ -39,19 +39,24 @@ const common = (
 });
 
 const events = [
-  common(1, "SOURCE_SELECTED", "SOURCE", {
-    mode: "INHERIT_ALL",
+  common(1, "CHANNEL_API_SELECTED", "CHANNEL_API", {
+    identity: {
+      provider_id: 7, provider_version_id: 70, model_id: 12, model_version_id: 120,
+      api: { channel_type: "OPENAI", api_id: "responses" },
+      request_contract: "RESPONSES", rules_version: 1,
+    },
     downstream_protocol: "OPENAI",
     reason: "PROTOCOL_MATCH",
-    source_id: 11,
     total_count: 3,
     eligible_count: 2,
     protocol_match_count: 1,
   }, 5),
-  common(2, "SOURCE_SELECTION_FAILED", "SOURCE", {
-    mode: "EXPLICIT",
+  common(2, "CHANNEL_API_PLANNING_FAILED", "CHANNEL_API", {
+    provider_id: 7,
+    channel_type: "GEMINI",
+    operation: "GENERATION",
     downstream_protocol: "GEMINI",
-    failure: "NO_PROTOCOL_MATCH",
+    failure: "NO_LEGAL_API",
     total_count: 3,
     eligible_count: 2,
     protocol_match_count: 0,
@@ -89,7 +94,9 @@ const events = [
     failure: "NO_ENABLED_KEY",
   }),
   common(10, "PATCH_EVALUATED", "REQUEST_PATCH", {
-    source_id: 11,
+    provider_id: 7,
+    request_contract: "RESPONSES",
+    applicability: "SUPPORTED",
     model_id: 12,
     suffix: "beta",
     suffix_truncated: false,
@@ -103,7 +110,8 @@ const events = [
   }),
   common(11, "PATCH_LAYER", "REQUEST_PATCH", {
     variant_id: 21,
-    origin: "SOURCE_SUFFIX",
+    applicability: "SUPPORTED",
+    origin: "PROVIDER_SUFFIX",
     status: "EFFECTIVE",
     rule_count: 2,
     enabled: true,
@@ -112,7 +120,7 @@ const events = [
   common(12, "PATCH_RULE_APPLIED", "REQUEST_PATCH", {
     variant_id: 21,
     rule_id: 31,
-    origin: "SOURCE_SUFFIX",
+    origin: "PROVIDER_SUFFIX",
     placement: "HEADER",
     target: "x-safe-header",
     target_truncated: false,
@@ -123,7 +131,7 @@ const events = [
   common(13, "PATCH_RULE_OVERRIDDEN", "REQUEST_PATCH", {
     variant_id: 20,
     rule_id: 30,
-    origin: "SOURCE_BASE",
+    origin: "PROVIDER_BASE",
     placement: "QUERY",
     target: "safe_field",
     target_truncated: false,
@@ -134,7 +142,7 @@ const events = [
   common(14, "PATCH_CONFLICT", "REQUEST_PATCH", {
     lower_variant_id: 20,
     lower_rule_id: 30,
-    lower_origin: "SOURCE_BASE",
+    lower_origin: "PROVIDER_BASE",
     higher_variant_id: 21,
     higher_rule_id: 31,
     higher_origin: "MODEL_SUFFIX",
@@ -201,8 +209,8 @@ test("all 19 v3 kinds have exhaustive typed field presentations", () => {
   assert.deepEqual(
     events.map((event) => event.kind),
     [
-      "SOURCE_SELECTED",
-      "SOURCE_SELECTION_FAILED",
+      "CHANNEL_API_SELECTED",
+      "CHANNEL_API_PLANNING_FAILED",
       "ACL_ALLOWED",
       "ACL_DENIED",
       "GOVERNANCE_ADMITTED",
@@ -304,7 +312,7 @@ test("Transform projection preserves sequence, segments, and typed omission tota
 
 test("Transform segment views consume all API context states without recreating wire rules", () => {
   const timeline = (transformContext, timelineEvents = []) => ({
-    diagnostics_schema_version: 3,
+    diagnostics_schema_version: 4,
     request_id: "request-transform",
     event_count: timelineEvents.length,
     has_truncation: false,

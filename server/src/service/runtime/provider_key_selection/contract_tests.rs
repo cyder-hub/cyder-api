@@ -11,9 +11,12 @@ use async_trait::async_trait;
 use bb8::Pool;
 use bb8_redis::RedisConnectionManager;
 use cyder_database::TestDatabase;
-use cyder_database::provider::NewUpstreamSource;
 use cyder_database::provider::{NewProvider, NewProviderApiKey, ProviderApiKeyRepository};
-use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::channel::{
+    CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
+    KnownApiRootConfig,
+};
+use cyder_domain::enums::ProviderApiKeyMode;
 use cyder_domain::provider::{Provider, ProviderCredentialSummary};
 use std::env;
 use std::sync::Arc;
@@ -32,19 +35,13 @@ async fn seed_provider(database: &cyder_database::runtime::DatabaseRuntime, id: 
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id,
-            provider_id: id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://api.example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://api.example.com/v1".to_string()),
+                use_proxy: false,
+            }),
         },
     )
     .await
@@ -58,6 +55,25 @@ async fn seed_provider_api_key(
     provider_id: i64,
     api_key: &str,
     created_at: i64,
+) -> ProviderCredentialSummary {
+    seed_provider_credential(
+        database,
+        id,
+        provider_id,
+        api_key,
+        created_at,
+        ChannelCredentialForm::ApiKey,
+    )
+    .await
+}
+
+async fn seed_provider_credential(
+    database: &cyder_database::runtime::DatabaseRuntime,
+    id: i64,
+    provider_id: i64,
+    api_key: &str,
+    created_at: i64,
+    credential_form: ChannelCredentialForm,
 ) -> ProviderCredentialSummary {
     let config: SecretEncryptionConfig = serde_yaml::from_str(
         "downstream_mode: one_time\nencryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
@@ -76,6 +92,7 @@ async fn seed_provider_api_key(
         &NewProviderApiKey {
             id,
             provider_id,
+            credential_form,
             description: Some("provider key cursor contract".to_string()),
             key_prefix: api_key.chars().take(4).collect(),
             key_last4: api_key
@@ -99,7 +116,11 @@ async fn seed_provider_api_key(
 
 async fn selected_api_key(selector: &ProviderKeySelector, provider_id: i64) -> Option<i64> {
     match selector
-        .select_provider_key(provider_id, GroupItemSelectionStrategy::Queue)
+        .select_provider_key(
+            provider_id,
+            ChannelCredentialForm::ApiKey,
+            GroupItemSelectionStrategy::Queue,
+        )
         .await
     {
         ProviderKeySelectionOutcome::Selected { selected_key, .. } => Some(selected_key.id),
@@ -203,7 +224,11 @@ async fn selector_reports_zero_single_and_random_outcomes_from_the_same_snapshot
 
     assert!(matches!(
         selector
-            .select_provider_key(empty_provider.id, GroupItemSelectionStrategy::Queue)
+            .select_provider_key(
+                empty_provider.id,
+                ChannelCredentialForm::ApiKey,
+                GroupItemSelectionStrategy::Queue,
+            )
             .await,
         ProviderKeySelectionOutcome::Failed {
             strategy: GroupItemSelectionStrategy::Queue,
@@ -213,7 +238,11 @@ async fn selector_reports_zero_single_and_random_outcomes_from_the_same_snapshot
     ));
 
     match selector
-        .select_provider_key(single_provider.id, GroupItemSelectionStrategy::Random)
+        .select_provider_key(
+            single_provider.id,
+            ChannelCredentialForm::ApiKey,
+            GroupItemSelectionStrategy::Random,
+        )
         .await
     {
         ProviderKeySelectionOutcome::Selected {
@@ -230,7 +259,11 @@ async fn selector_reports_zero_single_and_random_outcomes_from_the_same_snapshot
 
     for _ in 0..16 {
         match selector
-            .select_provider_key(random_provider.id, GroupItemSelectionStrategy::Random)
+            .select_provider_key(
+                random_provider.id,
+                ChannelCredentialForm::ApiKey,
+                GroupItemSelectionStrategy::Random,
+            )
             .await
         {
             ProviderKeySelectionOutcome::Selected {
@@ -245,6 +278,107 @@ async fn selector_reports_zero_single_and_random_outcomes_from_the_same_snapshot
             ProviderKeySelectionOutcome::Failed { .. } => {
                 panic!("random selection from three keys should succeed")
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn selector_filters_mixed_credentials_before_queue_and_random_selection() {
+    let test_db_context =
+        TestDatabase::new_sqlite_default("provider-key-selection-mixed-forms.sqlite").await;
+    let database = test_db_context.runtime();
+    let provider = seed_provider(&database, 90_004).await;
+    let api_key_ids = [90_106, 90_108];
+    seed_provider_api_key(&database, api_key_ids[0], provider.id, "sk-api-one", 1).await;
+    seed_provider_credential(
+        &database,
+        90_107,
+        provider.id,
+        "vertex-service-account",
+        2,
+        ChannelCredentialForm::VertexServiceAccount,
+    )
+    .await;
+    seed_provider_api_key(&database, api_key_ids[1], provider.id, "sk-api-two", 3).await;
+
+    let catalog = Arc::new(CatalogService::new(database, true).await);
+    let selector = ProviderKeySelector::new_memory(catalog).await;
+
+    for expected_id in [
+        api_key_ids[0],
+        api_key_ids[1],
+        api_key_ids[0],
+        api_key_ids[1],
+    ] {
+        match selector
+            .select_provider_key(
+                provider.id,
+                ChannelCredentialForm::ApiKey,
+                GroupItemSelectionStrategy::Queue,
+            )
+            .await
+        {
+            ProviderKeySelectionOutcome::Selected {
+                eligible_count,
+                selected_key,
+                ..
+            } => {
+                assert_eq!(eligible_count, 2);
+                assert_eq!(selected_key.id, expected_id);
+                assert_eq!(selected_key.credential_form, ChannelCredentialForm::ApiKey);
+            }
+            ProviderKeySelectionOutcome::Failed { .. } => {
+                panic!("queue selection should use a compatible API-key credential")
+            }
+        }
+    }
+
+    for _ in 0..16 {
+        match selector
+            .select_provider_key(
+                provider.id,
+                ChannelCredentialForm::ApiKey,
+                GroupItemSelectionStrategy::Random,
+            )
+            .await
+        {
+            ProviderKeySelectionOutcome::Selected {
+                eligible_count,
+                selected_key,
+                ..
+            } => {
+                assert_eq!(eligible_count, 2);
+                assert!(api_key_ids.contains(&selected_key.id));
+                assert_eq!(selected_key.credential_form, ChannelCredentialForm::ApiKey);
+            }
+            ProviderKeySelectionOutcome::Failed { .. } => {
+                panic!("random selection should use a compatible API-key credential")
+            }
+        }
+    }
+
+    match selector
+        .select_provider_key(
+            provider.id,
+            ChannelCredentialForm::VertexServiceAccount,
+            GroupItemSelectionStrategy::Random,
+        )
+        .await
+    {
+        ProviderKeySelectionOutcome::Selected {
+            eligible_count,
+            selected_key,
+            ..
+        } => {
+            assert_eq!(eligible_count, 1);
+            assert_eq!(selected_key.id, 90_107);
+            assert_eq!(
+                selected_key.credential_form,
+                ChannelCredentialForm::VertexServiceAccount
+            );
+        }
+        ProviderKeySelectionOutcome::Failed { .. } => {
+            panic!("Vertex selection should use the compatible service-account credential")
         }
     }
 }
@@ -267,7 +401,11 @@ async fn cursor_failure_reports_runtime_state_with_snapshot_eligible_count() {
 
     assert!(matches!(
         selector
-            .select_provider_key(provider.id, GroupItemSelectionStrategy::Queue)
+            .select_provider_key(
+                provider.id,
+                ChannelCredentialForm::ApiKey,
+                GroupItemSelectionStrategy::Queue,
+            )
             .await,
         ProviderKeySelectionOutcome::Failed {
             strategy: GroupItemSelectionStrategy::Queue,
@@ -575,7 +713,11 @@ async fn database_reload_failure_leaves_provider_selection_fail_closed() {
         );
         assert!(matches!(
             selector
-                .select_provider_key(provider.id, GroupItemSelectionStrategy::Queue)
+                .select_provider_key(
+                    provider.id,
+                    ChannelCredentialForm::ApiKey,
+                    GroupItemSelectionStrategy::Queue,
+                )
                 .await,
             ProviderKeySelectionOutcome::Failed {
                 strategy: GroupItemSelectionStrategy::Queue,
@@ -604,6 +746,7 @@ async fn redis_provider_key_snapshot_round_trips_encrypted_material_and_masked_i
     let snapshot = vec![CacheProviderKey {
         id: 99_101,
         provider_id: 99_001,
+        credential_form: cyder_domain::channel::ChannelCredentialForm::ApiKey,
         key_prefix: "cyde".to_string(),
         key_last4: "last".to_string(),
         secret_ciphertext: vec![1, 2, 3, 4],

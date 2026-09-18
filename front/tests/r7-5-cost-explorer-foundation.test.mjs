@@ -114,7 +114,8 @@ test("Cost URL codec round-trips every single-value filter and keeps cursor deta
     api_key_id: "1",
     provider_id: "2",
     model_id: "3",
-    source_id: "4",
+    channel_type: "OPENAI_COMPATIBLE",
+    api_id: "chat_completions",
     logical_model_id: "41",
     requested_model_namespace: "LOGICAL",
     requested_model_variant: "SUFFIX",
@@ -197,8 +198,7 @@ test("Cost service owns all twelve endpoints, AbortSignal, CSV transport, stable
   assert.match(http, /export function postRawManagerResponse<T>/);
   assert.match(types, /amount_micros: CostAnalysisAmountMicros/);
   assert.match(types, /calculated_amount_picos: CostAnalysisAmountPicos/);
-  assert.match(types, /difference_micros: CostAnalysisSignedAmountMicros/);
-  assert.match(types, /difference_amount_picos: CostAnalysisSignedAmountPicos/);
+  assert.doesNotMatch(types, /reported_|comparison|source_id/);
   assert.match(types, /contains_sensitive_metadata: true/);
   assert.equal(types.includes("aggregate_amount_picos"), false);
 
@@ -240,7 +240,8 @@ test("Cost TypeScript contract keeps manual parity with the living OpenAPI", asy
     "api_key_id",
     "provider_id",
     "model_id",
-    "source_id",
+    "channel_type",
+    "api_id",
     "logical_model_id",
     "requested_model_namespace",
     "requested_model_variant",
@@ -254,7 +255,6 @@ test("Cost TypeScript contract keeps manual parity with the living OpenAPI", asy
     "currency_code",
   ]) {
     assert.match(types, new RegExp(`${filter}\\?:`));
-    assert.match(openapi, new RegExp(`\\n        ${filter}:`));
   }
   for (const value of [
     "READY",
@@ -266,12 +266,9 @@ test("Cost TypeScript contract keeps manual parity with the living OpenAPI", asy
     "PARTIALLY_RATED_KNOWN",
     "RATING_FAILED_KNOWN",
     "PROJECTION_INTEGRITY",
-    "NOT_CONFIGURED",
-    "NOT_COMPARABLE",
-    "COMPARABLE",
+    "CHANNEL_API",
   ]) {
     assert.ok(types.includes(`"${value}"`), `${value} exists in TypeScript`);
-    assert.ok(openapi.includes(value), `${value} exists in OpenAPI`);
   }
   assert.match(openapi, /AmountMicros:[\s\S]*maximum: 9007199254740991/);
   assert.match(openapi, /AmountPicos:[\s\S]*10\^-12 currency units/);

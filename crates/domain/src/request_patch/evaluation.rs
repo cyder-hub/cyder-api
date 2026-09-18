@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::channel::{ApiRequestContractId, ChannelParameterViolation, ChannelType};
 use crate::enums::RequestPatchPlacement;
 
 use super::*;
@@ -80,6 +81,8 @@ pub struct RequestPatchLayerState {
     pub variant_id: Option<i64>,
     pub version_id: Option<i64>,
     pub enabled: bool,
+    pub applicability: RequestPatchApplicability,
+    pub applicability_violations: Vec<ChannelParameterViolation>,
     pub rule_count: usize,
     pub expose_in_models: bool,
     pub status: RequestPatchExplainStatus,
@@ -88,7 +91,10 @@ pub struct RequestPatchLayerState {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestPatchEvaluation {
-    pub source_id: i64,
+    pub provider_id: i64,
+    pub request_contract: ApiRequestContractId,
+    pub applicability: RequestPatchApplicability,
+    pub applicability_violations: Vec<ChannelParameterViolation>,
     pub model_id: Option<i64>,
     pub suffix: Option<String>,
     pub layers: Vec<RequestPatchLayerState>,
@@ -112,14 +118,16 @@ struct SelectedLayer<'a> {
 
 fn select_variant<'a>(
     variants: &'a [CatalogRequestPatchVariant],
-    source_id: i64,
+    provider_id: i64,
+    request_contract: ApiRequestContractId,
     model_id: Option<i64>,
     suffix: Option<&str>,
 ) -> Option<&'a CatalogRequestPatchVariant> {
     variants
         .iter()
         .filter(|variant| {
-            variant.source_id == source_id
+            variant.provider_id == provider_id
+                && variant.request_contract == request_contract
                 && variant.model_id == model_id
                 && variant.suffix.as_deref() == suffix
         })
@@ -127,7 +135,7 @@ fn select_variant<'a>(
 }
 
 pub fn resolve_request_patch_suffix_identity(
-    source_variant: Option<RequestPatchSuffixLayerIdentity>,
+    provider_variant: Option<RequestPatchSuffixLayerIdentity>,
     model_variant: Option<RequestPatchSuffixLayerIdentity>,
 ) -> RequestPatchSuffixIdentity {
     match model_variant {
@@ -137,12 +145,32 @@ pub fn resolve_request_patch_suffix_identity(
         Some(variant) => RequestPatchSuffixIdentity::ModelTombstone {
             variant_id: variant.variant_id,
         },
-        None => match source_variant {
-            Some(variant) if variant.enabled => RequestPatchSuffixIdentity::Source {
+        None => match provider_variant {
+            Some(variant) if variant.enabled => RequestPatchSuffixIdentity::Provider {
                 variant_id: variant.variant_id,
             },
             _ => RequestPatchSuffixIdentity::Absent,
         },
+    }
+}
+
+/// Reservation is not execution: disabled roots and model tombstones keep names.
+pub fn resolve_request_patch_suffix_reservation(
+    provider_variant: Option<RequestPatchSuffixLayerIdentity>,
+    model_variant: Option<RequestPatchSuffixLayerIdentity>,
+) -> RequestPatchSuffixIdentity {
+    match model_variant {
+        Some(v) if v.enabled => RequestPatchSuffixIdentity::Model {
+            variant_id: v.variant_id,
+        },
+        Some(v) => RequestPatchSuffixIdentity::ModelTombstone {
+            variant_id: v.variant_id,
+        },
+        None => provider_variant.map_or(RequestPatchSuffixIdentity::Absent, |v| {
+            RequestPatchSuffixIdentity::Provider {
+                variant_id: v.variant_id,
+            }
+        }),
     }
 }
 
@@ -152,6 +180,8 @@ fn layer_state(layer: &SelectedLayer<'_>) -> RequestPatchLayerState {
         variant_id: layer.variant.map(|variant| variant.id),
         version_id: layer.variant.map(|variant| variant.version_id),
         enabled: layer.variant.is_some_and(|variant| variant.enabled),
+        applicability: RequestPatchApplicability::Applicable,
+        applicability_violations: Vec::new(),
         rule_count: layer.variant.map_or(0, |variant| variant.rules.len()),
         expose_in_models: layer
             .variant
@@ -194,31 +224,49 @@ fn add_conflict(
 /// state machine and fail-closed conflict behavior.
 pub fn evaluate_request_patch_variants(
     variants: &[CatalogRequestPatchVariant],
-    source_id: i64,
+    provider_id: i64,
+    request_contract: ApiRequestContractId,
     model_id: Option<i64>,
     suffix: Option<&str>,
 ) -> RequestPatchEvaluation {
-    let source_base = SelectedLayer {
-        origin: RequestPatchVariantOrigin::SourceBase,
-        variant: select_variant(variants, source_id, None, None),
+    let mut scopes = std::collections::BTreeSet::new();
+    let duplicate_scope = variants
+        .iter()
+        .filter(|v| {
+            v.provider_id == provider_id
+                && v.request_contract == request_contract
+                && (v.model_id.is_none() || v.model_id == model_id)
+                && (v.suffix.is_none() || v.suffix.as_deref() == suffix)
+        })
+        .any(|v| !scopes.insert((v.model_id, v.suffix.as_deref())));
+    let provider_base = SelectedLayer {
+        origin: RequestPatchVariantOrigin::ProviderBase,
+        variant: select_variant(variants, provider_id, request_contract, None, None),
         active: false,
         status: RequestPatchExplainStatus::Dormant,
         reason: Some("Variant is not configured".to_string()),
     };
     let model_base = SelectedLayer {
         origin: RequestPatchVariantOrigin::ModelBase,
-        variant: model_id
-            .and_then(|model_id| select_variant(variants, source_id, Some(model_id), None)),
+        variant: model_id.and_then(|model_id| {
+            select_variant(
+                variants,
+                provider_id,
+                request_contract,
+                Some(model_id),
+                None,
+            )
+        }),
         active: false,
         status: RequestPatchExplainStatus::Dormant,
         reason: Some("Variant is not configured".to_string()),
     };
 
-    let mut selected_layers = vec![source_base, model_base];
+    let mut selected_layers = vec![provider_base, model_base];
     if let Some(suffix) = suffix {
-        let source_suffix = SelectedLayer {
-            origin: RequestPatchVariantOrigin::SourceSuffix,
-            variant: select_variant(variants, source_id, None, Some(suffix)),
+        let provider_suffix = SelectedLayer {
+            origin: RequestPatchVariantOrigin::ProviderSuffix,
+            variant: select_variant(variants, provider_id, request_contract, None, Some(suffix)),
             active: false,
             status: RequestPatchExplainStatus::Dormant,
             reason: Some("Variant is not configured".to_string()),
@@ -226,13 +274,19 @@ pub fn evaluate_request_patch_variants(
         let model_suffix = SelectedLayer {
             origin: RequestPatchVariantOrigin::ModelSuffix,
             variant: model_id.and_then(|model_id| {
-                select_variant(variants, source_id, Some(model_id), Some(suffix))
+                select_variant(
+                    variants,
+                    provider_id,
+                    request_contract,
+                    Some(model_id),
+                    Some(suffix),
+                )
             }),
             active: false,
             status: RequestPatchExplainStatus::Dormant,
             reason: Some("Variant is not configured".to_string()),
         };
-        selected_layers.push(source_suffix);
+        selected_layers.push(provider_suffix);
         selected_layers.push(model_suffix);
     }
 
@@ -251,11 +305,11 @@ pub fn evaluate_request_patch_variants(
     }
 
     if suffix.is_some() {
-        let source_suffix_index = 2;
+        let provider_suffix_index = 2;
         let model_suffix_index = 3;
         let model_tombstone = matches!(
             resolve_request_patch_suffix_identity(
-                selected_layers[source_suffix_index]
+                selected_layers[provider_suffix_index]
                     .variant
                     .map(RequestPatchSuffixLayerIdentity::from),
                 selected_layers[model_suffix_index]
@@ -266,15 +320,15 @@ pub fn evaluate_request_patch_variants(
         );
 
         if model_tombstone {
-            selected_layers[source_suffix_index].active = false;
-            selected_layers[source_suffix_index].status = RequestPatchExplainStatus::Masked;
-            selected_layers[source_suffix_index].reason =
-                Some("model suffix tombstone masks the Source suffix".to_string());
+            selected_layers[provider_suffix_index].active = false;
+            selected_layers[provider_suffix_index].status = RequestPatchExplainStatus::Masked;
+            selected_layers[provider_suffix_index].reason =
+                Some("model suffix tombstone masks the Provider suffix".to_string());
             selected_layers[model_suffix_index].status = RequestPatchExplainStatus::Masked;
             selected_layers[model_suffix_index].reason =
                 Some("disabled Model suffix Variant is a tombstone".to_string());
         } else {
-            for index in [source_suffix_index, model_suffix_index] {
+            for index in [provider_suffix_index, model_suffix_index] {
                 selected_layers[index].active = selected_layers[index]
                     .variant
                     .is_some_and(|variant| variant.enabled);
@@ -537,21 +591,21 @@ pub fn evaluate_request_patch_variants(
         || effective_rules.iter().any(|rule| {
             matches!(
                 rule.source_origin,
-                RequestPatchVariantOrigin::SourceSuffix | RequestPatchVariantOrigin::ModelSuffix
+                RequestPatchVariantOrigin::ProviderSuffix | RequestPatchVariantOrigin::ModelSuffix
             )
         });
     let masked = suffix.is_some()
         && selected_layers[3]
             .variant
             .is_some_and(|variant| !variant.enabled);
-    let model_suffix_requires_source_rules = suffix.is_some()
+    let model_suffix_requires_provider_rules = suffix.is_some()
         && selected_layers[3]
             .variant
             .is_some_and(|variant| variant.enabled && variant.rules.is_empty())
         && !selected_layers[2]
             .variant
             .is_some_and(|variant| variant.enabled && !variant.rules.is_empty());
-    let source_suffix_is_empty = suffix.is_some()
+    let provider_suffix_is_empty = suffix.is_some()
         && selected_layers[2]
             .variant
             .is_some_and(|variant| variant.enabled && variant.rules.is_empty());
@@ -561,11 +615,13 @@ pub fn evaluate_request_patch_variants(
                 .variant
                 .is_some_and(|variant| variant.rules.is_empty())
     });
-    let executable = !has_conflicts
+    let executable = !duplicate_scope
+        && request_contract.accepts_patch()
+        && !has_conflicts
         && suffix_has_effective_rules
         && !masked
-        && !model_suffix_requires_source_rules
-        && !source_suffix_is_empty
+        && !model_suffix_requires_provider_rules
+        && !provider_suffix_is_empty
         && !enabled_base_is_empty;
     let exposed_in_models = suffix.is_some_and(|_| {
         if masked {
@@ -577,27 +633,40 @@ pub fn evaluate_request_patch_variants(
             .or_else(|| selected_layers[2].variant.filter(|variant| variant.enabled))
             .is_some_and(|variant| variant.expose_in_models)
     });
-    let failure_reason = if has_conflicts {
+    let failure_reason = if duplicate_scope {
+        Some("multiple Request Patch variants own the same instance/request-contract/model/suffix scope".into())
+    } else if !request_contract.accepts_patch() {
+        Some("utility request contracts do not accept Request Patch".to_string())
+    } else if has_conflicts {
         Some("request patch BODY targets have an ancestor/descendant conflict".to_string())
     } else if masked {
-        Some("Model suffix Variant is disabled and masks the Source suffix".to_string())
-    } else if model_suffix_requires_source_rules {
+        Some("Model suffix Variant is disabled and masks the Provider suffix".to_string())
+    } else if model_suffix_requires_provider_rules {
         Some(
-            "enabled Model suffix Variant has no Rules and no enabled Source suffix Rules"
+            "enabled Model suffix Variant has no Rules and no enabled Provider suffix Rules"
                 .to_string(),
         )
-    } else if source_suffix_is_empty {
-        Some("enabled Source suffix Variant has no Rules".to_string())
+    } else if provider_suffix_is_empty {
+        Some("enabled Provider suffix Variant has no Rules".to_string())
     } else if enabled_base_is_empty {
         Some("enabled base Variant has no Rules".to_string())
-    } else if suffix.is_some() && effective_rules.is_empty() {
+    } else if suffix.is_some() && !suffix_has_effective_rules {
         Some("suffix has no effective Request Patch Rules".to_string())
     } else {
         None
     };
 
     RequestPatchEvaluation {
-        source_id,
+        provider_id,
+        request_contract,
+        applicability_violations: Vec::new(),
+        applicability: if duplicate_scope {
+            RequestPatchApplicability::DuplicateScope
+        } else if request_contract.accepts_patch() {
+            RequestPatchApplicability::Applicable
+        } else {
+            RequestPatchApplicability::UnsupportedRequestContract
+        },
         model_id,
         suffix: suffix.map(str::to_string),
         layers,
@@ -609,6 +678,58 @@ pub fn evaluate_request_patch_variants(
         executable,
         failure_reason,
     }
+}
+
+/// The channel changes derived applicability only; configuration stays immutable.
+pub fn evaluate_request_patch_variants_for_channel(
+    variants: &[CatalogRequestPatchVariant],
+    provider_id: i64,
+    channel_type: ChannelType,
+    request_contract: ApiRequestContractId,
+    model_id: Option<i64>,
+    suffix: Option<&str>,
+) -> RequestPatchEvaluation {
+    let mut evaluation =
+        evaluate_request_patch_variants(variants, provider_id, request_contract, model_id, suffix);
+    let applicability = request_patch_contract_applicability(channel_type, request_contract);
+    if applicability != RequestPatchApplicability::Applicable {
+        evaluation.applicability = applicability;
+        evaluation.executable = false;
+        evaluation.exposed_in_models = false;
+        evaluation.failure_reason =
+            Some("Request Patch request contract is not applicable to this channel".into());
+        for layer in &mut evaluation.layers {
+            layer.applicability = applicability;
+        }
+    } else {
+        for layer in &mut evaluation.layers {
+            let variant = variants.iter().find(|v| {
+                v.provider_id == provider_id
+                    && v.request_contract == request_contract
+                    && Some(v.id) == layer.variant_id
+                    && Some(v.version_id) == layer.version_id
+            });
+            if let Some(variant) = variant {
+                layer.applicability_violations = variant.parameter_violations(channel_type);
+                if !layer.applicability_violations.is_empty() {
+                    layer.applicability = RequestPatchApplicability::InvalidRules;
+                    if layer.enabled && layer.status != RequestPatchExplainStatus::Masked {
+                        evaluation
+                            .applicability_violations
+                            .extend(layer.applicability_violations.iter().copied());
+                    }
+                }
+            }
+        }
+        if !evaluation.applicability_violations.is_empty() {
+            evaluation.applicability = RequestPatchApplicability::InvalidRules;
+            evaluation.executable = false;
+            evaluation.exposed_in_models = false;
+            evaluation.failure_reason =
+                Some("Request Patch violates a known channel parameter constraint".into());
+        }
+    }
+    evaluation
 }
 
 #[cfg(test)]

@@ -210,7 +210,7 @@ function compareAction(
     return null;
   }
   const downstreamWire = input.record!.request.downstream_protocol;
-  const upstreamWire = input.record!.target?.source?.upstream_protocol;
+  const upstreamWire = input.record!.upstream.protocol;
   if (!upstreamWire) return null;
   const leftWire = responsePair ? upstreamWire : downstreamWire;
   const rightWire = responsePair ? downstreamWire : upstreamWire;
@@ -255,7 +255,7 @@ export function buildPayloadAnalysisAction(
     streams = [stream];
   } else if (input.mode === "compare") {
     const pair = compareAction(input, byKind);
-    if (!input.record.target?.source?.upstream_protocol) {
+    if (!input.record.upstream.protocol) {
       return { ok: false, reason: "upstream-wire-unavailable" };
     }
     if (!pair) return { ok: false, reason: "pair-unavailable" };

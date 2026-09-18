@@ -15,7 +15,7 @@ paths:
   /ai/manager/api/request-evidence/runtime:
     get:
       operationId: getRequestEvidenceRuntime
-      description: Returns only schema/lifecycle/admission state, bounded capacity and high-water gauges, fixed low-cardinality counters, fixed evidence-gap reason counters, and last success/error/recovery timestamps. Request IDs, targets, URLs, prompts, response bodies, reported amounts, details, fingerprints, raw errors, and recent samples are never returned. No query parameters are accepted.
+      description: Returns only schema/lifecycle/admission state, bounded capacity and high-water gauges, fixed low-cardinality counters, fixed evidence-gap reason counters, and last success/error/recovery timestamps. Request IDs, targets, URLs, prompts, response bodies, monetary amounts, details, fingerprints, raw errors, and recent samples are never returned. No query parameters are accepted.
       x-cyder-error-codes: [1001, 1431, 1432, 1433, 1434, 1435, 1436]
       responses:
         "200":
@@ -49,7 +49,7 @@ paths:
   /ai/manager/api/request-records:
     get:
       operationId: listRequestRecords
-      description: Snapshot-stable numbered RequestRecord summaries for the Manager UI, with the legacy keyset mode retained for compatible clients. The immutable Diagnostic V3 facts and other diagnostic detail rows are not embedded in the response.
+      description: Snapshot-stable numbered RequestRecord summaries for the Manager UI, with the legacy keyset mode retained for compatible clients. The immutable Diagnostic V4 facts and other diagnostic detail rows are not embedded in the response.
       x-cyder-error-codes: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
       parameters:
         - { name: request_id, in: query, schema: { $ref: "#/components/schemas/RequestId" } }
@@ -57,7 +57,8 @@ paths:
         - { name: api_key_id, in: query, schema: { type: integer, format: int64 } }
         - { name: provider_id, in: query, schema: { type: integer, format: int64 } }
         - { name: model_id, in: query, schema: { type: integer, format: int64 } }
-        - { name: source_id, in: query, schema: { type: integer, format: int64 } }
+        - { name: channel_type, in: query, schema: { $ref: "#/components/schemas/ChannelType" } }
+        - { name: api_id, in: query, schema: { $ref: "#/components/schemas/ChannelApiId" } }
         - { name: provider_credential_id, in: query, schema: { type: integer, format: int64 } }
         - { name: logical_model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: requested_model_namespace, in: query, schema: { $ref: "#/components/schemas/RequestedModelNamespace" } }
@@ -122,11 +123,11 @@ paths:
       - $ref: "#/components/parameters/RequestId"
     get:
       operationId: getRequestRecordCostFacts
-      description: Returns the request's single immutable local CostFact with its selected Band, adjustment math, ordered lines and issues, the independent reported-cost evidence, and a typed comparison. Requests without a CostFact return local=null. No query parameters are accepted.
+      description: Returns the request's single immutable local CostFact with its selected Band, adjustment math, ordered lines and issues, plus settlement and USD evidence. Requests without a CostFact return local=null. No query parameters are accepted.
       x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515]
       responses:
         "200":
-          description: Immutable CostFact and local-versus-reported comparison.
+          description: Immutable CostFact, settlement, and USD evidence.
           headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
           content:
             application/json:
@@ -300,18 +301,13 @@ components:
     CostFactView:
       type: object
       additionalProperties: false
-      required: [request_id, local, reported, comparison, settlement, usd]
+      required: [request_id, local, settlement, usd]
       properties:
         request_id: { $ref: "#/components/schemas/RequestId" }
         local:
           oneOf:
             - { $ref: "#/components/schemas/LocalCostFact" }
             - { type: "null" }
-        reported:
-          oneOf:
-            - { $ref: "#/components/schemas/ReportedCostEvidence" }
-            - { type: "null" }
-        comparison: { $ref: "#/components/schemas/CostComparison" }
         settlement:
           oneOf:
             - { $ref: "#/components/schemas/CreditSettlement" }
@@ -555,12 +551,11 @@ components:
     RatingContextSnapshot:
       type: object
       additionalProperties: false
-      required: [pricing_at, provider_id, model_id, upstream_source_id, binding, version, adjustment, selected_profile, state]
+      required: [schema_version, pricing_at, channel_api, binding, version, adjustment, selected_profile, state]
       properties:
+        schema_version: { type: integer, const: 2 }
         pricing_at: { type: integer, format: int64, minimum: 0 }
-        provider_id: { type: integer, format: int64, minimum: 1 }
-        model_id: { type: integer, format: int64, minimum: 1 }
-        upstream_source_id: { type: integer, format: int64, minimum: 1 }
+        channel_api: { $ref: "#/components/schemas/FrozenChannelApiIdentity" }
         binding:
           oneOf:
             - { $ref: "#/components/schemas/RateCardBindingSnapshot" }
@@ -630,46 +625,6 @@ components:
         factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
         starts_at: { type: integer, format: int64, minimum: 0 }
         effective_end: { type: integer, format: int64, minimum: 1 }
-    ReportedCostEvidence:
-      type: object
-      additionalProperties: false
-      required: [profile, state, currency_code, amount_picos, raw_scalar, json_path, details, error_code, observed_at]
-      properties:
-        profile: { type: string, enum: [NONE, OPENROUTER_USAGE_COST_USD] }
-        state: { type: string, enum: [ABSENT, REPORTED, INVALID] }
-        currency_code: { type: [string, "null"], pattern: "^[A-Z]{3}$" }
-        amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
-        raw_scalar: { type: [string, "null"], minLength: 1, maxLength: 128 }
-        json_path: { type: [string, "null"] }
-        details:
-          oneOf:
-            - { $ref: "#/components/schemas/ReportedCostDetails" }
-            - { type: "null" }
-        error_code: { type: [string, "null"], minLength: 1, maxLength: 64 }
-        observed_at: { type: integer, format: int64, minimum: 0 }
-    ReportedCostDetails:
-      type: object
-      additionalProperties: false
-      required: [json, original_size_bytes, sha256, truncated]
-      properties:
-        json: { type: string, maxLength: 16384 }
-        original_size_bytes: { type: integer, format: int64, minimum: 0 }
-        sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
-        truncated: { type: boolean }
-    CostComparison:
-      type: object
-      additionalProperties: false
-      required: [state, difference_picos, difference_ratio, reason]
-      properties:
-        state: { type: string, enum: [COMPARABLE, DIFFERENCE_ONLY, INCOMPARABLE] }
-        difference_picos: { type: [integer, "null"], format: int64 }
-        difference_ratio:
-          type: [string, "null"]
-          pattern: "^-?[0-9]+(?:\\.[0-9]{1,12})?$"
-          description: Signed (reported - local) / local ratio rounded to at most 12 decimal places; null when local is zero or values are incomparable.
-        reason:
-          type: [string, "null"]
-          enum: [LOCAL_ZERO, LOCAL_NOT_RATED, REPORTED_EVIDENCE_MISSING, REPORTED_ABSENT, REPORTED_INVALID, CURRENCY_MISMATCH, null]
     ArtifactError:
       type: object
       additionalProperties: false
@@ -698,7 +653,7 @@ components:
       additionalProperties: false
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
       properties:
-        evidence_schema_version: { type: integer, const: 14 }
+        evidence_schema_version: { type: integer, const: 15 }
         lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
         accepting: { type: boolean }
         degraded: { type: boolean }
@@ -862,7 +817,9 @@ components:
     ResponseVisibility: { type: string, enum: [not_visible, headers_committed, body_started, unknown] }
     TimeoutPhase: { type: string, enum: [connect, request_send, first_byte, response_idle, total] }
     ModelKind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
-    UpstreamProfileType: { type: string, enum: [OPENAI, OPENAI_COMPATIBLE, GEMINI, VERTEX, ANTHROPIC, RESPONSES, GEMINI_OPENAI] }
+    ChannelType: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE] }
+    ChannelApiId: { type: string, enum: [responses, chat_completions, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank] }
+    ApiRequestContractId: { type: string, enum: [CHAT_COMPLETIONS, RESPONSES, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, GEMINI_COUNT_TOKENS, OPENAI_EMBEDDINGS, COMPATIBLE_RERANK] }
     NullableString: { type: [string, "null"] }
     NullableInt64: { type: [integer, "null"], format: int64 }
     HistoricalCredential:
@@ -912,44 +869,95 @@ components:
         value: { type: string }
         truncated: { type: boolean }
         original_bytes: { type: integer, format: int64, minimum: 0 }
-    HistoricalSourceSummary:
+    ChannelApiIdentity:
       type: object
       additionalProperties: false
-      required: [id, version_id, version_no, profile_type, upstream_protocol]
+      required: [channel_type, api_id]
       properties:
-        id: { type: integer, format: int64 }
-        version_id: { type: integer, format: int64, minimum: 1 }
-        version_no: { type: integer, format: int64, minimum: 1 }
-        profile_type: { $ref: "#/components/schemas/UpstreamProfileType" }
-        upstream_protocol: { $ref: "#/components/schemas/UpstreamProtocol" }
-    HistoricalSource:
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        api_id: { $ref: "#/components/schemas/ChannelApiId" }
+    FrozenChannelApiIdentity:
       type: object
       additionalProperties: false
-      required: [id, version_id, version_no, profile_type, upstream_protocol, selection_reason, provider_credential]
+      required: [provider_id, provider_version_id, model_id, model_version_id, api, request_contract, rules_version]
       properties:
-        id: { type: integer, format: int64 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        provider_version_id: { type: integer, format: int64, minimum: 1 }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        model_version_id: { type: integer, format: int64, minimum: 1 }
+        api: { $ref: "#/components/schemas/ChannelApiIdentity" }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
+        rules_version: { type: integer, const: 1 }
+    HistoricalChannelApiSummary:
+      type: object
+      additionalProperties: false
+      required: [identity, selection_reason]
+      properties:
+        identity: { $ref: "#/components/schemas/FrozenChannelApiIdentity" }
+        selection_reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT] }
+    HistoricalProviderCredential:
+      type: object
+      additionalProperties: false
+      required: [id, credential_form, key_prefix, key_last4]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        credential_form: { type: string, enum: [API_KEY, VERTEX_SERVICE_ACCOUNT] }
+        key_prefix: { type: string, minLength: 1, maxLength: 16 }
+        key_last4: { type: string, minLength: 1, maxLength: 4 }
+    RequestPatchVariantHistory:
+      type: object
+      additionalProperties: false
+      required: [variant_id, version_id, enabled, applicability, status]
+      properties:
+        variant_id: { type: integer, format: int64, minimum: 1 }
         version_id: { type: integer, format: int64, minimum: 1 }
-        version_no: { type: integer, format: int64, minimum: 1 }
-        profile_type: { $ref: "#/components/schemas/UpstreamProfileType" }
-        upstream_protocol: { $ref: "#/components/schemas/UpstreamProtocol" }
-        selection_reason: { $ref: "#/components/schemas/NullableString" }
-        provider_credential: { oneOf: [{ $ref: "#/components/schemas/HistoricalCredential" }, { type: "null" }] }
+        enabled: { type: boolean }
+        applicability: { type: string, enum: [Applicable, UnsupportedRequestContract, DuplicateScope, InvalidRules] }
+        status: { type: string, enum: [Effective, Overridden, Conflicted, Masked, Dormant] }
+    RequestPatchHistory:
+      type: object
+      additionalProperties: false
+      required: [provider_id, model_id, request_contract, suffix, provider_base, model_base, provider_suffix, model_suffix, executable, has_conflicts]
+      properties:
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
+        suffix: { $ref: "#/components/schemas/NullableString" }
+        provider_base: { oneOf: [{ $ref: "#/components/schemas/RequestPatchVariantHistory" }, { type: "null" }] }
+        model_base: { oneOf: [{ $ref: "#/components/schemas/RequestPatchVariantHistory" }, { type: "null" }] }
+        provider_suffix: { oneOf: [{ $ref: "#/components/schemas/RequestPatchVariantHistory" }, { type: "null" }] }
+        model_suffix: { oneOf: [{ $ref: "#/components/schemas/RequestPatchVariantHistory" }, { type: "null" }] }
+        executable: { type: boolean }
+        has_conflicts: { type: boolean }
+    HistoricalChannelApi:
+      type: object
+      additionalProperties: false
+      required: [identity, selection_reason, provider_credential, request_patch, actual_upstream_method, actual_upstream_url, actual_upstream_url_truncated, actual_upstream_url_original_bytes]
+      properties:
+        identity: { $ref: "#/components/schemas/FrozenChannelApiIdentity" }
+        selection_reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT] }
+        provider_credential: { oneOf: [{ $ref: "#/components/schemas/HistoricalProviderCredential" }, { type: "null" }] }
+        request_patch: { oneOf: [{ $ref: "#/components/schemas/RequestPatchHistory" }, { type: "null" }] }
+        actual_upstream_method: { $ref: "#/components/schemas/NullableString" }
+        actual_upstream_url: { $ref: "#/components/schemas/NullableString" }
+        actual_upstream_url_truncated: { type: [boolean, "null"] }
+        actual_upstream_url_original_bytes: { type: [integer, "null"], format: int64, minimum: 0 }
     HistoricalTargetSummary:
       type: object
       additionalProperties: false
-      required: [provider, model, source]
+      required: [provider, model, channel_api]
       properties:
         provider: { $ref: "#/components/schemas/HistoricalProvider" }
         model: { $ref: "#/components/schemas/HistoricalModel" }
-        source: { oneOf: [{ $ref: "#/components/schemas/HistoricalSourceSummary" }, { type: "null" }] }
+        channel_api: { oneOf: [{ $ref: "#/components/schemas/HistoricalChannelApiSummary" }, { type: "null" }] }
     HistoricalTarget:
       type: object
       additionalProperties: false
-      required: [provider, model, source]
+      required: [provider, model, channel_api]
       properties:
         provider: { $ref: "#/components/schemas/HistoricalProvider" }
         model: { $ref: "#/components/schemas/HistoricalModel" }
-        source: { oneOf: [{ $ref: "#/components/schemas/HistoricalSource" }, { type: "null" }] }
+        channel_api: { oneOf: [{ $ref: "#/components/schemas/HistoricalChannelApi" }, { type: "null" }] }
     RequestedModelNamespace:
       type: string
       enum: [DIRECT, LOGICAL, UNKNOWN]
@@ -1218,10 +1226,10 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/RequestRecordDetail" }
-    DiagnosticScope: { type: string, enum: [SOURCE, API_KEY_ACL, API_KEY_GOVERNANCE, PROVIDER_KEY, REQUEST_PATCH, TRANSFORM, EVIDENCE, USAGE, BILLING] }
+    DiagnosticScope: { type: string, enum: [CHANNEL_API, API_KEY_ACL, API_KEY_GOVERNANCE, PROVIDER_KEY, REQUEST_PATCH, TRANSFORM, EVIDENCE, USAGE, BILLING] }
     DiagnosticEventKind:
       type: string
-      enum: [SOURCE_SELECTED, SOURCE_SELECTION_FAILED, ACL_ALLOWED, ACL_DENIED, GOVERNANCE_ADMITTED, GOVERNANCE_REJECTED, GOVERNANCE_FAILED, PROVIDER_KEY_SELECTED, PROVIDER_KEY_SELECTION_FAILED, PATCH_EVALUATED, PATCH_LAYER, PATCH_RULE_APPLIED, PATCH_RULE_OVERRIDDEN, PATCH_CONFLICT, TRANSFORM_SEGMENT_SUMMARIZED, TRANSFORM_ISSUE_GROUPED, USAGE_OBSERVATION_DEGRADED, BILLING_DECISION, COLLECTION_TRUNCATED]
+      enum: [CHANNEL_API_SELECTED, CHANNEL_API_PLANNING_FAILED, ACL_ALLOWED, ACL_DENIED, GOVERNANCE_ADMITTED, GOVERNANCE_REJECTED, GOVERNANCE_FAILED, PROVIDER_KEY_SELECTED, PROVIDER_KEY_SELECTION_FAILED, PATCH_EVALUATED, PATCH_LAYER, PATCH_RULE_APPLIED, PATCH_RULE_OVERRIDDEN, PATCH_CONFLICT, TRANSFORM_SEGMENT_SUMMARIZED, TRANSFORM_ISSUE_GROUPED, USAGE_OBSERVATION_DEGRADED, BILLING_DECISION, COLLECTION_TRUNCATED]
     DiagnosticEventCommon:
       type: object
       required: [sequence, scope, stage, event_schema_version, occurred_after_ms, summary, summary_truncated, summary_original_bytes]
@@ -1229,15 +1237,15 @@ components:
         sequence: { type: integer, minimum: 1, maximum: 128 }
         scope: { $ref: "#/components/schemas/DiagnosticScope" }
         stage: { $ref: "#/components/schemas/ExecutionStage" }
-        event_schema_version: { type: integer, const: 3 }
+        event_schema_version: { type: integer, const: 4 }
         occurred_after_ms: { type: integer, format: int64, minimum: 0 }
         summary: { type: string, maxLength: 512 }
         summary_truncated: { type: boolean }
         summary_original_bytes: { type: integer, format: int64, minimum: 0 }
     RequestDiagnosticEvent:
       oneOf:
-        - { $ref: "#/components/schemas/SourceSelectedEvent" }
-        - { $ref: "#/components/schemas/SourceSelectionFailedEvent" }
+        - { $ref: "#/components/schemas/ChannelApiSelectedEvent" }
+        - { $ref: "#/components/schemas/ChannelApiPlanningFailedEvent" }
         - { $ref: "#/components/schemas/AclAllowedEvent" }
         - { $ref: "#/components/schemas/AclDeniedEvent" }
         - { $ref: "#/components/schemas/GovernanceAdmittedEvent" }
@@ -1258,8 +1266,8 @@ components:
       discriminator:
         propertyName: kind
         mapping:
-          SOURCE_SELECTED: "#/components/schemas/SourceSelectedEvent"
-          SOURCE_SELECTION_FAILED: "#/components/schemas/SourceSelectionFailedEvent"
+          CHANNEL_API_SELECTED: "#/components/schemas/ChannelApiSelectedEvent"
+          CHANNEL_API_PLANNING_FAILED: "#/components/schemas/ChannelApiPlanningFailedEvent"
           ACL_ALLOWED: "#/components/schemas/AclAllowedEvent"
           ACL_DENIED: "#/components/schemas/AclDeniedEvent"
           GOVERNANCE_ADMITTED: "#/components/schemas/GovernanceAdmittedEvent"
@@ -1277,29 +1285,28 @@ components:
           USAGE_OBSERVATION_DEGRADED: "#/components/schemas/UsageObservationDegradedEvent"
           BILLING_DECISION: "#/components/schemas/BillingDecisionEvent"
           COLLECTION_TRUNCATED: "#/components/schemas/CollectionTruncatedEvent"
-    SourceSelectionMode: { type: string, enum: [INHERIT_ALL, EXPLICIT] }
-    SourceSelectionReason: { type: string, enum: [PROTOCOL_MATCH, PROVIDER_DEFAULT_TRANSFORM, MODEL_DEFAULT_TRANSFORM] }
-    SourceSelectionFailure: { type: string, enum: [INVALID_MODE_BINDING_STATE, BINDING_PROVIDER_MISMATCH, BINDING_SOURCE_MISSING, DUPLICATE_SOURCE, DUPLICATE_DEFAULT, EXPLICIT_EMPTY, NO_ENABLED_SOURCE, NO_PROTOCOL_MATCH, PROVIDER_DEFAULT_MISSING, PROVIDER_DEFAULT_UNAVAILABLE, MODEL_DEFAULT_MISSING, MODEL_DEFAULT_UNAVAILABLE] }
-    SourceSelectedDetail:
+    ChannelApiPlanningFailure: { type: string, enum: [INSTANCE_UNAVAILABLE, UNSUPPORTED_OPERATION, NO_LEGAL_API, AMBIGUOUS_API, UNSUPPORTED_REQUEST_CONTRACT, INVALID_PATCH, UNSUPPORTED_CONTROL_FIELD, CRITICAL_SEMANTIC_MISMATCH] }
+    ChannelApiSelectedDetail:
       type: object
       additionalProperties: false
-      required: [mode, downstream_protocol, reason, source_id, total_count, eligible_count, protocol_match_count]
+      required: [identity, downstream_protocol, reason, total_count, eligible_count, protocol_match_count]
       properties:
-        mode: { $ref: "#/components/schemas/SourceSelectionMode" }
+        identity: { $ref: "#/components/schemas/FrozenChannelApiIdentity" }
         downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
-        reason: { $ref: "#/components/schemas/SourceSelectionReason" }
-        source_id: { type: integer, format: int64, minimum: 1 }
+        reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT] }
         total_count: { type: integer, minimum: 0 }
         eligible_count: { type: integer, minimum: 1 }
         protocol_match_count: { type: integer, minimum: 0 }
-    SourceSelectionFailedDetail:
+    ChannelApiPlanningFailedDetail:
       type: object
       additionalProperties: false
-      required: [mode, downstream_protocol, failure, total_count, eligible_count, protocol_match_count]
+      required: [provider_id, channel_type, operation, downstream_protocol, failure, total_count, eligible_count, protocol_match_count]
       properties:
-        mode: { $ref: "#/components/schemas/SourceSelectionMode" }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        operation: { $ref: "#/components/schemas/RequestOperation" }
         downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
-        failure: { $ref: "#/components/schemas/SourceSelectionFailure" }
+        failure: { $ref: "#/components/schemas/ChannelApiPlanningFailure" }
         total_count: { type: integer, minimum: 0 }
         eligible_count: { type: integer, minimum: 0 }
         protocol_match_count: { type: integer, minimum: 0 }
@@ -1345,9 +1352,11 @@ components:
     PatchEvaluatedDetail:
       type: object
       additionalProperties: false
-      required: [source_id, model_id, suffix, suffix_truncated, suffix_original_bytes, executable, relevant_layer_count, applied_count, overridden_count, conflict_count, failure]
+      required: [provider_id, request_contract, applicability, model_id, suffix, suffix_truncated, suffix_original_bytes, executable, relevant_layer_count, applied_count, overridden_count, conflict_count, failure]
       properties:
-        source_id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
+        applicability: { type: string, enum: [APPLICABLE, UNSUPPORTED_REQUEST_CONTRACT, DUPLICATE_SCOPE, INVALID_RULES] }
         model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         suffix: { type: [string, "null"], maxLength: 1024 }
         suffix_truncated: { type: [boolean, "null"] }
@@ -1361,23 +1370,26 @@ components:
     PatchLayerDetail:
       type: object
       additionalProperties: false
-      required: [variant_id, origin, status, rule_count, enabled, tombstone]
+      required: [applicability, variant_id, version_id, origin, status, rule_count, enabled, tombstone]
       properties:
+        applicability: { type: string, enum: [APPLICABLE, UNSUPPORTED_REQUEST_CONTRACT, DUPLICATE_SCOPE, INVALID_RULES] }
         variant_id: { type: integer, format: int64, minimum: 1 }
+        version_id: { type: integer, format: int64, minimum: 1 }
         origin: { $ref: "#/components/schemas/PatchOrigin" }
         status: { type: string, enum: [EFFECTIVE, OVERRIDDEN, CONFLICTED, MASKED, DORMANT] }
         rule_count: { type: integer, minimum: 0 }
         enabled: { type: boolean }
         tombstone: { type: boolean }
-    PatchOrigin: { type: string, enum: [SOURCE_BASE, MODEL_BASE, SOURCE_SUFFIX, MODEL_SUFFIX] }
+    PatchOrigin: { type: string, enum: [PROVIDER_BASE, MODEL_BASE, PROVIDER_SUFFIX, MODEL_SUFFIX] }
     PatchPlacement: { type: string, enum: [HEADER, QUERY, BODY] }
     PatchAction: { type: string, enum: [SET, REMOVE] }
     PatchRuleCommon:
       type: object
-      required: [variant_id, rule_id, origin, placement, target, target_truncated, target_original_bytes, action]
+      required: [variant_id, version_id, rule_ordinal, origin, placement, target, target_truncated, target_original_bytes, action]
       properties:
         variant_id: { type: integer, format: int64, minimum: 1 }
-        rule_id: { type: integer, format: int64, minimum: 1 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        rule_ordinal: { type: integer, minimum: 0 }
         origin: { $ref: "#/components/schemas/PatchOrigin" }
         placement: { $ref: "#/components/schemas/PatchPlacement" }
         target: { type: string, maxLength: 1024 }
@@ -1394,18 +1406,23 @@ components:
       allOf:
         - $ref: "#/components/schemas/PatchRuleCommon"
         - type: object
-          required: [effective_rule_id]
-          properties: { effective_rule_id: { type: integer, format: int64, minimum: 1 } }
+          required: [effective_variant_id, effective_version_id, effective_rule_ordinal]
+          properties:
+            effective_variant_id: { type: integer, format: int64, minimum: 1 }
+            effective_version_id: { type: integer, format: int64, minimum: 1 }
+            effective_rule_ordinal: { type: integer, minimum: 0 }
     PatchConflictDetail:
       type: object
       additionalProperties: false
-      required: [lower_variant_id, lower_rule_id, lower_origin, higher_variant_id, higher_rule_id, higher_origin, placement, lower_target, lower_target_truncated, lower_target_original_bytes, higher_target, higher_target_truncated, higher_target_original_bytes, target_relation]
+      required: [lower_variant_id, lower_version_id, lower_rule_ordinal, lower_origin, higher_variant_id, higher_version_id, higher_rule_ordinal, higher_origin, placement, lower_target, lower_target_truncated, lower_target_original_bytes, higher_target, higher_target_truncated, higher_target_original_bytes, target_relation]
       properties:
         lower_variant_id: { type: integer, format: int64, minimum: 1 }
-        lower_rule_id: { type: integer, format: int64, minimum: 1 }
+        lower_version_id: { type: integer, format: int64, minimum: 1 }
+        lower_rule_ordinal: { type: integer, minimum: 0 }
         lower_origin: { $ref: "#/components/schemas/PatchOrigin" }
         higher_variant_id: { type: integer, format: int64, minimum: 1 }
-        higher_rule_id: { type: integer, format: int64, minimum: 1 }
+        higher_version_id: { type: integer, format: int64, minimum: 1 }
+        higher_rule_ordinal: { type: integer, minimum: 0 }
         higher_origin: { $ref: "#/components/schemas/PatchOrigin" }
         placement: { type: string, const: BODY }
         lower_target: { type: string, maxLength: 1024 }
@@ -1547,8 +1564,8 @@ components:
         omitted_overridden: { type: integer, format: int64, minimum: 0 }
         omitted_conflict: { type: integer, format: int64, minimum: 0 }
     EmptyDiagnosticDetail: { type: object, additionalProperties: false }
-    SourceSelectedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/SourceSelectedVariant" }] }
-    SourceSelectionFailedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/SourceSelectionFailedVariant" }] }
+    ChannelApiSelectedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/ChannelApiSelectedVariant" }] }
+    ChannelApiPlanningFailedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/ChannelApiPlanningFailedVariant" }] }
     AclAllowedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/AclAllowedVariant" }] }
     AclDeniedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/AclDeniedVariant" }] }
     GovernanceAdmittedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/GovernanceAdmittedVariant" }] }
@@ -1566,8 +1583,8 @@ components:
     UsageObservationDegradedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/UsageObservationDegradedVariant" }] }
     BillingDecisionEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/BillingDecisionVariant" }] }
     CollectionTruncatedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/CollectionTruncatedVariant" }] }
-    SourceSelectedVariant: { type: object, required: [kind, detail], properties: { kind: { const: SOURCE_SELECTED }, detail: { $ref: "#/components/schemas/SourceSelectedDetail" } } }
-    SourceSelectionFailedVariant: { type: object, required: [kind, detail], properties: { kind: { const: SOURCE_SELECTION_FAILED }, detail: { $ref: "#/components/schemas/SourceSelectionFailedDetail" } } }
+    ChannelApiSelectedVariant: { type: object, required: [kind, detail], properties: { kind: { const: CHANNEL_API_SELECTED }, detail: { $ref: "#/components/schemas/ChannelApiSelectedDetail" } } }
+    ChannelApiPlanningFailedVariant: { type: object, required: [kind, detail], properties: { kind: { const: CHANNEL_API_PLANNING_FAILED }, detail: { $ref: "#/components/schemas/ChannelApiPlanningFailedDetail" } } }
     AclAllowedVariant: { type: object, required: [kind, detail], properties: { kind: { const: ACL_ALLOWED }, detail: { $ref: "#/components/schemas/AclDecisionDetail" } } }
     AclDeniedVariant: { type: object, required: [kind, detail], properties: { kind: { const: ACL_DENIED }, detail: { $ref: "#/components/schemas/AclDecisionDetail" } } }
     GovernanceAdmittedVariant: { type: object, required: [kind, detail], properties: { kind: { const: GOVERNANCE_ADMITTED }, detail: { $ref: "#/components/schemas/EmptyDiagnosticDetail" } } }
@@ -1590,7 +1607,7 @@ components:
       additionalProperties: false
       required: [diagnostics_schema_version, request_id, event_count, has_truncation, transform_context, events]
       properties:
-        diagnostics_schema_version: { type: integer, const: 3 }
+        diagnostics_schema_version: { type: integer, const: 4 }
         request_id: { $ref: "#/components/schemas/RequestId" }
         event_count: { type: integer, minimum: 0, maximum: 128 }
         has_truncation: { type: boolean }

@@ -174,7 +174,10 @@ fn reasoning_conflicts_and_invalid_controls_fail_closed_for_the_responses_target
     let final_error = validate_final_generation_request(
         &native.value,
         UpstreamProtocol::Responses,
-        &UpstreamProfileType::Responses,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::Responses,
+        },
     )
     .expect_err("invalid native Responses effort must fail final validation");
     assert_eq!(final_error.path, "/reasoning/effort");
@@ -248,7 +251,10 @@ fn portable_multimodal_inputs_from_all_public_wires_reach_responses_natively() {
         validate_final_generation_request(
             &transformed.value,
             UpstreamProtocol::Responses,
-            &UpstreamProfileType::Responses,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+            },
         )
         .expect("encoded Responses media must pass the final target boundary");
 
@@ -452,7 +458,10 @@ fn responses_target_media_contract_rejects_unportable_shapes_without_payloads() 
         let error = validate_final_generation_request(
             &transformed.value,
             UpstreamProtocol::Responses,
-            &UpstreamProfileType::Responses,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+            },
         )
         .expect_err("unportable native media must fail the final boundary");
         assert!(!format!("{error:?}").contains(PRIVATE_MARKER));
@@ -793,7 +802,10 @@ fn responses_target_structured_output_rejects_conflicts_and_invalid_core_shapes(
         let error = validate_final_generation_request(
             &transformed.value,
             UpstreamProtocol::Responses,
-            &UpstreamProfileType::Responses,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+            },
         )
         .expect_err("invalid native structured output must fail final validation");
         assert!(!format!("{error:?}").contains(PRIVATE_MARKER));
@@ -1087,35 +1099,78 @@ fn portable_tool_lifecycles_from_all_public_wires_reach_responses_with_stable_pa
 }
 
 #[test]
-fn tool_error_result_survives_a_responses_round_trip() {
-    let responses = transform_request_data(
-        &crate::test_transform_context(),
-        json!({
-            "model":"claude-sonnet","max_tokens":64,
-            "messages":[{"role":"user","content":[{
-                "type":"tool_result","tool_use_id":"call_1",
-                "content":{"code":"not_found"},"is_error":true
-            }]}]
-        }),
-        DownstreamProtocol::Anthropic,
+fn explicit_tool_error_state_refuses_unmapped_wires_without_inferencing_business_error_keys() {
+    let request = json!({
+        "model":"claude-sonnet","max_tokens":64,
+        "messages":[{"role":"user","content":[{
+            "type":"tool_result","tool_use_id":"call_1",
+            "content":{"code":"not_found"},"is_error":true
+        }]}]
+    });
+    for target in [
+        UpstreamProtocol::Openai,
         UpstreamProtocol::Responses,
-        false,
-    )
-    .expect("Anthropic error result must map to Responses")
-    .value;
-    let anthropic = transform_request_data(
+        UpstreamProtocol::Gemini,
+    ] {
+        let failure = transform_request_data(
+            &crate::test_transform_context(),
+            request.clone(),
+            DownstreamProtocol::Anthropic,
+            target,
+            false,
+        )
+        .expect_err("explicit tool error state has no equivalent target control");
+        assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+        assert_eq!(failure.reason_code, TransformReasonCode::UnsupportedContent);
+        assert_eq!(failure.semantic_unit, TransformSemanticUnit::ToolResult);
+    }
+    let native = transform_request_data(
         &crate::test_transform_context(),
-        responses,
-        DownstreamProtocol::Responses,
+        request.clone(),
+        DownstreamProtocol::Anthropic,
         UpstreamProtocol::Anthropic,
         false,
     )
-    .expect("Responses error envelope must map back to Anthropic")
+    .expect("native tool error control remains supported")
     .value;
+    assert_eq!(native, request);
 
-    assert_eq!(anthropic["messages"][0]["content"][0]["is_error"], true);
+    for invalid in [json!(42), json!("true"), json!({}), Value::Null] {
+        let mut malformed = request.clone();
+        malformed["messages"][0]["content"][0]["is_error"] = invalid;
+        for target in [
+            UpstreamProtocol::Openai,
+            UpstreamProtocol::Responses,
+            UpstreamProtocol::Anthropic,
+            UpstreamProtocol::Gemini,
+        ] {
+            let failure = transform_request_data(
+                &crate::test_transform_context(),
+                malformed.clone(),
+                DownstreamProtocol::Anthropic,
+                target,
+                false,
+            )
+            .expect_err("known explicit error flag shape must not be ignored");
+            assert_eq!(failure.origin, TransformFailureOrigin::DownstreamInput);
+            assert_eq!(
+                failure.reason_code,
+                TransformReasonCode::InvalidProtocolShape
+            );
+            assert_eq!(failure.semantic_unit, TransformSemanticUnit::ToolResult);
+        }
+    }
+
+    let business = json!({"error":{"code":"not_found"}});
+    let anthropic = transform_request_data(
+        &crate::test_transform_context(),
+        json!({"model":"source","input":[{"type":"function_call_output","call_id":"call_1","output":business}]}),
+        DownstreamProtocol::Responses, UpstreamProtocol::Anthropic, false,
+    ).expect("business error key is not an explicit protocol failure control").value;
+    let block = &anthropic["messages"][0]["content"][0];
+    assert_ne!(block["is_error"], json!(true));
     assert_eq!(
-        anthropic["messages"][0]["content"][0]["content"],
-        json!("{\"code\":\"not_found\"}")
+        serde_json::from_str::<Value>(block["content"].as_str().unwrap()).unwrap(),
+        business
     );
 }

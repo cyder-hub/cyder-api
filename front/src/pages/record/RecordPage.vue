@@ -17,7 +17,6 @@
           :model-options="filterOptions.models"
           :logical-model-options="filterOptions.logicalModels"
           :api-key-options="filterOptions.apiKeys"
-          :source-options="filterOptions.sources"
           :credential-options="filterOptions.credentials"
           @update-filter="updateDraftFilter"
           @select-filter="applyDiscreteFilters"
@@ -137,7 +136,6 @@ import {
 } from "./composables/useRecordQuery";
 import type { PayloadAnalysisMode } from "./payload-analysis/contracts";
 import type { FilterOption, RecordFilters as RecordFilterState } from "./types";
-import { sourceProfileLabel } from "@/pages/provider-edit/composables/sourceProfileContract";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -157,7 +155,6 @@ const filterOptions = reactive({
   models: [] as FilterOption[],
   logicalModels: [] as FilterOption[],
   apiKeys: [] as FilterOption[],
-  sources: [] as FilterOption[],
   credentials: [] as FilterOption[],
 });
 
@@ -176,13 +173,6 @@ const {
   store,
 } = list;
 
-const sourceHost = (url: string) => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-};
 const loadFilterOptions = async () => {
   const [providers, models, logicalModels, apiKeys] = await Promise.allSettled([
     providerService.getProviderDetailList(),
@@ -191,9 +181,6 @@ const loadFilterOptions = async () => {
     apiKeyService.getApiKeyList(),
   ]);
   const providerItems = providers.status === "fulfilled" ? providers.value : [];
-  const providerName = new Map(
-    providerItems.map(({ provider }) => [provider.id, provider.name]),
-  );
   filterOptions.providers = [
     ...providerItems.map(({ provider }) => ({
       value: String(provider.id),
@@ -220,14 +207,6 @@ const loadFilterOptions = async () => {
       value: String(key.id),
       label: `${key.name} · ${key.key_prefix}••••${key.key_last4}`,
     })),
-  ];
-  filterOptions.sources = [
-    ...providerItems.flatMap(({ provider }) =>
-      provider.upstream_sources.map((source) => ({
-        value: String(source.id),
-        label: `${providerName.get(source.provider_id) || provider.name} · ${sourceProfileLabel(source.profile_type)} · ${sourceHost(source.base_url)}`,
-      })),
-    ),
   ];
   filterOptions.credentials = [
     ...providerItems.flatMap(({ provider, provider_credentials: credentials }) =>

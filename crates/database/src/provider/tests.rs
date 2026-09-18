@@ -1,8 +1,7 @@
 use super::*;
 use crate::StoredSecretEnvelope;
-use crate::provider::UpdateUpstreamSourceData;
-use cyder_domain::enums::{BillingMode, ModelKind, UpstreamProfileType};
-use cyder_domain::provider::UpstreamSource;
+use cyder_domain::channel::{ChannelApiId, KnownApiRootConfig};
+use cyder_domain::enums::{BillingMode, ModelKind};
 use cyder_domain::provider::balance::{ProviderBalanceAuthType, ProviderBalanceQueryConfig};
 use serde_json::Value;
 
@@ -17,26 +16,21 @@ fn stored_secret_fixture(seed: u8) -> StoredSecretEnvelope {
 
 fn sample_input(real_model_name: Option<&str>) -> BootstrapProviderInput {
     let provider_id = 101;
-    let provider_api_key_id = 102;
+    let credential_id = 102;
     BootstrapProviderInput {
         provider_id,
         provider_key: "openai-api-example-com".to_string(),
         name: "OpenAI api.example.com".to_string(),
-        source: NewUpstreamSource {
-            id: 103,
-            provider_id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://api.example.com/v1".to_string(),
+        channel_type: ChannelType::Openai,
+        config_structure_version: 1,
+        channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+            base_url_override: Some("https://api.example.com/v1".into()),
             use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
-        },
-        provider_api_key_mode: ProviderApiKeyMode::Queue,
-        provider_api_key_id,
-        api_key_description: Some("bootstrap key".to_string()),
+        }),
+        credential_form: ChannelCredentialForm::ApiKey,
+        credential_selection_mode: ProviderApiKeyMode::Queue,
+        credential_id,
+        credential_description: Some("bootstrap key".to_string()),
         key_prefix: "sk-t".to_string(),
         key_last4: "test".to_string(),
         encrypted_secret: stored_secret_fixture(1),
@@ -63,7 +57,9 @@ fn current_version_draft(provider: &ProviderCatalogAggregate) -> ProviderVersion
         name: provider.current.name.clone(),
         is_enabled: provider.current.is_enabled,
         credential_selection_mode: provider.current.credential_selection_mode.clone(),
-        default_source_id: provider.current.default_source_id,
+        channel_type: provider.current.channel_type,
+        config_structure_version: provider.current.config_structure_version,
+        channel_config: provider.current.channel_config.clone(),
     }
 }
 
@@ -100,13 +96,25 @@ async fn bootstrap_provider_creates_provider_key_and_model_atomically() {
     assert_eq!(result.provider.id, 101);
     assert_eq!(result.provider.provider_key, "openai-api-example-com");
     assert_eq!(result.provider.name, "OpenAI api.example.com");
-    assert_eq!(result.provider.upstream_sources.len(), 1);
-    assert_eq!(result.provider.upstream_sources[0].id, 103);
-    assert!(result.provider.upstream_sources[0].is_enabled);
-    assert!(result.provider.upstream_sources[0].is_default);
-    assert_eq!(result.created_key.provider_id, result.provider.id);
-    assert_eq!(result.created_key.key_prefix, "sk-t");
-    assert_eq!(result.created_key.key_last4, "test");
+    assert_eq!(result.provider.channel_type, ChannelType::Openai);
+    assert_eq!(result.provider.config_structure_version, 1);
+    assert_eq!(
+        result
+            .provider
+            .channel_type
+            .definition()
+            .default_generation_api()
+            .unwrap()
+            .id,
+        ChannelApiId::Responses
+    );
+    assert_eq!(
+        result.created_credential.credential_form,
+        ChannelCredentialForm::ApiKey
+    );
+    assert_eq!(result.created_credential.provider_id, result.provider.id);
+    assert_eq!(result.created_credential.key_prefix, "sk-t");
+    assert_eq!(result.created_credential.key_last4, "test");
     assert_eq!(result.created_model.provider_id, result.provider.id);
     assert_eq!(result.created_model.model_name, "gpt-4o-mini");
 
@@ -168,6 +176,108 @@ async fn bootstrap_provider_rolls_back_on_model_validation_failure() {
 }
 
 #[tokio::test]
+async fn bootstrap_database_failure_rolls_back_provider_version_credential_and_model() {
+    let database =
+        crate::TestDatabase::new_sqlite_default("provider-bootstrap-sql-failure.sqlite").await;
+    let mut input = sample_input(Some("valid-model"));
+    // Rejected by the credential CHECK only after Provider root/version inserts.
+    input.encrypted_secret =
+        StoredSecretEnvelope::new(vec![1, 2], vec![1; 24], 0, "fixture".into());
+    assert!(
+        ProviderRepository::bootstrap(&database, &input)
+            .await
+            .is_err()
+    );
+    assert!(
+        ProviderRepository::get_by_id(&database, input.provider_id)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        provider_version_count(&database, input.provider_id).await,
+        0
+    );
+    assert!(
+        ProviderApiKeyRepository::list_summaries_by_provider_id(&database, input.provider_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        crate::model::ModelRepository::list_by_provider_id(&database, input.provider_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_rejects_incompatible_credential_form_before_writes() {
+    let database = crate::TestDatabase::new_sqlite_default("provider-bootstrap-form.sqlite").await;
+    let mut input = sample_input(Some("valid-model"));
+    input.channel_type = ChannelType::VertexAi;
+    input.channel_config = ChannelConfig::VertexAi(cyder_domain::channel::VertexChannelConfig {
+        project: "fixture-project".into(),
+        location: "global".into(),
+        use_proxy: false,
+    });
+    assert!(matches!(
+        ProviderRepository::bootstrap(&database, &input).await,
+        Err(PersistenceError::ParamInvalid(_))
+    ));
+    assert!(
+        ProviderRepository::list_all(&database)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        provider_version_count(&database, input.provider_id).await,
+        0
+    );
+}
+
+#[test]
+fn bootstrap_debug_redacts_secret_hmac_and_unvalidated_config() {
+    let mut input = sample_input(None);
+    input.secret_hmac = "sentinel-private-hmac".into();
+    input.channel_config = ChannelConfig::Openai(KnownApiRootConfig {
+        base_url_override: Some("https://user:sentinel-private-url@example.com/v1".into()),
+        use_proxy: false,
+    });
+    let debug = format!("{input:?}");
+    assert!(debug.contains("<redacted>"));
+    assert!(!debug.contains("sentinel-private"));
+    assert!(!debug.contains(input.encrypted_secret.key_fingerprint()));
+}
+
+#[test]
+fn provider_mutation_dtos_reject_retired_source_and_ignored_key_updates() {
+    let current = serde_json::json!({
+        "id": 1, "provider_key": "provider", "name": "Provider", "is_enabled": true,
+        "created_at": 0, "updated_at": 0, "credential_selection_mode": "QUEUE",
+        "channel_type": "OPENAI", "config_structure_version": 1,
+        "channel_config": {"channel_type": "OPENAI", "config": {"base_url_override": null, "use_proxy": false}}
+    });
+    assert!(serde_json::from_value::<NewProvider>(current.clone()).is_ok());
+    for retired in ["source", "default_source_id", "provider_api_key_mode"] {
+        let mut value = current.clone();
+        value[retired] = Value::Null;
+        assert!(serde_json::from_value::<NewProvider>(value).is_err());
+    }
+    assert!(
+        serde_json::from_value::<UpdateProviderData>(serde_json::json!({"name": "updated"}))
+            .is_ok()
+    );
+    assert!(
+        serde_json::from_value::<UpdateProviderData>(
+            serde_json::json!({"provider_key": "ignored"})
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
 async fn provider_summary_list_returns_lightweight_rows() {
     let database = crate::TestDatabase::new_sqlite_default("provider-summary-list.sqlite").await;
     crate::provider::ProviderRepository::bootstrap(&database, &sample_input(Some("gpt-4o")))
@@ -183,13 +293,7 @@ async fn provider_summary_list_returns_lightweight_rows() {
     assert_eq!(row.provider_key, "openai-api-example-com");
     assert_eq!(row.name, "OpenAI api.example.com");
     assert!(row.is_enabled);
-    assert_eq!(row.source_count, 1);
-    assert_eq!(row.enabled_source_count, 1);
-    assert_eq!(row.default_source_id, Some(103));
-    assert_eq!(
-        row.default_source_profile_type,
-        Some(UpstreamProfileType::Openai)
-    );
+    assert_eq!(row.channel_type, ChannelType::Openai);
 }
 
 #[test]
@@ -198,31 +302,22 @@ fn provider_detail_contract_uses_variant_fields() {
         provider: ProviderAggregate {
             provider: Provider {
                 id: 1,
+                current_version_id: 1,
                 revision: 0,
-                provider_key: "openai".to_string(),
-                name: "OpenAI".to_string(),
+                provider_key: "openai".into(),
+                name: "OpenAI".into(),
                 balance_query_config: None,
                 is_enabled: true,
                 deleted_at: None,
                 created_at: 1,
                 updated_at: 1,
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
+                credential_selection_mode: ProviderApiKeyMode::Queue,
+                channel_type: ChannelType::Openai,
+                config_structure_version: 1,
+                channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
-            upstream_sources: vec![UpstreamSource {
-                id: 2,
-                provider_id: 1,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: "https://api.example.com/v1".to_string(),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: true,
-                deleted_at: None,
-                created_at: 1,
-                updated_at: 1,
-                ..UpstreamSource::test_defaults(UpstreamProfileType::Openai)
-            }],
         },
-        api_keys: vec![],
+        credentials: vec![],
         request_patch_variants: vec![],
     };
 
@@ -230,214 +325,147 @@ fn provider_detail_contract_uses_variant_fields() {
     let object = value
         .as_object()
         .expect("detail should serialize as object");
-    assert!(matches!(object.get("api_keys"), Some(Value::Array(_))));
+    assert!(matches!(object.get("credentials"), Some(Value::Array(_))));
     assert!(matches!(
         object.get("request_patch_variants"),
         Some(Value::Array(_))
     ));
     assert!(object.get("request_patches").is_none());
     assert!(object.get("custom_fields").is_none());
-    assert_eq!(
-        object["provider"]["upstream_sources"][0]["profile_type"],
-        "OPENAI"
-    );
+    assert_eq!(object["provider"]["channel_type"], "OPENAI");
+    assert!(object.get("api_keys").is_none());
+    assert!(object["provider"].get("upstream_sources").is_none());
     assert!(object["provider"].get("endpoint").is_none());
     assert!(object["provider"].get("provider_type").is_none());
     assert!(object["provider"].get("use_proxy").is_none());
 }
 
 #[tokio::test]
-async fn provider_aggregate_update_and_delete_keep_source_state_atomic() {
+async fn provider_aggregate_update_and_delete_keep_owned_model_state_atomic() {
     let database = crate::TestDatabase::new_sqlite_default("provider-aggregate-crud.sqlite").await;
-    (async {
-        crate::provider::ProviderRepository::create(
-            &database,
-            &NewProvider {
-                id: 401,
-                provider_key: "aggregate-provider".to_string(),
-                name: "Aggregate Provider".to_string(),
-                is_enabled: true,
-                created_at: 1,
-                updated_at: 1,
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
-            },
-            &NewUpstreamSource {
-                id: 402,
-                provider_id: 401,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: "https://old.example.com/v1".to_string(),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: true,
-                created_at: 1,
-                updated_at: 1,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
-            },
-        )
-        .await
-        .expect("aggregate should create");
-        let model = crate::model::ModelRepository::create(
-            &database,
-            401,
-            "provider-owned-model",
-            None,
-            ModelKind::Chat,
-            BillingMode::Free,
-            true,
-        )
-        .await
-        .expect("provider-owned Model should create");
-        assert!(model.is_direct_access_enabled);
-
-        let updated = crate::provider::ProviderRepository::update(
-            &database,
-            401,
-            &UpdateProviderData {
-                provider_key: Some("must-not-change".to_string()),
-                name: Some("Updated Provider".to_string()),
-                is_enabled: None,
-                provider_api_key_mode: None,
-            },
-        )
-        .await
-        .expect("provider should update");
-        assert_eq!(updated.name, "Updated Provider");
-        assert_eq!(updated.provider_key, "aggregate-provider");
-
-        let updated_source = crate::provider::UpstreamSourceRepository::update(
-            &database,
-            402,
-            401,
-            &UpdateUpstreamSourceData {
-                base_url: Some("https://new.example.com/v1".to_string()),
-                use_proxy: Some(true),
-                is_enabled: None,
-                is_default: None,
-                updated_at: 2,
-                ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("source should update");
-        assert_eq!(updated_source.profile_type, UpstreamProfileType::Openai);
-        assert_eq!(updated_source.base_url, "https://new.example.com/v1");
-        assert!(updated_source.use_proxy);
-
-        assert_eq!(
-            crate::provider::ProviderRepository::delete_with_dependents(&database, 401)
-                .await
-                .expect("delete")
-                .updated,
-            1
-        );
-        assert!(
-            crate::provider::ProviderRepository::get_by_id(&database, 401)
-                .await
-                .is_err()
-        );
-
-        let deleted_at =
-            crate::provider::UpstreamSourceRepository::deleted_at_for_test(&database, 402)
-                .await
-                .expect("source should remain soft deleted");
-        assert!(deleted_at.is_some());
-        let model_id = model.id;
-        let model_deleted_at = database
-            .runtime()
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        diesel_async::RunQueryDsl::first::<Option<i64>>(
-                            model::table
-                                .filter(model::dsl::id.eq(model_id))
-                                .select(model::dsl::deleted_at),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(PersistenceError::from)
-                    })
+    ProviderRepository::create(
+        &database,
+        &NewProvider {
+            id: 401,
+            provider_key: "aggregate-provider".into(),
+            name: "Aggregate Provider".into(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: 1,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
+        },
+    )
+    .await
+    .unwrap();
+    let model = crate::model::ModelRepository::create(
+        &database,
+        401,
+        "provider-owned-model",
+        None,
+        ModelKind::Chat,
+        BillingMode::Free,
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(model.is_direct_access_enabled);
+    let updated = ProviderRepository::update(
+        &database,
+        401,
+        &UpdateProviderData {
+            name: Some("Updated Provider".into()),
+            is_enabled: None,
+            credential_selection_mode: None,
+            channel_config: Some(ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://new.example.com/v1".into()),
+                use_proxy: true,
+            })),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.name, "Updated Provider");
+    assert_eq!(updated.provider_key, "aggregate-provider");
+    assert_eq!(
+        updated.channel_config.explicit_base_url(),
+        Some("https://new.example.com/v1")
+    );
+    assert!(updated.channel_config.use_proxy());
+    assert_eq!(
+        ProviderRepository::delete_with_dependents(&database, 401)
+            .await
+            .unwrap()
+            .updated,
+        1
+    );
+    assert!(ProviderRepository::get_by_id(&database, 401).await.is_err());
+    let model_id = model.id;
+    let deleted_at = database
+        .run_db(DatabaseWorkload::Foreground, move |connection| {
+            Box::pin(async move {
+                async_db_execute!(connection as conn, {
+                    diesel_async::RunQueryDsl::first::<Option<i64>>(
+                        model::table
+                            .filter(model::dsl::id.eq(model_id))
+                            .select(model::dsl::deleted_at),
+                        &mut **conn,
+                    )
+                    .await
+                    .map_err(PersistenceError::from)
                 })
             })
-            .await
-            .expect("provider-owned Model should remain queryable as a row");
-        assert!(model_deleted_at.is_some());
-    })
-    .await;
+        })
+        .await
+        .unwrap();
+    assert!(deleted_at.is_some());
 }
 
 #[tokio::test]
-async fn provider_aggregate_allows_zero_or_more_sources_and_preserves_family_identity() {
-    let database =
-        crate::TestDatabase::new_sqlite_default("provider-source-cardinality.sqlite").await;
-    (async {
-        let provider = crate::provider::ProviderRepository::create_optional(
-            &database,
-            &NewProvider {
-                id: 411,
-                provider_key: "source-free-provider".to_string(),
-                name: "Source Free Provider".to_string(),
-                is_enabled: true,
-                created_at: 1,
-                updated_at: 1,
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
-            },
-            None,
-        )
+async fn channel_instance_has_one_typed_configuration_and_code_owned_generation_default() {
+    let database = crate::TestDatabase::new_sqlite_default("provider-channel-config.sqlite").await;
+    let created = ProviderRepository::create(
+        &database,
+        &NewProvider {
+            id: 411,
+            provider_key: "channel-provider".into(),
+            name: "Channel Provider".into(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Gemini,
+            config_structure_version: 1,
+            channel_config: ChannelConfig::Gemini(KnownApiRootConfig::default()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.channel_type, ChannelType::Gemini);
+    assert_eq!(
+        created
+            .channel_type
+            .definition()
+            .default_generation_api()
+            .unwrap()
+            .id,
+        ChannelApiId::GenerateContent
+    );
+    let loaded = ProviderRepository::get_by_key(&database, "channel-provider")
         .await
-        .expect("provider without a source should be valid");
-        assert!(provider.upstream_sources.is_empty());
-
-        let source = crate::provider::UpstreamSourceRepository::create(
-            &database,
-            &NewUpstreamSource {
-                id: 412,
-                provider_id: 411,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: "https://first.example.com/v1".to_string(),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: true,
-                created_at: 1,
-                updated_at: 1,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
-            },
-        )
-        .await
-        .expect("first source should create");
-        assert!(source.is_default);
-
-        let second = crate::provider::UpstreamSourceRepository::create(
-            &database,
-            &NewUpstreamSource {
-                id: 413,
-                provider_id: 411,
-                profile_type: UpstreamProfileType::Gemini,
-                base_url: "https://second.example.com/v1".to_string(),
-                use_proxy: true,
-                is_enabled: true,
-                is_default: false,
-                created_at: 1,
-                updated_at: 1,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Gemini)
-            },
-        )
-        .await
-        .expect("different source family should coexist");
-        assert!(!second.is_default);
-
-        let loaded = crate::provider::ProviderRepository::get_by_id(&database, 411)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.channel_config, created.channel_config);
+    assert_eq!(loaded.current_version_id, created.current_version_id);
+    assert_eq!(
+        ProviderVersionedRepository::list(&database)
             .await
-            .expect("provider should load");
-        assert_eq!(
-            loaded
-                .upstream_sources
-                .iter()
-                .map(|source| source.id)
-                .collect::<Vec<_>>(),
-            vec![412, 413]
-        );
-    })
-    .await;
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -453,19 +481,10 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
                 is_enabled: true,
                 created_at: 1,
                 updated_at: 1,
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
-            },
-            &NewUpstreamSource {
-                id: 503,
-                provider_id: 501,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: "https://api.example.com/v1".to_string(),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: true,
-                created_at: 1,
-                updated_at: 1,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+                credential_selection_mode: ProviderApiKeyMode::Queue,
+                channel_type: ChannelType::Openai,
+                config_structure_version: 1,
+                channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         )
         .await
@@ -479,19 +498,10 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
                 is_enabled: true,
                 created_at: 1,
                 updated_at: 1,
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
-            },
-            &NewUpstreamSource {
-                id: 504,
-                provider_id: 502,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: "https://other.example.com/v1".to_string(),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: true,
-                created_at: 1,
-                updated_at: 1,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+                credential_selection_mode: ProviderApiKeyMode::Queue,
+                channel_type: ChannelType::Openai,
+                config_structure_version: 1,
+                channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         )
         .await
@@ -500,6 +510,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
         let new_key = |id| NewProviderApiKey {
             id,
             provider_id: 501,
+            credential_form: ChannelCredentialForm::ApiKey,
             description: Some("primary".to_string()),
             key_prefix: "sk-r".to_string(),
             key_last4: "cret".to_string(),
@@ -721,7 +732,7 @@ async fn balance_config_uses_root_cas_without_creating_provider_history() {
 }
 
 #[tokio::test]
-async fn source_default_changes_preserve_current_root_balance_config() {
+async fn channel_type_changes_preserve_current_root_balance_config() {
     let database = crate::TestDatabase::new_sqlite_default("provider-balance-source.sqlite").await;
     ProviderRepository::bootstrap(&database, &sample_input(Some("gpt-4o")))
         .await
@@ -742,20 +753,20 @@ async fn source_default_changes_preserve_current_root_balance_config() {
     .await
     .unwrap();
 
-    UpstreamSourceRepository::create(
+    let configured = ProviderVersionedRepository::get(&database, 101)
+        .await
+        .unwrap();
+    let mut changed = current_version_draft(&configured);
+    changed.channel_type = ChannelType::Gemini;
+    changed.channel_config = ChannelConfig::Gemini(KnownApiRootConfig::default());
+    ProviderVersionedRepository::update_provider(
         &database,
-        &NewUpstreamSource {
-            id: 212,
-            provider_id: 101,
-            profile_type: UpstreamProfileType::Gemini,
-            base_url: "https://gemini.example.test/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: now + 1,
-            updated_at: now + 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Gemini)
-        },
+        101,
+        configured.root.revision,
+        212,
+        now + 1,
+        changed,
+        configured.root.balance_query_config,
     )
     .await
     .unwrap();
@@ -763,7 +774,7 @@ async fn source_default_changes_preserve_current_root_balance_config() {
         .await
         .unwrap();
     assert_eq!(updated.root.balance_query_config, Some(balance_config()));
-    assert_eq!(updated.current.default_source_id, Some(212));
+    assert_eq!(updated.current.channel_type, ChannelType::Gemini);
 }
 
 #[tokio::test]
@@ -898,6 +909,7 @@ async fn balance_target_snapshot_filters_lifecycle_and_revalidates_credentials()
         &NewProviderApiKey {
             id: 224,
             provider_id: 101,
+            credential_form: ChannelCredentialForm::ApiKey,
             description: Some("replacement".to_string()),
             key_prefix: "sk-r".to_string(),
             key_last4: "lace".to_string(),

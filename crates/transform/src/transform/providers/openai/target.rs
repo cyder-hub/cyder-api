@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
 
-use cyder_domain::enums::UpstreamProfileType;
+use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpenAiTargetValidationError {
@@ -34,7 +34,7 @@ fn require_closed_object<'a>(
     {
         return Err(OpenAiTargetValidationError {
             path,
-            reason: "contains an unregistered field for GEMINI_OPENAI",
+            reason: "contains an unregistered field for GEMINI/openai_chat",
         });
     }
     Ok(object)
@@ -213,7 +213,7 @@ fn validate_known_message_fields(messages: &Value) -> Result<(), OpenAiTargetVal
     Ok(())
 }
 
-fn validate_known_content(content: &Value) -> Result<(), OpenAiTargetValidationError> {
+pub(crate) fn validate_known_content(content: &Value) -> Result<(), OpenAiTargetValidationError> {
     if content.is_string() || content.is_null() {
         return Ok(());
     }
@@ -222,11 +222,19 @@ fn validate_known_content(content: &Value) -> Result<(), OpenAiTargetValidationE
     };
     for part in parts {
         let part = require_object(part, "/messages/*/content/*")?;
-        let Some(kind) = part.get("type").and_then(Value::as_str) else {
+        let Some(kind) = part
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|kind| !kind.trim().is_empty())
+        else {
             return invalid("/messages/*/content/*/type", "must be a non-empty string");
         };
         match kind {
-            "text" => require_non_empty_string(part.get("text"), "/messages/*/content/*/text")?,
+            "text" => {
+                if !part.get("text").is_some_and(Value::is_string) {
+                    return invalid("/messages/*/content/*/text", "must be a string");
+                }
+            }
             "image_url" => {
                 let image_url = part.get("image_url").and_then(Value::as_object);
                 if !image_url
@@ -235,6 +243,18 @@ fn validate_known_content(content: &Value) -> Result<(), OpenAiTargetValidationE
                     .is_some_and(crate::transform::media::is_valid_image_reference)
                 {
                     return invalid("/messages/*/content/*/image_url", "must be an object");
+                }
+                if image_url
+                    .and_then(|image| image.get("detail"))
+                    .is_some_and(|detail| {
+                        !detail.is_null()
+                            && !matches!(detail.as_str(), Some("auto" | "low" | "high"))
+                    })
+                {
+                    return invalid(
+                        "/messages/*/content/*/image_url/detail",
+                        "must be a registered value",
+                    );
                 }
             }
             "input_audio" => {
@@ -282,6 +302,26 @@ fn validate_known_content(content: &Value) -> Result<(), OpenAiTargetValidationE
                 require_non_empty_string(part.get("refusal"), "/messages/*/content/*/refusal")?
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_compatible_message_shapes(messages: &Value) -> Result<(), OpenAiTargetValidationError> {
+    for message in messages
+        .as_array()
+        .expect("OpenAI core validation requires an array")
+    {
+        let object = require_object(message, "/messages/*")?;
+        if !object
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|role| !role.trim().is_empty())
+        {
+            return invalid("/messages/*/role", "must be a non-empty string");
+        }
+        if let Some(content) = object.get("content") {
+            validate_known_content(content)?;
         }
     }
     Ok(())
@@ -552,7 +592,7 @@ fn validate_gemini_message_content(content: &Value) -> Result<(), OpenAiTargetVa
             _ => {
                 return invalid(
                     "/messages/*/content/*/type",
-                    "must be a registered GEMINI_OPENAI Chat content type",
+                    "must be a registered GEMINI/openai_chat Chat content type",
                 );
             }
         }
@@ -836,6 +876,16 @@ fn validate_gemini_response_format(value: &Value) -> Result<(), OpenAiTargetVali
             is_boolean,
             "must be a boolean",
         )?;
+        if json_schema.get("strict") == Some(&Value::Bool(true))
+            && !crate::transform::structured::gemini_strict_schema_is_portable(
+                &json_schema["schema"],
+            )
+        {
+            return invalid(
+                "/response_format/json_schema/schema",
+                "strict schema has no declared equivalent Gemini mapping",
+            );
+        }
     }
     Ok(())
 }
@@ -873,7 +923,7 @@ fn validate_gemini_extra_body(value: &Value) -> Result<bool, OpenAiTargetValidat
     if extra_body.keys().any(|field| field != "google") {
         return Err(OpenAiTargetValidationError {
             path: "/extra_body",
-            reason: "contains an unregistered field for GEMINI_OPENAI",
+            reason: "contains an unregistered field for GEMINI/openai_chat",
         });
     }
     let Some(google) = extra_body.get("google") else {
@@ -895,7 +945,7 @@ fn validate_gemini_extra_body(value: &Value) -> Result<bool, OpenAiTargetValidat
     {
         return Err(OpenAiTargetValidationError {
             path: "/extra_body/google",
-            reason: "contains an unregistered field for GEMINI_OPENAI",
+            reason: "contains an unregistered field for GEMINI/openai_chat",
         });
     }
     require_optional(
@@ -1033,19 +1083,35 @@ fn validate_gemini_openai(data: &Value) -> Result<(), OpenAiTargetValidationErro
 /// surfaces. No request clone or second Serde decode is performed here.
 pub(crate) fn validate_openai_target_request(
     data: &Value,
-    profile_type: &UpstreamProfileType,
+    channel_api: &ChannelApiIdentity,
 ) -> Result<(), OpenAiTargetValidationError> {
-    match profile_type {
-        UpstreamProfileType::Openai => {
+    match channel_api {
+        ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::ChatCompletions,
+        } => {
             let object = validate_openai_core(data)?;
             validate_official_openai_fields(object)
         }
-        UpstreamProfileType::OpenaiCompatible => {
-            validate_openai_core(data)?;
-            Ok(())
+        ChannelApiIdentity {
+            channel_type: ChannelType::OpenaiCompatible,
+            api_id: ChannelApiId::ChatCompletions,
+        } => {
+            let object = validate_openai_core(data)?;
+            validate_compatible_message_shapes(
+                object
+                    .get("messages")
+                    .expect("core validation requires messages"),
+            )
         }
-        UpstreamProfileType::GeminiOpenai => validate_gemini_openai(data),
-        _ => invalid("$", "Profile is not valid for the OpenAI wire protocol"),
+        ChannelApiIdentity {
+            channel_type: ChannelType::Gemini,
+            api_id: ChannelApiId::OpenaiChat,
+        } => validate_gemini_openai(data),
+        _ => invalid(
+            "$",
+            "Channel API is not valid for the Chat Completions contract",
+        ),
     }
 }
 
@@ -1062,35 +1128,62 @@ mod tests {
     }
 
     #[test]
-    fn profiles_apply_distinct_unknown_field_policies() {
+    fn channel_apis_apply_distinct_unknown_field_policies() {
         let mut request = base_request();
         request["vendor_extension"] = json!({"enabled": true});
 
-        assert!(validate_openai_target_request(&request, &UpstreamProfileType::Openai).is_ok());
         assert!(
-            validate_openai_target_request(&request, &UpstreamProfileType::OpenaiCompatible)
-                .is_ok()
+            validate_openai_target_request(
+                &request,
+                &ChannelApiIdentity {
+                    channel_type: ChannelType::Openai,
+                    api_id: ChannelApiId::ChatCompletions
+                }
+            )
+            .is_ok()
         );
-        let error = validate_openai_target_request(&request, &UpstreamProfileType::GeminiOpenai)
-            .expect_err("Gemini compatibility Profile is recursively closed");
+        assert!(
+            validate_openai_target_request(
+                &request,
+                &ChannelApiIdentity {
+                    channel_type: ChannelType::OpenaiCompatible,
+                    api_id: ChannelApiId::ChatCompletions
+                }
+            )
+            .is_ok()
+        );
+        let error = validate_openai_target_request(
+            &request,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Gemini,
+                api_id: ChannelApiId::OpenaiChat,
+            },
+        )
+        .expect_err("Gemini openai_chat API is recursively closed");
         assert_eq!(error.path, "$");
         assert!(!error.reason.contains("vendor_extension"));
     }
 
     #[test]
-    fn official_profile_validates_known_fields_but_passes_unknown_fields() {
+    fn official_channel_api_validates_known_fields_but_passes_unknown_fields() {
         let mut request = base_request();
         request["temperature"] = json!("secret-value");
         request["future_extension"] = json!({"arbitrary": true});
 
-        let error = validate_openai_target_request(&request, &UpstreamProfileType::Openai)
-            .expect_err("known official fields retain their type contract");
+        let error = validate_openai_target_request(
+            &request,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
+        )
+        .expect_err("known official fields retain their type contract");
         assert_eq!(error.path, "/temperature");
         assert!(!format!("{error:?}").contains("secret-value"));
     }
 
     #[test]
-    fn official_profile_treats_null_optional_controls_as_omitted() {
+    fn official_channel_api_treats_null_optional_controls_as_omitted() {
         let mut request = base_request();
         request["messages"][0]["name"] = Value::Null;
         request["temperature"] = Value::Null;
@@ -1103,21 +1196,42 @@ mod tests {
         request["stream"] = Value::Null;
         request["stream_options"] = Value::Null;
 
-        assert!(validate_openai_target_request(&request, &UpstreamProfileType::Openai).is_ok());
+        assert!(
+            validate_openai_target_request(
+                &request,
+                &ChannelApiIdentity {
+                    channel_type: ChannelType::Openai,
+                    api_id: ChannelApiId::ChatCompletions
+                }
+            )
+            .is_ok()
+        );
 
         request["temperature"] = json!("not-a-number");
-        let error = validate_openai_target_request(&request, &UpstreamProfileType::Openai)
-            .expect_err("non-null controls must retain their type validation");
+        let error = validate_openai_target_request(
+            &request,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
+        )
+        .expect_err("non-null controls must retain their type validation");
         assert_eq!(error.path, "/temperature");
     }
 
     #[test]
-    fn official_profile_rejects_unregistered_or_incomplete_response_formats() {
+    fn official_channel_api_rejects_unregistered_or_incomplete_response_formats() {
         let mut grammar = base_request();
         grammar["response_format"] =
             json!({"type":"grammar","grammar":"structured-private-marker"});
-        let error = validate_openai_target_request(&grammar, &UpstreamProfileType::Openai)
-            .expect_err("custom grammar is not an OpenAI Chat response format");
+        let error = validate_openai_target_request(
+            &grammar,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
+        )
+        .expect_err("custom grammar is not an OpenAI Chat response format");
         assert_eq!(error.path, "/response_format/type");
         assert!(!format!("{error:?}").contains("structured-private-marker"));
 
@@ -1126,13 +1240,19 @@ mod tests {
             "type":"json_schema",
             "json_schema":{"name":"answer"}
         });
-        let error = validate_openai_target_request(&incomplete, &UpstreamProfileType::Openai)
-            .expect_err("json_schema requires the schema object");
+        let error = validate_openai_target_request(
+            &incomplete,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
+        )
+        .expect_err("json_schema requires the schema object");
         assert_eq!(error.path, "/response_format/json_schema/schema");
     }
 
     #[test]
-    fn gemini_profile_accepts_registered_chat_capabilities_and_opaque_schemas() {
+    fn gemini_openai_chat_api_accepts_registered_chat_capabilities_and_opaque_schemas() {
         let request = json!({
             "model": "gemini",
             "messages": [{
@@ -1170,17 +1290,30 @@ mod tests {
         });
 
         assert!(
-            validate_openai_target_request(&request, &UpstreamProfileType::GeminiOpenai).is_ok()
+            validate_openai_target_request(
+                &request,
+                &ChannelApiIdentity {
+                    channel_type: ChannelType::Gemini,
+                    api_id: ChannelApiId::OpenaiChat
+                }
+            )
+            .is_ok()
         );
     }
 
     #[test]
-    fn gemini_profile_rejects_recursive_unknown_conflicts_and_generation_fields() {
+    fn gemini_openai_chat_api_rejects_recursive_unknown_conflicts_and_generation_fields() {
         let mut unknown = base_request();
         unknown["messages"][0]["content"] =
             json!([{"type": "text", "text": "hello", "payload-secret-marker": true}]);
-        let error = validate_openai_target_request(&unknown, &UpstreamProfileType::GeminiOpenai)
-            .expect_err("recursive unknown fields must be rejected");
+        let error = validate_openai_target_request(
+            &unknown,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Gemini,
+                api_id: ChannelApiId::OpenaiChat,
+            },
+        )
+        .expect_err("recursive unknown fields must be rejected");
         assert_eq!(error.path, "/messages/*/content/*");
         assert!(!format!("{error:?}").contains("payload-secret-marker"));
 
@@ -1190,8 +1323,14 @@ mod tests {
             "reasoning_effort": "low",
             "extra_body": {"google": {"thinking_config": {"thinking_budget": 10}}}
         });
-        let error = validate_openai_target_request(&conflict, &UpstreamProfileType::GeminiOpenai)
-            .expect_err("overlapping reasoning controls must be rejected");
+        let error = validate_openai_target_request(
+            &conflict,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Gemini,
+                api_id: ChannelApiId::OpenaiChat,
+            },
+        )
+        .expect_err("overlapping reasoning controls must be rejected");
         assert_eq!(error.path, "/extra_body/google/thinking_config");
 
         let generation = json!({
@@ -1199,8 +1338,14 @@ mod tests {
             "messages": [{"role": "user", "content": "hello"}],
             "extra_body": {"google": {"generation_config": {"responseModalities": ["IMAGE"]}}}
         });
-        let error = validate_openai_target_request(&generation, &UpstreamProfileType::GeminiOpenai)
-            .expect_err("image generation settings are outside the Chat contract");
+        let error = validate_openai_target_request(
+            &generation,
+            &ChannelApiIdentity {
+                channel_type: ChannelType::Gemini,
+                api_id: ChannelApiId::OpenaiChat,
+            },
+        )
+        .expect_err("image generation settings are outside the Chat contract");
         assert_eq!(error.path, "/extra_body/google");
     }
 }

@@ -8,12 +8,10 @@ import { Badge } from "@/components/ui/badge";
 import { Loader2 } from "lucide-vue-next";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ModelBaseInfoForm from "./components/ModelBaseInfoForm.vue";
-import ModelRequestPatchPanel from "./components/ModelRequestPatchPanel.vue";
 import ModelRateCardPanel from "./components/ModelRateCardPanel.vue";
 import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
-import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourceConfigEditor.vue";
-import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
 import ModelPricingAdjustmentDrawer from "./components/ModelPricingAdjustmentDrawer.vue";
+import ModelRequestPatchPanel from "./components/ModelRequestPatchPanel.vue";
 import { useModelEdit } from "./composables/useModelEdit";
 
 const { t } = useI18n();
@@ -22,20 +20,10 @@ const {
   isLoading,
   modelDetail,
   editingData,
-  providerSources,
-  sourceConfigSummary,
-  sourceConfigDraft,
-  isSourceConfigDirty,
-  isSourceConfigSaving,
-  sourceConfigError,
-  sourceConfigExplain,
-  sourceConfigMutation,
   currentProvider,
   fetchData,
   refreshRateCard,
   handleSaveModel,
-  handleSaveSourceConfig,
-  handleExplainSourceConfig,
   handleNavigateToModels,
   handleNavigateToProviders,
 } = useModelEdit();
@@ -81,9 +69,8 @@ const {
         <Tabs default-value="basic">
           <TabsList class="w-full justify-start overflow-x-auto">
             <TabsTrigger value="basic">{{ t("common.basicInfo") }}</TabsTrigger>
-            <TabsTrigger value="sources">{{ t("modelPage.table.sourceConfig") }}</TabsTrigger>
             <TabsTrigger value="billing">{{ t("modelPage.table.billing") }}</TabsTrigger>
-            <TabsTrigger value="patch">{{ t("requestPatchVariant.manager.eyebrow") }}</TabsTrigger>
+            <TabsTrigger value="patch">{{ t("providerEditPage.tabs.patch") }}</TabsTrigger>
           </TabsList>
 
           <TabsContent value="basic" class="flex flex-col gap-4 pt-2">
@@ -97,20 +84,6 @@ const {
               </Badge>
             </div>
             <ModelBaseInfoForm v-model:editingData="editingData" />
-          </TabsContent>
-
-          <TabsContent value="sources" class="pt-2">
-            <ModelSourceConfigEditor
-              v-model="sourceConfigDraft"
-              :sources="providerSources"
-              :summary="sourceConfigSummary"
-              :explain="sourceConfigExplain"
-              :dirty="isSourceConfigDirty"
-              :saving="isSourceConfigSaving"
-              :error="sourceConfigError"
-              @save="handleSaveSourceConfig"
-              @explain="handleExplainSourceConfig"
-            />
           </TabsContent>
 
           <TabsContent value="billing" class="flex flex-col gap-4 pt-2">
@@ -128,34 +101,17 @@ const {
             />
           </TabsContent>
 
-          <TabsContent value="patch" class="pt-2">
+          <TabsContent v-if="editingData.channel" value="patch" class="pt-2">
             <ModelRequestPatchPanel
-              :model-id="editingData.id"
               :provider-id="editingData.provider_id"
-              :provider-name="currentProvider?.name"
-              :provider-key="currentProvider?.provider_key"
-              :sources="providerSources"
-              :source-config="sourceConfigSummary"
+              :model-id="editingData.id"
+              :channel-type="editingData.channel.channel_type"
             />
           </TabsContent>
+
         </Tabs>
       </div>
 
-      <PublicNameImpactDialog
-        :open="sourceConfigMutation.open.value"
-        :title="sourceConfigMutation.intent.value?.title ?? ''"
-        :description="sourceConfigMutation.intent.value?.description ?? ''"
-        :confirm-label="sourceConfigMutation.intent.value?.confirmLabel ?? ''"
-        :classification="sourceConfigMutation.intent.value?.classification"
-        :preview="sourceConfigMutation.mutation.preview.value"
-        :phase="sourceConfigMutation.mutation.phase.value"
-        :error="sourceConfigMutation.mutation.error.value"
-        :committed-runtime-failure="sourceConfigMutation.mutation.committedRuntimeFailure.value"
-        :refresh-error="sourceConfigMutation.mutation.refreshError.value"
-        @cancel="sourceConfigMutation.close"
-        @confirm="sourceConfigMutation.confirm"
-        @repreview="sourceConfigMutation.repreview"
-      />
       <ModelPricingAdjustmentDrawer
         v-if="editingData"
         v-model:open="adjustmentOpen"

@@ -546,12 +546,12 @@ mod tests {
         },
         cyder_database::{
             TestDatabase,
-            request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
+            request_record::{
+                PersistOutcome, RequestRecordRepository, success_record_fixture,
+                terminal_envelope_fixture,
+            },
         },
-        cyder_domain::{
-            cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange},
-            request_evidence::EvidenceEnvelopeV11,
-        },
+        cyder_domain::cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange},
     };
 
     #[tokio::test(start_paused = true)]
@@ -607,9 +607,7 @@ mod tests {
     async fn insert_request(database: &TestDatabase, suffix: u64, received_at: i64) -> i64 {
         let request_id = format!("75b00000-0000-4000-8000-{suffix:012x}");
         let record = success_record_fixture(&request_id, received_at);
-        let envelope =
-            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-                .unwrap();
+        let envelope = terminal_envelope_fixture(record).unwrap();
         for attempt in 0..50 {
             match RequestRecordRepository::persist_envelope(database, &envelope).await {
                 Ok(PersistOutcome::Inserted {

@@ -353,7 +353,8 @@ impl CostAnalysisService {
         server_timezone: CostAnalysisTimezone,
     ) -> Result<CostAnalysisPeriodSummaryResponse, CostAnalysisError> {
         if request.scope.filters.model_id.is_some()
-            || request.scope.filters.source_id.is_some()
+            || request.scope.filters.channel_type.is_some()
+            || request.scope.filters.api_id.is_some()
             || request.scope.filters.logical_model_id.is_some()
             || request.scope.filters.requested_model_namespace.is_some()
             || request.scope.filters.requested_model_variant.is_some()
@@ -567,7 +568,7 @@ mod tests {
             api_key: dimension(100 + id, "Key"),
             provider: Some(dimension(provider_id, &format!("Provider {provider_id}"))),
             model: Some(dimension(model_id, &format!("Model {model_id}"))),
-            source: None,
+            channel_api: None,
             requested_model_namespace: RequestedModelNamespace::Direct,
             logical_model_id: None,
             logical_model_public_name: None,
@@ -592,10 +593,6 @@ mod tests {
                 detail: UsageDetail::ReasoningOutputTokens,
                 quantity: Some(99),
             }],
-            reported_profile: cyder_domain::enums::ReportedCostProfile::None,
-            reported_state: cyder_domain::cost::rating::ReportedCostState::Absent,
-            reported_currency_code: None,
-            reported_amount_picos: None,
             usd_coverage: usd_amount.map(|_| cyder_domain::cost::UsdCostCoverage::Complete),
             usd_amount_picos: usd_amount,
             gaps: Vec::new(),

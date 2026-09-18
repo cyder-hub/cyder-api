@@ -58,7 +58,8 @@ const COST_ROUTE_KEYS = [
   "api_key_id",
   "provider_id",
   "model_id",
-  "source_id",
+  "channel_type",
+  "api_id",
   "logical_model_id",
   "requested_model_namespace",
   "requested_model_variant",
@@ -78,6 +79,8 @@ const COST_ROUTE_KEYS = [
 const COST_ROUTE_KEY_SET = new Set<string>(COST_ROUTE_KEYS);
 const DOWNSTREAM_PROTOCOLS = new Set(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]);
 const UPSTREAM_PROTOCOLS = new Set(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]);
+const CHANNEL_TYPES = new Set(["OPENAI", "ANTHROPIC", "GEMINI", "VERTEX_AI", "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE"]);
+const CHANNEL_API_IDS = new Set(["responses", "chat_completions", "embeddings", "messages", "generate_content", "count_tokens", "openai_chat", "openai_embeddings", "rerank"]);
 const MODEL_KINDS = new Set(["CHAT", "EMBEDDING", "RERANK"]);
 const REQUESTED_MODEL_NAMESPACES = new Set(["DIRECT", "LOGICAL", "UNKNOWN"]);
 const REQUESTED_MODEL_VARIANTS = new Set(["BASE", "SUFFIX", "UNKNOWN"]);
@@ -193,6 +196,21 @@ function closedValue<T extends string>(
   return value as T;
 }
 
+function exactClosedValue<T extends string>(
+  query: CostRouteQuery,
+  key: string,
+  allowed: ReadonlySet<string>,
+  issues: CostRouteIssues,
+): T | undefined {
+  const value = singleValue(query, key, issues);
+  if (value === undefined || value === "") return undefined;
+  if (!allowed.has(value)) {
+    uniquePush(issues.invalid, key);
+    return undefined;
+  }
+  return value as T;
+}
+
 function parseRange(
   query: CostRouteQuery,
   now: number,
@@ -244,7 +262,8 @@ function parseFilters(
     api_key_id: positiveId(query, "api_key_id", issues),
     provider_id: positiveId(query, "provider_id", issues),
     model_id: positiveId(query, "model_id", issues),
-    source_id: positiveId(query, "source_id", issues),
+    channel_type: closedValue(query, "channel_type", CHANNEL_TYPES, issues),
+    api_id: exactClosedValue(query, "api_id", CHANNEL_API_IDS, issues),
     logical_model_id: positiveId(query, "logical_model_id", issues),
     requested_model_namespace: closedValue(
       query,
@@ -342,13 +361,14 @@ export function buildCostRouteQuery(state: CostRouteState): CostRouteQueryRaw {
     "api_key_id",
     "provider_id",
     "model_id",
-    "source_id",
     "logical_model_id",
   ] as const) {
     const value = filters[key];
     if (value !== undefined && value !== null) query[key] = String(value);
   }
   for (const key of [
+    "channel_type",
+    "api_id",
     "downstream_protocol",
     "upstream_protocol",
     "model_kind",

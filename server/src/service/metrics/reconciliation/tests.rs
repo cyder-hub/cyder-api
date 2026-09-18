@@ -1,16 +1,68 @@
 use crate::config::MetricsConfig;
 use crate::service::metrics::{MetricsError, MetricsService, types::MetricsReconciliationParams};
 use cyder_database::{TestDatabase, request_record::RequestRecordRepository};
+use cyder_domain::channel::{
+    ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity, ChannelType,
+    FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+};
 use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
     RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility,
-    UpstreamProfileType, UpstreamProtocol,
 };
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ErrorFacts, ModelSnapshot, ProviderSnapshot, RequestRecord, RequestRecordId,
-    RequestRecordInput, RequestTiming, RequestTimingInput, SourceSelectionReason, SourceSnapshot,
-    TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
+    ApiKeySnapshot, ChannelApiSelectionReason, ErrorFacts, FrozenRequestPatchSnapshot,
+    ModelSnapshot, ProviderSnapshot, RequestRecord, RequestRecordId, RequestRecordInput,
+    RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome,
+    UpstreamSnapshot, normalize_url,
 };
+use cyder_domain::{
+    provider::ProviderCredentialSummary, request_patch::evaluate_request_patch_variants_for_channel,
+};
+
+fn selected_api() -> SelectedChannelApiSnapshot {
+    let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+        provider_id: 201,
+        provider_version_id: 202,
+        model_id: 301,
+        model_version_id: 302,
+        api: ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::ChatCompletions,
+        },
+        request_contract: ApiRequestContractId::ChatCompletions,
+        rules_version: CHANNEL_RULES_VERSION,
+    })
+    .expect("metrics fixture channel API should be valid");
+    let patch = FrozenRequestPatchSnapshot::capture(
+        identity,
+        &evaluate_request_patch_variants_for_channel(
+            &[],
+            201,
+            ChannelType::Openai,
+            ApiRequestContractId::ChatCompletions,
+            Some(301),
+            None,
+        ),
+    )
+    .expect("metrics fixture Patch should be executable");
+    SelectedChannelApiSnapshot::try_new(
+        identity,
+        ChannelApiSelectionReason::ProtocolMatch,
+        Some(&ProviderCredentialSummary {
+            id: 501,
+            provider_id: 201,
+            credential_form: cyder_domain::channel::ChannelCredentialForm::ApiKey,
+            description: None,
+            key_prefix: "sk-test".to_string(),
+            key_last4: "test".to_string(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        }),
+        Some(patch),
+    )
+    .expect("metrics fixture selection should be valid")
+}
 
 fn request_record(
     request_id: &str,
@@ -71,15 +123,7 @@ fn request_record(
                 real_model_name: "upstream-model".to_string(),
                 model_kind: ModelKind::Chat,
             },
-            source: Some(SourceSnapshot {
-                id: 401,
-                version_id: 402,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: normalize_url("https://example.com/v1"),
-                upstream_protocol: UpstreamProtocol::Openai,
-                selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_credential: None,
-            }),
+            channel_api: Some(selected_api()),
         }),
         upstream: Some(UpstreamSnapshot {
             method: Some("POST".to_string()),
@@ -202,15 +246,7 @@ fn pre_send_error_record(request_id: &str, received_at: i64) -> RequestRecord {
                 real_model_name: "upstream-model".to_string(),
                 model_kind: ModelKind::Chat,
             },
-            source: Some(SourceSnapshot {
-                id: 401,
-                version_id: 402,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: normalize_url("https://example.com/v1"),
-                upstream_protocol: UpstreamProtocol::Openai,
-                selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_credential: None,
-            }),
+            channel_api: None,
         }),
         upstream: None,
         upstream_outcome: cyder_domain::enums::UpstreamOutcome::NotDispatched,
@@ -386,25 +422,30 @@ async fn async_ingestion_is_idempotent_and_reconciliation_closes_pending_gap() {
     assert_eq!(global[0].total_latency_sum_ms, 200);
     assert_eq!(global[0].total_latency_count, 2);
 
-    let source = service
-        .query_request_window_metrics(0, 120_000, Some("SOURCE"), Some("401"))
+    let provider_api = service
+        .query_request_window_metrics(
+            0,
+            120_000,
+            Some("PROVIDER_API"),
+            Some("201:OPENAI:chat_completions"),
+        )
         .await
-        .expect("source execution metrics should load");
-    assert_eq!(source.len(), 1);
-    assert_eq!(source[0].request_count, 2);
-    assert_eq!(source[0].total_latency_sum_ms, 180);
-    assert_eq!(source[0].total_latency_count, 2);
-    assert_eq!(source[0].time_to_first_response_body_sum_ms, 40);
-    assert_eq!(source[0].time_to_first_response_body_count, 2);
-    assert_eq!(source[0].ttft_sum_ms, 60);
-    assert_eq!(source[0].ttft_count, 2);
+        .expect("Provider/API execution metrics should load");
+    assert_eq!(provider_api.len(), 1);
+    assert_eq!(provider_api[0].request_count, 2);
+    assert_eq!(provider_api[0].total_latency_sum_ms, 180);
+    assert_eq!(provider_api[0].total_latency_count, 2);
+    assert_eq!(provider_api[0].time_to_first_response_body_sum_ms, 40);
+    assert_eq!(provider_api[0].time_to_first_response_body_count, 2);
+    assert_eq!(provider_api[0].ttft_sum_ms, 60);
+    assert_eq!(provider_api[0].ttft_count, 2);
 
-    let source_statuses = service
-        .query_http_status_breakdown(0, 120_000, "SOURCE", "401")
+    let provider_api_statuses = service
+        .query_http_status_breakdown(0, 120_000, "PROVIDER_API", "201:OPENAI:chat_completions")
         .await
-        .expect("source upstream HTTP statuses should load");
+        .expect("Provider/API upstream HTTP statuses should load");
     assert_eq!(
-        source_statuses
+        provider_api_statuses
             .into_iter()
             .map(|row| (row.status_code, row.count))
             .collect::<std::collections::BTreeMap<_, _>>(),
@@ -461,7 +502,7 @@ async fn models_list_and_pre_send_failures_only_contribute_gateway_scopes() {
     assert_eq!(api_key[0].request_count, 2);
     for execution_scope in [
         "PROVIDER",
-        "SOURCE",
+        "PROVIDER_API",
         "MODEL",
         "PROVIDER_CREDENTIAL",
         "PROVIDER_MODEL",

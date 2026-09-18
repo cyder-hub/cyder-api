@@ -1,10 +1,9 @@
 use super::*;
 
 #[tokio::test]
-async fn restart_required_mode_still_serves_successful_cors_preflights() {
-    let database = TestDatabase::new_sqlite_default("proxy-restart-cors-preflight.sqlite").await;
+async fn ordinary_mode_still_serves_successful_cors_preflights() {
+    let database = TestDatabase::new_sqlite_default("proxy-cors-preflight.sqlite").await;
     let app_state = create_test_app_state(database).await;
-    app_state.portable_config_runtime().mark_restart_required();
     let mut request = Request::builder()
         .method(Method::OPTIONS)
         .uri("/openai/v1/chat/completions")

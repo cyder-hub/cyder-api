@@ -173,11 +173,11 @@ fn request_record_freezes_provider_key_identity_before_auth_header_materializati
         );
         assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.model_id, Some(router.model_id));
-        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.provider_key_id, Some(runtime_provider_key_id));
         assert_eq!(record.provider_key_prefix.as_deref(), Some("vali"));
         assert_eq!(record.provider_key_last4.as_deref(), Some("alid"));
-        assert!(record.upstream_request_target.is_some());
+        assert!(record.actual_upstream_url_for_test().is_some());
         assert!(record.upstream_http_status.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(upstream.requests().await.is_empty());
@@ -252,11 +252,11 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         );
         assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.model_id, Some(router.model_id));
-        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.provider_key_id, Some(router.provider_key_id));
         assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
         assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
-        assert!(record.upstream_request_target.is_some());
+        assert!(record.actual_upstream_url_for_test().is_some());
         assert!(record.upstream_http_status.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(upstream.requests().await.is_empty());
@@ -310,9 +310,9 @@ fn request_record_connect_failure_keeps_preformed_facts_and_nulls_later_facts() 
         assert_eq!(record.visibility, ResponseVisibility::NotVisible);
         assert!(record.provider_id.is_some());
         assert!(record.model_id.is_some());
-        assert!(record.source_id.is_some());
+        assert!(record.provider_id.is_some());
         assert_eq!(record.provider_key_id, Some(router.provider_key_id));
-        assert!(record.upstream_request_target.is_some());
+        assert!(record.actual_upstream_url_for_test().is_some());
         assert!(record.upstream_request_sent_after_ms.is_some());
         assert!(record.upstream_response_headers_after_ms.is_none());
         assert!(record.upstream_first_body_chunk_after_ms.is_none());
@@ -429,8 +429,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     );
                 }
 
-                let upstream_protocol =
-                    upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+                let upstream_protocol = fixture_upstream_protocol(&fixture);
                 let same_wire = matches!(
                     (fixture.protocol, upstream_protocol),
                     (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
@@ -444,13 +443,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     same_wire,
                     "{cell_name}: response hash relation must reflect actual same/cross-wire bytes"
                 );
-                let expected_selection_reason = match (fixture.protocol, upstream_protocol) {
-                    (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
-                    | (DownstreamProtocol::Responses, UpstreamProtocol::Responses)
-                    | (DownstreamProtocol::Anthropic, UpstreamProtocol::Anthropic)
-                    | (DownstreamProtocol::Gemini, UpstreamProtocol::Gemini) => "protocol_match",
-                    _ => "provider_default_transform",
-                };
+                let expected_selection_reason = fixture_selection_reason(&fixture);
 
                 assert_eq!(
                     record.operation,
@@ -495,10 +488,10 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 );
                 assert_eq!(record.provider_id, Some(router.provider_id), "{cell_name}");
                 assert_eq!(record.model_id, Some(router.model_id), "{cell_name}");
-                assert_eq!(record.source_id, Some(router.source_id), "{cell_name}");
+                assert_eq!(record.provider_id, Some(router.provider_id), "{cell_name}");
                 assert_eq!(
-                    record.source_profile_type.as_ref(),
-                    Some(&fixture.profile_type),
+                    record.channel_type_for_test().as_ref(),
+                    Some(&fixture.channel_type),
                     "{cell_name}"
                 );
                 assert_eq!(
@@ -507,7 +500,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     "{cell_name}"
                 );
                 assert_eq!(
-                    record.source_selection_reason.as_deref(),
+                    record.channel_api_selection_reason_for_test(),
                     Some(expected_selection_reason),
                     "{cell_name}"
                 );
@@ -518,7 +511,10 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 );
                 assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
                 assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
-                assert!(record.upstream_request_target.is_some(), "{cell_name}");
+                assert!(
+                    record.actual_upstream_url_for_test().is_some(),
+                    "{cell_name}"
+                );
                 assert_eq!(record.upstream_http_status, Some(200), "{cell_name}");
                 assert_eq!(captured_requests.len(), 1, "{cell_name}");
                 assert_eq!(sink.contexts.lock().await.len(), 1, "{cell_name}");
@@ -760,13 +756,6 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 ModelKind::Embedding,
             )
             .await;
-            router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    embeddings_enabled: Some(true),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
-                .await;
             for path in ["/openai/embeddings", "/openai/v1/embeddings"] {
                 let response = router
                     .send_raw_post(
@@ -795,7 +784,7 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
                 assert_eq!(record.provider_id, Some(router.provider_id));
                 assert_eq!(record.model_id, Some(router.model_id));
-                assert_eq!(record.source_id, Some(router.source_id));
+                assert_eq!(record.provider_id, Some(router.provider_id));
                 assert_eq!(record.provider_key_id, Some(router.provider_key_id));
                 assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Openai));
                 assert_eq!(record.upstream_http_status, Some(200));
@@ -842,17 +831,7 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
             )
             .await;
             let runtime_source_id = router
-                .replace_default_openai_profile_in_place(
-                    &upstream.base_url,
-                    UpstreamProfileType::OpenaiCompatible,
-                )
-                .await;
-            router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    rerank_enabled: Some(true),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
+                .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                 .await;
             for path in ["/openai/rerank", "/openai/v1/rerank"] {
                 let response = router
@@ -886,7 +865,7 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
                 assert_eq!(record.provider_id, Some(router.provider_id));
                 assert_eq!(record.model_id, Some(router.model_id));
-                assert_eq!(record.source_id, Some(runtime_source_id));
+                assert_eq!(record.provider_id, Some(runtime_source_id));
                 assert_eq!(record.provider_key_id, Some(router.provider_key_id));
                 assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Openai));
                 assert_eq!(record.upstream_http_status, Some(200));
@@ -959,7 +938,7 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
             assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
             assert_eq!(record.provider_id, Some(router.provider_id));
             assert_eq!(record.model_id, Some(router.model_id));
-            assert_eq!(record.source_id, Some(router.source_id));
+            assert_eq!(record.provider_id, Some(router.provider_id));
             assert_eq!(record.provider_key_id, Some(router.provider_key_id));
             assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Gemini));
             assert_eq!(record.upstream_http_status, Some(200));
@@ -1094,12 +1073,15 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             assert!(record.model_name.is_none(), "{path}");
             assert!(record.real_model_name.is_none(), "{path}");
             assert!(record.model_kind.is_none(), "{path}");
-            assert!(record.source_id.is_none(), "{path}");
-            assert!(record.source_profile_type.is_none(), "{path}");
+            assert!(record.provider_id.is_none(), "{path}");
+            assert!(record.channel_type_for_test().is_none(), "{path}");
             assert!(record.upstream_protocol.is_none(), "{path}");
-            assert!(record.source_selection_reason.is_none(), "{path}");
+            assert!(
+                record.channel_api_selection_reason_for_test().is_none(),
+                "{path}"
+            );
             assert!(record.provider_key_id.is_none(), "{path}");
-            assert!(record.upstream_request_target.is_none(), "{path}");
+            assert!(record.actual_upstream_url_for_test().is_none(), "{path}");
             assert!(record.upstream_http_status.is_none(), "{path}");
             assert!(
                 cyder_database::usage_fact::UsageFactRepository::load_for_request_record(

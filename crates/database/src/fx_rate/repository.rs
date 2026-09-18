@@ -913,7 +913,7 @@ fn encode_observation(
     Ok((parent, facts))
 }
 
-fn decode_observation(
+pub(crate) fn decode_observation(
     parent: FxRateObservationRow,
     mut rows: Vec<FxRateFactRow>,
 ) -> Result<PersistedFxRateObservation, FxRateRepositoryError> {
@@ -1050,7 +1050,7 @@ fn parse_optional_date(value: Option<&str>) -> Result<Option<NaiveDate>, FxRateR
     value.map(parse_date).transpose()
 }
 
-fn decode_state(
+pub(crate) fn decode_state(
     row: FxRateSourceStateRow,
 ) -> Result<PersistedFxRateSourceState, FxRateRepositoryError> {
     if row.id != 1

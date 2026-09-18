@@ -1,13 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use {
+    cyder_domain::channel::{ChannelApiId, ChannelType},
     cyder_domain::cost::{
-        MoneyOutputError, UsdCostCoverage,
-        analysis::CostAnalysisLogicalBucket,
-        rate_card::CurrencyCode,
-        rating::{RatingStatus, ReportedCostState},
+        MoneyOutputError, UsdCostCoverage, analysis::CostAnalysisLogicalBucket,
+        rate_card::CurrencyCode, rating::RatingStatus,
     },
-    cyder_domain::enums::ReportedCostProfile,
     cyder_domain::logical_model::RequestedModelNamespace,
     cyder_domain::usage::{UsageBillability, UsageDetail, UsageMeter},
 };
@@ -17,9 +15,8 @@ use super::{
     CostAnalysisTimeRange, CostAnalysisTimezone, CostAnalysisTopDimension,
     CurrencyPartitionSummary, GapDistributionRow, KnownCostContribution, KnownCostContributionKind,
     MAX_QUERY_SCAN_ROWS, NormalizedCostAnalysisScope, ProjectionFreshness, RatingCoverageSummary,
-    ReportedComparisonSummary, ReportedCoverageSummary, RequestCoverageSummary,
-    UsageAggregateValue, UsageDetailAggregate, UsageMeterAggregate,
-    money::{CheckedPicoAccumulator, finalize_relative_difference_ppm},
+    RequestCoverageSummary, UsageAggregateValue, UsageDetailAggregate, UsageMeterAggregate,
+    money::CheckedPicoAccumulator,
     time::plan_cost_analysis_buckets,
     types::{CostAnalysisTopRow, CostAnalysisTrendPoint, CostMoneySummary},
     validate_top_n,
@@ -28,6 +25,15 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CostAnalysisDimensionValue {
     pub(crate) id: i64,
+    pub(crate) snapshot_label: String,
+    pub(crate) event_key: (i64, i64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CostAnalysisChannelApiDimensionValue {
+    pub(crate) provider_id: i64,
+    pub(crate) channel_type: ChannelType,
+    pub(crate) api_id: ChannelApiId,
     pub(crate) snapshot_label: String,
     pub(crate) event_key: (i64, i64),
 }
@@ -58,7 +64,7 @@ pub(crate) struct CostAnalysisKernelRow {
     pub(crate) api_key: CostAnalysisDimensionValue,
     pub(crate) provider: Option<CostAnalysisDimensionValue>,
     pub(crate) model: Option<CostAnalysisDimensionValue>,
-    pub(crate) source: Option<CostAnalysisDimensionValue>,
+    pub(crate) channel_api: Option<CostAnalysisChannelApiDimensionValue>,
     pub(crate) requested_model_namespace: RequestedModelNamespace,
     pub(crate) logical_model_id: Option<i64>,
     pub(crate) logical_model_public_name: Option<String>,
@@ -69,10 +75,6 @@ pub(crate) struct CostAnalysisKernelRow {
     pub(crate) known_subtotal_amount_picos: Option<i64>,
     pub(crate) usage_meters: Vec<CostAnalysisKernelUsageMeter>,
     pub(crate) usage_details: Vec<CostAnalysisKernelUsageDetail>,
-    pub(crate) reported_profile: ReportedCostProfile,
-    pub(crate) reported_state: ReportedCostState,
-    pub(crate) reported_currency_code: Option<CurrencyCode>,
-    pub(crate) reported_amount_picos: Option<i64>,
     pub(crate) usd_coverage: Option<UsdCostCoverage>,
     pub(crate) usd_amount_picos: Option<i64>,
     pub(crate) gaps: Vec<CostAnalysisKernelGap>,
@@ -163,14 +165,6 @@ struct LatestLogicalLabel {
     snapshot_label: String,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct ComparisonAccumulator {
-    comparable_request_count: u64,
-    local: CheckedPicoAccumulator,
-    reported: CheckedPicoAccumulator,
-    absolute_difference: CheckedPicoAccumulator,
-}
-
 #[derive(Clone, Debug)]
 struct TrendAccumulator {
     bucket: super::CostAnalysisBucket,
@@ -189,7 +183,6 @@ pub(crate) struct CostAnalysisAccumulator {
     scan_count: u64,
     request_coverage: RequestCoverageSummary,
     rating_coverage: RatingCoverageSummary,
-    reported_coverage: ReportedCoverageSummary,
     currencies: BTreeMap<CurrencyCode, CurrencyAccumulator>,
     selected_currency: Option<CurrencyCode>,
     money: MoneyAccumulator,
@@ -199,11 +192,10 @@ pub(crate) struct CostAnalysisAccumulator {
     provider_top: BTreeMap<i64, DimensionTopAccumulator>,
     model_top: BTreeMap<i64, DimensionTopAccumulator>,
     api_key_top: BTreeMap<i64, DimensionTopAccumulator>,
-    source_top: BTreeMap<i64, DimensionTopAccumulator>,
+    channel_api_top: BTreeMap<(i64, ChannelType, ChannelApiId), DimensionTopAccumulator>,
     logical_top: BTreeMap<LogicalTopKey, TopAccumulator>,
     logical_labels: BTreeMap<i64, LatestLogicalLabel>,
     gaps: BTreeMap<(CostAnalysisGapCode, Option<UsageMeter>), u64>,
-    comparison: ComparisonAccumulator,
 }
 
 impl CostAnalysisAccumulator {
@@ -231,7 +223,6 @@ impl CostAnalysisAccumulator {
             scan_count: 0,
             request_coverage: RequestCoverageSummary::default(),
             rating_coverage: RatingCoverageSummary::default(),
-            reported_coverage: ReportedCoverageSummary::default(),
             currencies: BTreeMap::new(),
             selected_currency,
             money: MoneyAccumulator::default(),
@@ -252,11 +243,10 @@ impl CostAnalysisAccumulator {
             provider_top: BTreeMap::new(),
             model_top: BTreeMap::new(),
             api_key_top: BTreeMap::new(),
-            source_top: BTreeMap::new(),
+            channel_api_top: BTreeMap::new(),
             logical_top: BTreeMap::new(),
             logical_labels: BTreeMap::new(),
             gaps: BTreeMap::new(),
-            comparison: ComparisonAccumulator::default(),
         })
     }
 
@@ -303,8 +293,6 @@ impl CostAnalysisAccumulator {
                 None => increment(&mut self.rating_coverage.rating_evidence_missing_request_count)?,
             }
         }
-        fold_reported_coverage(row, &mut self.reported_coverage)?;
-
         let known = known_amount(row)?;
         if let Some(currency) = row.local_currency_code.as_ref() {
             let partition = self.currencies.entry(currency.clone()).or_default();
@@ -365,9 +353,13 @@ impl CostAnalysisAccumulator {
             fold_top(&mut self.provider_top, row.provider.as_ref(), row, known)?;
             fold_top(&mut self.model_top, row.model.as_ref(), row, known)?;
             fold_top(&mut self.api_key_top, Some(&row.api_key), row, known)?;
-            fold_top(&mut self.source_top, row.source.as_ref(), row, known)?;
+            fold_channel_api_top(
+                &mut self.channel_api_top,
+                row.channel_api.as_ref(),
+                row,
+                known,
+            )?;
             fold_logical_top(&mut self.logical_top, &mut self.logical_labels, row, known)?;
-            fold_comparison(row, &mut self.comparison)?;
         }
 
         let mut request_gaps = BTreeSet::new();
@@ -433,12 +425,7 @@ impl CostAnalysisAccumulator {
                 self.api_key_top,
                 self.top_n,
             )?;
-            finish_top(
-                &mut rows,
-                CostAnalysisTopDimension::Source,
-                self.source_top,
-                self.top_n,
-            )?;
+            finish_channel_api_top(&mut rows, self.channel_api_top, self.top_n)?;
             finish_logical_top(
                 &mut rows,
                 self.logical_top,
@@ -459,19 +446,12 @@ impl CostAnalysisAccumulator {
                 request_count,
             })
             .collect();
-        let reported_comparison = self
-            .selected_currency
-            .is_some()
-            .then(|| finish_comparison(self.comparison))
-            .transpose()?;
-
         Ok(CostAnalysisQueryResponse {
             scan_count: self.scan_count,
             scope: self.scope,
             freshness,
             request_coverage: self.request_coverage,
             rating_coverage: self.rating_coverage,
-            reported_coverage: self.reported_coverage,
             by_currency,
             money,
             usage_meters,
@@ -479,7 +459,6 @@ impl CostAnalysisAccumulator {
             trend,
             top,
             gaps,
-            reported_comparison,
         })
     }
 }
@@ -515,7 +494,10 @@ fn validate_kernel_row(
         || row.api_key.id <= 0
         || row.provider.as_ref().is_some_and(|value| value.id <= 0)
         || row.model.as_ref().is_some_and(|value| value.id <= 0)
-        || row.source.as_ref().is_some_and(|value| value.id <= 0)
+        || row
+            .channel_api
+            .as_ref()
+            .is_some_and(|value| value.provider_id <= 0)
         || row.logical_model_id.is_some_and(|value| value <= 0)
         || row.cost_event_at < range.start_time
         || row.cost_event_at >= range.end_time
@@ -523,7 +505,6 @@ fn validate_kernel_row(
         || row
             .known_subtotal_amount_picos
             .is_some_and(|value| value < 0)
-        || row.reported_amount_picos.is_some_and(|value| value < 0)
     {
         return Err(CostAnalysisError::ProjectionIntegrity);
     }
@@ -541,30 +522,6 @@ fn validate_kernel_row(
                 return Err(CostAnalysisError::ProjectionIntegrity);
             }
         }
-    }
-    Ok(())
-}
-
-fn fold_reported_coverage(
-    row: &CostAnalysisKernelRow,
-    coverage: &mut ReportedCoverageSummary,
-) -> Result<(), CostAnalysisError> {
-    if row.reported_profile == ReportedCostProfile::None {
-        return Ok(());
-    }
-    increment(&mut coverage.configured_request_count)?;
-    match row.reported_state {
-        ReportedCostState::Absent => increment(&mut coverage.missing_reported_request_count)?,
-        ReportedCostState::Invalid => increment(&mut coverage.invalid_reported_request_count)?,
-        ReportedCostState::Reported => {
-            if row.reported_amount_picos.is_none() || row.reported_currency_code.is_none() {
-                return Err(CostAnalysisError::ProjectionIntegrity);
-            }
-            increment(&mut coverage.valid_reported_request_count)?;
-        }
-    }
-    if comparable(row) {
-        increment(&mut coverage.comparable_request_count)?;
     }
     Ok(())
 }
@@ -712,6 +669,77 @@ fn fold_top(
     Ok(())
 }
 
+fn fold_channel_api_top(
+    target: &mut BTreeMap<(i64, ChannelType, ChannelApiId), DimensionTopAccumulator>,
+    dimension: Option<&CostAnalysisChannelApiDimensionValue>,
+    row: &CostAnalysisKernelRow,
+    known: Option<(KnownCostContributionKind, i64)>,
+) -> Result<(), CostAnalysisError> {
+    let Some(dimension) = dimension else {
+        return Ok(());
+    };
+    let key = (
+        dimension.provider_id,
+        dimension.channel_type,
+        dimension.api_id,
+    );
+    let accumulator = target
+        .entry(key)
+        .or_insert_with(|| DimensionTopAccumulator {
+            latest_event_key: dimension.event_key,
+            snapshot_label: dimension.snapshot_label.clone(),
+            totals: TopAccumulator::default(),
+        });
+    if dimension.event_key > accumulator.latest_event_key {
+        accumulator.latest_event_key = dimension.event_key;
+        accumulator.snapshot_label = dimension.snapshot_label.clone();
+    }
+    increment(&mut accumulator.totals.request_count)?;
+    if row.rating_status == Some(RatingStatus::Rated) {
+        increment(&mut accumulator.totals.rated_request_count)?;
+    }
+    if let Some((_, amount)) = known {
+        accumulator.totals.known.add(amount).map_err(money_error)?;
+        increment(&mut accumulator.totals.known_value_count)?;
+    }
+    Ok(())
+}
+
+fn finish_channel_api_top(
+    output: &mut Vec<CostAnalysisTopRow>,
+    values: BTreeMap<(i64, ChannelType, ChannelApiId), DimensionTopAccumulator>,
+    top_n: u16,
+) -> Result<(), CostAnalysisError> {
+    let mut rows = values
+        .into_iter()
+        .map(|((provider_id, channel_type, api_id), accumulator)| {
+            let known_cost_micros = accumulator
+                .totals
+                .known
+                .finalize_micros()
+                .map_err(money_error)?;
+            Ok(CostAnalysisTopRow::ChannelApi {
+                provider_id,
+                channel_type,
+                api_id,
+                snapshot_label: accumulator.snapshot_label,
+                request_count: accumulator.totals.request_count,
+                rated_request_count: accumulator.totals.rated_request_count,
+                known_cost_micros,
+            })
+        })
+        .collect::<Result<Vec<_>, CostAnalysisError>>()?;
+    rows.sort_by(|left, right| {
+        right
+            .known_cost_micros()
+            .cmp(&left.known_cost_micros())
+            .then_with(|| physical_top_identity(left).cmp(&physical_top_identity(right)))
+    });
+    rows.truncate(usize::from(top_n));
+    output.extend(rows);
+    Ok(())
+}
+
 fn finish_top(
     output: &mut Vec<CostAnalysisTopRow>,
     dimension: CostAnalysisTopDimension,
@@ -746,14 +774,7 @@ fn finish_top(
                     rated_request_count: accumulator.rated_request_count,
                     known_cost_micros,
                 },
-                CostAnalysisTopDimension::Source => CostAnalysisTopRow::Source {
-                    id,
-                    snapshot_label,
-                    request_count: accumulator.request_count,
-                    rated_request_count: accumulator.rated_request_count,
-                    known_cost_micros,
-                },
-                CostAnalysisTopDimension::LogicalModel => {
+                CostAnalysisTopDimension::ChannelApi | CostAnalysisTopDimension::LogicalModel => {
                     return Err(CostAnalysisError::ProjectionIntegrity);
                 }
             })
@@ -780,10 +801,12 @@ fn physical_top_identity(row: &CostAnalysisTopRow) -> (&str, i64) {
         }
         | CostAnalysisTopRow::ApiKey {
             id, snapshot_label, ..
-        }
-        | CostAnalysisTopRow::Source {
-            id, snapshot_label, ..
         } => (snapshot_label, *id),
+        CostAnalysisTopRow::ChannelApi {
+            provider_id,
+            snapshot_label,
+            ..
+        } => (snapshot_label, *provider_id),
         CostAnalysisTopRow::LogicalModel { .. } => ("", 0),
     }
 }
@@ -879,76 +902,6 @@ fn finish_logical_top(
     Ok(())
 }
 
-fn comparable(row: &CostAnalysisKernelRow) -> bool {
-    row.rating_status == Some(RatingStatus::Rated)
-        && row.calculated_amount_picos.is_some()
-        && row.reported_profile != ReportedCostProfile::None
-        && row.reported_state == ReportedCostState::Reported
-        && row.reported_amount_picos.is_some()
-        && row.local_currency_code.is_some()
-        && row.local_currency_code == row.reported_currency_code
-}
-
-fn fold_comparison(
-    row: &CostAnalysisKernelRow,
-    accumulator: &mut ComparisonAccumulator,
-) -> Result<(), CostAnalysisError> {
-    if !comparable(row) {
-        return Ok(());
-    }
-    let local = row
-        .calculated_amount_picos
-        .ok_or(CostAnalysisError::ProjectionIntegrity)?;
-    let reported = row
-        .reported_amount_picos
-        .ok_or(CostAnalysisError::ProjectionIntegrity)?;
-    increment(&mut accumulator.comparable_request_count)?;
-    accumulator.local.add(local).map_err(money_error)?;
-    accumulator.reported.add(reported).map_err(money_error)?;
-    let absolute = i128::from(reported)
-        .checked_sub(i128::from(local))
-        .and_then(i128::checked_abs)
-        .ok_or(CostAnalysisError::AmountOutOfRange)?;
-    accumulator
-        .absolute_difference
-        .add_i128(absolute)
-        .map_err(money_error)
-}
-
-fn finish_comparison(
-    accumulator: ComparisonAccumulator,
-) -> Result<ReportedComparisonSummary, CostAnalysisError> {
-    let difference = accumulator
-        .reported
-        .total_picos()
-        .checked_sub(accumulator.local.total_picos())
-        .ok_or(CostAnalysisError::AmountOutOfRange)?;
-    let mut difference_accumulator = CheckedPicoAccumulator::new();
-    difference_accumulator
-        .add_i128(difference)
-        .map_err(money_error)?;
-    Ok(ReportedComparisonSummary {
-        comparable_request_count: accumulator.comparable_request_count,
-        local_cost_micros: accumulator.local.finalize_micros().map_err(money_error)?,
-        reported_cost_micros: accumulator
-            .reported
-            .finalize_micros()
-            .map_err(money_error)?,
-        difference_micros: difference_accumulator
-            .finalize_micros()
-            .map_err(money_error)?,
-        absolute_difference_micros: accumulator
-            .absolute_difference
-            .finalize_micros()
-            .map_err(money_error)?,
-        relative_difference_ppm: finalize_relative_difference_ppm(
-            accumulator.local,
-            accumulator.reported,
-        )
-        .map_err(money_error)?,
-    })
-}
-
 fn increment(value: &mut u64) -> Result<(), CostAnalysisError> {
     *value = value
         .checked_add(1)
@@ -988,7 +941,13 @@ mod tests {
             api_key: dimension(100 + id, &format!("Key {id}")),
             provider: Some(dimension(1, "Primary")),
             model: Some(dimension(10, "Model")),
-            source: Some(dimension(20, "Source")),
+            channel_api: Some(CostAnalysisChannelApiDimensionValue {
+                provider_id: 1,
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+                snapshot_label: "OPENAI / responses".into(),
+                event_key: (0, id),
+            }),
             requested_model_namespace: RequestedModelNamespace::Direct,
             logical_model_id: None,
             logical_model_public_name: None,
@@ -1005,10 +964,6 @@ mod tests {
                 detail: UsageDetail::ReasoningOutputTokens,
                 quantity: Some(100),
             }],
-            reported_profile: ReportedCostProfile::OpenrouterUsageCostUsd,
-            reported_state: ReportedCostState::Reported,
-            reported_currency_code: Some(currency("USD")),
-            reported_amount_picos: Some(3_000_000),
             usd_coverage: None,
             usd_amount_picos: None,
             gaps: vec![
@@ -1049,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn coverage_currency_money_usage_top_gap_and_comparison_are_exact_and_order_independent() {
+    fn coverage_currency_money_usage_channel_api_top_and_gap_are_exact_and_order_independent() {
         let start = 1_700_000_000_000;
         let mut rows = vec![row(1, start + 1_000)];
         let mut partial = row(2, start + 2_000);
@@ -1057,36 +1012,22 @@ mod tests {
         partial.calculated_amount_picos = None;
         partial.known_subtotal_amount_picos = Some(1_000_000);
         partial.provider = Some(dimension(2, "Alpha"));
-        partial.reported_state = ReportedCostState::Absent;
-        partial.reported_currency_code = None;
-        partial.reported_amount_picos = None;
         rows.push(partial);
         let mut failed = row(3, start + 3_000);
         failed.rating_status = Some(RatingStatus::RatingFailed);
         failed.calculated_amount_picos = None;
         failed.known_subtotal_amount_picos = Some(1_000_000);
         failed.provider = Some(dimension(3, "Beta"));
-        failed.reported_state = ReportedCostState::Invalid;
-        failed.reported_currency_code = None;
-        failed.reported_amount_picos = None;
         rows.push(failed);
         let mut cny = row(4, start + 4_000);
         cny.rating_status = Some(RatingStatus::Unrated);
         cny.local_currency_code = Some(currency("CNY"));
         cny.calculated_amount_picos = None;
-        cny.reported_profile = ReportedCostProfile::None;
-        cny.reported_state = ReportedCostState::Absent;
-        cny.reported_currency_code = None;
-        cny.reported_amount_picos = None;
         rows.push(cny);
         let mut not_billable = row(5, start + 5_000);
         not_billable.usage_billability = Some(UsageBillability::Billable);
         not_billable.rating_status = Some(RatingStatus::NotBillable);
         not_billable.calculated_amount_picos = None;
-        not_billable.reported_profile = ReportedCostProfile::None;
-        not_billable.reported_state = ReportedCostState::Absent;
-        not_billable.reported_currency_code = None;
-        not_billable.reported_amount_picos = None;
         rows.push(not_billable);
         let mut not_dispatched = row(6, start + 6_000);
         not_dispatched.upstream_dispatched = false;
@@ -1094,19 +1035,11 @@ mod tests {
         not_dispatched.rating_status = None;
         not_dispatched.local_currency_code = None;
         not_dispatched.calculated_amount_picos = None;
-        not_dispatched.reported_profile = ReportedCostProfile::None;
-        not_dispatched.reported_state = ReportedCostState::Absent;
-        not_dispatched.reported_currency_code = None;
-        not_dispatched.reported_amount_picos = None;
         rows.push(not_dispatched);
         let mut missing_rating = row(7, start + 7_000);
         missing_rating.rating_status = None;
         missing_rating.local_currency_code = None;
         missing_rating.calculated_amount_picos = None;
-        missing_rating.reported_profile = ReportedCostProfile::None;
-        missing_rating.reported_state = ReportedCostState::Absent;
-        missing_rating.reported_currency_code = None;
-        missing_rating.reported_amount_picos = None;
         missing_rating.usage_meters[0].quantity = None;
         missing_rating.gaps = vec![CostAnalysisKernelGap {
             code: CostAnalysisGapCode::RatingEvidenceMissing,
@@ -1195,22 +1128,6 @@ mod tests {
                 (KnownCostContributionKind::PartiallyRatedKnown, 1, 1),
                 (KnownCostContributionKind::RatingFailedKnown, 1, 1),
             ]
-        );
-        assert_eq!(selected.reported_coverage.configured_request_count, 3);
-        assert_eq!(selected.reported_coverage.valid_reported_request_count, 1);
-        assert_eq!(selected.reported_coverage.missing_reported_request_count, 1);
-        assert_eq!(selected.reported_coverage.invalid_reported_request_count, 1);
-        assert_eq!(selected.reported_coverage.comparable_request_count, 1);
-        assert_eq!(
-            selected.reported_comparison,
-            Some(ReportedComparisonSummary {
-                comparable_request_count: 1,
-                local_cost_micros: 2,
-                reported_cost_micros: 3,
-                difference_micros: 1,
-                absolute_difference_micros: 1,
-                relative_difference_ppm: Some(500_000),
-            })
         );
         let provider_labels = selected
             .top
@@ -1427,7 +1344,6 @@ mod tests {
         assert_eq!(response.usage_details, baseline.usage_details);
         assert_eq!(response.trend, baseline.trend);
         assert_eq!(response.gaps, baseline.gaps);
-        assert_eq!(response.reported_comparison, baseline.reported_comparison);
         let physical = |response: &CostAnalysisQueryResponse| {
             response
                 .top
@@ -1503,7 +1419,6 @@ mod tests {
         let start = 1_700_100_000_000;
         let mut zero = row(1, start + 1_000);
         zero.calculated_amount_picos = Some(0);
-        zero.reported_amount_picos = Some(1_000_000);
         let response = aggregate_cost_analysis(
             &[zero],
             scope(start, start + 60_000, Some("USD")),
@@ -1513,14 +1428,10 @@ mod tests {
             5,
         )
         .unwrap();
-        let comparison = response.reported_comparison.unwrap();
-        assert_eq!(comparison.local_cost_micros, 0);
-        assert_eq!(comparison.difference_micros, 1);
-        assert_eq!(comparison.relative_difference_ppm, None);
+        assert_eq!(response.money.unwrap().complete_cost_micros, 0);
 
         let mut positive = row(2, start + 2_000);
         positive.calculated_amount_picos = Some(4_000_000);
-        positive.reported_amount_picos = Some(1_000_000);
         let weighted = aggregate_cost_analysis(
             &[row(1, start + 1_000), positive],
             scope(start, start + 60_000, Some("USD")),
@@ -1529,14 +1440,8 @@ mod tests {
             CostAnalysisInterval::Minute,
             5,
         )
-        .unwrap()
-        .reported_comparison
         .unwrap();
-        assert_eq!(weighted.local_cost_micros, 6);
-        assert_eq!(weighted.reported_cost_micros, 4);
-        assert_eq!(weighted.difference_micros, -2);
-        assert_eq!(weighted.absolute_difference_micros, 4);
-        assert_eq!(weighted.relative_difference_ppm, Some(-333_333));
+        assert_eq!(weighted.money.unwrap().complete_cost_micros, 6);
 
         let unsafe_rows = (1..=977)
             .map(|id| {

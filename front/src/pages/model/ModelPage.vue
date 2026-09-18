@@ -11,9 +11,6 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import ModelCards from "./components/ModelCards.vue";
 import ModelTable from "./components/ModelTable.vue";
 import { useModelList } from "./composables/useModelList";
-import * as providerService from "@/services/providers";
-import { toastController } from "@/services/uiFeedback";
-import type { ModelSummaryItem } from "@/services/types";
 import { useI18n } from "vue-i18n";
 import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
 
@@ -28,10 +25,10 @@ const {
   providerFilter,
   kindFilter,
   billingFilter,
-  sourceFilter,
+  channelFilter,
   enabledFilter,
   providerOptions,
-  sourceOptions,
+  channelOptions,
   logicalNamesByModelId,
   modelStore,
   modelPageState,
@@ -58,24 +55,6 @@ watch(editorOpen, (open) => {
   void router.replace({ name: "Model", query });
 });
 
-const testModel = async (model: ModelSummaryItem) => {
-  const sourceId =
-    model.source_config.model_default_source_id ??
-    model.source_config.bindings.find((source) => source.is_enabled)?.source_id ??
-    model.source_config.bindings[0]?.source_id;
-  if (!sourceId) {
-    toastController.error(t("modelPage.testUnavailable"));
-    return;
-  }
-  try {
-    await providerService.checkProviderConnection(model.provider_id, sourceId, {
-      model_id: model.id,
-    });
-    toastController.success(t("modelPage.testSuccess", { name: model.public_name }));
-  } catch {
-    toastController.error(t("modelPage.testFailed", { name: model.public_name }));
-  }
-};
 </script>
 
 <template>
@@ -144,11 +123,11 @@ const testModel = async (model: ModelSummaryItem) => {
           <SelectItem value="METERED">{{ t("modelBilling.mode.METERED") }}</SelectItem>
         </SelectGroup></SelectContent>
       </Select>
-      <Select v-model="sourceFilter">
-        <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.source')" /></SelectTrigger>
+      <Select v-model="channelFilter">
+        <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.channel')" /></SelectTrigger>
         <SelectContent><SelectGroup>
           <SelectItem value="ALL">{{ t("common.all") }}</SelectItem>
-          <SelectItem v-for="source in sourceOptions" :key="source" :value="source">{{ source }}</SelectItem>
+          <SelectItem v-for="channel in channelOptions" :key="channel" :value="channel">{{ t(`providerEditPage.channel.types.${channel}`) }}</SelectItem>
         </SelectGroup></SelectContent>
       </Select>
       <Select v-model="enabledFilter">
@@ -176,14 +155,12 @@ const testModel = async (model: ModelSummaryItem) => {
           :models="modelPageState.filteredItems"
           :logical-names-by-model-id="logicalNamesByModelId"
           @open="openModel"
-          @test="testModel"
         />
         <ModelTable
           class="hidden md:block"
           :models="modelPageState.filteredItems"
           :logical-names-by-model-id="logicalNamesByModelId"
           @open="openModel"
-          @test="testModel"
         />
       </template>
     </template>

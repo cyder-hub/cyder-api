@@ -26,7 +26,7 @@ use super::{
 
 pub(crate) const COST_ANALYSIS_EXPORT_FINGERPRINT_BINDING: &str = "cost_analysis_export_v2";
 
-pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 75] = [
+pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 68] = [
     "request_id",
     "cost_event_at_ms",
     "cost_event_at_utc",
@@ -40,8 +40,8 @@ pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 75] = [
     "api_key_last4",
     "provider_id",
     "provider_name",
-    "source_id",
-    "source_name",
+    "channel_type",
+    "api_id",
     "model_id",
     "model_public_name",
     "requested_model_namespace",
@@ -95,13 +95,6 @@ pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 75] = [
     "usd_amount_picos",
     "usd_capture_source",
     "issues_json",
-    "reported_profile",
-    "reported_state",
-    "reported_currency_code",
-    "reported_amount_picos",
-    "comparison_state",
-    "comparison_reason",
-    "difference_amount_picos",
 ];
 
 pub(crate) struct CostAnalysisExportFile {
@@ -287,8 +280,8 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
     record.push(safe_text(&detail.api_key_last4));
     record.push(optional_number(detail.provider_id));
     record.push(optional_text(detail.provider_name.as_deref()));
-    record.push(optional_number(detail.source_id));
-    record.push(optional_text(detail.source_name.as_deref()));
+    record.push(optional_wire(detail.channel_type.as_ref())?);
+    record.push(optional_wire(detail.api_id.as_ref())?);
     record.push(optional_number(detail.model_id));
     record.push(optional_text(detail.model_public_name.as_deref()));
     record.push(wire(&detail.requested_model.namespace)?);
@@ -380,21 +373,6 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
     record.push(optional_wire(detail.usd_cost.capture_source.as_ref())?);
     record.push(safe_text(
         &serde_json::to_string(&detail.gaps).map_err(|_| CostAnalysisError::ProjectionIntegrity)?,
-    ));
-    record.push(wire(&detail.reported_cost.profile)?);
-    record.push(wire(&detail.reported_cost.state)?);
-    record.push(
-        detail
-            .reported_cost
-            .currency_code
-            .as_ref()
-            .map_or_else(String::new, |value| value.as_str().to_string()),
-    );
-    record.push(optional_number(detail.reported_cost.reported_amount_picos));
-    record.push(wire(&detail.reported_comparison.state)?);
-    record.push(wire(&detail.reported_comparison.reason)?);
-    record.push(optional_number(
-        detail.reported_comparison.difference_amount_picos,
     ));
     if record.len() != COST_ANALYSIS_CSV_HEADERS.len() {
         return Err(CostAnalysisError::ProjectionIntegrity);
@@ -495,9 +473,8 @@ mod tests {
             "model_id": 13,
             "model_public_name": "模型",
             "model_exists": true,
-            "source_id": 14,
-            "source_name": "source",
-            "source_exists": true,
+            "channel_type": "RESPONSES_COMPATIBLE",
+            "api_id": "responses",
             "downstream_protocol": "OPENAI",
             "upstream_protocol": "RESPONSES",
             "model_kind": "CHAT",
@@ -523,17 +500,6 @@ mod tests {
                 "coverage": "COMPLETE",
                 "amount_picos": "1234567890123",
                 "capture_source": "HISTORICAL_BACKFILL"
-            },
-            "reported_cost": {
-                "profile": "OPENROUTER_USAGE_COST_USD",
-                "state": "REPORTED",
-                "currency_code": "USD",
-                "reported_amount_picos": 123456700
-            },
-            "reported_comparison": {
-                "state": "COMPARABLE",
-                "reason": "COMPARABLE",
-                "difference_amount_picos": -89
             },
             "gaps": []
         }))
@@ -609,7 +575,6 @@ mod tests {
             Some("historical-logical")
         );
         assert_eq!(record.get(column("logical_model_exists")), Some("false"));
-        assert_eq!(record.get(column("difference_amount_picos")), Some("-89"));
         assert!(reader.records().next().is_none());
     }
 

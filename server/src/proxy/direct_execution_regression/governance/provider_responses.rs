@@ -29,7 +29,7 @@ fn responses_stateful_controls_are_rejected_before_credential_or_upstream_use() 
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
             let source_id = router
-                .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Responses)
+                .replace_channel_type(&upstream.base_url, ChannelType::ResponsesCompatible)
                 .await;
             let mut request = fixture.request.downstream.clone();
             request["input"] = json!([{
@@ -86,7 +86,7 @@ fn responses_stateful_controls_are_rejected_before_credential_or_upstream_use() 
             );
             assert!(upstream.requests().await.is_empty(), "{case}");
             let log = router
-                .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
+                .wait_for_record_for_provider(source_id, RequestRecordStatus::Error)
                 .await;
             assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
             let log_error = log.error_summary.unwrap_or_default();
@@ -124,10 +124,12 @@ fn responses_target_revalidates_patched_body_before_credentials() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: None,
                     enabled: true,
@@ -240,14 +242,9 @@ fn responses_invalid_base_url_is_rejected_by_terminal_catalog_before_credentials
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         router
-            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
-                base_url: Some("http://user:base-url-private-marker@127.0.0.1:1/v1".to_string()),
-                use_proxy: None,
-                is_enabled: None,
-                is_default: None,
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .corrupt_channel_base_url_for_test(
+                "http://user:base-url-private-marker@127.0.0.1:1/v1".to_string(),
+            )
             .await;
         router
             .app_state
@@ -367,7 +364,7 @@ fn responses_target_rejects_reasoning_conflicts_before_credentials() {
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
             let log = router
-                .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
+                .wait_for_record_for_provider(router.provider_id, RequestRecordStatus::Error)
                 .await;
             assert!(
                 !log.error_summary
@@ -545,7 +542,7 @@ fn responses_target_rejects_all_unportable_media_before_credentials() {
                 );
                 assert!(upstream.requests().await.is_empty(), "{case_name}");
                 let log = router
-                    .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
+                    .wait_for_record_for_provider(router.provider_id, RequestRecordStatus::Error)
                     .await;
                 assert!(
                     !log.error_summary
@@ -614,7 +611,7 @@ fn responses_target_rejects_invalid_or_forced_nonportable_tools_before_credentia
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
             let log = router
-                .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
+                .wait_for_record_for_provider(router.provider_id, RequestRecordStatus::Error)
                 .await;
             assert!(
                 !log.error_summary
@@ -674,7 +671,7 @@ fn responses_target_rejects_invalid_or_forced_nonportable_tools_before_credentia
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
             let log = router
-                .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
+                .wait_for_record_for_provider(router.provider_id, RequestRecordStatus::Error)
                 .await;
             assert!(
                 !log.error_summary
@@ -817,7 +814,7 @@ fn responses_target_rejects_invalid_structured_outputs_before_credentials() {
                 );
                 assert!(upstream.requests().await.is_empty(), "{case_name}");
                 let log = router
-                    .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
+                    .wait_for_record_for_provider(router.provider_id, RequestRecordStatus::Error)
                     .await;
                 assert!(
                     !log.error_summary

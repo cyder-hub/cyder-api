@@ -1,5 +1,8 @@
 use super::*;
-use cyder_domain::enums::{RequestPatchOperation, RequestPatchPlacement};
+use cyder_domain::{
+    channel::ApiRequestContractId,
+    enums::{RequestPatchOperation, RequestPatchPlacement},
+};
 
 #[test]
 fn preview_cache_conversion_rejects_responses_stateless_targets() {
@@ -10,7 +13,8 @@ fn preview_cache_conversion_rejects_responses_stateless_targets() {
         "/background",
     ] {
         let input = RequestPatchVariantInput {
-            source_id: 10,
+            provider_id: 10,
+            request_contract: ApiRequestContractId::Responses,
             model_id: None,
             suffix: Some("stateless".to_string()),
             enabled: true,
@@ -35,7 +39,8 @@ fn preview_cache_conversion_rejects_unsupported_observability_headers() {
     for target in cyder_domain::request_patch::UNSUPPORTED_OBSERVABILITY_HEADERS {
         for operation in [RequestPatchOperation::Set, RequestPatchOperation::Remove] {
             let input = RequestPatchVariantInput {
-                source_id: 10,
+                provider_id: 10,
+                request_contract: ApiRequestContractId::Responses,
                 model_id: None,
                 suffix: Some("observability-boundary".to_string()),
                 enabled: true,

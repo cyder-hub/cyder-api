@@ -65,8 +65,6 @@ fn client_first_body_drop_keeps_one_terminal_and_releases_every_lease() {
             &router.app_state,
             &record,
             RatingStatus::Unrated,
-            ReportedCostProfile::None,
-            ReportedCostState::Absent,
             "shutdown client-first body drop",
         )
         .await;
@@ -147,8 +145,6 @@ fn timeout_first_stream_terminal_stays_first_when_shutdown_follows() {
             &router.app_state,
             &record,
             RatingStatus::Unrated,
-            ReportedCostProfile::None,
-            ReportedCostState::Absent,
             "shutdown timeout-first",
         )
         .await;

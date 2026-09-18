@@ -86,80 +86,6 @@ async fn draining_rejects_all_protocol_surfaces_before_auth_with_safe_cancelled_
 }
 
 #[tokio::test]
-async fn restart_required_rejects_all_protocol_surfaces_before_auth_and_recording() {
-    let database =
-        TestDatabase::new_sqlite_default("proxy-four-protocol-restart-required.sqlite").await;
-    let app_state = create_test_app_state(database).await;
-    app_state.secret_encryption().reset_decrypt_call_count();
-    app_state.portable_config_runtime().mark_restart_required();
-    let cases = [
-        (
-            "/openai/v1/models",
-            DownstreamProtocol::Openai,
-            "server_error",
-        ),
-        (
-            "/responses/v1/models",
-            DownstreamProtocol::Responses,
-            "server_error",
-        ),
-        (
-            "/anthropic/v1/models",
-            DownstreamProtocol::Anthropic,
-            "api_error",
-        ),
-        (
-            "/gemini/v1/models",
-            DownstreamProtocol::Gemini,
-            "UNAVAILABLE",
-        ),
-    ];
-
-    for (path, protocol, category) in cases {
-        let observer = crate::logging::TestEventObserver::default();
-        let mut rejected = request(path, header::AUTHORIZATION.as_str(), None);
-        rejected.headers_mut().insert(
-            header::ORIGIN,
-            HeaderValue::from_static("https://client.example"),
-        );
-        rejected.extensions_mut().insert(observer.clone());
-        let response = create_proxy_router_for_app_state(client_identity_resolver(), &app_state)
-            .with_state(Arc::clone(&app_state))
-            .oneshot(rejected)
-            .await
-            .expect("restart-required proxy request should respond");
-
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
-        assert_public_cors_response(&response);
-        assert_protocol_error_body(
-            response,
-            protocol,
-            "configuration_restart_required",
-            category,
-        )
-        .await;
-        assert!(
-            observer.events_for("proxy.request_received").is_empty(),
-            "restart-required request must not enter proxy observation: {path}"
-        );
-        assert!(
-            observer.events_for("proxy.request_completed").is_empty(),
-            "restart-required request must not create a request record: {path}"
-        );
-        let lifecycle = app_state.lifecycle_snapshot().proxy_requests;
-        assert_eq!(lifecycle.active, 0, "{path}");
-        assert_eq!(lifecycle.pre_dispatch, 0, "{path}");
-        assert_eq!(lifecycle.dispatched, 0, "{path}");
-    }
-
-    assert_eq!(
-        app_state.secret_encryption().decrypt_call_count(),
-        0,
-        "restart-required rejection must precede authentication and secret decryption"
-    );
-}
-
-#[tokio::test]
 async fn four_protocol_models_bodies_hold_registration_without_dispatch_permission() {
     let database = TestDatabase::new_sqlite_default("proxy-models-lifecycle-body.sqlite").await;
     let created =
@@ -717,7 +643,7 @@ async fn anthropic_public_surface_exposes_only_messages_and_local_models() {
                 && record.status == RequestRecordStatus::Success
                 && record.provider_id.is_none()
                 && record.model_id.is_none()
-                && record.source_id.is_none()
+                && record.target.is_none()
                 && record.provider_key_id.is_none()
         }));
         assert_eq!(
@@ -917,7 +843,7 @@ async fn r3_19_gemini_public_surface_aliases_methods_and_prohibited_products_are
                 && record.status == RequestRecordStatus::Success
                 && record.provider_id.is_none()
                 && record.model_id.is_none()
-                && record.source_id.is_none()
+                && record.target.is_none()
                 && record.provider_key_id.is_none()
         }));
         assert_eq!(

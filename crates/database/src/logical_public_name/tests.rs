@@ -1,3 +1,4 @@
+use cyder_domain::channel::ChannelType;
 use std::sync::Arc;
 
 use cyder_domain::logical_model::{
@@ -6,65 +7,204 @@ use cyder_domain::logical_model::{
 };
 
 use super::*;
+use crate::runtime::db_execute as async_db_execute;
 use crate::{TestDatabase, runtime::DatabaseWorkload};
 
-const POSTGRES_URL_ENV: &str = "CYDER_R53_POSTGRES_URL";
-const POSTGRES_DATABASE: &str = "cyder_r53";
-const POSTGRES_USER: &str = "cyder";
+const POSTGRES_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+const POSTGRES_DATABASE: &str = "cyder_schema_test";
+const POSTGRES_USER: &str = "postgres";
+
+fn projection_fixture(
+    other_provider_version: i64,
+    other_channel: DbChannelType,
+    other_revision: i64,
+) -> LogicalPublicNameDatabaseSnapshot {
+    build_snapshot(
+        vec![
+            (1, 101, ChannelType::Openai.into(), 0, 1, None),
+            (
+                6,
+                other_provider_version,
+                other_channel,
+                other_revision,
+                2,
+                None,
+            ),
+        ],
+        vec![(2, "chat".into(), 10, 0, None, 1)],
+        vec![(10, 1, 110, 0, None, 1)],
+        vec![(
+            1000,
+            11000,
+            1,
+            "CHAT_COMPLETIONS".into(),
+            0,
+            None,
+            Some("fast".into()),
+            false,
+            None,
+            1,
+        )],
+    )
+    .unwrap()
+}
+
+#[test]
+fn r101_unreferenced_provider_channel_switch_invalidates_public_name_preview() {
+    let before = projection_fixture(106, ChannelType::Openai.into(), 0);
+    let switched = projection_fixture(206, ChannelType::Gemini.into(), 1);
+    assert_eq!(before.state, switched.state);
+    assert_eq!(before.registry, switched.registry);
+    assert_ne!(before.preconditions, switched.preconditions);
+    // Even a Preview for another root must not omit the unreferenced Provider.
+    let old_preview = build_logical_rename_impact(&before, 2, "renamed".into()).unwrap();
+    let new_preview = build_logical_rename_impact(&switched, 2, "renamed".into()).unwrap();
+    assert!(matches!(
+        verify_impact_fingerprint(old_preview.fingerprint().unwrap(), &new_preview),
+        Err(LogicalPublicNameRepositoryError::StateConflict { .. })
+    ));
+    assert!(old_preview.preconditions().iter().any(|condition| matches!(
+        condition,
+        LogicalPublicNameImpactPrecondition::Provider {
+            id: 6,
+            current_version_id: 106,
+            channel_type: cyder_domain::channel::ChannelType::Openai,
+            revision: 0,
+            ..
+        }
+    )));
+    let returned = projection_fixture(306, ChannelType::Openai.into(), 2);
+    assert_eq!(before.registry, returned.registry);
+    assert_eq!(before.state.patch_variants, returned.state.patch_variants);
+    assert!(matches!(
+        verify_impact_fingerprint(
+            old_preview.fingerprint().unwrap(),
+            &build_logical_rename_impact(&returned, 2, "renamed".into()).unwrap(),
+        ),
+        Err(LogicalPublicNameRepositoryError::StateConflict { .. })
+    ));
+}
+
+#[test]
+fn r101_public_name_projection_retains_deleted_root_preconditions() {
+    let snapshot = build_snapshot(
+        vec![(1, 101, ChannelType::Gemini.into(), 1, 2, Some(2))],
+        vec![(2, "chat".into(), 10, 1, Some(2), 2)],
+        vec![(10, 1, 110, 1, Some(2), 2)],
+        vec![(
+            1000,
+            11000,
+            1,
+            "RESPONSES".into(),
+            1,
+            Some(10),
+            None,
+            false,
+            Some(2),
+            2,
+        )],
+    )
+    .unwrap();
+    assert!(snapshot.registry.entries.is_empty());
+    assert!(snapshot.state.target_models.is_empty());
+    assert!(snapshot.state.patch_variants.is_empty());
+    assert_eq!(snapshot.preconditions.len(), 4);
+    assert!(
+        snapshot
+            .preconditions
+            .iter()
+            .all(|condition| match condition {
+                LogicalPublicNameImpactPrecondition::LogicalModel { deleted, .. }
+                | LogicalPublicNameImpactPrecondition::TargetModel { deleted, .. }
+                | LogicalPublicNameImpactPrecondition::Provider { deleted, .. }
+                | LogicalPublicNameImpactPrecondition::PatchVariant { deleted, .. } => *deleted,
+            })
+    );
+    assert!(snapshot.preconditions.iter().any(|condition| matches!(
+        condition,
+        LogicalPublicNameImpactPrecondition::PatchVariant {
+            id: 1000,
+            current_version_id: 11000,
+            provider_id: 1,
+            request_contract: ApiRequestContractId::Responses,
+            model_id: Some(10),
+            enabled: false,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn r101_public_name_projection_rejects_unknown_and_utility_contract_without_echoing_input() {
+    for value in [
+        "private-contract-sentinel",
+        "GEMINI_COUNT_TOKENS",
+        "responses",
+    ] {
+        for deleted in [None, Some(2)] {
+            let error = build_snapshot(
+                vec![],
+                vec![],
+                vec![],
+                vec![(
+                    1000,
+                    11000,
+                    1,
+                    value.into(),
+                    0,
+                    None,
+                    None,
+                    false,
+                    deleted,
+                    1,
+                )],
+            )
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                LogicalPublicNameRepositoryError::Persistence(_)
+            ));
+            assert!(!error.to_string().contains(value));
+            assert!(!format!("{error:?}").contains(value));
+        }
+    }
+    for (value, expected) in [
+        ("CHAT_COMPLETIONS", ApiRequestContractId::ChatCompletions),
+        ("RESPONSES", ApiRequestContractId::Responses),
+        (
+            "ANTHROPIC_MESSAGES",
+            ApiRequestContractId::AnthropicMessages,
+        ),
+        (
+            "GEMINI_GENERATE_CONTENT",
+            ApiRequestContractId::GeminiGenerateContent,
+        ),
+    ] {
+        assert_eq!(decode_contract(value).unwrap(), expected);
+    }
+}
 
 async fn seed_valid_graph(database: &TestDatabase) {
     let blob32 = match database.runtime().backend() {
-        crate::runtime::DatabaseBackendKind::Postgres => "decode(repeat('00', 32), 'hex')",
-        crate::runtime::DatabaseBackendKind::Sqlite => {
-            "X'0000000000000000000000000000000000000000000000000000000000000000'"
-        }
+        crate::runtime::DatabaseBackendKind::Postgres => "decode(repeat('00',32),'hex')",
+        crate::runtime::DatabaseBackendKind::Sqlite => "zeroblob(32)",
     };
-    database
-        .execute_unbounded_fixture_batch(format!(
-            "BEGIN;
-             INSERT INTO provider (
-                id, current_version_id, provider_key, current_name, revision,
-                deleted_at, created_at, updated_at
-             ) VALUES (1, 10001, 'provider-1', 'Provider 1', 0, NULL, 1, 1);
-             INSERT INTO upstream_source (
-                id, provider_id, current_version_id, wire_family, profile_type,
-                revision, deleted_at, created_at, updated_at
-             ) VALUES (100, 1, 10100, 'OPENAI', 'OPENAI_COMPATIBLE', 0, NULL, 1, 1);
-             INSERT INTO provider_version (
-                id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
-             ) VALUES (10001, 1, 1, 'Provider 1', TRUE, 'QUEUE', NULL, 1);
-             INSERT INTO upstream_source_version (
-                id, source_id, version_no, is_enabled, reported_cost_profile, base_url,
-                use_proxy, chat_completions_enabled, chat_completions_path_override,
-                embeddings_enabled, embeddings_path_override, rerank_enabled,
-                rerank_path_override, created_at
-             ) VALUES (
-                10100, 100, 1, FALSE, 'NONE', 'https://example.test/v1', FALSE,
-                TRUE, NULL, FALSE, NULL, FALSE, NULL, 1
-             );
-             INSERT INTO model (
-                id, provider_id, current_version_id, current_public_name, model_kind,
-                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
-             ) VALUES (10, 1, 10010, 'physical-chat', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
-             INSERT INTO model_version (
-                id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
-             ) VALUES (
-                10010, 10, 1, 1, 'physical-chat', 'physical-chat',
-                'INHERIT_ALL', TRUE, TRUE, 1
-             );
-             INSERT INTO request_patch_variant (
-                id, source_id, model_id, current_version_id, current_suffix,
-                revision, deleted_at, created_at, updated_at
-             ) VALUES (1000, 100, NULL, 11000, 'fast', 0, NULL, 1, 1);
-             INSERT INTO request_patch_variant_version (
-                id, variant_id, version_no, suffix, is_enabled, expose_in_models,
-                rules_schema_version, rules_payload, payload_hash, created_at
-             ) VALUES (11000, 1000, 1, 'fast', TRUE, FALSE, 1, '[]', {blob32}, 1);
-             COMMIT;"
-        ))
-        .await;
+    // SQL-only namespace fixture; the zero rule digest is not canonical evidence.
+    database.execute_unbounded_fixture_batch(format!("BEGIN;
+        INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+            VALUES(1,10001,'provider-1','Provider 1',0,1,1);
+        INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
+            VALUES(10001,1,1,'Provider 1',FALSE,'QUEUE','OPENAI_COMPATIBLE',1,
+                '{{\"base_url\":\"https://example.test/v1\",\"use_proxy\":false}}',1);
+        INSERT INTO model(id,provider_id,current_version_id,current_public_name,model_kind,billing_mode,revision,created_at,updated_at)
+            VALUES(10,1,10010,'physical-chat','CHAT','FREE',0,1,1);
+        INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+            VALUES(10010,10,1,1,'physical-chat','physical-chat',TRUE,TRUE,1);
+        INSERT INTO request_patch_variant(id,provider_id,request_contract,model_id,current_version_id,current_suffix,revision,created_at,updated_at)
+            VALUES(1000,1,'CHAT_COMPLETIONS',NULL,11000,'fast',0,1,1);
+        INSERT INTO request_patch_variant_version(id,variant_id,version_no,suffix,is_enabled,expose_in_models,rules_schema_version,rules_payload,payload_hash,created_at)
+            VALUES(11000,1000,1,'fast',TRUE,FALSE,1,'[]',{blob32},1);
+        COMMIT;")).await;
 }
 
 const fn logical_version_id(id: i64) -> i64 {
@@ -94,7 +234,7 @@ fn logical_root(logical_model_id: i64) -> LogicalPublicNameImpactRoot {
         kind: LogicalPublicNameImpactRootKind::LogicalModel,
         id: logical_model_id,
         affected_logical_model_ids: vec![logical_model_id],
-        affected_source_ids: vec![100],
+        affected_provider_ids: vec![1],
         affected_variant_ids: vec![1000],
     }
 }
@@ -104,7 +244,7 @@ fn variant_root() -> LogicalPublicNameImpactRoot {
         kind: LogicalPublicNameImpactRootKind::PatchVariant,
         id: 1000,
         affected_logical_model_ids: vec![1, 2],
-        affected_source_ids: vec![100],
+        affected_provider_ids: vec![1],
         affected_variant_ids: vec![1000],
     }
 }
@@ -194,12 +334,13 @@ async fn r53_public_name_sqlite_loader_reports_valid_conflict_and_rejects_invali
         diagnostic.key.kind == LogicalPublicNameDiagnosticKind::PublicNameConflict
             && diagnostic.key.public_name.as_deref() == Some("chat-fast")
             && diagnostic.key.logical_model_ids == vec![1, 2]
-            && diagnostic.key.source_ids == vec![100]
+            && diagnostic.key.provider_ids == vec![1]
             && diagnostic.key.variant_ids == vec![1000]
     }));
 
     let input = cyder_domain::request_patch::RequestPatchVariantInput {
-        source_id: 100,
+        provider_id: 1,
+        request_contract: cyder_domain::channel::ApiRequestContractId::ChatCompletions,
         model_id: None,
         suffix: Some("x".repeat(65)),
         enabled: true,
@@ -226,62 +367,39 @@ async fn r53_public_name_sqlite_loader_reports_valid_conflict_and_rejects_invali
 }
 
 #[tokio::test]
-async fn r53_public_name_sqlite_loader_diagnoses_missing_target_source_and_binding() {
-    let database = TestDatabase::new_sqlite_default("r53-public-name-missing.sqlite").await;
+async fn r101_public_name_sqlite_loader_diagnoses_missing_target_provider_and_invalid_patch_scope()
+{
+    let database = TestDatabase::new_sqlite_default("r101-public-name-missing.sqlite").await;
     seed_valid_graph(&database).await;
-    database
-        .execute_unbounded_fixture_batch(
-            "PRAGMA foreign_keys = OFF;
-             INSERT INTO logical_model (
-                id, current_version_id, current_public_name, model_kind, description,
-                revision, deleted_at, created_at, updated_at
-             ) VALUES (1, 20001, 'missing-target', 'CHAT', NULL, 0, NULL, 1, 1);
-             INSERT INTO logical_model_version (
-                id, logical_model_id, version_no, public_name, target_model_id,
-                is_enabled, created_at
-             ) VALUES (20001, 1, 1, 'missing-target', 999, TRUE, 1);
-             INSERT INTO model (
-                id, provider_id, current_version_id, current_public_name, model_kind,
-                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
-             ) VALUES
-                (11, 1, 10011, 'explicit-missing', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1),
-                (12, 1, 10012, 'inherit-with-binding', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
-             INSERT INTO model_version (
-                id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
-             ) VALUES
-                (10011, 11, 1, 1, 'explicit-missing', 'explicit-missing', 'EXPLICIT', TRUE, TRUE, 1),
-                (10012, 12, 1, 1, 'inherit-with-binding', 'inherit-with-binding', 'INHERIT_ALL', TRUE, TRUE, 1);
-             INSERT INTO logical_model (
-                id, current_version_id, current_public_name, model_kind, description,
-                revision, deleted_at, created_at, updated_at
-             ) VALUES
-                (2, 20002, 'missing-source', 'CHAT', NULL, 0, NULL, 1, 1),
-                (3, 20003, 'invalid-binding', 'CHAT', NULL, 0, NULL, 1, 1);
-             INSERT INTO logical_model_version (
-                id, logical_model_id, version_no, public_name, target_model_id,
-                is_enabled, created_at
-             ) VALUES
-                (20002, 2, 1, 'missing-source', 11, TRUE, 1),
-                (20003, 3, 1, 'invalid-binding', 12, TRUE, 1);
-             INSERT INTO model_version_source_binding (
-                model_version_id, provider_id, source_id, is_default
-             ) VALUES (10011, 1, 999, TRUE), (10012, 1, 100, TRUE);
-             PRAGMA foreign_keys = ON;",
-        )
-        .await;
-
+    database.execute_unbounded_fixture_batch("PRAGMA foreign_keys=OFF;
+        INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+            VALUES(6,60006,'provider-6','Provider 6',0,1,1);
+        INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at)
+            VALUES(60006,6,1,'Provider 6',TRUE,'QUEUE','OPENAI',1,'{}',1);
+        INSERT INTO model(id,provider_id,current_version_id,current_public_name,model_kind,billing_mode,revision,created_at,updated_at)
+            VALUES(11,999,10011,'missing-provider','CHAT','FREE',0,1,1),(12,6,10012,'foreign-scope','CHAT','FREE',0,1,1);
+        INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at)
+            VALUES(10011,11,999,1,'missing-provider','missing-provider',TRUE,TRUE,1),(10012,12,6,1,'foreign-scope','foreign-scope',TRUE,TRUE,1);
+        INSERT INTO logical_model(id,current_version_id,current_public_name,model_kind,description,revision,created_at,updated_at)
+            VALUES(1,20001,'missing-target','CHAT',NULL,0,1,1),(2,20002,'missing-provider','CHAT',NULL,0,1,1),(3,20003,'invalid-scope','CHAT',NULL,0,1,1);
+        INSERT INTO logical_model_version(id,logical_model_id,version_no,public_name,target_model_id,is_enabled,created_at)
+            VALUES(20001,1,1,'missing-target',999,TRUE,1),(20002,2,1,'missing-provider',11,TRUE,1),(20003,3,1,'invalid-scope',12,TRUE,1);
+        INSERT INTO request_patch_variant(id,provider_id,request_contract,model_id,current_version_id,current_suffix,revision,created_at,updated_at)
+            VALUES(1001,1,'CHAT_COMPLETIONS',12,11001,'wrong',0,1,1);
+        INSERT INTO request_patch_variant_version(id,variant_id,version_no,suffix,is_enabled,expose_in_models,rules_schema_version,rules_payload,payload_hash,created_at)
+            VALUES(11001,1001,1,'wrong',TRUE,FALSE,1,'[]',zeroblob(32),1);
+        PRAGMA foreign_keys=ON;").await;
     let report = LogicalPublicNameRepository::report(database.runtime().as_ref())
         .await
         .unwrap();
     let kinds = report
         .diagnostics
         .iter()
-        .map(|diagnostic| diagnostic.key.kind)
+        .map(|d| d.key.kind)
         .collect::<std::collections::BTreeSet<_>>();
     assert!(kinds.contains(&LogicalPublicNameDiagnosticKind::MissingTargetModel));
-    assert!(kinds.contains(&LogicalPublicNameDiagnosticKind::MissingDeclaredSource));
-    assert!(kinds.contains(&LogicalPublicNameDiagnosticKind::InvalidSourceBinding));
+    assert!(kinds.contains(&LogicalPublicNameDiagnosticKind::MissingProvider));
+    assert!(kinds.contains(&LogicalPublicNameDiagnosticKind::InvalidPatchScope));
     assert!(report.diagnostics.iter().all(|diagnostic| {
         serde_json::to_string(diagnostic)
             .is_ok_and(|json| !json.contains("value_json") && !json.contains("credential"))
@@ -347,19 +465,17 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
                 Box::pin(async move {
                     logical_public_name_snapshot_transaction!(connection as conn, {
                         let before = diesel_async::RunQueryDsl::first::<bool>(
-                            upstream_source::table
-                                .inner_join(
-                                    upstream_source_version::table
-                                        .on(upstream_source_version::dsl::id
-                                            .eq(upstream_source::dsl::current_version_id)),
-                                )
-                                .filter(upstream_source::dsl::id.eq(100_i64))
-                                .select(upstream_source_version::dsl::is_enabled),
+                            provider::table
+                                .inner_join(provider_version::table.on(
+                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
+                                ))
+                                .filter(provider::dsl::id.eq(1_i64))
+                                .select(provider_version::dsl::is_enabled),
                             &mut *conn,
                         )
                         .await
                         .map_err(|source| {
-                            db_error("load Source before concurrent commit", source)
+                            db_error("load Provider before concurrent commit", source)
                         })?;
                         first_read_tx
                             .send(())
@@ -368,19 +484,17 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
                             .await
                             .expect("writer should commit before the second read");
                         let after = diesel_async::RunQueryDsl::first::<bool>(
-                            upstream_source::table
-                                .inner_join(
-                                    upstream_source_version::table
-                                        .on(upstream_source_version::dsl::id
-                                            .eq(upstream_source::dsl::current_version_id)),
-                                )
-                                .filter(upstream_source::dsl::id.eq(100_i64))
-                                .select(upstream_source_version::dsl::is_enabled),
+                            provider::table
+                                .inner_join(provider_version::table.on(
+                                    provider_version::dsl::id.eq(provider::dsl::current_version_id),
+                                ))
+                                .filter(provider::dsl::id.eq(1_i64))
+                                .select(provider_version::dsl::is_enabled),
                             &mut *conn,
                         )
                         .await
                         .map_err(|source| {
-                            db_error("load Source after concurrent commit", source)
+                            db_error("load Provider after concurrent commit", source)
                         })?;
                         Ok::<(bool, bool), LogicalPublicNameRepositoryError>((before, after))
                     })
@@ -392,18 +506,27 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
     first_read_rx
         .await
         .expect("reader should establish its database snapshot");
-    crate::provider::UpstreamSourceRepository::update(
+    let current = crate::provider::ProviderVersionedRepository::get(database.runtime().as_ref(), 1)
+        .await
+        .unwrap();
+    crate::provider::ProviderVersionedRepository::update_provider(
         database.runtime().as_ref(),
-        100,
         1,
-        &crate::provider::UpdateUpstreamSourceData {
-            is_enabled: Some(true),
-            updated_at: 2,
-            ..crate::provider::UpdateUpstreamSourceData::test_defaults()
+        0,
+        10002,
+        2,
+        cyder_domain::provider::ProviderVersionDraft {
+            name: current.current.name.clone(),
+            is_enabled: true,
+            credential_selection_mode: current.current.credential_selection_mode.clone(),
+            channel_type: current.current.channel_type,
+            config_structure_version: 1,
+            channel_config: current.current.channel_config.clone(),
         },
+        None,
     )
     .await
-    .expect("Source update should commit while the reader keeps its snapshot");
+    .expect("Provider update should commit while reader keeps its snapshot");
     writer_committed_tx
         .send(())
         .expect("reader should remain active until its second read");
@@ -412,57 +535,64 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
     assert!(!before);
     assert_eq!(after, before);
     assert!(
-        crate::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
-            database.runtime().as_ref(),
-            100,
-            1,
-        )
-        .await
-        .unwrap()
-        .is_enabled
+        crate::provider::ProviderVersionedRepository::get(database.runtime().as_ref(), 1)
+            .await
+            .unwrap()
+            .current
+            .is_enabled
     );
 }
 
 #[tokio::test]
-async fn r53_source_creation_rejects_family_change_while_registry_is_invalid() {
-    let database = TestDatabase::new_sqlite_default("r53-source-create-governance.sqlite").await;
+async fn r101_channel_switch_retains_invalid_namespace_and_patch_configuration_without_mutating_family()
+ {
+    let database = TestDatabase::new_sqlite_default("r101-channel-invalid-namespace.sqlite").await;
     seed_valid_graph(&database).await;
     insert_logical_fixture(&database, 1, "chat").await;
     insert_logical_fixture(&database, 2, "chat-fast").await;
-    assert!(
-        !LogicalPublicNameRepository::report(database.runtime().as_ref())
-            .await
-            .unwrap()
-            .is_trusted()
+    let before = LogicalPublicNameRepository::snapshot(database.runtime().as_ref())
+        .await
+        .unwrap();
+    assert!(!before.registry.is_trusted());
+    let current = crate::provider::ProviderVersionedRepository::get(database.runtime().as_ref(), 1)
+        .await
+        .unwrap();
+    let config = cyder_domain::channel::ChannelConfig::Gemini(
+        cyder_domain::channel::KnownApiRootConfig::default(),
     );
-
-    let mut source = crate::provider::NewUpstreamSource::test_defaults(
-        cyder_domain::enums::UpstreamProfileType::Responses,
-    );
-    source.id = 101;
-    source.provider_id = 1;
-    source.base_url = "https://responses.example.test/v1".to_string();
-    source.created_at = 2;
-    source.updated_at = 2;
-    let error =
-        crate::provider::UpstreamSourceRepository::create(database.runtime().as_ref(), &source)
-            .await
-            .expect_err("Source creation must not change a family without repairing the Registry");
-    assert!(matches!(
-        error,
-        crate::provider::SourceCreationError::PublicName(
-            LogicalPublicNameRepositoryError::RegistryTransition { .. }
-        )
-    ));
-    assert!(matches!(
-        crate::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
-            database.runtime().as_ref(),
-            101,
-            1,
-        )
-        .await,
-        Err(crate::error::PersistenceError::NotFound(_))
-    ));
+    crate::provider::ProviderVersionedRepository::update_provider(
+        database.runtime().as_ref(),
+        1,
+        0,
+        10002,
+        2,
+        cyder_domain::provider::ProviderVersionDraft {
+            name: current.current.name.clone(),
+            is_enabled: current.current.is_enabled,
+            credential_selection_mode: current.current.credential_selection_mode.clone(),
+            channel_type: config.channel_type(),
+            config_structure_version: 1,
+            channel_config: config,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let after = LogicalPublicNameRepository::snapshot(database.runtime().as_ref())
+        .await
+        .unwrap();
+    assert_eq!(before.registry, after.registry);
+    assert_eq!(before.state.patch_variants, after.state.patch_variants);
+    assert_ne!(before.preconditions, after.preconditions);
+    assert!(after.preconditions.iter().any(|p| matches!(
+        p,
+        LogicalPublicNameImpactPrecondition::Provider {
+            id: 1,
+            current_version_id: 10002,
+            revision: 1,
+            ..
+        }
+    )));
 }
 
 #[tokio::test]
@@ -682,11 +812,160 @@ async fn r53_public_name_sqlite_allows_strict_subset_repair_and_rejects_diagnost
     assert_eq!(repaired.families.len(), 1);
 }
 
+async fn assert_postgres_root_lock_reads_version_committed_while_waiting(database: &TestDatabase) {
+    use diesel_async::AsyncConnection;
+    let before = LogicalPublicNameRepository::snapshot(database.runtime().as_ref())
+        .await
+        .unwrap();
+    let preview = build_logical_rename_impact(&before, 1, "renamed".into()).unwrap();
+    let expected = preview.fingerprint().unwrap();
+    let application = format!(
+        "r101_namespace_wait_{}",
+        database.runtime().id_generator().generate_id()
+    );
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let writer_runtime = database.runtime();
+    let writer = tokio::spawn(async move {
+        writer_runtime.run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            Box::pin(async move {
+                let crate::runtime::RuntimeConnection::Postgres(conn) = connection else {
+                    panic!("PostgreSQL namespace race must use the guarded dedicated database");
+                };
+                conn.transaction(async move |conn| {
+                    // Valid SQL configuration fixture, deliberately held uncommitted
+                    // so the actual namespace macro must wait on this root.
+                    for query in [
+                        "INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,channel_type,config_structure_version,config_json,created_at) VALUES(10002,1,2,'Provider 1',FALSE,'QUEUE','GEMINI',1,'{\"base_url_override\":null,\"use_proxy\":false}',2)",
+                        "UPDATE provider SET current_version_id=10002,revision=1,updated_at=2 WHERE id=1",
+                    ] {
+                        diesel_async::RunQueryDsl::execute(diesel::sql_query(query), &mut *conn)
+                            .await.map_err(|source| db_error("hold concurrent Provider type switch", source))?;
+                    }
+                    let _ = ready_tx.send(());
+                    release_rx.await.expect("race coordinator must release the writer");
+                    Ok::<(), LogicalPublicNameRepositoryError>(())
+                }).await
+            })
+        }).await
+    });
+    ready_rx
+        .await
+        .expect("writer must hold a live uncommitted Provider root");
+    let reader_runtime = database.runtime();
+    let reader_application = application.clone();
+    let reader_before = before.clone();
+    let reader = tokio::spawn(async move {
+        reader_runtime
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    let crate::runtime::RuntimeConnection::Postgres(conn) = connection else {
+                        panic!("PostgreSQL namespace race must use the guarded dedicated database");
+                    };
+                    diesel_async::RunQueryDsl::execute(
+                        diesel::sql_query("SELECT set_config('application_name', $1, false)")
+                            .bind::<diesel::sql_types::Text, _>(reader_application),
+                        &mut **conn,
+                    )
+                    .await
+                    .map_err(|source| db_error("identify namespace lock waiter", source))?;
+                    // Reborrow the enum so this is the same production macro, not a
+                    // hand-written approximation of its locks or joined projections.
+                    let result =
+                        logical_public_name_transaction!(connection as conn, load_snapshot, {
+                            let current = load_snapshot!();
+                            assert!(current.preconditions.iter().any(|condition| matches!(
+                                condition,
+                                LogicalPublicNameImpactPrecondition::Provider {
+                                    id: 1,
+                                    current_version_id: 10002,
+                                    channel_type: cyder_domain::channel::ChannelType::Gemini,
+                                    revision: 1,
+                                    ..
+                                }
+                            )));
+                            assert_eq!(current.registry, reader_before.registry);
+                            let current_preview =
+                                build_logical_rename_impact(&current, 1, "renamed".into())?;
+                            verify_impact_fingerprint(expected, &current_preview)?;
+                            Ok::<(), LogicalPublicNameRepositoryError>(())
+                        });
+                    let crate::runtime::RuntimeConnection::Postgres(conn) = connection else {
+                        unreachable!()
+                    };
+                    diesel_async::RunQueryDsl::execute(
+                        diesel::sql_query("SELECT set_config('application_name', '', false)"),
+                        &mut **conn,
+                    )
+                    .await
+                    .map_err(|source| db_error("clear namespace lock waiter identity", source))?;
+                    result
+                })
+            })
+            .await
+    });
+    #[derive(diesel::QueryableByName)]
+    struct WaiterCount {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        count: i64,
+    }
+    let monitor = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let application = application.clone();
+            let waiting = database.runtime().run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        diesel_async::RunQueryDsl::get_result::<WaiterCount>(
+                            diesel::sql_query("SELECT count(*) AS count FROM pg_stat_activity WHERE datname=current_database() AND application_name=$1 AND state='active' AND wait_event_type='Lock'")
+                                .bind::<diesel::sql_types::Text, _>(application), &mut **conn,
+                        ).await.map(|row| row.count).map_err(PersistenceError::from)
+                    })
+                })
+            }).await.unwrap();
+            if waiting == 1 { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await;
+    // Release even when observation fails; do not leave a blocked pool task.
+    let _ = release_tx.send(());
+    writer.await.unwrap().unwrap();
+    let result = reader.await.unwrap();
+    monitor.expect("pg_stat_activity must prove a live lock wait before writer commit");
+    assert!(matches!(
+        result,
+        Err(LogicalPublicNameRepositoryError::StateConflict { .. })
+    ));
+    let after = LogicalPublicNameRepository::snapshot(database.runtime().as_ref())
+        .await
+        .unwrap();
+    assert_eq!(after.registry, before.registry);
+    assert_eq!(after.state.patch_variants, before.state.patch_variants);
+    assert_eq!(after.state.logical_models, before.state.logical_models);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires a destructive dedicated PostgreSQL 17 CYDER_R53_POSTGRES_URL database"]
+#[ignore = "requires dedicated single-loopback PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_r53_logical_public_name_contract() {
     let database_url = std::env::var(POSTGRES_URL_ENV)
         .unwrap_or_else(|_| panic!("{POSTGRES_URL_ENV} must be configured"));
+    let host_port = database_url
+        .strip_prefix("postgres://")
+        .or_else(|| database_url.strip_prefix("postgresql://"))
+        .and_then(|u| u.split_once('/'))
+        .filter(|(_, db)| *db == POSTGRES_DATABASE)
+        .map(|(authority, _)| authority.rsplit('@').next().unwrap_or_default());
+    assert!(
+        !database_url.contains('?')
+            && !database_url.contains('#')
+            && host_port.is_some_and(|h| h
+                .strip_prefix("127.0.0.1:")
+                .or_else(|| h.strip_prefix("localhost:"))
+                .or_else(|| h.strip_prefix("[::1]:"))
+                .is_some_and(|p| !p.is_empty()
+                    && p.bytes().all(|b| b.is_ascii_digit())
+                    && p.parse::<u16>().is_ok_and(|p| p != 0))),
+        "namespace PG reset requires dedicated single-loopback URL without overrides"
+    );
     TestDatabase::reset_dedicated_postgres17_schema(
         &database_url,
         POSTGRES_DATABASE,
@@ -695,6 +974,8 @@ async fn postgres_r53_logical_public_name_contract() {
     let database = TestDatabase::new_postgres(&database_url).await;
     seed_valid_graph(&database).await;
     insert_logical_fixture(&database, 1, "chat").await;
+
+    assert_postgres_root_lock_reads_version_committed_while_waiting(&database).await;
 
     let valid = LogicalPublicNameRepository::report(database.runtime().as_ref())
         .await

@@ -14,10 +14,11 @@ use crate::service::runtime::RuntimeStateBackendBundle;
 use bb8::Pool;
 use bb8_redis::RedisConnectionManager;
 use cyder_database::manager_auth::ManagerAuthInstance;
-use cyder_database::request_record::{RequestRecordRepository, success_record_fixture};
+use cyder_database::request_record::{
+    RequestRecordRepository, success_record_fixture, terminal_envelope_fixture,
+};
 use cyder_database::{TestDatabase, runtime::DatabaseRuntime};
 use cyder_domain::cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange};
-use cyder_domain::request_evidence::EvidenceEnvelopeV11;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -355,9 +356,7 @@ async fn memory_and_redis_app_states_keep_cost_analysis_database_authoritative()
         ));
         let record =
             success_record_fixture("75f50000-0000-4000-8000-000000000019", 1_700_700_000_000);
-        let envelope =
-            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-                .unwrap();
+        let envelope = terminal_envelope_fixture(record).unwrap();
         assert!(
             app_state
                 .evidence_writer()
@@ -395,10 +394,6 @@ async fn memory_and_redis_app_states_keep_cost_analysis_database_authoritative()
         redis_result.request_coverage
     );
     assert_eq!(memory_result.rating_coverage, redis_result.rating_coverage);
-    assert_eq!(
-        memory_result.reported_coverage,
-        redis_result.reported_coverage
-    );
     assert_eq!(memory_result.by_currency, redis_result.by_currency);
     assert_eq!(memory_result.money, redis_result.money);
     assert_eq!(memory_result.usage_meters, redis_result.usage_meters);
@@ -406,10 +401,6 @@ async fn memory_and_redis_app_states_keep_cost_analysis_database_authoritative()
     assert_eq!(memory_result.trend, redis_result.trend);
     assert_eq!(memory_result.top, redis_result.top);
     assert_eq!(memory_result.gaps, redis_result.gaps);
-    assert_eq!(
-        memory_result.reported_comparison,
-        redis_result.reported_comparison
-    );
 
     memory.shutdown_persistence().await;
     redis.shutdown_persistence().await;
@@ -495,9 +486,7 @@ async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_las
     let app_state = super::create_test_app_state(database).await;
     let request_id = "76f60000-0000-4000-8000-000000000016";
     let record = success_record_fixture(request_id, 1_700_800_000_000);
-    let envelope =
-        EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-            .unwrap();
+    let envelope = terminal_envelope_fixture(record).unwrap();
     assert!(
         app_state
             .evidence_writer()

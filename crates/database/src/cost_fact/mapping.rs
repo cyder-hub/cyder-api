@@ -3,10 +3,10 @@ use cyder_domain::{
     cost::{
         rate_card::{CurrencyCode, PRICING_SCHEMA_VERSION},
         rating::{
-            COST_FACT_DETAIL_SCHEMA_VERSION_V1, COST_FACT_SCHEMA_VERSION, CostFactContextV1,
+            COST_FACT_DETAIL_SCHEMA_VERSION_V2, COST_FACT_SCHEMA_VERSION, CostFactContextV2,
             CostFactDraft, MoneyPicos, RATING_ENGINE_VERSION, RatingContextSnapshot,
             RatingContextState, RatingFingerprint, RatingStatus, SelectedPriceProfile,
-            StoredCostFactV1, decode_cost_fact_detail, encode_cost_fact_detail,
+            StoredCostFactV2, decode_cost_fact_detail, encode_cost_fact_detail,
         },
     },
 };
@@ -28,16 +28,14 @@ pub(crate) fn encode_aggregate(
     let resolved = context.is_some_and(|context| context.state() == RatingContextState::Resolved);
     Ok(CostFactRow {
         request_record_id,
-        fact_schema_version: i16::try_from(fact.schema_version())
-            .map_err(|_| integrity("CostFact schema version exceeds i16"))?,
-        detail_schema_version: i16::try_from(COST_FACT_DETAIL_SCHEMA_VERSION_V1)
-            .map_err(|_| integrity("CostFact detail schema version exceeds i16"))?,
+        fact_schema_version: i32::from(fact.schema_version()),
+        detail_schema_version: i32::try_from(COST_FACT_DETAIL_SCHEMA_VERSION_V2)
+            .map_err(|_| integrity("CostFact detail schema version exceeds i32"))?,
         pricing_schema_version: resolved
             .then(|| i16::try_from(PRICING_SCHEMA_VERSION))
             .transpose()
             .map_err(|_| integrity("pricing schema version exceeds i16"))?,
-        pricing_engine_version: i16::try_from(fact.engine_version())
-            .map_err(|_| integrity("CostFact engine version exceeds i16"))?,
+        pricing_engine_version: i32::from(fact.engine_version()),
         billing_mode: fact.billing_mode(),
         non_billable_reason: fact.non_billable_reason(),
         rating_status: encode_status(fact.status()).to_string(),
@@ -68,9 +66,9 @@ pub(crate) fn decode_aggregate(
     if row.request_record_id <= 0 || row.created_at < 0 {
         return Err(integrity("invalid CostFact identity metadata"));
     }
-    if row.fact_schema_version != i16::try_from(COST_FACT_SCHEMA_VERSION).unwrap()
-        || row.detail_schema_version != i16::try_from(COST_FACT_DETAIL_SCHEMA_VERSION_V1).unwrap()
-        || row.pricing_engine_version != i16::try_from(RATING_ENGINE_VERSION).unwrap()
+    if row.fact_schema_version != i32::from(COST_FACT_SCHEMA_VERSION)
+        || row.detail_schema_version != i32::try_from(COST_FACT_DETAIL_SCHEMA_VERSION_V2).unwrap()
+        || row.pricing_engine_version != i32::from(RATING_ENGINE_VERSION)
     {
         return Err(integrity("unsupported CostFact schema or engine version"));
     }
@@ -98,7 +96,7 @@ pub(crate) fn decode_aggregate(
             .try_into()
             .map_err(|_| integrity("invalid CostFact input fingerprint"))?,
     );
-    let fact = StoredCostFactV1::try_new(
+    let fact = StoredCostFactV2::try_new(
         u16::try_from(row.fact_schema_version)
             .map_err(|_| integrity("invalid CostFact schema version"))?,
         u16::try_from(row.pricing_engine_version)
@@ -128,7 +126,7 @@ pub(crate) fn has_same_input_fingerprint(
 
 fn validate_hot_context(
     row: &CostFactRow,
-    context: Option<&CostFactContextV1>,
+    context: Option<&CostFactContextV2>,
 ) -> Result<(), CostFactRepositoryError> {
     let binding = context.and_then(|context| context.binding);
     let version = context.and_then(|context| context.version.as_ref());

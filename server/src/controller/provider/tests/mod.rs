@@ -1,171 +1,152 @@
-use std::collections::BTreeSet;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
-
-use axum::{
-    body::{Body, to_bytes},
-    http::{Method, Request, StatusCode, header::CONTENT_TYPE},
-};
-use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-    sync::oneshot,
-    time::{sleep, timeout},
-};
-use tower::util::ServiceExt;
-
 use super::*;
-use crate::controller::ManagerApiError;
-use crate::ingress::client_identity::{ClientIdentity, ClientIdentitySource};
-use crate::service::app_state::{AppState, create_test_app_state};
-use crate::service::provider_credential::ProviderCredential;
-use crate::service::secret_encryption::SecretDomain;
-use crate::service::vertex::{cache_vertex_token_for_test, vertex_token_is_cached_for_test};
-use crate::utils::HttpResult;
-use crate::utils::auth::decode_access_token;
-use cyder_database::TestDatabase;
-use cyder_database::provider::ProviderApiKeyRepository;
-use cyder_database::request_patch::RequestPatchVariantRepository;
-use cyder_database::request_record::{RequestRecordListQuery, RequestRecordRepository};
-use cyder_domain::enums::{
-    ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
-    UpstreamProfileType,
-};
-use cyder_domain::model::{Model, ModelSourceBindingInput, ModelSourceConfig};
-use cyder_domain::provider::{
-    Provider, ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem, UpstreamSource,
-};
-use cyder_domain::request_patch::{
-    RequestPatchRuleInput, RequestPatchSource, RequestPatchVariantInput, RequestPatchVariantOrigin,
-    RuntimeResolvedRequestPatch,
-};
+use cyder_domain::channel::{CompatibleApiRootConfig, KnownApiRootConfig};
 
-fn request_patch(
-    id: i64,
-    placement: RequestPatchPlacement,
-    target: &str,
-    operation: RequestPatchOperation,
-    value: Option<serde_json::Value>,
-) -> RuntimeResolvedRequestPatch {
-    RuntimeResolvedRequestPatch {
-        placement,
-        target: target.to_string(),
-        operation,
-        value_json: value.map(|item| serde_json::to_string(&item).unwrap()),
-        source: RequestPatchSource::Variant {
-            variant_id: id,
-            version_id: id,
-            origin: RequestPatchVariantOrigin::SourceBase,
-        },
-        source_rule_ordinal: Some(1),
-        source_origin: Some(RequestPatchVariantOrigin::SourceBase),
-        overridden_rules: Vec::new(),
-        overridden_sources: Vec::new(),
-        description: None,
+#[tokio::test]
+async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_default() {
+    let response = list_channel_definitions().await.unwrap();
+    let value = serde_json::to_value(response.data).unwrap();
+    let definitions = value.as_array().unwrap();
+    assert_eq!(definitions.len(), ChannelType::ALL.len());
+    for definition in definitions {
+        assert_eq!(
+            definition["config_structure_version"],
+            CHANNEL_CONFIG_STRUCTURE_VERSION
+        );
+        let defaults = definition["apis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|api| api["is_default_generation"] == true)
+            .count();
+        assert_eq!(defaults, 1);
     }
 }
 
-fn credential(secret: &str) -> ProviderCredential {
-    ProviderCredential::for_test(0, secret)
-}
-
-async fn send(app_state: &Arc<AppState>, request: Request<Body>) -> axum::response::Response {
-    create_provider_router()
-        .with_state(Arc::clone(app_state))
-        .oneshot(request)
-        .await
-        .expect("provider router should respond")
-}
-
-fn empty_request(method: Method, uri: &str) -> Request<Body> {
-    Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .expect("request should build")
-}
-
-fn json_request(method: Method, uri: &str, payload: Value) -> Request<Body> {
-    Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            serde_json::to_vec(&payload).expect("payload should serialize"),
-        ))
-        .expect("request should build")
-}
-
-async fn response_json(response: axum::response::Response) -> Value {
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("response body should read");
-    serde_json::from_slice(&body).expect("response should be json")
-}
-
-fn sample_bootstrap_result() -> super::BootstrapProviderResult {
-    super::BootstrapProviderResult {
-        provider: sample_provider(UpstreamProfileType::Openai, "https://api.example.com/v1"),
-        created_key: ProviderCredentialSummary {
-            id: 2,
-            provider_id: 1,
-            description: Some("bootstrap key".to_string()),
-            key_prefix: "sk-t".to_string(),
-            key_last4: "test".to_string(),
-            is_enabled: true,
-            created_at: 0,
-            updated_at: 0,
+#[test]
+fn provider_payload_rejects_retired_source_and_path_fields() {
+    let error = serde_json::from_value::<InsertProviderPayload>(serde_json::json!({
+        "name": "Provider",
+        "provider_key": "provider",
+        "channel_type": "OPENAI",
+        "channel_config": {
+            "channel_type": "OPENAI",
+            "config": {"base_url_override": null, "use_proxy": false}
         },
-        created_model: Model {
-            id: 3,
-            provider_id: 1,
-            current_version_id: 1,
-            revision: 0,
-            model_name: "gpt-4o-mini".to_string(),
-            real_model_name: None,
-            model_kind: cyder_domain::enums::ModelKind::Chat,
-            source_selection_mode: "INHERIT_ALL".to_string(),
-            billing_mode: cyder_domain::enums::BillingMode::Metered,
-            deleted_at: None,
-            is_enabled: true,
-            is_direct_access_enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        },
-    }
+        "initial_source": {"base_url": "https://legacy.example/v1"},
+        "chat_completions_path_override": "/chat/completions"
+    }))
+    .unwrap_err();
+    assert!(error.to_string().contains("unknown field"));
 }
 
-fn sample_provider(profile_type: UpstreamProfileType, endpoint: &str) -> ProviderAggregate {
-    ProviderAggregate {
-        provider: Provider {
-            id: 1,
-            provider_key: "provider".to_string(),
-            name: "provider".to_string(),
-            balance_query_config: None,
-            is_enabled: true,
-            deleted_at: None,
-            created_at: 0,
-            updated_at: 0,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-            revision: 0,
-        },
-        upstream_sources: vec![UpstreamSource {
-            id: 2,
-            provider_id: 1,
-            profile_type: profile_type.clone(),
-            base_url: endpoint.to_string(),
+#[test]
+fn provider_payload_requires_matching_typed_config_shape() {
+    let parsed = serde_json::from_value::<InsertProviderPayload>(serde_json::json!({
+        "name": "Provider",
+        "provider_key": "provider",
+        "channel_type": "OPENAI_COMPATIBLE",
+        "channel_config": {
+            "channel_type": "OPENAI_COMPATIBLE",
+            "config": {"base_url": "https://compatible.example/v1", "use_proxy": true}
+        }
+    }))
+    .unwrap();
+    assert_eq!(parsed.channel_type, ChannelType::OpenaiCompatible);
+    assert_eq!(
+        parsed.channel_config,
+        ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+            base_url: "https://compatible.example/v1".to_string(),
+            use_proxy: true,
+        })
+    );
+
+    let missing = serde_json::from_value::<InsertProviderPayload>(serde_json::json!({
+        "name": "Provider",
+        "provider_key": "provider",
+        "channel_type": "OPENAI",
+        "channel_config": {
+            "channel_type": "OPENAI",
+            "config": {"use_proxy": false}
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        missing.channel_config,
+        ChannelConfig::Openai(KnownApiRootConfig {
+            base_url_override: None,
             use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            deleted_at: None,
-            created_at: 0,
-            updated_at: 0,
-            ..UpstreamSource::test_defaults(profile_type)
-        }],
-    }
+        })
+    );
 }
 
-mod checks;
-mod mutations;
-mod queries;
-mod sources;
+#[test]
+fn bootstrap_payload_rejects_legacy_source_contract() {
+    let error = serde_json::from_value::<BootstrapProviderPayload>(serde_json::json!({
+        "provider_key": "provider",
+        "name": "Provider",
+        "channel_type": "OPENAI",
+        "channel_config": {
+            "channel_type": "OPENAI",
+            "config": {"base_url_override": null, "use_proxy": false}
+        },
+        "credential": "secret",
+        "model_name": "model",
+        "model_kind": "CHAT",
+        "billing_mode": "FREE",
+        "initial_source": {"profile_type": "OPENAI"}
+    }))
+    .unwrap_err();
+    assert!(error.to_string().contains("unknown field"));
+}
+
+#[test]
+fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
+    let source = include_str!("../../../../../docs/openapi/manager-provider.openapi.yaml");
+    let document: serde_yaml::Value =
+        serde_yaml::from_str(source).expect("manager Provider OpenAPI should parse");
+    assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-r10.1"));
+
+    for path in [
+        "/ai/manager/api/provider/channel-definitions",
+        "/ai/manager/api/provider/",
+        "/ai/manager/api/provider/bootstrap",
+        "/ai/manager/api/provider/{id}/channel-switch/preview",
+        "/ai/manager/api/provider/{id}/check",
+        "/ai/manager/api/provider/{id}/credentials/{key_id}/reveal",
+        "/ai/manager/api/model/",
+        "/ai/manager/api/model/{id}/channel",
+        "/ai/manager/api/provider/{provider_id}/request-patches",
+        "/ai/manager/api/provider/{provider_id}/models/{model_id}/request-patches",
+    ] {
+        assert!(
+            document["paths"][path].is_mapping(),
+            "missing current Manager path {path}"
+        );
+    }
+
+    let channel_types = document["components"]["schemas"]["ChannelType"]["enum"]
+        .as_sequence()
+        .expect("ChannelType enum should be a sequence");
+    assert_eq!(channel_types.len(), ChannelType::ALL.len());
+    assert_eq!(
+        document["components"]["schemas"]["ProviderCreate"]["properties"]
+            ["credential_selection_mode"]["enum"][0]
+            .as_str(),
+        Some("QUEUE")
+    );
+    assert!(
+        document["components"]["schemas"]["ProviderUpdate"]["properties"]["provider_key"].is_null(),
+        "Provider update must not document immutable provider_key"
+    );
+
+    let lower = source.to_ascii_lowercase();
+    for retired in [
+        "upstream_source",
+        "profile_type",
+        "path_override:",
+        "reported_cost:",
+    ] {
+        assert!(!lower.contains(retired), "retired OpenAPI field {retired}");
+    }
+}

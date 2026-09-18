@@ -2,7 +2,7 @@ import type {
   ProviderRuntimeSummary,
   TransformDiagnosticOutcome,
   TransformDiagnosticsEvaluatedWindow,
-  TransformSourceDiagnosticsSignal,
+  TransformProviderApiDiagnosticsSignal,
 } from "../../../services/types/index.ts";
 
 export type ProviderTransformDiagnosticsState =
@@ -20,7 +20,7 @@ export interface ProviderTransformDiagnosticsView {
 }
 
 export function providerTransformDiagnosticsView(
-  signal: TransformSourceDiagnosticsSignal,
+  signal: TransformProviderApiDiagnosticsSignal,
 ): ProviderTransformDiagnosticsView {
   if (signal.scope_request_count === 0) {
     return {

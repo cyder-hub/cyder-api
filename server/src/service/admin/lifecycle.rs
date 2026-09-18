@@ -509,7 +509,7 @@ fn lifecycle_invalidation_effects(preview: &LifecyclePreview) -> Vec<AdminMutati
     }
 
     let mut provider_api_key_owners = BTreeSet::new();
-    let mut patch_sources = BTreeSet::new();
+    let mut patch_providers = BTreeSet::new();
     let mut patch_models = BTreeSet::new();
     let mut rate_cards = BTreeSet::new();
     for dependent in projection.dependents() {
@@ -518,7 +518,7 @@ fn lifecycle_invalidation_effects(preview: &LifecyclePreview) -> Vec<AdminMutati
                 provider_api_key_owners.insert(dependent.owner_id);
             }
             LifecycleDependentKind::RequestPatchVariant => {
-                patch_sources.insert(dependent.owner_id);
+                patch_providers.insert(dependent.owner_id);
                 if let Some(model_id) = dependent.related_id {
                     patch_models.insert(model_id);
                 }
@@ -528,7 +528,7 @@ fn lifecycle_invalidation_effects(preview: &LifecyclePreview) -> Vec<AdminMutati
                     rate_cards.insert(rate_card_id);
                 }
             }
-            LifecycleDependentKind::ProviderSource | LifecycleDependentKind::RequestPatchRule => {}
+            LifecycleDependentKind::RequestPatchRule => {}
         }
     }
     effects.extend(provider_api_key_owners.into_iter().map(|provider_id| {
@@ -536,9 +536,9 @@ fn lifecycle_invalidation_effects(preview: &LifecyclePreview) -> Vec<AdminMutati
             provider_id,
         })
     }));
-    effects.extend(patch_sources.into_iter().map(|source_id| {
-        AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::RequestPatchSource {
-            source_id,
+    effects.extend(patch_providers.into_iter().map(|provider_id| {
+        AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::RequestPatchProvider {
+            provider_id,
         })
     }));
     effects.extend(patch_models.into_iter().map(|model_id| {

@@ -20,14 +20,10 @@ import { formatTimestamp } from "@/utils/datetime";
 import { formatNumberValue } from "@/utils/number";
 import { formatCostPicos } from "../composables/costViewModel";
 import {
-  costComparisonReasonLabel,
-  costComparisonStateLabel,
   costContextStateLabel,
   costGapLabel,
   costModelKindLabel,
   costRatingStatusLabel,
-  costReportedProfileLabel,
-  costReportedStateLabel,
   costRequestStatusLabel,
   costUsageBillabilityLabel,
   costUsageCompletenessLabel,
@@ -35,10 +31,7 @@ import {
   costUsageFinalityLabel,
   costUsageLabel,
 } from "../composables/costLabels";
-import {
-  buildProviderSourceLocation,
-  buildRecordCostLocation,
-} from "../composables/costContextLinks";
+import { buildRecordCostLocation } from "../composables/costContextLinks";
 import { useCostSettlementContext } from "../composables/useCostSettlementContext";
 import { presentRequestIdentity } from "@/pages/record/composables/requestIdentityPresentation";
 import { buildLogicalAvailabilityLocation } from "@/pages/logical-model/composables/logicalOperationsLinks";
@@ -145,12 +138,9 @@ onBeforeUnmount(() => {
               </dd>
             </div>
             <div>
-              <dt class="text-xs text-gray-500">{{ t("costPage.filter.source") }}</dt>
-              <dd class="mt-1 text-gray-900">
-                <RouterLink v-if="request.provider_exists && request.provider_id && request.source_exists && request.source_id" :to="buildProviderSourceLocation(request.provider_id, request.source_id)" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">
-                  {{ display(request.source_name) }} <ExternalLink class="h-3 w-3" />
-                </RouterLink>
-                <span v-else>{{ snapshotUnavailable(request.source_name) }}</span>
+              <dt class="text-xs text-gray-500">{{ t("costPage.filter.channelApi") }}</dt>
+              <dd class="mt-1 font-mono text-xs text-gray-900">
+                {{ request.channel_type && request.api_id ? `${request.channel_type} · ${request.api_id}` : t("common.notAvailable") }}
               </dd>
             </div>
             <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.protocol") }}</dt><dd class="mt-1 font-mono text-xs text-gray-900">{{ request.downstream_protocol }} → {{ display(request.upstream_protocol) }}</dd></div>
@@ -250,17 +240,6 @@ onBeforeUnmount(() => {
               <dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.fxFact") }}</dt>
               <dd class="mt-1 text-gray-900"><RouterLink :to="{ name: 'FxRate', query: { fact_id: String(settlement.fx_rate_fact_id) }, hash: `#fx-fact-${settlement.fx_rate_fact_id}` }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">{{ t("common.view") }} <ExternalLink class="h-3 w-3" /></RouterLink></dd>
             </div>
-          </dl>
-        </section>
-
-        <section class="rounded-lg border border-gray-200 p-4">
-          <h3 class="text-sm font-semibold text-gray-900">{{ t("costPage.reported.title") }}</h3>
-          <dl class="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.reportedProfile") }}</dt><dd class="mt-1 text-gray-900">{{ costReportedProfileLabel(request.reported_cost.profile, t) }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.reportedState") }}</dt><dd class="mt-1 text-gray-900">{{ costReportedStateLabel(request.reported_cost.state, t) }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.reportedAmount") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(request.reported_cost.reported_amount_picos, request.reported_cost.currency_code) ?? t("common.notAvailable") }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.reported.difference") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(request.reported_comparison.difference_amount_picos, request.local_cost.currency_code) ?? t("common.notAvailable") }}</dd></div>
-            <div class="sm:col-span-2"><dt class="text-xs text-gray-500">{{ t("costPage.detail.comparison") }}</dt><dd class="mt-1 text-gray-900">{{ costComparisonStateLabel(request.reported_comparison.state, t) }} · {{ costComparisonReasonLabel(request.reported_comparison.reason, t) }}</dd></div>
           </dl>
         </section>
 

@@ -3,7 +3,6 @@ import { useI18n } from "vue-i18n";
 
 import { useModelStore } from "@/store/modelStore";
 import { useLogicalModelStore } from "@/store/logicalModelStore";
-import { useProviderStore } from "@/store/providerStore";
 import type { ModelSummaryCard } from "../types";
 import { buildModelPageState } from "./modelViewModel";
 
@@ -13,20 +12,12 @@ export function useModelList() {
   const { t } = useI18n();
   const modelStore = useModelStore();
   const logicalModelStore = useLogicalModelStore();
-  const providerStore = useProviderStore();
   const query = ref("");
   const providerFilter = ref("ALL");
   const kindFilter = ref("ALL");
   const billingFilter = ref("ALL");
-  const sourceFilter = ref("ALL");
+  const channelFilter = ref("ALL");
   const enabledFilter = ref("ALL");
-  const sourceTypesForModel = (model: (typeof modelStore.models)[number]) =>
-    model.source_config.source_selection_mode === "INHERIT_ALL"
-      ? providerStore.sources
-          .filter((source) => source.provider_id === model.provider_id)
-          .map((source) => source.profile_type)
-      : model.source_config.bindings.map((source) => source.profile_type);
-
   const modelPageState = computed(() => {
     const base = buildModelPageState(modelStore.models, query.value);
     const filteredItems = base.filteredItems.filter((model) => {
@@ -36,8 +27,8 @@ export function useModelList() {
       if (enabledFilter.value === "ENABLED" && !model.is_enabled) return false;
       if (enabledFilter.value === "DISABLED" && model.is_enabled) return false;
       if (
-        sourceFilter.value !== "ALL" &&
-        !sourceTypesForModel(model).includes(sourceFilter.value)
+        channelFilter.value !== "ALL" &&
+        model.channel.channel_type !== channelFilter.value
       ) return false;
       return true;
     });
@@ -58,10 +49,10 @@ export function useModelList() {
       ).values(),
     ).sort((left, right) => left.label.localeCompare(right.label)),
   );
-  const sourceOptions = computed(() =>
+  const channelOptions = computed(() =>
     Array.from(
       new Set(
-        providerStore.sources.map((source) => source.profile_type),
+        modelStore.models.map((model) => model.channel.channel_type),
       ),
     ).sort(),
   );
@@ -94,7 +85,6 @@ export function useModelList() {
       await Promise.all([
         modelStore.fetchModels(),
         logicalModelStore.fetchList(),
-        providerStore.fetchProviderSources(),
       ]);
     } catch (err: unknown) {
       console.error("Failed to load model summaries:", err);
@@ -110,10 +100,10 @@ export function useModelList() {
     providerFilter,
     kindFilter,
     billingFilter,
-    sourceFilter,
+    channelFilter,
     enabledFilter,
     providerOptions,
-    sourceOptions,
+    channelOptions,
     logicalNamesByModelId,
     modelStore,
     modelPageState,

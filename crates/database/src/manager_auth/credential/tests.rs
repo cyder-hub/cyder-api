@@ -8,8 +8,8 @@ use diesel::{
 use std::{env, sync::Arc};
 use tokio::sync::Barrier;
 
-const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-const POSTGRES_SMOKE_DATABASE: &str = "cyder_r1_migration_smoke";
+const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+const POSTGRES_SMOKE_DATABASE: &str = "cyder_schema_test";
 
 #[derive(QueryableByName)]
 struct DatabaseNameRow {

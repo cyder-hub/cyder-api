@@ -1,3 +1,7 @@
+use cyder_domain::channel::{
+    ApiRequestContractId, ChannelConfig, ChannelType, CompatibleApiRootConfig, KnownApiRootConfig,
+    VertexChannelConfig,
+};
 use cyder_domain::request_evidence::{
     ApiKeySnapshot, ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4, ArtifactInitialManifestV4,
     ArtifactKindV4, ArtifactPartialReasonV4, ArtifactStorageBackendV4,
@@ -59,8 +63,7 @@ use {
             model::{CreateModelInput, UpdateModelInput},
             provider::{
                 BootstrapProviderCommand, CreateProviderCredentialInput, ProviderUpdateInput,
-                SourceImpactAction, UpdateProviderCredentialInput, UpstreamSourceCreateInput,
-                UpstreamSourceUpdateInput,
+                UpdateProviderCredentialInput,
             },
             rate_card::CreateRateCardInput,
         },
@@ -76,7 +79,6 @@ use {
             RequestRecordPersistedContext, RequestRecordPersistedSink,
             RequestRecordPersistedSinkError,
         },
-        upstream_profile::upstream_runtime_profile,
         vertex::{cache_vertex_token_for_test, vertex_token_is_cached_for_test},
     },
     crate::utils::sse::{SseFrame, SseParser},
@@ -87,10 +89,7 @@ use {
         cost_fact::CostFactRepository,
         credit_account::CreditAccountRepository,
         model::UpdateModelData,
-        provider::{
-            ProviderApiKeyRepository, UpdateProviderApiKeyMetadata, UpdateUpstreamSourceData,
-        },
-        reported_cost_evidence::ReportedCostEvidenceRepository,
+        provider::{ProviderApiKeyRepository, UpdateProviderApiKeyMetadata},
         request_patch::RequestPatchVariantRepository,
         request_record::{RequestRecordRepository, RequestRecordRow},
         runtime::DatabaseWorkload,
@@ -101,17 +100,14 @@ use {
             CurrencyCode, PRICING_SCHEMA_VERSION, PriceBandV1, PriceItemV1, PriceProfileV1,
             PricingPayloadV1,
         },
-        rating::{RatingStatus, ReportedCostState},
+        rating::RatingStatus,
     },
     cyder_domain::credit::{CreditAdjustmentOperation, ManagerAmountMicros},
     cyder_domain::enums::{
         Action, ActualResponseMode, DownstreamProtocol, ModelKind, ProviderApiKeyMode,
-        ReportedCostProfile, RequestOperation, RequestPatchOperation, RequestPatchPlacement,
-        RequestRecordStatus, RequestStreamMode, UpstreamOutcome, UpstreamProfileType,
-        UpstreamProtocol,
+        RequestOperation, RequestPatchOperation, RequestPatchPlacement, RequestRecordStatus,
+        RequestStreamMode, UpstreamOutcome, UpstreamProtocol,
     },
-    cyder_domain::model::{ModelSourceBindingInput, ModelSourceConfig},
-    cyder_domain::provider::SourceVersionDraft,
     cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
     cyder_domain::usage::{
         UsageBillability, UsageDetail, UsageEvidenceSource, UsageFinality, UsageMeter,
@@ -123,6 +119,39 @@ use {
 
 const DOWNSTREAM_SECRET_MARKER: &str = "cyder-";
 const PROVIDER_SECRET: &str = "provider-baseline-secret";
+
+trait RequestRecordChannelTestExt {
+    fn channel_type_for_test(&self) -> Option<ChannelType>;
+    fn channel_api_selection_reason_for_test(
+        &self,
+    ) -> Option<cyder_domain::request_evidence::ChannelApiSelectionReason>;
+    fn actual_upstream_url_for_test(&self) -> Option<String>;
+}
+
+impl RequestRecordChannelTestExt for RequestRecordRow {
+    fn channel_type_for_test(&self) -> Option<ChannelType> {
+        self.target
+            .as_ref()
+            .and_then(|target| target.channel_api.as_ref())
+            .map(|api| api.identity.api().channel_type)
+    }
+
+    fn channel_api_selection_reason_for_test(
+        &self,
+    ) -> Option<cyder_domain::request_evidence::ChannelApiSelectionReason> {
+        self.target
+            .as_ref()
+            .and_then(|target| target.channel_api.as_ref())
+            .map(|api| api.selection_reason)
+    }
+
+    fn actual_upstream_url_for_test(&self) -> Option<String> {
+        self.target
+            .as_ref()
+            .and_then(|target| target.channel_api.as_ref())
+            .and_then(|api| api.actual_upstream_url.clone())
+    }
+}
 const UPSTREAM_MODEL: &str = "baseline-upstream-model";
 const DIRECT_CLIENT_REQUEST_ID: &str = "direct-execution.client-1";
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -227,7 +256,7 @@ struct CancellationGolden {
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct DirectExecutionFixture {
     pub(super) protocol: DownstreamProtocol,
-    pub(super) profile_type: UpstreamProfileType,
+    pub(super) channel_type: ChannelType,
     pub(super) downstream_path: String,
     downstream_stream_path: String,
     pub(super) downstream_auth: DownstreamAuth,
@@ -238,6 +267,57 @@ pub(super) struct DirectExecutionFixture {
     usage: UsageGolden,
     pub(super) error: ErrorGolden,
     cancellation: CancellationGolden,
+}
+
+fn fixture_request_contract(fixture: &DirectExecutionFixture) -> ApiRequestContractId {
+    match fixture.channel_type {
+        ChannelType::Openai | ChannelType::OpenaiCompatible => {
+            ApiRequestContractId::ChatCompletions
+        }
+        ChannelType::ResponsesCompatible => ApiRequestContractId::Responses,
+        ChannelType::Anthropic | ChannelType::AnthropicCompatible => {
+            ApiRequestContractId::AnthropicMessages
+        }
+        ChannelType::Gemini | ChannelType::GeminiCompatible | ChannelType::VertexAi => {
+            ApiRequestContractId::GeminiGenerateContent
+        }
+    }
+}
+
+fn fixture_upstream_protocol(fixture: &DirectExecutionFixture) -> UpstreamProtocol {
+    fixture_request_contract(fixture).wire_protocol()
+}
+
+fn fixture_selection_reason(
+    fixture: &DirectExecutionFixture,
+) -> cyder_domain::request_evidence::ChannelApiSelectionReason {
+    let same_wire = fixture_upstream_protocol(fixture)
+        == match fixture.protocol {
+            DownstreamProtocol::Openai => UpstreamProtocol::Openai,
+            DownstreamProtocol::Responses => UpstreamProtocol::Responses,
+            DownstreamProtocol::Anthropic => UpstreamProtocol::Anthropic,
+            DownstreamProtocol::Gemini => UpstreamProtocol::Gemini,
+        };
+    match fixture.channel_type {
+        ChannelType::Openai if same_wire => {
+            cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
+        }
+        ChannelType::Openai => {
+            cyder_domain::request_evidence::ChannelApiSelectionReason::ChannelDefault
+        }
+        ChannelType::Gemini if same_wire => {
+            cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
+        }
+        ChannelType::Anthropic
+        | ChannelType::Gemini
+        | ChannelType::VertexAi
+        | ChannelType::OpenaiCompatible
+        | ChannelType::ResponsesCompatible
+        | ChannelType::AnthropicCompatible
+        | ChannelType::GeminiCompatible => {
+            cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -266,7 +346,7 @@ struct ResponsesTargetCancellationGolden {
 
 #[derive(Clone, Debug, Deserialize)]
 struct ResponsesTargetGolden {
-    profile_type: UpstreamProfileType,
+    channel_type: ChannelType,
     base_url: String,
     upstream_headers: BTreeMap<String, String>,
     upstream_path: String,
@@ -293,7 +373,7 @@ struct AnthropicTargetErrorGolden {
 
 #[derive(Clone, Debug, Deserialize)]
 struct AnthropicTargetGolden {
-    profile_type: UpstreamProfileType,
+    channel_type: ChannelType,
     base_url: String,
     upstream_headers: BTreeMap<String, String>,
     upstream_path: String,
@@ -350,7 +430,7 @@ enum GeminiFixtureTerminal {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GeminiTargetProfileGolden {
-    profile_type: UpstreamProfileType,
+    channel_type: ChannelType,
     base_url: String,
     auth: GeminiFixtureAuth,
 }
@@ -449,7 +529,7 @@ fn ollama_openai_compatible_fixture() -> DirectExecutionFixture {
         .into_iter()
         .find(|(name, _)| *name == "openai")
         .expect("OpenAI direct execution fixture");
-    fixture.profile_type = UpstreamProfileType::OpenaiCompatible;
+    fixture.channel_type = ChannelType::OpenaiCompatible;
     fixture.upstream_headers.insert(
         "authorization".to_string(),
         "Bearer ollama-local".to_string(),
@@ -468,8 +548,8 @@ fn openai_target_fixtures() -> Vec<(&'static str, DirectExecutionFixture)> {
     fixtures
         .into_iter()
         .map(|(name, mut fixture)| {
+            fixture.channel_type = ChannelType::OpenaiCompatible;
             if fixture.protocol == DownstreamProtocol::Gemini {
-                fixture.profile_type = UpstreamProfileType::Openai;
                 fixture.upstream_headers = openai.upstream_headers.clone();
                 fixture.request.upstream = openai.request.upstream.clone();
                 fixture.request.upstream["stream"] = json!(false);
@@ -538,7 +618,7 @@ fn responses_target_fixtures() -> Vec<(&'static str, DirectExecutionFixture)> {
                 .requests
                 .get(name)
                 .unwrap_or_else(|| panic!("{name}: Responses target request fixture"));
-            fixture.profile_type = target.profile_type;
+            fixture.channel_type = target.channel_type;
             fixture.upstream_headers = target.upstream_headers.clone();
             fixture.request.upstream = request.non_stream.clone();
             fixture.request.upstream_path = target.upstream_path.clone();
@@ -618,15 +698,15 @@ fn parse_gemini_target_golden(source: &str) -> Result<GeminiTargetGolden, String
 
     let mut profiles = Vec::new();
     for profile in &target.profiles {
-        if profiles.contains(&profile.profile_type) {
+        if profiles.contains(&profile.channel_type) {
             return Err(format!(
                 "duplicate Gemini target profile: {:?}",
-                profile.profile_type
+                profile.channel_type
             ));
         }
-        profiles.push(profile.profile_type);
+        profiles.push(profile.channel_type);
     }
-    let expected_profiles = vec![UpstreamProfileType::Gemini, UpstreamProfileType::Vertex];
+    let expected_profiles = vec![ChannelType::Gemini, ChannelType::VertexAi];
     if profiles != expected_profiles {
         return Err(format!(
             "Gemini target profiles must be exactly {expected_profiles:?}, got {profiles:?}"
@@ -813,7 +893,7 @@ fn gemini_target_fixtures() -> Vec<(&'static str, DirectExecutionFixture)> {
                 .iter()
                 .find(|request| request.downstream == fixture.protocol)
                 .unwrap_or_else(|| panic!("{name}: Gemini target request fixture"));
-            fixture.profile_type = UpstreamProfileType::Gemini;
+            fixture.channel_type = ChannelType::GeminiCompatible;
             fixture.upstream_headers =
                 BTreeMap::from([("x-goog-api-key".to_string(), PROVIDER_SECRET.to_string())]);
             fixture.request.upstream = request.non_stream.clone();
@@ -867,7 +947,7 @@ fn anthropic_target_fixtures() -> Vec<(&'static str, DirectExecutionFixture)> {
             let request = requests
                 .get(name)
                 .unwrap_or_else(|| panic!("{name}: Anthropic target request fixture"));
-            fixture.profile_type = target.profile_type;
+            fixture.channel_type = target.channel_type;
             fixture.upstream_headers = target.upstream_headers.clone();
             fixture.request.upstream = request.non_stream.clone();
             fixture.request.upstream_path = target.upstream_path.clone();
@@ -948,7 +1028,7 @@ fn validate_fixture(name: &str, fixture: &DirectExecutionFixture) {
         fixture.stream.expected_text, "baseline pong",
         "{name}: stream text"
     );
-    let expected_usage = if fixture.profile_type == UpstreamProfileType::Anthropic
+    let expected_usage = if fixture.channel_type == ChannelType::Anthropic
         && fixture.non_stream.upstream_response["usage"]
             .get("cache_creation_input_tokens")
             .is_some()
@@ -1011,7 +1091,6 @@ include!("direct_execution_regression/harness/assertions.rs");
 include!("direct_execution_regression/harness/generation.rs");
 include!("direct_execution_regression/harness/targets.rs");
 include!("direct_execution_regression/harness/usage.rs");
-
 #[path = "direct_execution_regression/evidence_artifact/mod.rs"]
 mod evidence_artifact;
 #[path = "direct_execution_regression/failure_contracts/mod.rs"]

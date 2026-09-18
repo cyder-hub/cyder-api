@@ -11,7 +11,6 @@ use {
         },
         cost_fact::PersistedCostFact,
         cost_usd::PersistedUsdCostFact,
-        reported_cost_evidence::PersistedReportedCostEvidence,
     },
     cyder_domain::{
         cost::{
@@ -22,10 +21,7 @@ use {
                 CostAnalysisMeasureDetailV1, CostAnalysisPricingRuleRefV1,
                 encode_cost_analysis_measure_detail,
             },
-            rating::{
-                RatingIssueCode, RatingStatus, ReportedCostEvidence, ReportedCostProfile,
-                ReportedCostState,
-            },
+            rating::{RatingIssueCode, RatingStatus},
         },
         enums::{DownstreamProtocol, ModelKind, UpstreamProtocol},
         usage::{
@@ -35,10 +31,9 @@ use {
     },
 };
 
-const SOURCE_FINGERPRINT_VERSION: u8 = 4;
+const SOURCE_FINGERPRINT_VERSION: u8 = 5;
 const USAGE_SOURCE_MASK: i16 = 1;
 const COST_SOURCE_MASK: i16 = 2;
-const REPORTED_SOURCE_MASK: i16 = 4;
 
 #[derive(Debug, Error)]
 pub(crate) enum ProjectionBuildError {
@@ -52,8 +47,6 @@ pub(crate) enum ProjectionBuildError {
     CostFactReferenceMismatch,
     #[error("USD CostFact projection source does not belong to RequestRecord")]
     UsdCostFactReferenceMismatch,
-    #[error("reported cost projection source belongs to another RequestRecord")]
-    ReportedCostReferenceMismatch,
     #[error("CostFact failed integrity validation")]
     CorruptCostFact,
     #[error("USD CostFact failed integrity validation")]
@@ -75,7 +68,6 @@ struct SourceFingerprintMaterial<'a> {
     usage: &'a Option<UsageFact>,
     cost_fact: Option<&'a PersistedCostFact>,
     usd_cost_fact: Option<&'a PersistedUsdCostFact>,
-    reported: Option<&'a ReportedCostEvidence>,
 }
 
 pub(crate) fn build_projection(
@@ -113,17 +105,8 @@ pub(crate) fn build_projection(
             return Err(ProjectionBuildError::CorruptUsdCostFact);
         }
     };
-    if snapshot
-        .reported
-        .as_ref()
-        .is_some_and(|reported| reported.request_record_id != snapshot.request.request_record_id)
-    {
-        return Err(ProjectionBuildError::ReportedCostReferenceMismatch);
-    }
-
     let source_presence_mask = i16::from(snapshot.usage.is_some()) * USAGE_SOURCE_MASK
-        | i16::from(cost_fact.is_some()) * COST_SOURCE_MASK
-        | i16::from(snapshot.reported.is_some()) * REPORTED_SOURCE_MASK;
+        | i16::from(cost_fact.is_some()) * COST_SOURCE_MASK;
     let source_fingerprint = source_fingerprint(snapshot, cost_fact, usd_cost_fact)?;
     let cost_event_at = snapshot.request.received_at;
     let upstream_dispatched = snapshot.request.upstream_request_sent_at.is_some();
@@ -157,7 +140,6 @@ pub(crate) fn build_projection(
         api_key_id: snapshot.request.api_key_id,
         provider_id: snapshot.request.provider_id,
         model_id: snapshot.request.model_id,
-        source_id: snapshot.request.source_id,
         logical_model_id: snapshot.request.logical_model_id,
         requested_model_namespace: snapshot.request.requested_model_namespace.clone(),
         requested_model_variant: snapshot.request.requested_model_variant.clone(),
@@ -179,10 +161,19 @@ pub(crate) fn build_projection(
         usage_finality: usage.map(|value| encode_finality(value.finality())),
         rating_status: fact.map(|value| rating_status_name(value.status()).into()),
         local_currency_code,
+        channel_type: snapshot
+            .request
+            .channel_api
+            .as_ref()
+            .map(|api| api.identity.api().channel_type.as_str().to_string()),
+        api_id: snapshot
+            .request
+            .channel_api
+            .as_ref()
+            .map(|api| api.identity.api().api_id.as_str().to_string()),
     };
 
-    let reported = reported_shape(snapshot.reported.as_ref());
-    let gaps = build_gaps(snapshot, cost_fact, &parent, reported.0, reported.1);
+    let gaps = build_gaps(snapshot, cost_fact, &parent);
     let local_context = context.map(|context| CostAnalysisLocalContextV1 {
         context_state: context.state,
         rate_card_id: context.binding.map(|binding| binding.rate_card_id),
@@ -227,15 +218,6 @@ pub(crate) fn build_projection(
         image_output_tokens_source: image_output_tokens.1,
         calculated_amount_picos: calculated.map(|money| money.amount_picos),
         known_subtotal_amount_picos: known_subtotal.map(|money| money.amount_picos),
-        reported_profile: reported_profile_name(reported.0).into(),
-        reported_state: reported_state_name(reported.0, reported.1).into(),
-        reported_currency_code: (reported.0 != ReportedCostProfile::None)
-            .then(|| "USD".to_string()),
-        reported_amount_picos: snapshot
-            .reported
-            .as_ref()
-            .and_then(|value| value.evidence.amount())
-            .map(|amount| amount.amount_picos()),
         detail_schema_version: i16::try_from(COST_ANALYSIS_MEASURE_DETAIL_SCHEMA_VERSION_V1)
             .expect("measure detail schema version fits SMALLINT"),
         detail_sha256: encoded_detail.digest().as_bytes().to_vec(),
@@ -270,8 +252,6 @@ fn validate_request_source(request: &RequestProjectionSource) -> Result<(), Proj
             request.provider_version_id,
             request.model_id,
             request.model_version_id,
-            request.source_id,
-            request.source_version_id,
             request.provider_credential_id,
             request.logical_model_id,
             request.logical_model_version_id,
@@ -307,9 +287,7 @@ fn validate_cost_fact(
     }
     if let Some(context) = cost_fact.fact.context() {
         if Some(context.pricing_at) != request.upstream_request_sent_at
-            || request.provider_id != Some(context.provider_id)
-            || request.model_id != Some(context.model_id)
-            || request.source_id != Some(context.upstream_source_id)
+            || request.channel_api.as_ref().map(|api| api.identity) != Some(context.channel_api)
             || context
                 .version
                 .as_ref()
@@ -341,7 +319,6 @@ fn source_fingerprint(
         usage: &snapshot.usage,
         cost_fact,
         usd_cost_fact,
-        reported: snapshot.reported.as_ref().map(|value| &value.evidence),
     })
     .map_err(|_| ProjectionBuildError::FingerprintSerialization)?;
     Ok(Sha256::digest(encoded).to_vec())
@@ -362,21 +339,10 @@ const fn usd_capture_source_name(value: UsdCaptureSource) -> &'static str {
     }
 }
 
-fn reported_shape(
-    reported: Option<&PersistedReportedCostEvidence>,
-) -> (ReportedCostProfile, ReportedCostState) {
-    reported.map_or(
-        (ReportedCostProfile::None, ReportedCostState::Absent),
-        |value| (value.evidence.profile(), value.evidence.state()),
-    )
-}
-
 fn build_gaps(
     snapshot: &CostAnalysisSourceSnapshot,
     cost_fact: Option<&PersistedCostFact>,
     parent: &CostAnalysisRequestProjectionRow,
-    reported_profile: ReportedCostProfile,
-    reported_state: ReportedCostState,
 ) -> Vec<CostAnalysisGapV1> {
     let mut gaps = Vec::new();
     if parent.upstream_dispatched && cost_fact.is_none() {
@@ -417,37 +383,6 @@ fn build_gaps(
                 safe_message: issue.safe_message.clone(),
             }
         }));
-    }
-    match (reported_profile, reported_state) {
-        (ReportedCostProfile::OpenrouterUsageCostUsd, ReportedCostState::Absent) => gaps.push(gap(
-            CostAnalysisGapCodeV1::ReportedCostMissing,
-            None,
-            None,
-            "configured producer returned no reported cost",
-        )),
-        (ReportedCostProfile::OpenrouterUsageCostUsd, ReportedCostState::Invalid) => {
-            gaps.push(gap(
-                CostAnalysisGapCodeV1::ReportedCostInvalid,
-                None,
-                None,
-                "configured producer returned invalid reported cost",
-            ))
-        }
-        _ => {}
-    }
-    if reported_profile != ReportedCostProfile::None
-        && reported_state == ReportedCostState::Reported
-        && parent
-            .local_currency_code
-            .as_deref()
-            .is_some_and(|currency| currency != "USD")
-    {
-        gaps.push(gap(
-            CostAnalysisGapCodeV1::ReportedCurrencyMismatch,
-            None,
-            None,
-            "local and reported cost currencies differ",
-        ));
     }
     gaps
 }
@@ -551,25 +486,6 @@ const fn rating_status_name(value: RatingStatus) -> &'static str {
     }
 }
 
-const fn reported_profile_name(value: ReportedCostProfile) -> &'static str {
-    match value {
-        ReportedCostProfile::None => "NONE",
-        ReportedCostProfile::OpenrouterUsageCostUsd => "OPENROUTER_USAGE_COST_USD",
-    }
-}
-
-const fn reported_state_name(
-    profile: ReportedCostProfile,
-    state: ReportedCostState,
-) -> &'static str {
-    match (profile, state) {
-        (ReportedCostProfile::None, _) => "NOT_CONFIGURED",
-        (_, ReportedCostState::Absent) => "ABSENT",
-        (_, ReportedCostState::Invalid) => "INVALID",
-        (_, ReportedCostState::Reported) => "REPORTED",
-    }
-}
-
 const fn map_rating_issue_code(value: RatingIssueCode) -> CostAnalysisGapCodeV1 {
     match value {
         RatingIssueCode::MissingBinding => CostAnalysisGapCodeV1::MissingBinding,
@@ -586,12 +502,43 @@ const fn map_rating_issue_code(value: RatingIssueCode) -> CostAnalysisGapCodeV1 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cyder_database::request_record::RequestChannelApiHistory;
+    use cyder_domain::channel::{
+        ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity, ChannelType,
+        FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+    };
     use cyder_domain::cost::rating::RatingFingerprint;
     use cyder_domain::cost::{
         UsdCaptureSource, UsdCostCoverage, UsdCostFact, UsdSourceCost, UsdValuation,
         rate_card::CurrencyCode,
     };
     use cyder_domain::enums::{RequestOperation, RequestRecordStatus};
+    use cyder_domain::request_evidence::ChannelApiSelectionReason;
+
+    fn channel_api() -> RequestChannelApiHistory {
+        RequestChannelApiHistory {
+            identity: FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+                provider_id: 4,
+                provider_version_id: 5,
+                model_id: 6,
+                model_version_id: 7,
+                api: ChannelApiIdentity {
+                    channel_type: ChannelType::Openai,
+                    api_id: ChannelApiId::ChatCompletions,
+                },
+                request_contract: ApiRequestContractId::ChatCompletions,
+                rules_version: CHANNEL_RULES_VERSION,
+            })
+            .unwrap(),
+            selection_reason: ChannelApiSelectionReason::ProtocolMatch,
+            provider_credential: None,
+            request_patch: None,
+            actual_upstream_method: None,
+            actual_upstream_url: None,
+            actual_upstream_url_truncated: None,
+            actual_upstream_url_original_bytes: None,
+        }
+    }
 
     fn source() -> CostAnalysisSourceSnapshot {
         CostAnalysisSourceSnapshot {
@@ -605,8 +552,7 @@ mod tests {
                 provider_version_id: Some(5),
                 model_id: Some(6),
                 model_version_id: Some(7),
-                source_id: Some(8),
-                source_version_id: Some(9),
+                channel_api: Some(channel_api()),
                 provider_credential_id: Some(10),
                 logical_model_id: None,
                 logical_model_version_id: None,
@@ -626,7 +572,6 @@ mod tests {
             usage: None,
             latest_cost_fact: LatestCostFactSource::Missing,
             latest_usd_cost_fact: LatestUsdCostFactSource::Missing,
-            reported: None,
         }
     }
 
@@ -670,8 +615,8 @@ mod tests {
         assert_eq!(first.parent.source_fingerprint.len(), 32);
         assert_eq!(first.parent.source_changed_at, 120);
         assert_eq!(first.parent.cost_event_at, 100);
-        assert_eq!(first.measure.reported_state, "NOT_CONFIGURED");
-        assert_eq!(first.measure.reported_currency_code, None);
+        assert_eq!(first.parent.channel_type.as_deref(), Some("OPENAI"));
+        assert_eq!(first.parent.api_id.as_deref(), Some("chat_completions"));
         assert!(!first.measure.detail_payload.contains("provider/model"));
     }
 

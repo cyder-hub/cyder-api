@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-use crate::enums::{ProviderApiKeyMode, UpstreamProfileType};
+use crate::channel::{ChannelConfig, ChannelType};
+use crate::enums::ProviderApiKeyMode;
 
-use super::{UpstreamSource, balance::ProviderBalanceQueryConfig};
+use super::balance::ProviderBalanceQueryConfig;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Provider {
     pub id: i64,
+    pub current_version_id: i64,
     pub revision: i64,
     pub provider_key: String,
     pub name: String,
@@ -15,15 +17,16 @@ pub struct Provider {
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
-    #[serde(rename = "credential_selection_mode")]
-    pub provider_api_key_mode: ProviderApiKeyMode,
+    pub credential_selection_mode: ProviderApiKeyMode,
+    pub channel_type: ChannelType,
+    pub config_structure_version: u32,
+    pub channel_config: ChannelConfig,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderAggregate {
     #[serde(flatten)]
     pub provider: Provider,
-    pub upstream_sources: Vec<UpstreamSource>,
 }
 
 impl std::ops::Deref for ProviderAggregate {
@@ -40,9 +43,6 @@ pub struct ProviderSummaryItem {
     pub provider_key: String,
     pub name: String,
     pub is_enabled: bool,
-    pub source_count: i64,
-    pub enabled_source_count: i64,
-    pub default_source_id: Option<i64>,
-    pub default_source_profile_type: Option<UpstreamProfileType>,
+    pub channel_type: ChannelType,
     pub balance_query_available: bool,
 }

@@ -198,8 +198,6 @@ fn r83_observability_headers_are_silently_removed_for_four_public_protocol_succe
                 &router.app_state,
                 &record,
                 RatingStatus::NotBillable,
-                ReportedCostProfile::None,
-                ReportedCostState::Absent,
                 &case_name,
             )
             .await;
@@ -410,10 +408,12 @@ fn r83_corrupted_persisted_observability_header_patch_fails_before_dispatch() {
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    None,
                     RequestPatchVariantInput {
-                        source_id: router.source_id,
+                        provider_id: router.provider_id,
+                        request_contract: router.request_contract,
                         model_id: None,
                         suffix: None,
                         enabled: true,

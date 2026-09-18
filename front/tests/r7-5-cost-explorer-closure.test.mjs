@@ -5,10 +5,8 @@ import { readFile } from "node:fs/promises";
 import {
   COST_RECORD_RETURN_STATE,
   buildCostContextLocation,
-  buildProviderSourceLocation,
   buildRateCardCostLocation,
   buildRecordCostLocation,
-  costSourceAnchor,
 } from "../src/pages/cost/composables/costContextLinks.ts";
 import { parseCostRouteState } from "../src/pages/cost/composables/useCostRouteState.ts";
 
@@ -41,14 +39,7 @@ test("API Key, Model, Provider, and Rate Card links open canonical prefiltered C
   assert.equal(canonical.state.filters.currency_code, "USD");
 });
 
-test("Source anchors and Request Record drawer links preserve exact historical context and return state", () => {
-  assert.equal(costSourceAnchor(44), "cost-source-44");
-  assert.deepEqual(buildProviderSourceLocation(33, 44), {
-    name: "ProviderEdit",
-    params: { id: 33 },
-    query: { tab: "sources" },
-    hash: "#cost-source-44",
-  });
+test("Request Record drawer links preserve exact historical context and return state", () => {
   assert.deepEqual(buildRecordCostLocation("req_fixture"), {
     name: "Record",
     query: { request_id: "req_fixture", record_tab: "cost" },
@@ -71,8 +62,6 @@ test("resource pages remove Cost actions while Request detail owns request prici
     rateCardCards,
     costDrawer,
     recordPage,
-    sourceList,
-    providerEdit,
   ] = await Promise.all([
     readSource("src/pages/api-key/ApiKeyPage.vue"),
     readSource("src/pages/api-key/components/ApiKeyDetailDrawer.vue"),
@@ -87,8 +76,6 @@ test("resource pages remove Cost actions while Request detail owns request prici
     readSource("src/pages/rate-card/components/RateCardCards.vue"),
     readSource("src/pages/cost/components/CostRequestDrawer.vue"),
     readSource("src/pages/record/RecordPage.vue"),
-    readSource("src/pages/provider-edit/components/ProviderSourceList.vue"),
-    readSource("src/pages/provider-edit/ProviderEditPage.vue"),
   ]);
 
   for (const source of [apiKeyPage, apiKeyDrawer, modelPage, modelTable, modelCards, providerPage, providerTable, providerCards, rateCardPage, rateCardTable, rateCardCards]) {
@@ -96,11 +83,8 @@ test("resource pages remove Cost actions while Request detail owns request prici
   }
 
   assert.match(costDrawer, /name: 'RateCardEdit'/);
-  assert.match(costDrawer, /buildProviderSourceLocation\(request\.provider_id, request\.source_id\)/);
+  assert.match(costDrawer, /request\.channel_type && request\.api_id/);
   assert.match(costDrawer, /buildRecordCostLocation\(request\.request_id\)/);
-  assert.match(sourceList, /:id="costSourceAnchor\(source\.id\)"/);
-  assert.match(sourceList, /:data-cost-source-id="source\.id"/);
-  assert.match(providerEdit, /scrollIntoView\(\{ block: "center" \}\)/);
   assert.match(recordPage, /costRequest = cost\.load\(parsed\.selectedRequestId\)/);
 });
 
@@ -111,7 +95,7 @@ test("deleted resources remain snapshot-only and URL scopes survive share and re
     readSource("src/services/types/costAnalysis.ts"),
   ]);
   assert.match(drawer, /v-if="request\.provider_exists && request\.provider_id"/);
-  assert.match(drawer, /request\.source_exists && request\.source_id/);
+  assert.match(drawer, /request\.channel_type && request\.api_id/);
   assert.match(drawer, /request\.model_exists && request\.model_id/);
   assert.match(drawer, /request\.local_cost\.rate_card_exists/);
   assert.match(drawer, /snapshotUnavailable\(request\.provider_name\)/);
@@ -173,7 +157,7 @@ test("Cost Explorer messages, glossary terms, and closed label registries stay b
     assert.ok(messages.rateCardPage.actions.viewMatchingCosts);
     assert.ok(messages.costPage.detail.contextUnavailable);
     assert.equal(Object.keys(messages.costPage.contextState).length, 4);
-    assert.equal(Object.keys(messages.costPage.comparisonReason).length, 7);
+    assert.ok(messages.costPage.filter.channelApi);
   }
   assert.deepEqual(Object.keys(enGlossary), Object.keys(zhGlossary));
   for (const key of ["cost_analysis", "cost_explorer", "rate_card"]) {
@@ -181,6 +165,6 @@ test("Cost Explorer messages, glossary terms, and closed label registries stay b
     assert.ok(zhGlossary[key]);
   }
   assert.match(labels, /Record<CostAnalysisGapCode, string>/);
-  assert.match(labels, /Record<CostAnalysisReportedComparisonReason, string>/);
+  assert.doesNotMatch(labels, /ReportedCost|Comparison/);
   assert.doesNotMatch(labels, /`costPage\./);
 });

@@ -438,20 +438,44 @@ fn test_gemini_request_to_unified_preserves_structured_tool_result_output() {
     match &unified_req.messages[0].content[0] {
         UnifiedContentPart::ToolResult(result) => {
             assert_eq!(result.name.as_deref(), Some("lookup_weather"));
-            assert!(matches!(
-                &result.output,
-                UnifiedToolResultOutput::Content { parts }
-                if matches!(&parts[0], UnifiedToolResultPart::Text { text } if text == "hello")
-                    && matches!(
-                        &parts[1],
-                        UnifiedToolResultPart::File { filename, file_url }
-                        if filename.as_deref() == Some("report.pdf")
-                            && file_url.as_deref()
-                                == Some("https://files.example.com/report.pdf")
-                    )
-            ));
+            assert_eq!(
+                result.output,
+                UnifiedToolResultOutput::Json {
+                    value: json!({"result":[
+                        {"type":"text","text":"hello"},
+                        {"type":"file","filename":"report.pdf","file_url":"https://files.example.com/report.pdf"}
+                    ]})
+                }
+            );
         }
         other => panic!("Expected tool result, got {:?}", other),
+    }
+}
+
+#[test]
+fn gemini_business_result_siblings_and_tagged_business_objects_are_not_unwrapped() {
+    for response in [
+        json!({"result":{"ok":true},"temperature":900,"PRIVATE_CONTROL_MARKER":{"google":{"reasoning_effort":"opaque"}}}),
+        json!({"type":"text","text":"hi","result":42,"PRIVATE_CONTROL_MARKER":true}),
+        json!({"type":"file","file_url":"https://example.com/fixture.pdf","PRIVATE_CONTROL_MARKER":true}),
+    ] {
+        let request: GeminiRequestPayload = serde_json::from_value(json!({"contents":[{"role":"user","parts":[{"functionResponse":{"id":"call-1","name":"lookup","response":response}}]}]})).unwrap();
+        let unified: UnifiedRequest = request.into();
+        let UnifiedContentPart::ToolResult(result) = &unified.messages[0].content[0] else {
+            panic!("missing tool result")
+        };
+        assert_eq!(
+            result.output,
+            UnifiedToolResultOutput::Json {
+                value: response.clone()
+            }
+        );
+        let roundtrip: GeminiRequestPayload = unified.into();
+        let GeminiPart::FunctionResponse { function_response } = &roundtrip.contents[0].parts[0]
+        else {
+            panic!("missing function response")
+        };
+        assert_eq!(function_response.response, response);
     }
 }
 

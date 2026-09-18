@@ -1,5 +1,5 @@
 {
-  "profile_type": "ANTHROPIC",
+  "channel_type": "ANTHROPIC",
   "base_url": "/v1",
   "upstream_headers": {
     "anthropic-version": "2023-06-01",

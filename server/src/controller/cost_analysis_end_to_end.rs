@@ -20,18 +20,26 @@ use {
         cost_fact::CostFactRepository,
         request_record::{
             PersistOutcome, RequestRecordRepository, parse_error_record_fixture,
-            success_record_fixture,
+            success_record_fixture, terminal_envelope_fixture,
         },
         runtime::DatabaseWorkload,
         usage_fact::UsageFactRepository,
     },
     cyder_domain::enums::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
-        RequestStreamMode, ResponseVisibility, UpstreamOutcome, UpstreamProfileType,
-        UpstreamProtocol,
+        RequestStreamMode, ResponseVisibility, UpstreamOutcome,
     },
-    cyder_domain::request_evidence::EvidenceEnvelopeV12,
-    cyder_domain::request_evidence::LogicalModelSnapshot,
+    cyder_domain::{
+        channel::{
+            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
+            ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+        },
+        provider::ProviderCredentialSummary,
+        request_evidence::{
+            ChannelApiSelectionReason, EvidenceEnvelopeV15, LogicalModelSnapshot, RequestRecord,
+            SelectedChannelApiSnapshot,
+        },
+    },
 };
 
 use crate::service::cost_analysis::{
@@ -47,20 +55,51 @@ use super::create_manager_router;
 const START: i64 = 1_700_500_000_000;
 const END: i64 = START + 60_000;
 
-fn envelope(record: cyder_domain::request_evidence::RequestRecord) -> EvidenceEnvelopeV12 {
-    EvidenceEnvelopeV12::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-        .expect("end-to-end request facts should form a valid V12 envelope")
+fn envelope(record: RequestRecord) -> EvidenceEnvelopeV15 {
+    terminal_envelope_fixture(record)
+        .expect("end-to-end request facts should form a valid V15 envelope")
+}
+
+fn credential_summary(selected: &SelectedChannelApiSnapshot) -> Option<ProviderCredentialSummary> {
+    selected
+        .provider_credential()
+        .map(|credential| ProviderCredentialSummary {
+            id: credential.id(),
+            provider_id: selected.identity().provider_id(),
+            credential_form: credential.credential_form(),
+            description: None,
+            key_prefix: credential.key_prefix().to_string(),
+            key_last4: credential.key_last4().to_string(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        })
+}
+
+fn reselect_for_cross_protocol(input: &mut cyder_domain::request_evidence::RequestRecordInput) {
+    let target = input.target.as_mut().unwrap();
+    let selected = target.channel_api.as_ref().unwrap();
+    let credential = credential_summary(selected);
+    target.channel_api = Some(
+        SelectedChannelApiSnapshot::try_new(
+            selected.identity(),
+            ChannelApiSelectionReason::LowestLoss,
+            credential.as_ref(),
+            selected.request_patch().cloned(),
+        )
+        .unwrap(),
+    );
 }
 
 fn protocol_envelope(
     ordinal: u8,
     downstream: DownstreamProtocol,
-    upstream: UpstreamProtocol,
-    profile: UpstreamProfileType,
     streaming: bool,
-) -> EvidenceEnvelopeV12 {
+    patch_identity: Option<(i64, i64)>,
+) -> EvidenceEnvelopeV15 {
     let request_id = format!("75c50000-0000-4000-8000-{ordinal:012x}");
-    let mut record = success_record_fixture(&request_id, START + i64::from(ordinal) * 1_000);
+    let mut record = success_record_fixture(&request_id, START + i64::from(ordinal) * 1_000)
+        .into_input_for_test();
     record.downstream_protocol = downstream;
     let route = match downstream {
         DownstreamProtocol::Openai => "/ai/openai/v1/chat/completions",
@@ -69,30 +108,81 @@ fn protocol_envelope(
         DownstreamProtocol::Gemini => "/ai/gemini/v1beta/models/gateway-model:generateContent",
     };
     record.downstream_request_url = cyder_domain::request_evidence::normalize_url(route);
-    let source = record
-        .target
-        .as_mut()
-        .and_then(|target| target.source.as_mut())
-        .expect("generation fixture should have a selected source");
-    source.upstream_protocol = upstream;
-    source.profile_type = profile;
+    if downstream != DownstreamProtocol::Openai {
+        reselect_for_cross_protocol(&mut record);
+    }
     if streaming {
         record.stream_mode = RequestStreamMode::Streaming;
         record.actual_response_mode = ActualResponseMode::Streaming;
     }
     if ordinal == 1 {
+        let (patch_variant_id, patch_version_id) =
+            patch_identity.expect("logical suffix fixture should provide persisted Patch identity");
         record.requested_model_name = Some("historical-logical-fast".into());
         record.base_requested_model_name = Some("historical-logical".into());
         record.resolved_patch_suffix = Some("fast".into());
         record.logical_model = Some(
             LogicalModelSnapshot::try_new(54_077, 54_078, "historical-logical".into(), 4).unwrap(),
         );
+        let target = record.target.as_mut().expect("fixture target should exist");
+        let selected = target
+            .channel_api
+            .as_ref()
+            .expect("fixture selected Channel API should exist");
+        let identity = selected.identity();
+        let credential = credential_summary(selected);
+        let selection_reason = selected.selection_reason();
+        let variant = cyder_domain::request_patch::CatalogRequestPatchVariant {
+            id: patch_variant_id,
+            version_id: patch_version_id,
+            provider_id: identity.provider_id(),
+            request_contract: identity.request_contract(),
+            model_id: Some(identity.model_id()),
+            suffix: Some("fast".to_string()),
+            enabled: true,
+            expose_in_models: true,
+            rules: vec![cyder_domain::request_patch::CatalogRequestPatchRule {
+                variant_id: patch_variant_id,
+                version_id: patch_version_id,
+                ordinal: 0,
+                placement: cyder_domain::enums::RequestPatchPlacement::Body,
+                target: "/temperature".to_string(),
+                operation: cyder_domain::enums::RequestPatchOperation::Set,
+                value_json: Some("0.5".to_string()),
+                description: None,
+                created_at: 1,
+                updated_at: 1,
+            }],
+        };
+        let evaluation = cyder_domain::request_patch::evaluate_request_patch_variants_for_channel(
+            &[variant],
+            identity.provider_id(),
+            identity.api().channel_type,
+            identity.request_contract(),
+            Some(identity.model_id()),
+            Some("fast"),
+        );
+        let patch = cyder_domain::request_evidence::FrozenRequestPatchSnapshot::capture(
+            identity,
+            &evaluation,
+        )
+        .expect("suffix fixture Patch snapshot should be valid");
+        target.channel_api = Some(
+            SelectedChannelApiSnapshot::try_new(
+                identity,
+                selection_reason,
+                credential.as_ref(),
+                Some(patch),
+            )
+            .expect("suffix fixture selected Channel API should be valid"),
+        );
     }
-    envelope(record)
+    envelope(RequestRecord::try_new(record).unwrap())
 }
 
-fn error_envelope() -> EvidenceEnvelopeV12 {
-    let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000005", START + 5_000);
+fn error_envelope() -> EvidenceEnvelopeV15 {
+    let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000005", START + 5_000)
+        .into_input_for_test();
     record.upstream_outcome = UpstreamOutcome::Failed;
     record.downstream_http_status = Some(502);
     record.outcome = TerminalOutcome::error(
@@ -108,11 +198,12 @@ fn error_envelope() -> EvidenceEnvelopeV12 {
         .unwrap(),
     )
     .unwrap();
-    envelope(record)
+    envelope(RequestRecord::try_new(record).unwrap())
 }
 
-fn cancelled_envelope() -> EvidenceEnvelopeV12 {
-    let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000006", START + 6_000);
+fn cancelled_envelope() -> EvidenceEnvelopeV15 {
+    let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000006", START + 6_000)
+        .into_input_for_test();
     record.stream_mode = RequestStreamMode::Streaming;
     record.actual_response_mode = ActualResponseMode::Streaming;
     record.upstream_outcome = UpstreamOutcome::Indeterminate;
@@ -130,24 +221,64 @@ fn cancelled_envelope() -> EvidenceEnvelopeV12 {
         .unwrap(),
     )
     .unwrap();
-    envelope(record)
+    envelope(RequestRecord::try_new(record).unwrap())
 }
 
-fn not_billable_envelope() -> EvidenceEnvelopeV12 {
-    let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000008", START + 8_000);
+fn not_billable_envelope() -> EvidenceEnvelopeV15 {
+    let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000008", START + 8_000)
+        .into_input_for_test();
     record.operation = RequestOperation::CountTokens;
     record.downstream_protocol = DownstreamProtocol::Gemini;
     record.downstream_request_url = cyder_domain::request_evidence::normalize_url(
         "/ai/gemini/v1beta/models/gateway-model:countTokens",
     );
-    let source = record
-        .target
-        .as_mut()
-        .and_then(|target| target.source.as_mut())
-        .unwrap();
-    source.upstream_protocol = UpstreamProtocol::Gemini;
-    source.profile_type = UpstreamProfileType::Gemini;
-    envelope(record)
+    let target = record.target.as_mut().unwrap();
+    target.provider = cyder_domain::request_evidence::ProviderSnapshot {
+        id: 211,
+        version_id: 212,
+        provider_key: "gemini-provider-key".to_string(),
+        name: "Gemini Provider".to_string(),
+    };
+    target.model = cyder_domain::request_evidence::ModelSnapshot {
+        id: 311,
+        version_id: 312,
+        name: "gemini-model".to_string(),
+        real_model_name: "gemini-upstream-model".to_string(),
+        model_kind: cyder_domain::enums::ModelKind::Chat,
+    };
+    let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+        provider_id: 211,
+        provider_version_id: 212,
+        model_id: 311,
+        model_version_id: 312,
+        api: ChannelApiIdentity {
+            channel_type: ChannelType::Gemini,
+            api_id: ChannelApiId::CountTokens,
+        },
+        request_contract: ApiRequestContractId::GeminiCountTokens,
+        rules_version: CHANNEL_RULES_VERSION,
+    })
+    .unwrap();
+    target.channel_api = Some(
+        SelectedChannelApiSnapshot::try_new(
+            identity,
+            ChannelApiSelectionReason::ProtocolMatch,
+            Some(&ProviderCredentialSummary {
+                id: 511,
+                provider_id: 211,
+                credential_form: cyder_domain::channel::ChannelCredentialForm::ApiKey,
+                description: None,
+                key_prefix: "sk-gemini".to_string(),
+                key_last4: "mini".to_string(),
+                is_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+            }),
+            None,
+        )
+        .unwrap(),
+    );
+    envelope(RequestRecord::try_new(record).unwrap())
 }
 
 fn scope() -> CostAnalysisScopeRequest {
@@ -204,7 +335,7 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     database.seed_terminal_evidence_identity_fixture().await;
     database
         .execute_sqlite_batch(
-            "BEGIN;
+            r#"BEGIN;
              INSERT INTO logical_model (
                 id, current_version_id, current_public_name, model_kind,
                 description, revision, deleted_at, created_at, updated_at
@@ -213,10 +344,66 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
                 id, logical_model_id, version_no, public_name,
                 target_model_id, is_enabled, created_at
              ) VALUES (54078, 54077, 4, 'historical-logical', 301, TRUE, 1);
-             COMMIT;",
+             INSERT INTO provider (
+                id, current_version_id, provider_key, current_name, revision,
+                deleted_at, created_at, updated_at
+             ) VALUES (211, 212, 'gemini-provider-key', 'Gemini Provider', 0, NULL, 1, 1);
+             INSERT INTO provider_version (
+                id, provider_id, version_no, name, is_enabled,
+                credential_selection_mode, channel_type, config_structure_version,
+                config_json, created_at
+             ) VALUES (
+                212, 211, 1, 'Gemini Provider', TRUE, 'QUEUE', 'GEMINI', 1,
+                json_object('base_url_override', NULL, 'use_proxy', json('false')), 1
+             );
+             INSERT INTO provider_credential (
+                id, provider_id, credential_form, description, key_prefix, key_last4,
+                secret_ciphertext, secret_nonce, secret_format_version,
+                secret_key_fingerprint, secret_hmac, is_enabled, deleted_at,
+                created_at, updated_at
+             ) VALUES (
+                511, 211, 'API_KEY', NULL, 'sk-gemini', 'mini', X'01020304',
+                X'01020304', 1,
+                'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+                'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+                TRUE, NULL, 1, 1
+             );
+             INSERT INTO model (
+                id, provider_id, current_version_id, current_public_name, model_kind,
+                billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
+             ) VALUES (311, 211, 312, 'gemini-model', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
+             INSERT INTO model_version (
+                id, model_id, provider_id, version_no, public_name,
+                upstream_model_name, is_enabled, direct_access_enabled, created_at
+             ) VALUES (312, 311, 211, 1, 'gemini-model', 'gemini-upstream-model', TRUE, TRUE, 1);
+             COMMIT;"#,
         )
         .await
         .expect("historical Logical Model identity should seed");
+    let persisted_patch = cyder_database::request_patch::RequestPatchVariantRepository::create(
+        &database,
+        &cyder_domain::request_patch::RequestPatchVariantInput {
+            provider_id: 201,
+            request_contract: ApiRequestContractId::ChatCompletions,
+            model_id: Some(301),
+            suffix: Some("fast".to_string()),
+            enabled: true,
+            expose_in_models: true,
+            rules: vec![cyder_domain::request_patch::RequestPatchRuleInput {
+                placement: cyder_domain::enums::RequestPatchPlacement::Body,
+                target: "/temperature".to_string(),
+                operation: cyder_domain::enums::RequestPatchOperation::Set,
+                value_json: Some(Some(json!(0.5))),
+                description: None,
+            }],
+        },
+    )
+    .await
+    .expect("historical suffix Patch identity should seed");
+    let patch_identity = (
+        persisted_patch.variant.id,
+        persisted_patch.variant.current_version_id,
+    );
     let app_state = create_test_app_state(database.clone()).await;
     app_state
         .cost_analysis()
@@ -224,34 +411,10 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
         .await
         .expect("end-to-end fixture must explicitly rebuild the V2 projection");
     let protocol_envelopes = [
-        protocol_envelope(
-            1,
-            DownstreamProtocol::Openai,
-            UpstreamProtocol::Openai,
-            UpstreamProfileType::Openai,
-            false,
-        ),
-        protocol_envelope(
-            2,
-            DownstreamProtocol::Responses,
-            UpstreamProtocol::Responses,
-            UpstreamProfileType::Responses,
-            true,
-        ),
-        protocol_envelope(
-            3,
-            DownstreamProtocol::Anthropic,
-            UpstreamProtocol::Anthropic,
-            UpstreamProfileType::Anthropic,
-            false,
-        ),
-        protocol_envelope(
-            4,
-            DownstreamProtocol::Gemini,
-            UpstreamProtocol::Gemini,
-            UpstreamProfileType::Gemini,
-            true,
-        ),
+        protocol_envelope(1, DownstreamProtocol::Openai, false, Some(patch_identity)),
+        protocol_envelope(2, DownstreamProtocol::Responses, true, None),
+        protocol_envelope(3, DownstreamProtocol::Anthropic, false, None),
+        protocol_envelope(4, DownstreamProtocol::Gemini, true, None),
     ];
     let duplicate = protocol_envelopes[0].clone();
     for envelope in protocol_envelopes.into_iter().chain([
@@ -301,11 +464,11 @@ async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     assert_eq!(initial.request_coverage.total_request_count, 8);
     assert_eq!(
         initial.request_coverage.dispatched_billable_request_count,
-        6
+        0
     );
-    assert_eq!(initial.request_coverage.non_billable_request_count, 1);
+    assert_eq!(initial.request_coverage.non_billable_request_count, 7);
     assert_eq!(initial.request_coverage.not_dispatched_request_count, 1);
-    assert_eq!(initial.rating_coverage.unrated_request_count, 6);
+    assert_eq!(initial.rating_coverage.unrated_request_count, 0);
     assert_eq!(
         initial
             .rating_coverage

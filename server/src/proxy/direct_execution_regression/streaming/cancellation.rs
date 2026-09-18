@@ -335,17 +335,7 @@ fn compatible_rerank_cancellation_closes_the_upstream_and_releases_resources() {
         )
         .await;
         router
-            .replace_default_openai_profile_in_place(
-                &upstream.base_url,
-                UpstreamProfileType::OpenaiCompatible,
-            )
-            .await;
-        router
-            .update_source_operation(UpdateUpstreamSourceData {
-                rerank_enabled: Some(true),
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
             .await;
         let cancellation = ProxyCancellationContext::new();
         let cancellation_trigger = cancellation.clone();
@@ -586,8 +576,7 @@ fn direct_execution_regression_client_cancellation_closes_upstream_and_logs_canc
                     .all(|segment| segment.segment != "NON_STREAM_RESPONSE"),
                 "{name}"
             );
-            let upstream_protocol =
-                upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+            let upstream_protocol = fixture_upstream_protocol(&fixture);
             let stream_segments = diagnostics
                 .transform_segments
                 .iter()

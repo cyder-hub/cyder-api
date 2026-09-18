@@ -95,14 +95,14 @@ const summaryCards = computed(() => [
     value: summary.value?.total_provider_count ?? 0,
   },
   {
-    key: "total_sources",
-    label: $t("providerRuntimePage.summary.totalSources"),
-    value: summary.value?.total_source_count ?? 0,
+    key: "total_channel_apis",
+    label: $t("providerRuntimePage.summary.totalChannelApis"),
+    value: summary.value?.total_channel_api_count ?? 0,
   },
   {
-    key: "enabled_sources",
-    label: $t("providerRuntimePage.summary.enabledSources"),
-    value: summary.value?.enabled_source_count ?? 0,
+    key: "enabled_channel_apis",
+    label: $t("providerRuntimePage.summary.enabledChannelApis"),
+    value: summary.value?.enabled_channel_api_count ?? 0,
   },
   {
     key: "healthy",
@@ -346,7 +346,7 @@ function buildPrimaryMetrics(item: ProviderRuntimeItem) {
     },
     {
       label: $t("providerRuntimePage.metrics.proxy"),
-      value: item.source_use_proxy ? $t("common.yes") : $t("common.no"),
+      value: item.channel_use_proxy ? $t("common.yes") : $t("common.no"),
     },
   ];
 }
@@ -354,7 +354,8 @@ function buildPrimaryMetrics(item: ProviderRuntimeItem) {
 function openProviderRecords(item: ProviderRuntimeItem) {
   const query: Record<string, string> = {
     provider_id: String(item.provider_id),
-    source_id: String(item.source_id),
+    channel_type: item.channel_api.channel_type,
+    api_id: item.channel_api.api_id,
   };
 
   if (item.runtime_level === "degraded") {
@@ -441,15 +442,8 @@ function handleReset() {
   });
 }
 
-function goToProviderEdit(providerId: number, sourceId?: number) {
-  if (sourceId == null) {
-    void router.push(`/provider/edit/${providerId}`);
-    return;
-  }
-  void router.push({
-    path: `/provider/edit/${providerId}`,
-    query: { tab: "sources", source_id: String(sourceId) },
-  });
+function goToProviderEdit(providerId: number) {
+  void router.push(`/provider/edit/${providerId}`);
 }
 
 watch(

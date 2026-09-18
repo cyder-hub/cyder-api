@@ -17,7 +17,6 @@ pub struct Model {
     #[serde(rename = "upstream_model_name")]
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
-    pub source_selection_mode: String,
     pub billing_mode: BillingMode,
     pub deleted_at: Option<i64>,
     pub is_enabled: bool,
@@ -40,7 +39,6 @@ pub struct ModelSummaryItem {
     #[serde(rename = "upstream_model_name")]
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
-    pub source_selection_mode: String,
     pub billing_mode: BillingMode,
     pub is_enabled: bool,
     #[serde(rename = "direct_access_enabled")]

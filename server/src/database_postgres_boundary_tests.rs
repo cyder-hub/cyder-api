@@ -1,7 +1,7 @@
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ModelSnapshot, ProviderCredentialSnapshot, ProviderSnapshot, RequestRecord,
-    RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSelectionReason,
-    SourceSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
+    ApiKeySnapshot, ChannelApiSelectionReason, ModelSnapshot, ProviderSnapshot, RequestRecord,
+    RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput,
+    SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
 };
 use std::{env, sync::Arc, time::Duration};
 
@@ -9,6 +9,15 @@ use axum::http::HeaderMap;
 use tokio::sync::Notify;
 
 use cyder_database::DatabaseIoConfig;
+use cyder_domain::{
+    channel::{
+        ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, CHANNEL_RULES_VERSION,
+        ChannelApiId, ChannelApiIdentity, ChannelConfig, ChannelCredentialForm, ChannelType,
+        FrozenChannelApiIdentity, FrozenChannelApiIdentityInput, KnownApiRootConfig,
+    },
+    request_evidence::FrozenRequestPatchSnapshot,
+    request_patch::evaluate_request_patch_variants_for_channel,
+};
 use {
     crate::config::SecretEncryptionConfig,
     crate::proxy::{
@@ -23,21 +32,21 @@ use {
         TestDatabase,
         api_key::CreateApiKeyPayload,
         metrics::count_ingested_request_record_markers,
-        provider::{BootstrapProviderInput, NewUpstreamSource},
+        provider::BootstrapProviderInput,
         request_record::RequestRecordRepository,
         runtime::{DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload},
     },
     cyder_domain::enums::{
         Action, ActualResponseMode, DownstreamProtocol, ModelKind, ProviderApiKeyMode,
-        RequestOperation, RequestStreamMode, UpstreamProfileType, UpstreamProtocol,
+        RequestOperation, RequestStreamMode,
     },
 };
 
 use cyder_database::error::PersistenceError;
 
-const POSTGRES_BOUNDARY_URL_ENV: &str = "CYDER_R322_POSTGRES_SMOKE_URL";
-const POSTGRES_BOUNDARY_DATABASE: &str = "cyder_r322_async_boundary";
-const POSTGRES_BOUNDARY_USER: &str = "cyder_r322";
+const POSTGRES_BOUNDARY_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+const POSTGRES_BOUNDARY_DATABASE: &str = "cyder_schema_test";
+const POSTGRES_BOUNDARY_USER: &str = "postgres";
 
 fn boundary_config() -> DatabaseIoConfig {
     DatabaseIoConfig {
@@ -224,22 +233,23 @@ async fn r3_22_postgres_async_boundary() {
 
     let provider_id = runtime.id_generator().generate_id();
     let provider_api_key_id = runtime.id_generator().generate_id();
-    let source_id = runtime.id_generator().generate_id();
     let provider_secret = SensitiveSecret::new("sk-r3-22-postgres".to_string());
-    let mut source = NewUpstreamSource::test_defaults(UpstreamProfileType::Openai);
-    source.id = source_id;
-    source.provider_id = provider_id;
-    source.base_url = "https://example.test/v1".to_string();
     let provider = cyder_database::provider::ProviderRepository::bootstrap(
         &runtime,
         &BootstrapProviderInput {
             provider_id,
             provider_key: "r3-22-postgres".to_string(),
             name: "R3.22 PostgreSQL".to_string(),
-            source,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-            provider_api_key_id,
-            api_key_description: Some("boundary key".to_string()),
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://example.test/v1".to_string()),
+                use_proxy: false,
+            }),
+            credential_form: ChannelCredentialForm::ApiKey,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            credential_id: provider_api_key_id,
+            credential_description: Some("boundary key".to_string()),
             key_prefix: "sk-r".to_string(),
             key_last4: "gres".to_string(),
             encrypted_secret: app_state
@@ -277,8 +287,40 @@ async fn r3_22_postgres_async_boundary() {
         .await
         .expect("model cache load should succeed")
         .expect("model should exist");
-    assert_eq!(cached_provider.upstream_sources.len(), 1);
-    let cached_source = &cached_provider.upstream_sources[0];
+    assert_eq!(cached_provider.channel_type, ChannelType::Openai);
+
+    let frozen_channel_api = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+        provider_id: cached_provider.id,
+        provider_version_id: cached_provider.version_id,
+        model_id: cached_model.id,
+        model_version_id: cached_model.version_id,
+        api: ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::ChatCompletions,
+        },
+        request_contract: ApiRequestContractId::ChatCompletions,
+        rules_version: CHANNEL_RULES_VERSION,
+    })
+    .expect("PostgreSQL boundary channel identity should freeze");
+    let frozen_patch = FrozenRequestPatchSnapshot::capture(
+        frozen_channel_api,
+        &evaluate_request_patch_variants_for_channel(
+            &[],
+            cached_provider.id,
+            cached_provider.channel_type,
+            ApiRequestContractId::ChatCompletions,
+            Some(cached_model.id),
+            None,
+        ),
+    )
+    .expect("empty current Patch evaluation should freeze");
+    let selected_channel_api = SelectedChannelApiSnapshot::try_new(
+        frozen_channel_api,
+        ChannelApiSelectionReason::ProtocolMatch,
+        Some(&provider.created_credential),
+        Some(frozen_patch),
+    )
+    .expect("PostgreSQL boundary selected API should freeze");
 
     let request_context = ProxyRequestContext::from_headers(&HeaderMap::new());
     let request_record = RequestRecord::try_new(RequestRecordInput {
@@ -320,19 +362,7 @@ async fn r3_22_postgres_async_boundary() {
                     .unwrap_or_else(|| cached_model.model_name.clone()),
                 model_kind: cached_model.model_kind,
             },
-            source: Some(SourceSnapshot {
-                id: cached_source.id,
-                version_id: cached_source.version_id,
-                profile_type: cached_source.profile_type,
-                base_url: normalize_url(&cached_source.base_url),
-                upstream_protocol: UpstreamProtocol::Openai,
-                selection_reason: SourceSelectionReason::ProtocolMatch,
-                provider_credential: Some(ProviderCredentialSnapshot {
-                    id: provider.created_key.id,
-                    key_prefix: provider.created_key.key_prefix.clone(),
-                    key_last4: provider.created_key.key_last4.clone(),
-                }),
-            }),
+            channel_api: Some(selected_channel_api),
         }),
         upstream: Some(UpstreamSnapshot {
             method: Some("POST".to_string()),

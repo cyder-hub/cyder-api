@@ -51,8 +51,8 @@ test("model edit submits future mode changes and accepts readiness only from rel
 
   assert.match(form, /v-model="editingData\.billing_mode"/);
   assert.doesNotMatch(form, /modelBilling\.futureOnlyHelp/);
-  assert.match(state, /billing_mode: editingData\.value\.billing_mode/);
-  assert.match(state, /updateModel\(editingData\.value\.id, payload\)/);
+  assert.match(state, /billing_mode: draft\.billing_mode/);
+  assert.match(state, /updateModel\(draft\.id,/);
   assert.match(state, /reloaded = await modelService\.getModelDetail/);
   assert.match(state, /modelDetail\.value = reloaded/);
   assert.match(state, /reloadAfterSaveFailed/);

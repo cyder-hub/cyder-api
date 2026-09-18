@@ -25,8 +25,8 @@ use {
     },
     cyder_domain::enums::BillingMode,
     cyder_domain::request_evidence::{
-        BILLING_CONTEXT_SCHEMA_VERSION, BillingContextSnapshot, BillingCreditFacts,
-        BillingCreditRevision, BillingCreditSnapshot, BillingFxSnapshot,
+        BillingContextSnapshot, BillingCreditFacts, BillingCreditRevision, BillingCreditSnapshot,
+        BillingFxSnapshot,
     },
 };
 
@@ -188,14 +188,8 @@ trait BillingContextSnapshotExt: Sized {
 
 impl BillingContextSnapshotExt for BillingContextSnapshot {
     fn free(pricing_at: i64) -> Self {
-        Self {
-            schema_version: BILLING_CONTEXT_SCHEMA_VERSION,
-            pricing_at,
-            billing_mode: BillingMode::Free,
-            rating_context: None,
-            fx: None,
-            credit: None,
-        }
+        Self::try_new(pricing_at, BillingMode::Free, None, None, None)
+            .expect("non-negative dispatch time must produce a valid free billing snapshot")
     }
 
     fn metered(
@@ -218,13 +212,15 @@ impl BillingContextSnapshotExt for BillingContextSnapshot {
                 BillingPreflightFailureKind::CreditCurrencyMismatch,
             ));
         }
-        Ok(Self {
-            schema_version: BILLING_CONTEXT_SCHEMA_VERSION,
+        Self::try_new(
             pricing_at,
-            billing_mode: BillingMode::Metered,
-            rating_context: Some(rating_context),
-            fx: Some(fx),
-            credit: Some(credit),
+            BillingMode::Metered,
+            Some(rating_context),
+            Some(fx),
+            Some(credit),
+        )
+        .map_err(|_| {
+            BillingPreflightFailure::new(BillingPreflightFailureKind::CreditCurrencyMismatch)
         })
     }
 }
@@ -271,7 +267,7 @@ impl BillingContextResolution {
         database: &DatabaseRuntime,
         pricing_at: i64,
     ) -> Result<Option<BillingContextSnapshot>, BillingPreflightFailure> {
-        match self.snapshot.billing_mode {
+        match self.snapshot.billing_mode() {
             BillingMode::Free => Ok(Some(BillingContextSnapshot::free(pricing_at))),
             BillingMode::Metered => {
                 let Some(rating_context) = self
@@ -291,7 +287,7 @@ impl BillingContextResolution {
                     })?
                     .currency()
                     .clone();
-                let credit = self.snapshot.credit.clone().ok_or_else(|| {
+                let credit = self.snapshot.credit().cloned().ok_or_else(|| {
                     BillingPreflightFailure::new(BillingPreflightFailureKind::InvalidRatingContext)
                 })?;
                 let account_currency = credit.facts.currency.as_str().parse().map_err(|_| {
@@ -350,12 +346,14 @@ impl BillingContextResolution {
         prepared: BillingContextSnapshot,
         pricing_at: i64,
     ) -> Result<Option<BillingContextSnapshot>, BillingPreflightFailure> {
-        if prepared.billing_mode != self.snapshot.billing_mode || prepared.pricing_at > pricing_at {
+        if prepared.billing_mode() != self.snapshot.billing_mode()
+            || prepared.pricing_at() > pricing_at
+        {
             return Err(BillingPreflightFailure::new(
                 BillingPreflightFailureKind::InvalidRatingContext,
             ));
         }
-        match prepared.billing_mode {
+        match prepared.billing_mode() {
             BillingMode::Free => Ok(Some(BillingContextSnapshot::free(pricing_at))),
             BillingMode::Metered => {
                 let Some(rating_context) = self
@@ -366,10 +364,10 @@ impl BillingContextResolution {
                 else {
                     return Ok(None);
                 };
-                let fx = prepared.fx.ok_or_else(|| {
+                let fx = prepared.fx().cloned().ok_or_else(|| {
                     BillingPreflightFailure::new(BillingPreflightFailureKind::FxIntegrity)
                 })?;
-                let credit = prepared.credit.ok_or_else(|| {
+                let credit = prepared.credit().cloned().ok_or_else(|| {
                     BillingPreflightFailure::new(BillingPreflightFailureKind::CreditIntegrity)
                 })?;
                 BillingContextSnapshot::metered(pricing_at, rating_context, fx, credit).map(Some)
@@ -384,8 +382,7 @@ async fn resolve_usd_fx_best_effort(
     pricing_at: i64,
 ) -> (Option<UsdFxSnapshot>, bool) {
     let Some(source_currency) = billing_context
-        .rating_context
-        .as_ref()
+        .rating_context()
         .and_then(|context| context.version())
         .map(|version| version.currency().clone())
     else {

@@ -4,6 +4,53 @@ use cyder_domain::request_evidence::{TransformAction, TransformOutcomeKind, Tran
 
 use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
+/// Read-only vocabulary for the six approved request parameter treatments.
+/// This is a projection of actual transform facts, not a configurable DSL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GenerationParameterAction {
+    Preserve,
+    LosslessMappingOrNormalization,
+    Supply,
+    ExplicitOverride,
+    ControlledLoss,
+    Reject,
+}
+
+impl GenerationParameterAction {
+    pub(crate) fn for_fact(fact: &super::TransformDiagnosticFact) -> Self {
+        if matches!(
+            fact.action,
+            TransformAction::Reject | TransformAction::Terminate
+        ) {
+            return Self::Reject;
+        }
+        if fact.action == TransformAction::Synthesize
+            && fact.reason_code == TransformReasonCode::PolicyOverride
+        {
+            return Self::ExplicitOverride;
+        }
+        if matches!(
+            fact.outcome,
+            TransformOutcomeKind::ControlledLossMinor | TransformOutcomeKind::ControlledLossMajor
+        ) {
+            return Self::ControlledLoss;
+        }
+        match fact.action {
+            TransformAction::PassThrough => Self::Preserve,
+            TransformAction::Send => Self::LosslessMappingOrNormalization,
+            TransformAction::Synthesize
+                if fact.reason_code == TransformReasonCode::PolicyOverride =>
+            {
+                Self::ExplicitOverride
+            }
+            TransformAction::Synthesize => Self::Supply,
+            TransformAction::Drop => Self::ControlledLoss,
+            TransformAction::Reject | TransformAction::Terminate => Self::Reject,
+        }
+    }
+}
+
 impl TransformProtocol {
     fn is_openai(self) -> bool {
         matches!(
@@ -195,6 +242,71 @@ impl PolicyEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn six_parameter_actions_do_not_label_approximate_mapping_as_lossless() {
+        for (action, outcome, reason_code, expected) in [
+            (
+                TransformAction::PassThrough,
+                TransformOutcomeKind::Passthrough,
+                TransformReasonCode::SameWirePassthrough,
+                GenerationParameterAction::Preserve,
+            ),
+            (
+                TransformAction::Send,
+                TransformOutcomeKind::Lossless,
+                TransformReasonCode::LosslessConversion,
+                GenerationParameterAction::LosslessMappingOrNormalization,
+            ),
+            (
+                TransformAction::Synthesize,
+                TransformOutcomeKind::Lossless,
+                TransformReasonCode::SyntheticEnvelope,
+                GenerationParameterAction::Supply,
+            ),
+            (
+                TransformAction::Synthesize,
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformReasonCode::PolicyOverride,
+                GenerationParameterAction::ExplicitOverride,
+            ),
+            (
+                TransformAction::Drop,
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformReasonCode::UnsupportedTopK,
+                GenerationParameterAction::ControlledLoss,
+            ),
+            (
+                TransformAction::Reject,
+                TransformOutcomeKind::ExplicitReject,
+                TransformReasonCode::UnknownSemanticUnit,
+                GenerationParameterAction::Reject,
+            ),
+            (
+                TransformAction::Send,
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformReasonCode::UnsupportedReasoning,
+                GenerationParameterAction::ControlledLoss,
+            ),
+            (
+                TransformAction::Terminate,
+                TransformOutcomeKind::FatalError,
+                TransformReasonCode::SourceDecodeFailed,
+                GenerationParameterAction::Reject,
+            ),
+        ] {
+            let fact = super::super::TransformDiagnosticFact {
+                sequence: 0,
+                phase: super::super::TransformPhase::RequestEncode,
+                semantic_unit: super::super::TransformSemanticUnit::RequestEnvelope,
+                action,
+                outcome,
+                reason_code,
+                safe_summary: None,
+            };
+            assert_eq!(GenerationParameterAction::for_fact(&fact), expected);
+        }
+    }
 
     #[test]
     fn unsupported_minor_parameter_is_dropped_with_a_stable_reason() {

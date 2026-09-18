@@ -16,6 +16,53 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn tool_result_tag_recipes_preserve_opaque_siblings_and_malformed_business_values() {
+        for value in [
+            json!({"type":"text","text":"hi","temperature":900}),
+            json!({"type":"text","text":42}),
+            json!({"type":"output_text","reasoning_effort":"business"}),
+            json!({"type":"file","filename":["opaque"]}),
+            json!({"type":"image","image_url":{"google":"business"}}),
+            json!({"type":"image","image_url":null,"result":42}),
+        ] {
+            let output = unified_tool_result_output_from_value(value.clone());
+            assert_eq!(
+                output,
+                UnifiedToolResultOutput::Json {
+                    value: value.clone()
+                }
+            );
+            assert_eq!(unified_tool_result_output_to_value(&output), value);
+            let array = json!([value]);
+            let output = unified_tool_result_output_from_value(array.clone());
+            let UnifiedToolResultOutput::Content { parts } = &output else {
+                panic!("array result")
+            };
+            assert!(matches!(&parts[0], UnifiedToolResultPart::Json { .. }));
+            assert_eq!(unified_tool_result_output_to_value(&output), array);
+        }
+    }
+
+    #[test]
+    fn closed_tool_result_text_file_and_image_recipes_still_map_to_typed_parts() {
+        let output = unified_tool_result_output_from_value(json!([
+            {"type":"text","text":"hi"},
+            {"type":"file","filename":"fixture.pdf","file_url":"https://example.com/fixture.pdf"},
+            {"type":"image","image_url":"https://example.com/fixture.png","file_url":null}
+        ]));
+        let UnifiedToolResultOutput::Content { parts } = output else {
+            panic!("typed result array")
+        };
+        assert!(matches!(&parts[0], UnifiedToolResultPart::Text { text } if text == "hi"));
+        assert!(
+            matches!(&parts[1], UnifiedToolResultPart::File { filename: Some(name), file_url: Some(url) } if name == "fixture.pdf" && url.ends_with("fixture.pdf"))
+        );
+        assert!(
+            matches!(&parts[2], UnifiedToolResultPart::Image { image_url: Some(url), file_url: None } if url.ends_with("fixture.png"))
+        );
+    }
+
+    #[test]
     fn test_unified_request_core_and_extensions_round_trip() {
         let request = UnifiedRequest {
             model: Some("gpt-4.1".to_string()),

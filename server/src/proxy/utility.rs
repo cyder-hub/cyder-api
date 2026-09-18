@@ -14,21 +14,12 @@ use super::{
     },
 };
 use {
-    crate::service::{
-        app_state::AppState,
-        cache::types::{CacheApiKey, CacheUpstreamSource},
-        model_availability::evaluate_selected_source_capability,
-        upstream_profile::UpstreamOperation,
+    crate::service::{app_state::AppState, cache::types::CacheApiKey},
+    cyder_domain::{
+        channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
+        enums::{DownstreamProtocol, RequestOperation},
     },
-    cyder_domain::enums::{DownstreamProtocol, RequestOperation, UpstreamProfileType},
-    cyder_domain::logical_model::AvailabilityCellKey,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UtilityProtocol {
-    OpenaiCompatible,
-    GeminiCompatible,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::proxy) enum UtilityResponseKind {
@@ -42,25 +33,10 @@ pub(crate) struct UtilityOperation {
     pub name: String,
     pub request_operation: RequestOperation,
     pub downstream_protocol: DownstreamProtocol,
-    pub protocol: UtilityProtocol,
     pub downstream_path: String,
 }
 
 impl UtilityOperation {
-    pub(crate) fn upstream_operation(&self) -> Option<UpstreamOperation> {
-        if self.protocol != UtilityProtocol::OpenaiCompatible {
-            return None;
-        }
-        match self.request_operation {
-            RequestOperation::Embedding => Some(UpstreamOperation::Embeddings),
-            RequestOperation::Rerank => Some(UpstreamOperation::Rerank),
-            RequestOperation::CountTokens => None,
-            RequestOperation::Generation | RequestOperation::ModelsList => {
-                unreachable!("registered utility operation must use a utility request operation")
-            }
-        }
-    }
-
     pub(in crate::proxy) fn response_kind(&self) -> UtilityResponseKind {
         match self.request_operation {
             RequestOperation::Embedding => UtilityResponseKind::Embeddings,
@@ -81,52 +57,6 @@ pub(super) struct UtilityExecutionInput {
     pub original_headers: HeaderMap,
     pub request_context: Arc<ProxyRequestContext>,
     pub parsed_request: ParsedProxyRequest,
-}
-
-pub(super) fn validate_utility_target(
-    operation: &UtilityOperation,
-    source: &CacheUpstreamSource,
-) -> Result<(), ProxyError> {
-    let supported =
-        AvailabilityCellKey::try_new(operation.downstream_protocol, operation.request_operation)
-            .is_ok_and(|cell| {
-                let capability = evaluate_selected_source_capability(cell, source);
-                capability.protocol_bridge.status
-            == cyder_domain::logical_model::AvailabilityStageStatus::Passed
-            && capability.upstream_operation.reason_code
-                != cyder_domain::logical_model::AvailabilityReasonCode::UpstreamOperationUnsupported
-            });
-    if supported {
-        return Ok(());
-    }
-    match operation.protocol {
-        UtilityProtocol::OpenaiCompatible => {
-            let message = format!(
-                "'{}' is only supported for OpenAI-compatible providers.",
-                operation.name
-            );
-            Err(ProxyError::gateway(
-                ProxyErrorCode::UnsupportedCapabilityError,
-                ExecutionStage::Capability,
-                ResponseVisibility::NotVisible,
-                Some(message.clone()),
-                message,
-            ))
-        }
-        UtilityProtocol::GeminiCompatible => {
-            let message = format!(
-                "Action '{}' is only supported for Gemini-compatible providers.",
-                operation.name
-            );
-            Err(ProxyError::gateway(
-                ProxyErrorCode::UnsupportedCapabilityError,
-                ExecutionStage::Capability,
-                ResponseVisibility::NotVisible,
-                Some(message.clone()),
-                message,
-            ))
-        }
-    }
 }
 
 const MAX_COUNT_TOKENS_MODALITY_DETAILS: usize = 32;
@@ -406,7 +336,7 @@ fn validate_openai_embedding_input(input: &Value) -> bool {
 
 pub(super) fn validate_embeddings_request(
     data: &Value,
-    profile_type: UpstreamProfileType,
+    api: ChannelApiIdentity,
 ) -> Result<(), ProxyError> {
     let object = data
         .as_object()
@@ -425,8 +355,8 @@ pub(super) fn validate_embeddings_request(
         .get("input")
         .ok_or_else(|| invalid_embedding_request("/input", "input is required"))?;
 
-    match profile_type {
-        UpstreamProfileType::Openai => {
+    match (api.channel_type, api.api_id) {
+        (ChannelType::Openai, ChannelApiId::Embeddings) => {
             if !validate_openai_embedding_input(input) {
                 return Err(invalid_embedding_request(
                     "/input",
@@ -453,7 +383,7 @@ pub(super) fn validate_embeddings_request(
                 return Err(invalid_embedding_request("/user", "user must be a string"));
             }
         }
-        UpstreamProfileType::OpenaiCompatible => {
+        (ChannelType::OpenaiCompatible, ChannelApiId::Embeddings) => {
             if !validate_openai_embedding_input(input) {
                 return Err(invalid_embedding_request(
                     "/input",
@@ -461,7 +391,7 @@ pub(super) fn validate_embeddings_request(
                 ));
             }
         }
-        UpstreamProfileType::GeminiOpenai => {
+        (ChannelType::Gemini, ChannelApiId::OpenaiEmbeddings) => {
             if !validate_non_empty_embedding_text(input) {
                 return Err(invalid_embedding_request(
                     "/input",
@@ -488,7 +418,7 @@ pub(super) fn validate_embeddings_request(
             }
         }
         _ => {
-            let message = "The selected Source Profile does not support embeddings.";
+            let message = "The selected Channel API does not support embeddings.";
             return Err(ProxyError::gateway(
                 ProxyErrorCode::UnsupportedCapabilityError,
                 ExecutionStage::Capability,
@@ -504,10 +434,10 @@ pub(super) fn validate_embeddings_request(
 
 pub(super) fn validate_rerank_request(
     data: &Value,
-    profile_type: UpstreamProfileType,
+    api: ChannelApiIdentity,
 ) -> Result<(), ProxyError> {
-    if profile_type != UpstreamProfileType::OpenaiCompatible {
-        let message = "The selected Source Profile does not support rerank.";
+    if (api.channel_type, api.api_id) != (ChannelType::OpenaiCompatible, ChannelApiId::Rerank) {
+        let message = "The selected Channel API does not support rerank.";
         return Err(ProxyError::gateway(
             ProxyErrorCode::UnsupportedCapabilityError,
             ExecutionStage::Capability,
@@ -579,73 +509,19 @@ mod tests {
 
     use super::{
         GeminiCountTokensObservationError, GeminiTokenModality, MAX_EMBEDDING_INPUT_ARRAY_LENGTH,
-        UtilityOperation, UtilityProtocol, observe_gemini_count_tokens_response,
-        validate_embeddings_request, validate_gemini_count_tokens_request, validate_rerank_request,
-        validate_utility_target,
+        observe_gemini_count_tokens_response, validate_embeddings_request,
+        validate_gemini_count_tokens_request, validate_rerank_request,
     };
     use {
-        crate::{proxy::ProxyErrorCode, service::cache::types::CacheUpstreamSource},
-        cyder_domain::enums::{
-            DownstreamProtocol, ReportedCostProfile, RequestOperation, UpstreamProfileType,
-        },
+        crate::proxy::ProxyErrorCode,
+        cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
     };
 
-    fn utility_source(profile_type: UpstreamProfileType) -> CacheUpstreamSource {
-        CacheUpstreamSource {
-            id: 1,
-            version_id: 10,
-            profile_type,
-            reported_cost_profile: ReportedCostProfile::None,
-            base_url: "https://example.test".to_string(),
-            use_proxy: false,
-            chat_completions_enabled: Some(true),
-            chat_completions_path_override: None,
-            embeddings_enabled: Some(true),
-            embeddings_path_override: None,
-            rerank_enabled: Some(true),
-            rerank_path_override: None,
-            is_enabled: true,
-            is_default: true,
+    const fn api(channel_type: ChannelType, api_id: ChannelApiId) -> ChannelApiIdentity {
+        ChannelApiIdentity {
+            channel_type,
+            api_id,
         }
-    }
-
-    #[test]
-    fn validate_utility_target_enforces_openai_compatibility() {
-        let operation = UtilityOperation {
-            name: "embeddings".to_string(),
-            request_operation: RequestOperation::Embedding,
-            downstream_protocol: DownstreamProtocol::Openai,
-            protocol: UtilityProtocol::OpenaiCompatible,
-            downstream_path: "embeddings".to_string(),
-        };
-
-        assert!(
-            validate_utility_target(&operation, &utility_source(UpstreamProfileType::Openai))
-                .is_ok()
-        );
-        let error =
-            validate_utility_target(&operation, &utility_source(UpstreamProfileType::Gemini))
-                .unwrap_err();
-        assert_eq!(error.code(), ProxyErrorCode::UnsupportedCapabilityError);
-    }
-
-    #[test]
-    fn validate_utility_target_enforces_gemini_compatibility() {
-        let operation = UtilityOperation {
-            name: "countTokens".to_string(),
-            request_operation: RequestOperation::CountTokens,
-            downstream_protocol: DownstreamProtocol::Gemini,
-            protocol: UtilityProtocol::GeminiCompatible,
-            downstream_path: "countTokens".to_string(),
-        };
-
-        for profile_type in [UpstreamProfileType::Gemini, UpstreamProfileType::Vertex] {
-            assert!(validate_utility_target(&operation, &utility_source(profile_type)).is_ok());
-        }
-        let error =
-            validate_utility_target(&operation, &utility_source(UpstreamProfileType::Openai))
-                .unwrap_err();
-        assert_eq!(error.code(), ProxyErrorCode::UnsupportedCapabilityError);
     }
 
     #[test]
@@ -775,7 +651,7 @@ mod tests {
                         "user": "operator-client",
                         "vendor_extension": {"enabled": true}
                     }),
-                    UpstreamProfileType::Openai,
+                    api(ChannelType::Openai, ChannelApiId::Embeddings),
                 )
                 .is_ok()
             );
@@ -792,7 +668,7 @@ mod tests {
             assert!(
                 validate_embeddings_request(
                     &json!({"model": "embedding", "input": invalid}),
-                    UpstreamProfileType::Openai,
+                    api(ChannelType::Openai, ChannelApiId::Embeddings),
                 )
                 .is_err()
             );
@@ -802,7 +678,7 @@ mod tests {
         assert!(
             validate_embeddings_request(
                 &json!({"model": "embedding", "input": oversized}),
-                UpstreamProfileType::Openai,
+                api(ChannelType::Openai, ChannelApiId::Embeddings),
             )
             .is_err()
         );
@@ -815,8 +691,11 @@ mod tests {
             json!({"model": "embedding", "input": "hello", "dimensions": 0}),
             json!({"model": "embedding", "input": "hello", "user": 42}),
         ] {
-            let error =
-                validate_embeddings_request(&request, UpstreamProfileType::Openai).unwrap_err();
+            let error = validate_embeddings_request(
+                &request,
+                api(ChannelType::Openai, ChannelApiId::Embeddings),
+            )
+            .unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
         }
     }
@@ -832,7 +711,7 @@ mod tests {
                     "dimensions": "vendor-default",
                     "vendor_extension": [1, 2, 3]
                 }),
-                UpstreamProfileType::OpenaiCompatible,
+                api(ChannelType::OpenaiCompatible, ChannelApiId::Embeddings),
             )
             .is_ok()
         );
@@ -843,7 +722,7 @@ mod tests {
         assert!(
             validate_embeddings_request(
                 &json!({"model": "gemini-embedding-001", "input": "hello"}),
-                UpstreamProfileType::GeminiOpenai,
+                api(ChannelType::Gemini, ChannelApiId::OpenaiEmbeddings),
             )
             .is_ok()
         );
@@ -853,7 +732,11 @@ mod tests {
             json!({"model": "gemini-embedding-001", "input": "hello", "extension": true}),
         ] {
             assert!(
-                validate_embeddings_request(&request, UpstreamProfileType::GeminiOpenai).is_err()
+                validate_embeddings_request(
+                    &request,
+                    api(ChannelType::Gemini, ChannelApiId::OpenaiEmbeddings),
+                )
+                .is_err()
             );
         }
     }
@@ -867,8 +750,11 @@ mod tests {
             json!({"model": "", "input": "hello"}),
             json!({"model": "embedding"}),
         ] {
-            let error =
-                validate_embeddings_request(&request, UpstreamProfileType::Openai).unwrap_err();
+            let error = validate_embeddings_request(
+                &request,
+                api(ChannelType::Openai, ChannelApiId::Embeddings),
+            )
+            .unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
         }
     }
@@ -881,13 +767,19 @@ mod tests {
             "documents": "provider-defined",
             "private_extension": {"nested": [true, 42]}
         });
-        assert!(validate_rerank_request(&request, UpstreamProfileType::OpenaiCompatible).is_ok());
-        for profile in [
-            UpstreamProfileType::Openai,
-            UpstreamProfileType::GeminiOpenai,
-            UpstreamProfileType::Gemini,
+        assert!(
+            validate_rerank_request(
+                &request,
+                api(ChannelType::OpenaiCompatible, ChannelApiId::Rerank),
+            )
+            .is_ok()
+        );
+        for unsupported in [
+            api(ChannelType::Openai, ChannelApiId::Embeddings),
+            api(ChannelType::Gemini, ChannelApiId::OpenaiEmbeddings),
+            api(ChannelType::Gemini, ChannelApiId::CountTokens),
         ] {
-            let error = validate_rerank_request(&request, profile).unwrap_err();
+            let error = validate_rerank_request(&request, unsupported).unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::UnsupportedCapabilityError);
         }
     }
@@ -901,8 +793,11 @@ mod tests {
             json!({"model": ""}),
             json!({"model": 42}),
         ] {
-            let error = validate_rerank_request(&request, UpstreamProfileType::OpenaiCompatible)
-                .unwrap_err();
+            let error = validate_rerank_request(
+                &request,
+                api(ChannelType::OpenaiCompatible, ChannelApiId::Rerank),
+            )
+            .unwrap_err();
             assert_eq!(error.code(), ProxyErrorCode::InvalidRequestError);
         }
     }

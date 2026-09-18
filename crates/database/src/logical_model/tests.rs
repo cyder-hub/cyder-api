@@ -1,9 +1,9 @@
 use super::*;
 use crate::TestDatabase;
 
-const POSTGRES_URL_ENV: &str = "CYDER_R51_POSTGRES_URL";
-const POSTGRES_DATABASE: &str = "cyder_r51_migration_test";
-const POSTGRES_USER: &str = "cyder_r51_test";
+const POSTGRES_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+const POSTGRES_DATABASE: &str = "cyder_schema_test";
+const POSTGRES_USER: &str = "postgres";
 
 async fn seed_targets(database: &TestDatabase) {
     let blob32 = match database.runtime().backend() {
@@ -20,13 +20,15 @@ async fn seed_targets(database: &TestDatabase) {
                 deleted_at, created_at, updated_at
              ) VALUES
                 (10, 10, 'disabled-provider', 'Disabled Provider', 0, NULL, 1, 1),
-                (11, 11, 'deleted-provider', 'Deleted Provider', 0, 2, 1, 2);
+                (11, 11, 'deleted-provider', 'Deleted Provider', 0, 2, 1, 2),
+                (12, 12, 'unreferenced-provider', 'Unreferenced Provider', 0, NULL, 1, 1);
              INSERT INTO provider_version (
                 id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
+                credential_selection_mode, channel_type, config_structure_version, config_json, created_at
              ) VALUES
-                (10, 10, 1, 'Disabled Provider', FALSE, 'QUEUE', NULL, 1),
-                (11, 11, 1, 'Deleted Provider', TRUE, 'QUEUE', NULL, 1);
+                (10, 10, 1, 'Disabled Provider', FALSE, 'QUEUE', 'OPENAI', 1, '{{\"base_url_override\":null,\"use_proxy\":false}}', 1),
+                (11, 11, 1, 'Deleted Provider', TRUE, 'QUEUE', 'GEMINI', 1, '{{\"base_url_override\":null,\"use_proxy\":false}}', 1),
+                (12, 12, 1, 'Unreferenced Provider', FALSE, 'QUEUE', 'OPENAI', 1, '{{\"base_url_override\":null,\"use_proxy\":false}}', 1);
              INSERT INTO model (
                 id, provider_id, current_version_id, current_public_name, model_kind,
                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
@@ -37,29 +39,16 @@ async fn seed_targets(database: &TestDatabase) {
                 (23, 11, 23, 'orphaned-model', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1);
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
+                is_enabled, direct_access_enabled, created_at
              ) VALUES
-                (20, 20, 10, 1, 'physical-chat', 'upstream-chat', 'INHERIT_ALL', FALSE, TRUE, 1),
-                (21, 21, 10, 1, 'physical-embedding', 'physical-embedding', 'INHERIT_ALL', TRUE, TRUE, 1),
-                (22, 22, 10, 1, 'deleted-model', 'deleted-model', 'INHERIT_ALL', TRUE, TRUE, 1),
-                (23, 23, 11, 1, 'orphaned-model', 'orphaned-model', 'INHERIT_ALL', TRUE, TRUE, 1);
-             INSERT INTO upstream_source (
-                id, provider_id, current_version_id, wire_family, profile_type,
-                revision, deleted_at, created_at, updated_at
-             ) VALUES (100, 10, 100, 'OPENAI', 'OPENAI_COMPATIBLE', 0, NULL, 1, 1);
-             INSERT INTO upstream_source_version (
-                id, source_id, version_no, is_enabled, reported_cost_profile, base_url,
-                use_proxy, chat_completions_enabled, chat_completions_path_override,
-                embeddings_enabled, embeddings_path_override, rerank_enabled,
-                rerank_path_override, created_at
-             ) VALUES (
-                100, 100, 1, TRUE, 'NONE', 'https://logical.example/v1', FALSE,
-                TRUE, NULL, FALSE, NULL, FALSE, NULL, 1
-             );
+                (20, 20, 10, 1, 'physical-chat', 'upstream-chat', FALSE, TRUE, 1),
+                (21, 21, 10, 1, 'physical-embedding', 'physical-embedding', TRUE, TRUE, 1),
+                (22, 22, 10, 1, 'deleted-model', 'deleted-model', TRUE, TRUE, 1),
+                (23, 23, 11, 1, 'orphaned-model', 'orphaned-model', TRUE, TRUE, 1);
              INSERT INTO request_patch_variant (
-                id, source_id, model_id, current_version_id, current_suffix,
+                id, provider_id, request_contract, model_id, current_version_id, current_suffix,
                 revision, deleted_at, created_at, updated_at
-             ) VALUES (1000, 100, NULL, 1000, 'fast', 0, NULL, 1, 1);
+             ) VALUES (1000, 10, 'CHAT_COMPLETIONS', NULL, 1000, 'fast', 0, NULL, 1, 1);
              INSERT INTO request_patch_variant_version (
                 id, variant_id, version_no, suffix, is_enabled, expose_in_models,
                 rules_schema_version, rules_payload, payload_hash, created_at
@@ -105,7 +94,7 @@ async fn exercise_repository_contract(database: &TestDatabase) {
         1_000,
     )
     .await
-    .expect("disabled Provider/Model and absent Source must not block create");
+    .expect("disabled Provider/Model must not block Logical configuration");
     assert!(zeta.changed);
     assert_eq!(zeta.detail.logical_model.name, "Zeta");
     assert_eq!(
@@ -371,6 +360,79 @@ async fn exercise_repository_contract(database: &TestDatabase) {
             .unwrap();
     assert_eq!(unchanged_after_stale.logical_model.name, "Zeta");
     assert_eq!(unchanged_after_stale.logical_model.revision, 1);
+    // An unrelated Provider can become relevant after a channel switch. Keep it
+    // in the configuration fence even when the namespace itself is unchanged.
+    for (version_id, channel_config) in [
+        (
+            12001,
+            cyder_domain::channel::ChannelConfig::Gemini(Default::default()),
+        ),
+        (
+            12002,
+            cyder_domain::channel::ChannelConfig::Openai(Default::default()),
+        ),
+    ] {
+        let preview = LogicalModelRepository::preview_rename(
+            database.runtime().as_ref(),
+            zeta_id,
+            rename_input.clone(),
+        )
+        .await
+        .unwrap();
+        let before = crate::logical_public_name::LogicalPublicNameRepository::snapshot(
+            database.runtime().as_ref(),
+        )
+        .await
+        .unwrap();
+        let provider =
+            crate::provider::ProviderVersionedRepository::get(database.runtime().as_ref(), 12)
+                .await
+                .unwrap();
+        crate::provider::ProviderVersionedRepository::update_provider(
+            database.runtime().as_ref(),
+            12,
+            provider.root.revision,
+            version_id,
+            version_id,
+            cyder_domain::provider::ProviderVersionDraft {
+                name: provider.current.name.clone(),
+                is_enabled: provider.current.is_enabled,
+                credential_selection_mode: provider.current.credential_selection_mode.clone(),
+                channel_type: channel_config.channel_type(),
+                config_structure_version: 1,
+                channel_config,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let after = crate::logical_public_name::LogicalPublicNameRepository::snapshot(
+            database.runtime().as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(before.registry, after.registry);
+        assert_eq!(before.state.patch_variants, after.state.patch_variants);
+        assert!(matches!(
+            LogicalModelRepository::apply_rename_at(
+                database.runtime().as_ref(),
+                zeta_id,
+                rename_input.clone(),
+                preview.impact.contract_version(),
+                preview.state_fingerprint,
+                2_003,
+            )
+            .await,
+            Err(LogicalModelRepositoryError::PublicName(
+                crate::logical_public_name::LogicalPublicNameRepositoryError::StateConflict { .. }
+            ))
+        ));
+        let retained = LogicalModelRepository::get_by_id(database.runtime().as_ref(), zeta_id)
+            .await
+            .unwrap();
+        assert_eq!(retained.logical_model.name, "Zeta");
+        assert_eq!(retained.logical_model.revision, 1);
+    }
     let rename_preview = LogicalModelRepository::preview_rename(
         database.runtime().as_ref(),
         zeta_id,
@@ -461,10 +523,28 @@ async fn sqlite_terminal_logical_identity_is_database_immutable() {
 }
 
 #[tokio::test]
-#[ignore = "requires a destructive dedicated PostgreSQL 17 CYDER_R51_POSTGRES_URL database"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 CYDER_TEST_POSTGRES_URL cyder_schema_test"]
 async fn postgres_logical_model_repository_contract() {
     let database_url = std::env::var(POSTGRES_URL_ENV)
         .unwrap_or_else(|_| panic!("{POSTGRES_URL_ENV} must be configured"));
+    let host_port = database_url
+        .strip_prefix("postgres://")
+        .or_else(|| database_url.strip_prefix("postgresql://"))
+        .and_then(|u| u.split_once('/'))
+        .filter(|(_, db)| *db == POSTGRES_DATABASE)
+        .map(|(authority, _)| authority.rsplit('@').next().unwrap_or_default());
+    assert!(
+        !database_url.contains('?')
+            && !database_url.contains('#')
+            && host_port.is_some_and(|h| h
+                .strip_prefix("127.0.0.1:")
+                .or_else(|| h.strip_prefix("localhost:"))
+                .or_else(|| h.strip_prefix("[::1]:"))
+                .is_some_and(|p| !p.is_empty()
+                    && p.bytes().all(|b| b.is_ascii_digit())
+                    && p.parse::<u16>().is_ok_and(|p| p != 0))),
+        "Logical repository PG reset requires dedicated single-loopback URL without overrides"
+    );
     TestDatabase::reset_dedicated_postgres17_schema(
         &database_url,
         POSTGRES_DATABASE,

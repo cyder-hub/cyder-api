@@ -35,16 +35,16 @@ impl CostAnalysisRepository {
                         models(source_postgres_models, source_sqlite_models),
                         {
                             let requests = diesel_async::RunQueryDsl::load::<(
-                                RequestRecordParentRowDb,
-                                RequestRecordDetailRowDb,
+                                TerminalRequestRecordRowDb,
+                                TerminalRequestRecordDetailRowDb,
                             )>(
                                 request_record::table
                                     .inner_join(request_record_detail::table)
                                     .filter(request_record::dsl::record_id.eq_any(&query_ids))
                                     .order(request_record::dsl::record_id.asc())
                                     .select((
-                                        RequestRecordParentRowDb::as_select(),
-                                        RequestRecordDetailRowDb::as_select(),
+                                        TerminalRequestRecordRowDb::as_select(),
+                                        TerminalRequestRecordDetailRowDb::as_select(),
                                     )),
                                 &mut **conn,
                             )
@@ -53,8 +53,8 @@ impl CostAnalysisRepository {
                             .into_iter()
                             .map(|(parent, detail)| {
                                 (
-                                    RequestRecordParentRowDb::from_db(parent),
-                                    RequestRecordDetailRowDb::from_db(detail),
+                                    TerminalRequestRecordRowDb::from_db(parent),
+                                    TerminalRequestRecordDetailRowDb::from_db(detail),
                                 )
                             })
                             .collect::<Vec<_>>();
@@ -111,24 +111,27 @@ impl CostAnalysisRepository {
                                 .into_iter()
                                 .map(CostUsdFactRowDb::from_db)
                                 .collect::<Vec<_>>();
-                            let reported =
-                                diesel_async::RunQueryDsl::load::<ReportedCostEvidenceRowDb>(
-                                    reported_cost_evidence::table
-                                        .filter(
-                                            reported_cost_evidence::dsl::request_record_id
-                                                .eq_any(&query_ids),
-                                        )
-                                        .order(reported_cost_evidence::dsl::request_record_id.asc())
-                                        .select(ReportedCostEvidenceRowDb::as_select()),
-                                    &mut **conn,
-                                )
-                                .await
-                                .map_err(|source| {
-                                    db_error("load projection reported cost evidence", source)
-                                })?
-                                .into_iter()
-                                .map(ReportedCostEvidenceRowDb::from_db)
-                                .collect::<Vec<_>>();
+                            let channel_apis = diesel_async::RunQueryDsl::load::<
+                                RequestChannelApiSnapshotRowDb,
+                            >(
+                                request_channel_api_snapshot::table
+                                    .filter(
+                                        request_channel_api_snapshot::dsl::request_record_id
+                                            .eq_any(&query_ids),
+                                    )
+                                    .order(
+                                        request_channel_api_snapshot::dsl::request_record_id.asc(),
+                                    )
+                                    .select(RequestChannelApiSnapshotRowDb::as_select()),
+                                &mut **conn,
+                            )
+                            .await
+                            .map_err(|source| {
+                                db_error("load frozen channel API projection sources", source)
+                            })?
+                            .into_iter()
+                            .map(RequestChannelApiSnapshotRowDb::from_db)
+                            .collect::<Vec<_>>();
                             let model_ids = requests
                                 .iter()
                                 .filter_map(|(row, _)| row.model_id)
@@ -176,7 +179,7 @@ impl CostAnalysisRepository {
                                 usages,
                                 cost_facts,
                                 usd_cost_facts,
-                                reported,
+                                channel_apis,
                                 model_kinds,
                                 logical_model_kinds,
                             })
@@ -197,18 +200,6 @@ impl CostAnalysisRepository {
             let fact = decode_usage_fact(row, operation, protocol).map_err(integrity)?;
             if usages.insert(request_record_id, fact).is_some() {
                 return Err(integrity("duplicate UsageFact in projection source batch"));
-            }
-        }
-
-        let mut reported = BTreeMap::new();
-        for row in raw.reported {
-            let request_record_id = row.request_record_id;
-            let evidence =
-                decode_reported_cost_evidence(row).map_err(|error| integrity(error.to_string()))?;
-            if reported.insert(request_record_id, evidence).is_some() {
-                return Err(integrity(
-                    "duplicate reported cost evidence in projection source batch",
-                ));
             }
         }
 
@@ -238,6 +229,15 @@ impl CostAnalysisRepository {
             }
         }
 
+        let mut channel_apis = BTreeMap::new();
+        for snapshot in raw.channel_apis {
+            if channel_apis
+                .insert(snapshot.request_record_id, snapshot)
+                .is_some()
+            {
+                return Err(integrity("duplicate channel API projection source"));
+            }
+        }
         let mut snapshots = Vec::with_capacity(raw.requests.len());
         for (request, detail) in raw.requests {
             let request_record_id = request.record_id;
@@ -252,7 +252,12 @@ impl CostAnalysisRepository {
                 return Err(integrity("RequestRecord references a missing Model root"));
             }
             snapshots.push(CostAnalysisSourceSnapshot {
-                request: RequestProjectionSource::try_from_rows(&request, &detail, model_kind)?,
+                request: RequestProjectionSource::try_from_rows(
+                    &request,
+                    &detail,
+                    model_kind,
+                    channel_apis.remove(&request_record_id),
+                )?,
                 usage: usages.remove(&request_record_id),
                 latest_cost_fact: cost_facts
                     .remove(&request_record_id)
@@ -260,13 +265,12 @@ impl CostAnalysisRepository {
                 latest_usd_cost_fact: usd_cost_facts
                     .remove(&request_record_id)
                     .unwrap_or(LatestUsdCostFactSource::Missing),
-                reported: reported.remove(&request_record_id),
             });
         }
         if !usages.is_empty()
             || !cost_facts.is_empty()
             || !usd_cost_facts.is_empty()
-            || !reported.is_empty()
+            || !channel_apis.is_empty()
         {
             return Err(integrity(
                 "projection facts reference a missing RequestRecord",

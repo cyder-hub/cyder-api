@@ -58,7 +58,7 @@ pub(super) async fn query(
     headers: HeaderMap,
     payload: Result<Json<ProviderBalancesQueryPayload>, JsonRejection>,
 ) -> Result<HttpResult<ProviderBalanceBatchResult>, ManagerApiError> {
-    super::provider_json_payload(payload)?;
+    let _ = super::provider_json_payload(payload)?;
     validate_browser_origin(&app_state, &headers)?;
     let result = app_state
         .provider_balance()
@@ -97,8 +97,5 @@ fn map_service_error(error: ProviderBalanceServiceError) -> ManagerApiError {
     match error {
         ProviderBalanceServiceError::PreparationFailed => ManagerApiError::DatabaseFatal(None),
         ProviderBalanceServiceError::ShuttingDown => ManagerApiError::ProviderBalanceUnavailable,
-        ProviderBalanceServiceError::RestartRequired => {
-            ManagerApiError::PortableConfigRestartRequired
-        }
     }
 }

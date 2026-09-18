@@ -8,8 +8,9 @@ use super::{
     LogicalPublicNameDiagnostic, LogicalPublicNameDiagnosticKey, LogicalPublicNameEntry,
     LogicalPublicNameFamily, LogicalPublicNameRegistry,
 };
+use crate::channel::{ApiRequestContractId, ChannelType};
 
-pub const LOGICAL_PUBLIC_NAME_IMPACT_CONTRACT_VERSION: u16 = 1;
+pub const LOGICAL_PUBLIC_NAME_IMPACT_CONTRACT_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -19,10 +20,9 @@ pub enum LogicalPublicNameImpactOperation {
     LogicalDelete,
     ModelDelete,
     ProviderDelete,
-    ModelSourceConfigReplace,
+    ProviderChannelUpdate,
     PatchVariantUpdate,
     PatchVariantDelete,
-    SourceDelete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +32,6 @@ pub enum LogicalPublicNameImpactRootKind {
     Model,
     Provider,
     PatchVariant,
-    Source,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +40,7 @@ pub struct LogicalPublicNameImpactRoot {
     pub kind: LogicalPublicNameImpactRootKind,
     pub id: i64,
     pub affected_logical_model_ids: Vec<i64>,
-    pub affected_source_ids: Vec<i64>,
+    pub affected_provider_ids: Vec<i64>,
     pub affected_variant_ids: Vec<i64>,
 }
 
@@ -59,31 +58,25 @@ pub enum LogicalPublicNameImpactPrecondition {
     TargetModel {
         id: i64,
         provider_id: i64,
-        source_selection_mode: String,
+        current_version_id: i64,
+        revision: i64,
         updated_at: i64,
         deleted: bool,
     },
     Provider {
         id: i64,
+        current_version_id: i64,
+        channel_type: ChannelType,
+        revision: i64,
         updated_at: i64,
         deleted: bool,
-    },
-    Source {
-        id: i64,
-        provider_id: i64,
-        enabled: bool,
-        updated_at: i64,
-        deleted: bool,
-    },
-    ModelSourceBinding {
-        model_id: i64,
-        source_id: i64,
-        is_default: bool,
-        updated_at: i64,
     },
     PatchVariant {
         id: i64,
-        source_id: i64,
+        current_version_id: i64,
+        provider_id: i64,
+        request_contract: ApiRequestContractId,
+        revision: i64,
         model_id: Option<i64>,
         suffix: Option<String>,
         enabled: bool,
@@ -98,9 +91,7 @@ impl LogicalPublicNameImpactPrecondition {
             Self::LogicalModel { .. } => 0,
             Self::TargetModel { .. } => 1,
             Self::Provider { .. } => 2,
-            Self::Source { .. } => 3,
-            Self::ModelSourceBinding { .. } => 4,
-            Self::PatchVariant { .. } => 5,
+            Self::PatchVariant { .. } => 3,
         }
     }
 
@@ -109,13 +100,7 @@ impl LogicalPublicNameImpactPrecondition {
             Self::LogicalModel { id, .. }
             | Self::TargetModel { id, .. }
             | Self::Provider { id, .. }
-            | Self::Source { id, .. }
             | Self::PatchVariant { id, .. } => (self.canonical_order(), *id, None),
-            Self::ModelSourceBinding {
-                model_id,
-                source_id,
-                ..
-            } => (self.canonical_order(), *model_id, Some(*source_id)),
         }
     }
 }
@@ -131,7 +116,7 @@ pub struct LogicalPublicNameImpactInput {
 
 /// Canonical, safe projection shared by every destructive public-name mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LogicalPublicNameImpactV1 {
+pub struct LogicalPublicNameImpactV2 {
     contract_version: u16,
     operation: LogicalPublicNameImpactOperation,
     root: LogicalPublicNameImpactRoot,
@@ -145,7 +130,7 @@ pub struct LogicalPublicNameImpactV1 {
     diagnostics_after: Vec<LogicalPublicNameDiagnostic>,
 }
 
-impl LogicalPublicNameImpactV1 {
+impl LogicalPublicNameImpactV2 {
     pub fn try_new(
         mut input: LogicalPublicNameImpactInput,
     ) -> Result<Self, LogicalPublicNameImpactError> {
@@ -285,7 +270,7 @@ fn canonicalize_root(
     }
     for ids in [
         &mut root.affected_logical_model_ids,
-        &mut root.affected_source_ids,
+        &mut root.affected_provider_ids,
         &mut root.affected_variant_ids,
     ] {
         ids.sort_unstable();
@@ -309,19 +294,16 @@ fn validate_operation_root(
         | LogicalPublicNameImpactOperation::LogicalDelete => {
             root == LogicalPublicNameImpactRootKind::LogicalModel
         }
-        LogicalPublicNameImpactOperation::ModelDelete
-        | LogicalPublicNameImpactOperation::ModelSourceConfigReplace => {
+        LogicalPublicNameImpactOperation::ModelDelete => {
             root == LogicalPublicNameImpactRootKind::Model
         }
-        LogicalPublicNameImpactOperation::ProviderDelete => {
+        LogicalPublicNameImpactOperation::ProviderDelete
+        | LogicalPublicNameImpactOperation::ProviderChannelUpdate => {
             root == LogicalPublicNameImpactRootKind::Provider
         }
         LogicalPublicNameImpactOperation::PatchVariantUpdate
         | LogicalPublicNameImpactOperation::PatchVariantDelete => {
             root == LogicalPublicNameImpactRootKind::PatchVariant
-        }
-        LogicalPublicNameImpactOperation::SourceDelete => {
-            root == LogicalPublicNameImpactRootKind::Source
         }
     };
     if valid {
@@ -351,24 +333,42 @@ fn canonicalize_preconditions(
                 provider_id,
                 updated_at,
                 ..
-            }
-            | LogicalPublicNameImpactPrecondition::Source {
-                provider_id,
-                updated_at,
-                ..
             } => *provider_id > 0 && *updated_at >= 0,
-            LogicalPublicNameImpactPrecondition::Provider { updated_at, .. }
-            | LogicalPublicNameImpactPrecondition::ModelSourceBinding { updated_at, .. } => {
-                *updated_at >= 0
-            }
+            LogicalPublicNameImpactPrecondition::Provider { updated_at, .. } => *updated_at >= 0,
             LogicalPublicNameImpactPrecondition::PatchVariant {
-                source_id,
+                provider_id,
                 model_id,
                 updated_at,
                 ..
-            } => *source_id > 0 && model_id.is_none_or(|model_id| model_id > 0) && *updated_at >= 0,
+            } => {
+                *provider_id > 0 && model_id.is_none_or(|model_id| model_id > 0) && *updated_at >= 0
+            }
         };
-        if !valid {
+        let version_valid = match value {
+            LogicalPublicNameImpactPrecondition::LogicalModel { .. } => true,
+            LogicalPublicNameImpactPrecondition::TargetModel {
+                current_version_id,
+                revision,
+                ..
+            }
+            | LogicalPublicNameImpactPrecondition::Provider {
+                current_version_id,
+                revision,
+                ..
+            }
+            | LogicalPublicNameImpactPrecondition::PatchVariant {
+                current_version_id,
+                revision,
+                ..
+            } => *current_version_id > 0 && *revision >= 0,
+        };
+        let patch_valid = match value {
+            LogicalPublicNameImpactPrecondition::PatchVariant {
+                request_contract, ..
+            } => request_contract.accepts_patch(),
+            _ => true,
+        };
+        if !valid || !version_valid || !patch_valid {
             return Err(LogicalPublicNameImpactError::InvalidPreconditionState);
         }
     }
@@ -385,13 +385,16 @@ fn canonicalize_families(
     families: &mut [LogicalPublicNameFamily],
 ) -> Result<(), LogicalPublicNameImpactError> {
     for family in families.iter_mut() {
-        family.declared_source_ids.sort_unstable();
+        if family.provider_id.is_some_and(|id| id <= 0) {
+            return Err(LogicalPublicNameImpactError::InvalidId);
+        }
+        family.declared_request_contracts.sort_unstable();
         if family
-            .declared_source_ids
+            .declared_request_contracts
             .windows(2)
             .any(|pair| pair[0] == pair[1])
         {
-            return Err(LogicalPublicNameImpactError::DuplicateDeclaredSource);
+            return Err(LogicalPublicNameImpactError::DuplicateDeclaredRequestContract);
         }
         for entry in &mut family.entries {
             entry.provenance.sort();
@@ -427,7 +430,7 @@ fn canonicalize_diagnostics(
     for diagnostic in diagnostics.iter_mut() {
         diagnostic.key.logical_model_ids.sort_unstable();
         diagnostic.key.suffixes.sort();
-        diagnostic.key.source_ids.sort_unstable();
+        diagnostic.key.provider_ids.sort_unstable();
         diagnostic.key.variant_ids.sort_unstable();
         if diagnostic
             .key
@@ -441,7 +444,7 @@ fn canonicalize_diagnostics(
                 .any(|pair| pair[0] == pair[1])
             || diagnostic
                 .key
-                .source_ids
+                .provider_ids
                 .windows(2)
                 .any(|pair| pair[0] == pair[1])
             || diagnostic
@@ -471,10 +474,10 @@ fn diagnostic_related_to_root(
         .affected_logical_model_ids
         .iter()
         .chain((root.kind == LogicalPublicNameImpactRootKind::LogicalModel).then_some(&root.id));
-    let source_ids = root
-        .affected_source_ids
+    let provider_ids = root
+        .affected_provider_ids
         .iter()
-        .chain((root.kind == LogicalPublicNameImpactRootKind::Source).then_some(&root.id));
+        .chain((root.kind == LogicalPublicNameImpactRootKind::Provider).then_some(&root.id));
     let variant_ids = root
         .affected_variant_ids
         .iter()
@@ -482,9 +485,9 @@ fn diagnostic_related_to_root(
     logical_ids
         .into_iter()
         .any(|id| key.logical_model_ids.binary_search(id).is_ok())
-        || source_ids
+        || provider_ids
             .into_iter()
-            .any(|id| key.source_ids.binary_search(id).is_ok())
+            .any(|id| key.provider_ids.binary_search(id).is_ok())
         || variant_ids
             .into_iter()
             .any(|id| key.variant_ids.binary_search(id).is_ok())
@@ -621,8 +624,8 @@ pub enum LogicalPublicNameImpactError {
     DuplicateFamilyIdentity,
     #[error("public-name impact contains a duplicate entry identity")]
     DuplicateEntryIdentity,
-    #[error("public-name impact contains a duplicate declared Source")]
-    DuplicateDeclaredSource,
+    #[error("public-name impact contains a duplicate declared request contract")]
+    DuplicateDeclaredRequestContract,
     #[error("public-name impact contains duplicate provenance")]
     DuplicateProvenance,
     #[error("public-name impact contains a duplicate diagnostic key")]
@@ -654,9 +657,10 @@ mod tests {
             provenance: suffix
                 .map(|_| {
                     vec![LogicalPublicNameProvenance {
-                        source_id: 100,
+                        provider_id: 100,
+                        request_contract: ApiRequestContractId::ChatCompletions,
                         variant_id: 1000,
-                        kind: LogicalPublicNameProvenanceKind::SourceSuffix,
+                        kind: LogicalPublicNameProvenanceKind::ProviderSuffix,
                     }]
                 })
                 .unwrap_or_default(),
@@ -668,7 +672,8 @@ mod tests {
             families: vec![LogicalPublicNameFamily {
                 logical_model_id: 10,
                 base_name: "chat".to_string(),
-                declared_source_ids: vec![100],
+                provider_id: Some(100),
+                declared_request_contracts: vec![ApiRequestContractId::ChatCompletions],
                 entries: entries.clone(),
             }],
             entries,
@@ -679,7 +684,7 @@ mod tests {
     fn diagnostic(
         public_name: &str,
         logical_model_id: i64,
-        source_id: i64,
+        provider_id: i64,
         variant_id: i64,
     ) -> LogicalPublicNameDiagnostic {
         LogicalPublicNameDiagnostic {
@@ -688,7 +693,7 @@ mod tests {
                 public_name: Some(public_name.to_string()),
                 logical_model_ids: vec![logical_model_id],
                 suffixes: Vec::new(),
-                source_ids: vec![source_id],
+                provider_ids: vec![provider_id],
                 variant_ids: vec![variant_id],
             },
             reason: LogicalPublicNameDiagnosticReason::Conflict,
@@ -700,7 +705,7 @@ mod tests {
             kind,
             id,
             affected_logical_model_ids: vec![10],
-            affected_source_ids: vec![100],
+            affected_provider_ids: vec![100],
             affected_variant_ids: vec![1000],
         }
     }
@@ -709,7 +714,10 @@ mod tests {
         vec![
             LogicalPublicNameImpactPrecondition::PatchVariant {
                 id: 1000,
-                source_id: 100,
+                current_version_id: 2000,
+                provider_id: 100,
+                request_contract: ApiRequestContractId::ChatCompletions,
+                revision: 3,
                 model_id: Some(20),
                 suffix: Some("fast".to_string()),
                 enabled: true,
@@ -724,11 +732,13 @@ mod tests {
                 updated_at: 25,
                 deleted: false,
             },
-            LogicalPublicNameImpactPrecondition::ModelSourceBinding {
-                model_id: 20,
-                source_id: 100,
-                is_default: true,
+            LogicalPublicNameImpactPrecondition::Provider {
+                id: 100,
+                current_version_id: 200,
+                channel_type: ChannelType::Openai,
+                revision: 4,
                 updated_at: 28,
+                deleted: false,
             },
         ]
     }
@@ -744,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn r53_public_name_impact_supports_all_nine_typed_operations_and_roots() {
+    fn channel_public_name_impact_supports_all_eight_typed_operations_and_roots() {
         let cases = [
             (
                 LogicalPublicNameImpactOperation::LogicalRename,
@@ -767,8 +777,8 @@ mod tests {
                 LogicalPublicNameImpactRootKind::Provider,
             ),
             (
-                LogicalPublicNameImpactOperation::ModelSourceConfigReplace,
-                LogicalPublicNameImpactRootKind::Model,
+                LogicalPublicNameImpactOperation::ProviderChannelUpdate,
+                LogicalPublicNameImpactRootKind::Provider,
             ),
             (
                 LogicalPublicNameImpactOperation::PatchVariantUpdate,
@@ -778,17 +788,13 @@ mod tests {
                 LogicalPublicNameImpactOperation::PatchVariantDelete,
                 LogicalPublicNameImpactRootKind::PatchVariant,
             ),
-            (
-                LogicalPublicNameImpactOperation::SourceDelete,
-                LogicalPublicNameImpactRootKind::Source,
-            ),
         ];
 
         for (operation, root_kind) in cases {
             let mut input = impact_input();
             input.operation = operation;
             input.root = root(root_kind, 10);
-            let impact = LogicalPublicNameImpactV1::try_new(input).unwrap();
+            let impact = LogicalPublicNameImpactV2::try_new(input).unwrap();
             assert_eq!(impact.operation(), operation);
             assert_eq!(impact.root().kind, root_kind);
             assert_eq!(impact.added_entries()[0].public_name, "chat-safe");
@@ -799,7 +805,7 @@ mod tests {
 
     #[test]
     fn r53_public_name_impact_diff_is_identity_based_and_keeps_safe_provenance() {
-        let impact = LogicalPublicNameImpactV1::try_new(impact_input()).unwrap();
+        let impact = LogicalPublicNameImpactV2::try_new(impact_input()).unwrap();
         assert_eq!(impact.added_entries()[0].public_name, "chat-safe");
         assert_eq!(impact.removed_entries()[0].public_name, "chat-fast");
         assert_eq!(impact.retained_entries()[0].public_name, "chat");
@@ -812,14 +818,14 @@ mod tests {
 
     #[test]
     fn r53_public_name_impact_fingerprint_is_order_independent_and_guard_complete() {
-        let baseline = LogicalPublicNameImpactV1::try_new(impact_input()).unwrap();
+        let baseline = LogicalPublicNameImpactV2::try_new(impact_input()).unwrap();
         let baseline_fingerprint = baseline.fingerprint().unwrap();
 
         let mut reordered = impact_input();
         reordered.preconditions.reverse();
         reordered.before.families[0].entries.reverse();
         reordered.after.families[0].entries.reverse();
-        let reordered = LogicalPublicNameImpactV1::try_new(reordered).unwrap();
+        let reordered = LogicalPublicNameImpactV2::try_new(reordered).unwrap();
         assert_eq!(baseline_fingerprint, reordered.fingerprint().unwrap());
 
         let assert_guard_changes = |mutate: fn(&mut Vec<LogicalPublicNameImpactPrecondition>)| {
@@ -827,7 +833,7 @@ mod tests {
             mutate(&mut changed.preconditions);
             assert_ne!(
                 baseline_fingerprint,
-                LogicalPublicNameImpactV1::try_new(changed)
+                LogicalPublicNameImpactV2::try_new(changed)
                     .unwrap()
                     .fingerprint()
                     .unwrap()
@@ -838,8 +844,8 @@ mod tests {
             _ => panic!("logical precondition fixture drift"),
         });
         assert_guard_changes(|values| match &mut values[2] {
-            LogicalPublicNameImpactPrecondition::ModelSourceBinding { is_default, .. } => {
-                *is_default = false
+            LogicalPublicNameImpactPrecondition::Provider { revision, .. } => {
+                *revision += 1;
             }
             _ => panic!("binding precondition fixture drift"),
         });
@@ -847,12 +853,42 @@ mod tests {
             LogicalPublicNameImpactPrecondition::PatchVariant { enabled, .. } => *enabled = false,
             _ => panic!("variant precondition fixture drift"),
         });
+        assert_guard_changes(|values| match &mut values[2] {
+            LogicalPublicNameImpactPrecondition::Provider {
+                current_version_id, ..
+            } => *current_version_id += 1,
+            _ => panic!("provider precondition fixture drift"),
+        });
+        assert_guard_changes(|values| match &mut values[2] {
+            LogicalPublicNameImpactPrecondition::Provider { channel_type, .. } => {
+                *channel_type = ChannelType::Gemini
+            }
+            _ => panic!("provider precondition fixture drift"),
+        });
+        assert_guard_changes(|values| match &mut values[0] {
+            LogicalPublicNameImpactPrecondition::PatchVariant {
+                current_version_id, ..
+            } => *current_version_id += 1,
+            _ => panic!("variant precondition fixture drift"),
+        });
+        assert_guard_changes(|values| match &mut values[0] {
+            LogicalPublicNameImpactPrecondition::PatchVariant {
+                request_contract, ..
+            } => *request_contract = ApiRequestContractId::Responses,
+            _ => panic!("variant precondition fixture drift"),
+        });
 
         let encoded = serde_json::to_vec(&baseline).unwrap();
-        assert!(encoded.starts_with(b"{\"contract_version\":1,"));
+        assert_eq!(
+            encoded,
+            include_str!("fixtures/channel_impact_v2.json")
+                .trim_end()
+                .as_bytes()
+        );
+        assert!(encoded.starts_with(b"{\"contract_version\":2,"));
         assert_eq!(
             baseline_fingerprint.as_hex(),
-            "f408138d2fbd20d26cb3c06c8eed79df54a6b7a0cceab8def366b859770d8744"
+            "bcfcd76b3b8e6f3d24706848db4c19ea197f86cd31a9a2d74281cb7e51e37b81"
         );
     }
 
@@ -862,21 +898,21 @@ mod tests {
         let mut invalid = valid.clone();
         invalid.diagnostics = vec![diagnostic("chat", 10, 100, 1000)];
         let base = LogicalPublicNameImpactInput {
-            operation: LogicalPublicNameImpactOperation::SourceDelete,
-            root: root(LogicalPublicNameImpactRootKind::Source, 100),
+            operation: LogicalPublicNameImpactOperation::ProviderDelete,
+            root: root(LogicalPublicNameImpactRootKind::Provider, 100),
             preconditions: Vec::new(),
             before: valid.clone(),
             after: invalid.clone(),
         };
         assert_eq!(
-            LogicalPublicNameImpactV1::try_new(base).unwrap_err(),
+            LogicalPublicNameImpactV2::try_new(base).unwrap_err(),
             LogicalPublicNameImpactError::DiagnosticSetExpanded
         );
 
         let mut replaced = invalid.clone();
         replaced.diagnostics = vec![diagnostic("other", 11, 101, 1001)];
         assert_eq!(
-            LogicalPublicNameImpactV1::try_new(LogicalPublicNameImpactInput {
+            LogicalPublicNameImpactV2::try_new(LogicalPublicNameImpactInput {
                 before: invalid.clone(),
                 after: replaced,
                 ..impact_input()
@@ -895,9 +931,9 @@ mod tests {
         family_changed.entries = family_changed.families[0].entries.clone();
         family_changed.diagnostics = vec![invalid.diagnostics[0].clone()];
         assert_eq!(
-            LogicalPublicNameImpactV1::try_new(LogicalPublicNameImpactInput {
-                operation: LogicalPublicNameImpactOperation::SourceDelete,
-                root: root(LogicalPublicNameImpactRootKind::Source, 100),
+            LogicalPublicNameImpactV2::try_new(LogicalPublicNameImpactInput {
+                operation: LogicalPublicNameImpactOperation::ProviderDelete,
+                root: root(LogicalPublicNameImpactRootKind::Provider, 100),
                 preconditions: Vec::new(),
                 before: two_diagnostics,
                 after: family_changed,
@@ -917,9 +953,9 @@ mod tests {
         let mut after = registry(vec![entry("chat", None), entry("chat-fast", Some("fast"))]);
         after.diagnostics = vec![unrelated];
         assert!(
-            LogicalPublicNameImpactV1::try_new(LogicalPublicNameImpactInput {
-                operation: LogicalPublicNameImpactOperation::SourceDelete,
-                root: root(LogicalPublicNameImpactRootKind::Source, 100),
+            LogicalPublicNameImpactV2::try_new(LogicalPublicNameImpactInput {
+                operation: LogicalPublicNameImpactOperation::ProviderDelete,
+                root: root(LogicalPublicNameImpactRootKind::Provider, 100),
                 preconditions: Vec::new(),
                 before,
                 after,
@@ -930,7 +966,7 @@ mod tests {
         let mut invalid = registry(vec![entry("chat", None)]);
         invalid.diagnostics = vec![diagnostic("chat", 10, 100, 1000)];
         assert!(
-            LogicalPublicNameImpactV1::try_new(LogicalPublicNameImpactInput {
+            LogicalPublicNameImpactV2::try_new(LogicalPublicNameImpactInput {
                 operation: LogicalPublicNameImpactOperation::PatchVariantUpdate,
                 root: root(LogicalPublicNameImpactRootKind::PatchVariant, 1000),
                 preconditions: Vec::new(),

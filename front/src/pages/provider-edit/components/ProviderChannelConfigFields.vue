@@ -1,0 +1,168 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { useI18n } from "vue-i18n";
+
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import type { ChannelDefinition, ChannelType } from "@/services/types";
+import type {
+  ChannelConfigDraft,
+  ChannelConfigValidationIssue,
+} from "../composables/channelContract";
+import { defaultGenerationApi } from "../composables/channelContract";
+
+const props = defineProps<{
+  definitions: ChannelDefinition[];
+  validationIssue?: ChannelConfigValidationIssue | null;
+}>();
+const emit = defineEmits<{ channelChange: [channelType: ChannelType] }>();
+const draft = defineModel<ChannelConfigDraft>({ required: true });
+const { t } = useI18n();
+
+const definition = computed(
+  () =>
+    props.definitions.find(
+      (candidate) => candidate.channel_type === draft.value.channel_type,
+    ) ?? null,
+);
+const defaultApi = computed(() =>
+  definition.value ? defaultGenerationApi(definition.value) : null,
+);
+
+function updateChannelType(value: unknown): void {
+  if (typeof value !== "string") return;
+  emit("channelChange", value as ChannelType);
+}
+</script>
+
+<template>
+  <div class="space-y-4">
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div class="space-y-1.5 sm:col-span-2">
+        <Label class="text-gray-700">
+          {{ t("providerEditPage.channel.type") }}
+          <span class="ml-0.5 text-red-500">*</span>
+        </Label>
+        <Select :model-value="draft.channel_type" @update:model-value="updateChannelType">
+          <SelectTrigger class="w-full">
+            <SelectValue :placeholder="t('providerEditPage.channel.typePlaceholder')" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem
+              v-for="item in definitions"
+              :key="item.channel_type"
+              :value="item.channel_type"
+            >
+              {{ t(`providerEditPage.channel.types.${item.channel_type}`) }}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      <template v-if="definition?.config_shape === 'VERTEX_DEPLOYMENT'">
+        <div class="space-y-1.5">
+          <Label for="channel-project" class="text-gray-700">
+            {{ t("providerEditPage.channel.project") }}
+            <span class="ml-0.5 text-red-500">*</span>
+          </Label>
+          <Input
+            id="channel-project"
+            v-model="draft.project"
+            class="font-mono text-sm"
+            autocomplete="off"
+          />
+          <p v-if="validationIssue?.field === 'project'" class="text-xs text-red-600">
+            {{ t(`providerEditPage.channel.validation.${validationIssue.code}`) }}
+          </p>
+        </div>
+        <div class="space-y-1.5">
+          <Label for="channel-location" class="text-gray-700">
+            {{ t("providerEditPage.channel.location") }}
+            <span class="ml-0.5 text-red-500">*</span>
+          </Label>
+          <Input
+            id="channel-location"
+            v-model="draft.location"
+            class="font-mono text-sm"
+            autocomplete="off"
+            placeholder="global"
+          />
+          <p v-if="validationIssue?.field === 'location'" class="text-xs text-red-600">
+            {{ t(`providerEditPage.channel.validation.${validationIssue.code}`) }}
+          </p>
+        </div>
+      </template>
+
+      <div v-else class="space-y-1.5 sm:col-span-2">
+        <Label for="channel-base-url" class="text-gray-700">
+          {{ t("providerEditPage.channel.apiRoot") }}
+          <span
+            v-if="definition?.config_shape === 'COMPATIBLE_API_ROOT'"
+            class="ml-0.5 text-red-500"
+          >*</span>
+        </Label>
+        <Input
+          id="channel-base-url"
+          v-model="draft.base_url"
+          class="font-mono text-sm"
+          autocomplete="url"
+          :placeholder="definition?.default_base_url || t('providerEditPage.channel.apiRootPlaceholder')"
+        />
+        <p class="text-xs leading-5 text-gray-500">
+          {{
+            definition?.config_shape === "COMPATIBLE_API_ROOT"
+              ? t("providerEditPage.channel.compatibleRootHelp")
+              : t("providerEditPage.channel.knownRootHelp")
+          }}
+        </p>
+        <p v-if="validationIssue?.field === 'base_url'" class="text-xs text-red-600">
+          {{ t(`providerEditPage.channel.validation.${validationIssue.code}`) }}
+        </p>
+      </div>
+    </div>
+
+    <div class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
+      <div>
+        <Label for="channel-use-proxy" class="cursor-pointer text-gray-700">
+          {{ t("providerEditPage.labelUseProxy") }}
+        </Label>
+        <p class="mt-1 text-xs text-gray-500">
+          {{ t("providerEditPage.channel.proxyHelp") }}
+        </p>
+      </div>
+      <Switch id="channel-use-proxy" v-model="draft.use_proxy" />
+    </div>
+
+    <dl v-if="definition" class="grid grid-cols-1 gap-3 border-t border-gray-100 pt-4 sm:grid-cols-2">
+      <div>
+        <dt class="text-xs text-gray-500">{{ t("providerEditPage.channel.credentialForm") }}</dt>
+        <dd class="mt-1 text-sm text-gray-900">
+          {{ t(`providerEditPage.channel.credentials.${definition.credential_form}`) }}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-xs text-gray-500">{{ t("providerEditPage.channel.defaultCheckApi") }}</dt>
+        <dd class="mt-1 font-mono text-xs text-gray-700">
+          {{ defaultApi ? t(`providerEditPage.channel.apis.${defaultApi.id}`) : "" }}
+        </dd>
+      </div>
+      <div class="sm:col-span-2">
+        <dt class="text-xs text-gray-500">{{ t("providerEditPage.channel.availableApis") }}</dt>
+        <dd class="mt-2 flex flex-wrap gap-1.5">
+          <Badge v-for="api in definition.apis" :key="api.id" variant="outline" class="font-mono text-xs">
+            {{ t(`providerEditPage.channel.apis.${api.id}`) }}
+          </Badge>
+        </dd>
+      </div>
+    </dl>
+  </div>
+</template>

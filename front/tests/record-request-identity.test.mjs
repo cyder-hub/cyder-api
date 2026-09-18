@@ -30,7 +30,9 @@ test("Provider Credential filter and historical credential labels use the termin
   assert.match(filters, /filters\.provider_credential_id/);
   assert.match(filters, /providerCredentialIdLabel/);
   assert.doesNotMatch(filters, /providerKeyIdLabel/);
-  assert.doesNotMatch(overview, /providerCredentialId|providerCredentialMask|provider_credential/);
+  assert.match(overview, /channel_api\?\.provider_credential/);
+  assert.match(overview, /key_prefix[\s\S]*key_last4/);
+  assert.doesNotMatch(overview, /providerCredentialId|providerCredentialMask/);
   for (const messages of [en, zh]) {
     assert.ok(messages.recordPage.filter.providerCredentialIdLabel);
     assert.ok(messages.recordPage.detail.fields.providerCredentialId);

@@ -52,21 +52,6 @@ pub(super) async fn sync_stream_usage_to_evidence_context(
     transformer: &mut StreamTransformer,
     usage_required: bool,
 ) {
-    if let Some(observation) = transformer
-        .take_reported_cost_observation(usage_required, Utc::now().timestamp_millis().max(0))
-    {
-        let context = evidence_context.lock().await;
-        if !context
-            .evidence
-            .apply_reported_cost_observation(&observation)
-        {
-            crate::warn_event!(
-                "cost.reported_stream_observation_not_applied",
-                reason = "profile_mismatch_duplicate_or_terminal",
-            );
-        }
-    }
-
     if usage_required {
         match transformer.materialized_output_image_count() {
             Ok(Some(quantity)) => {
@@ -209,7 +194,7 @@ pub(super) fn is_downstream_terminal_event(
         return false;
     };
     match downstream_protocol {
-        DownstreamProtocol::Openai => false,
+        DownstreamProtocol::Openai => data.get("error").is_some(),
         DownstreamProtocol::Responses => {
             event.event.as_deref() == Some("error")
                 || matches!(

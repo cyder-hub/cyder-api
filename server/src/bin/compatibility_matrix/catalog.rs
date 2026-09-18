@@ -7,10 +7,8 @@ struct CompatibilityMatrix {
     downstream_error_contracts: DownstreamErrorContracts,
     evidence: Vec<Evidence>,
     transform_runtime_contract: TransformRuntimeContract,
-    upstream_source_contract: UpstreamSourceContract,
-    upstream_source_profiles: Vec<UpstreamSourceProfileContract>,
-    openai_wire_profiles: Vec<OpenAiWireProfileContract>,
-    gemini_wire_contract: GeminiWireContract,
+    channel_contract: ChannelContract,
+    channels: Vec<ChannelCompatibilityContract>,
     usage_fact_contract: UsageFactCompatibilityContract,
     routes: Vec<RouteContract>,
     generation_cells: Vec<GenerationCell>,
@@ -153,7 +151,7 @@ struct UnknownFieldPolicy {
     unknown_tagged_semantics: String,
     registered_conflicts: String,
     full_second_schema_audit: bool,
-    strict_target_profile_exception: String,
+    strict_target_contract_exception: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -197,125 +195,46 @@ enum EvidenceKind {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UpstreamSourceContract {
+struct ChannelContract {
     owner: String,
-    source_cardinality: String,
-    source_identity: String,
-    aggregate_field: String,
-    source_state: String,
-    default_semantics: String,
-    profile_mutability: String,
-    family_uniqueness: String,
-    disabled_source_reserves_family: bool,
-    deleted_source_releases_family: bool,
+    instance_owner: String,
+    api_owner: String,
+    api_mutability: String,
     selection_order: Vec<String>,
-    no_fallback_after_selection: bool,
+    no_retry_or_fallback: bool,
     credential_scope: String,
     credential_representation: String,
     model_scope: String,
-    model_owner: String,
     request_patch_scope: String,
-    reasoning_scope: String,
-    config_owner: String,
+    portable_state: String,
     evidence: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpstreamSourceProfileContract {
-    profile_type: UpstreamProfileType,
-    upstream_protocol: UpstreamProtocol,
-    dialect: String,
-    auth: String,
-    endpoint: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct OpenAiWireProfileContract {
-    profile_type: UpstreamProfileType,
-    base_url_requirement: BaseUrlRequirement,
+struct ChannelCompatibilityContract {
+    channel_type: ChannelType,
+    rules_version: u32,
+    credential_form: String,
+    config_shape: String,
     default_base_url: Option<String>,
-    base_url_customizable: bool,
-    auth: String,
-    chat: OpenAiWireOperationContract,
-    embeddings: OpenAiWireOperationContract,
-    rerank: OpenAiWireOperationContract,
-    evidence: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum BaseUrlRequirement {
-    OptionalWithDefault,
-    Required,
-}
-
-impl BaseUrlRequirement {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::OptionalWithDefault => "optional_with_default",
-            Self::Required => "required",
-        }
-    }
+    allows_base_url_override: bool,
+    apis: Vec<ChannelApiCompatibilityContract>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct OpenAiWireOperationContract {
-    availability: OperationAvailability,
-    default_enabled: bool,
-    field_policy: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct GeminiWireContract {
-    profiles: Vec<GeminiWireProfileContract>,
-    operations: Vec<GeminiWireOperationContract>,
-    downstream_surface: GeminiDownstreamSurfaceContract,
-    evidence: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct GeminiWireProfileContract {
-    profile_type: UpstreamProfileType,
+struct ChannelApiCompatibilityContract {
+    api_id: ChannelApiId,
+    request_contract: String,
+    operation: RequestOperation,
+    upstream_protocol: UpstreamProtocol,
+    supports_streaming: bool,
+    default_generation: bool,
     auth: String,
     endpoint: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct GeminiWireOperationContract {
-    action: String,
-    suffix: String,
-    query: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct GeminiDownstreamSurfaceContract {
-    exposed: Vec<String>,
-    prohibited: Vec<String>,
-    models_execution: String,
-    count_tokens_allowed_upstreams: Vec<UpstreamProtocol>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum OperationAvailability {
-    Configurable,
-    Unsupported,
-}
-
-impl OperationAvailability {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Configurable => "configurable",
-            Self::Unsupported => "unsupported",
-        }
-    }
+    constraint_policy: String,
+    response_adapter: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -573,4 +492,3 @@ impl UtilityVerificationStatus {
         }
     }
 }
-

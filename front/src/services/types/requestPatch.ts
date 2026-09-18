@@ -1,12 +1,33 @@
 import type { JsonValue } from "./shared";
+import type { ChannelType } from "./providers";
 import type { LogicalPublicNameImpact } from "./publicNames";
+
+export type ApiRequestContractId =
+  | "CHAT_COMPLETIONS"
+  | "RESPONSES"
+  | "ANTHROPIC_MESSAGES"
+  | "GEMINI_GENERATE_CONTENT"
+  | "GEMINI_COUNT_TOKENS"
+  | "OPENAI_EMBEDDINGS"
+  | "COMPATIBLE_RERANK";
+
+export type PatchCapableRequestContract =
+  | "CHAT_COMPLETIONS"
+  | "RESPONSES"
+  | "ANTHROPIC_MESSAGES"
+  | "GEMINI_GENERATE_CONTENT";
 
 export type RequestPatchPlacement = "HEADER" | "QUERY" | "BODY";
 export type RequestPatchOperation = "SET" | "REMOVE";
+export type RequestPatchApplicability =
+  | "APPLICABLE"
+  | "UNSUPPORTED_REQUEST_CONTRACT"
+  | "DUPLICATE_SCOPE"
+  | "INVALID_RULES";
 export type RequestPatchVariantOrigin =
-  | "SourceBase"
+  | "ProviderBase"
   | "ModelBase"
-  | "SourceSuffix"
+  | "ProviderSuffix"
   | "ModelSuffix";
 export type RequestPatchExplainStatus =
   | "Effective"
@@ -14,16 +35,33 @@ export type RequestPatchExplainStatus =
   | "Conflicted"
   | "Masked"
   | "Dormant";
+export type ChannelParameterRuleId =
+  | "TemperatureRange"
+  | "ProbabilityRange"
+  | "PositiveInteger"
+  | "NonNegativeInteger"
+  | "GeminiOpenaiTokenBiasUnsupported"
+  | "InvalidRuleJson"
+  | "RuleBudget"
+  | "KnownParameterShape";
+
+export interface ChannelParameterViolation {
+  rule_id: ChannelParameterRuleId;
+  target: string;
+}
 
 export interface RequestPatchVariant {
   id: number;
-  source_id: number;
+  provider_id: number;
+  request_contract: ApiRequestContractId;
   model_id: number | null;
   current_version_id: number;
   current_suffix: string | null;
   revision: number;
   is_enabled: boolean;
   expose_in_models: boolean;
+  applicability: RequestPatchApplicability;
+  parameter_violations: ChannelParameterViolation[];
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
@@ -56,52 +94,21 @@ export interface RequestPatchRuleInput {
 }
 
 export interface RequestPatchVariantInput {
-  source_id: number;
-  model_id?: number | null;
-  suffix?: string | null;
+  provider_id: number;
+  request_contract: ApiRequestContractId;
+  model_id: number | null;
+  suffix: string | null;
   enabled: boolean;
   expose_in_models: boolean;
   rules: RequestPatchRuleInput[];
 }
 
 export interface RequestPatchVariantListResponse {
-  source_id: number;
+  provider_id: number;
   model_id: number | null;
   variants: RequestPatchVariantAggregate[];
   variant_count: number;
   rule_count: number;
-}
-
-export interface ModelRequestPatchOverviewResponse {
-  model_id: number;
-  variants: RequestPatchVariantAggregate[];
-  variant_count: number;
-  rule_count: number;
-}
-
-export interface RequestPatchPreviewConflict {
-  existing_variant_id: number;
-  existing_model_id: number | null;
-  existing_suffix: string | null;
-  placement: RequestPatchPlacement;
-  candidate_target: string;
-  existing_target: string;
-  reason: string;
-}
-
-export interface RequestPatchVariantPreview {
-  suffix: string | null;
-  rule_count: number;
-  conflicts: RequestPatchPreviewConflict[];
-  affected_model_count: number;
-  valid: boolean;
-  failure_reason: string | null;
-}
-
-export interface RequestPatchPreviewResponse {
-  historical_snapshot: boolean;
-  preview: RequestPatchVariantPreview;
-  evaluation: RequestPatchEvaluation | null;
 }
 
 export type RequestPatchMutationOperation = "CREATE" | "REPLACE" | "DELETE";
@@ -112,12 +119,7 @@ export type RequestPatchMutationClassification =
 
 export type RequestPatchMutationPreviewPayload =
   | { operation: "CREATE"; input: RequestPatchVariantInput }
-  | {
-      operation: "REPLACE";
-      variant_id: number;
-      expected_revision: number;
-      input: RequestPatchVariantInput;
-    }
+  | { operation: "REPLACE"; variant_id: number; input: RequestPatchVariantInput }
   | { operation: "DELETE"; variant_id: number };
 
 export type RequestPatchMutationApplyPayload =
@@ -125,22 +127,20 @@ export type RequestPatchMutationApplyPayload =
       operation: "CREATE";
       variant_id: number;
       input: RequestPatchVariantInput;
-      contract_version: 1;
+      contract_version: 2;
       state_fingerprint: string;
     }
   | {
       operation: "REPLACE";
       variant_id: number;
-      expected_revision: number;
       input: RequestPatchVariantInput;
-      contract_version: 1;
+      contract_version: 2;
       state_fingerprint: string;
     }
   | {
       operation: "DELETE";
       variant_id: number;
-      expected_revision: number;
-      contract_version: 1;
+      contract_version: 2;
       state_fingerprint: string;
     };
 
@@ -151,11 +151,19 @@ export interface RequestPatchMutationPreview {
   state_fingerprint: string;
 }
 
+export interface RequestPatchRuleIdentity {
+  variant_id: number;
+  version_id: number;
+  rule_ordinal: number;
+}
+
 export interface RequestPatchLayerState {
   origin: RequestPatchVariantOrigin;
   variant_id: number | null;
   version_id: number | null;
   enabled: boolean;
+  applicability: RequestPatchApplicability;
+  applicability_violations: ChannelParameterViolation[];
   rule_count: number;
   expose_in_models: boolean;
   status: RequestPatchExplainStatus;
@@ -175,17 +183,8 @@ export interface RequestPatchEffectiveRule {
   description: string | null;
 }
 
-export interface RequestPatchExplainRule {
+export interface RequestPatchExplainRule extends RequestPatchRule {
   variant_id: number;
-  version_id: number;
-  ordinal: number;
-  placement: RequestPatchPlacement;
-  target: string;
-  operation: RequestPatchOperation;
-  value_json: string | null;
-  description: string | null;
-  created_at: number;
-  updated_at: number;
 }
 
 export interface RequestPatchExplainEntry {
@@ -212,14 +211,11 @@ export interface RequestPatchConflict {
   reason: string;
 }
 
-export interface RequestPatchRuleIdentity {
-  variant_id: number;
-  version_id: number;
-  rule_ordinal: number;
-}
-
 export interface RequestPatchEvaluation {
-  source_id: number;
+  provider_id: number;
+  request_contract: ApiRequestContractId;
+  applicability: RequestPatchApplicability;
+  applicability_violations: ChannelParameterViolation[];
   model_id: number | null;
   suffix: string | null;
   layers: RequestPatchLayerState[];
@@ -233,8 +229,10 @@ export interface RequestPatchEvaluation {
 }
 
 export interface RequestPatchExplainResponse {
-  historical_snapshot: boolean;
-  source_id: number;
+  historical_snapshot: false;
+  provider_id: number;
+  channel_type: ChannelType;
+  request_contract: ApiRequestContractId;
   model_id: number | null;
   suffix: string | null;
   evaluation: RequestPatchEvaluation;

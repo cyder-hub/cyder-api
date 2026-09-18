@@ -2,21 +2,24 @@ use super::*;
 
 use cyder_database::api_key::{ApiKeyIssuance, CreateApiKeyPayload};
 use cyder_database::manager_auth::{ManagerCredential, NewManagerCredential};
-use cyder_database::provider::NewUpstreamSource;
 use cyder_database::provider::{
     NewProvider, NewProviderApiKey, ProviderApiKeyRepository, StoredProviderApiKey,
 };
 use cyder_database::{TestDatabase, runtime::DatabaseRuntime};
 use cyder_domain::auth::MANAGER_ID;
-use cyder_domain::enums::{Action, ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::channel::{
+    CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
+    KnownApiRootConfig,
+};
+use cyder_domain::enums::{Action, ProviderApiKeyMode};
 use cyder_domain::provider::Provider;
 use std::env;
 
 const KEY_A: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const KEY_B: &str = "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
 const KEY_C: &str = "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f";
-const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-const POSTGRES_SMOKE_DATABASE: &str = "cyder_r1_migration_smoke";
+const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+const POSTGRES_SMOKE_DATABASE: &str = "cyder_schema_test";
 
 fn rotation_config(mode: DownstreamSecretMode) -> SecretEncryptionConfig {
     serde_yaml::from_str(&format!(
@@ -183,7 +186,7 @@ async fn load_manager_totp_secret(database: &DatabaseRuntime) -> EncryptedSecret
 }
 
 async fn create_test_provider(database: &DatabaseRuntime, id: i64) -> Provider {
-    cyder_database::provider::ProviderRepository::create_optional(
+    cyder_database::provider::ProviderRepository::create(
         database,
         &NewProvider {
             id,
@@ -192,20 +195,14 @@ async fn create_test_provider(database: &DatabaseRuntime, id: i64) -> Provider {
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://api.example.com/v1".to_string()),
+                use_proxy: false,
+            }),
         },
-        Some(&NewUpstreamSource {
-            id,
-            provider_id: id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://api.example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
-        }),
     )
     .await
     .expect("test provider should create")
@@ -225,6 +222,7 @@ async fn create_test_provider_secret(
         &NewProviderApiKey {
             id,
             provider_id,
+            credential_form: ChannelCredentialForm::ApiKey,
             description: Some("startup rotation".to_string()),
             key_prefix: value.chars().take(4).collect(),
             key_last4: value
@@ -614,6 +612,7 @@ async fn provider_failure_rolls_back_downstream_rotation_and_preserves_previous_
         "provider-value",
     )
     .await;
+    let mut startup = context.startup_connection();
     context
         .execute_sqlite_batch("DROP TRIGGER trg_provider_credential_lifecycle;")
         .await
@@ -628,7 +627,7 @@ async fn provider_failure_rolls_back_downstream_rotation_and_preserves_previous_
     .expect("provider HMAC should tamper");
 
     let config = rotation_config(DownstreamSecretMode::Recoverable);
-    let error = prepare_with_context(&context, &config)
+    let error = prepare_secrets_before_startup(&config, &mut startup)
         .expect_err("provider HMAC mismatch must reject startup");
     assert!(format!("{error:?}").contains("reason=hmac_mismatch"));
     assert_eq!(
@@ -650,7 +649,7 @@ async fn provider_failure_rolls_back_downstream_rotation_and_preserves_previous_
     .await
     .expect("provider HMAC should repair");
 
-    let retry = prepare_with_context(&context, &config)
+    let retry = prepare_secrets_before_startup(&config, &mut startup)
         .expect("same config should retry after provider repair");
     assert_eq!(retry.downstream.rotated, 1);
     assert_eq!(retry.provider.current, 1);
@@ -675,6 +674,7 @@ async fn assert_sqlite_provider_secret_failure(
         "strict-provider-secret",
     )
     .await;
+    let mut startup = context.startup_connection();
     if !mutation_sql.is_empty() {
         context
             .execute_sqlite_batch(format!(
@@ -687,7 +687,7 @@ async fn assert_sqlite_provider_secret_failure(
         "downstream_mode: one_time\nencryption_key: '{KEY_A}'\n"
     ))
     .expect("current-only config should parse");
-    let error = prepare_with_context(&context, &config)
+    let error = prepare_secrets_before_startup(&config, &mut startup)
         .expect_err("invalid provider secret must reject startup");
     let message = format!("{error:?}");
     assert!(
@@ -747,6 +747,7 @@ async fn startup_rotation_database_error_rolls_back_all_prior_updates() {
     store_encrypted_secret(&database, first_id, &first_before).await;
     store_encrypted_secret(&database, second_id, &second_before).await;
 
+    let mut startup = context.startup_connection();
     context
         .execute_sqlite_batch(format!(
             "CREATE TRIGGER reject_second_secret_rotation
@@ -761,7 +762,7 @@ async fn startup_rotation_database_error_rolls_back_all_prior_updates() {
 
     let config = rotation_config(DownstreamSecretMode::Recoverable);
     assert!(
-        prepare_with_context(&context, &config).is_err(),
+        prepare_secrets_before_startup(&config, &mut startup).is_err(),
         "database failure should fail startup rotation"
     );
     assert_eq!(

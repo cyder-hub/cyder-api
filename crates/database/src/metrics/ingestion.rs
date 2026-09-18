@@ -444,7 +444,7 @@ fn validate_request_delta(delta: &MetricRequestRollupMinute) -> DbResult<()> {
                 | "API_KEY"
                 | "PROVIDER"
                 | "MODEL"
-                | "SOURCE"
+                | "PROVIDER_API"
                 | "PROVIDER_CREDENTIAL"
                 | "PROVIDER_MODEL"
         )
@@ -455,7 +455,7 @@ fn validate_request_delta(delta: &MetricRequestRollupMinute) -> DbResult<()> {
         && delta.scope_label.is_none()
         && delta.label_received_at.is_none()
         && delta.label_request_record_id.is_none();
-    let historical_shape = delta.scope_id.len() <= 64
+    let historical_shape = delta.scope_id.len() <= 96
         && !delta.scope_id.is_empty()
         && delta
             .scope_label
@@ -641,6 +641,87 @@ mod tests {
             created_at: 10,
             updated_at: 10,
         }
+    }
+
+    #[test]
+    fn request_rollup_accepts_provider_api_scope_and_rejects_retired_source_scope() {
+        let mut delta = request_delta("frozen-api", 90_000, 9);
+        delta.scope_type = "PROVIDER_API".into();
+        delta.scope_id = "7:OPENAI:chat_completions".into();
+        assert!(validate_request_delta(&delta).is_ok());
+        delta.scope_type = "SOURCE".into();
+        assert!(validate_request_delta(&delta).is_err());
+        delta.scope_type = "PROVIDER_API".into();
+        delta.scope_id = "a".repeat(96);
+        assert!(validate_request_delta(&delta).is_ok());
+        delta.scope_id.push('a');
+        assert!(validate_request_delta(&delta).is_err());
+    }
+
+    #[tokio::test]
+    async fn retired_source_delta_rolls_back_marker_and_provider_api_retry_is_idempotent() {
+        use crate::request_record::{RequestRecordRepository, success_record_fixture};
+        let database = crate::TestDatabase::new_sqlite_default("metrics-api-scope.sqlite").await;
+        database.seed_terminal_evidence_identity_fixture().await;
+        let request_id = "fbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c";
+        RequestRecordRepository::insert(&database, &success_record_fixture(request_id, 90_000))
+            .await
+            .unwrap();
+        let stored = RequestRecordRepository::get_by_request_id(&database, request_id)
+            .await
+            .unwrap();
+        let marker = MetricIngestedRequestRecord {
+            request_record_id: stored.record_id(),
+            ingested_at: 90_100,
+        };
+        let mut delta = request_delta("frozen-api", 90_000, stored.record_id());
+        delta.scope_type = "SOURCE".into();
+        delta.scope_id = "201:OPENAI:chat_completions".into();
+        assert!(
+            ingest_metric_rollups(&database, &marker, &[delta.clone()], &[], &[])
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            count_ingested_request_record_markers(&database)
+                .await
+                .unwrap(),
+            0,
+            "invalid scope must not leave a deduplication marker blocking repair"
+        );
+        delta.scope_type = "PROVIDER_API".into();
+        assert!(
+            ingest_metric_rollups(&database, &marker, &[delta.clone()], &[], &[])
+                .await
+                .unwrap()
+        );
+        assert!(
+            !ingest_metric_rollups(&database, &marker, &[delta], &[], &[])
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            count_ingested_request_record_markers(&database)
+                .await
+                .unwrap(),
+            1
+        );
+        #[derive(diesel::QueryableByName)]
+        struct Counts {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            request_count: i64,
+        }
+        let request_count = database.runtime().run_db(DatabaseWorkload::Foreground, |connection| {
+            Box::pin(async move {
+                async_db_execute!(connection as conn, no_models, {
+                    diesel_async::RunQueryDsl::get_result::<Counts>(
+                        diesel::sql_query("SELECT request_count FROM metric_request_rollup_minute WHERE scope_type='PROVIDER_API' AND scope_id='201:OPENAI:chat_completions'"),
+                        &mut **conn,
+                    ).await.map(|row| row.request_count).map_err(PersistenceError::from)
+                })
+            })
+        }).await.unwrap();
+        assert_eq!(request_count, 1, "duplicate ingest never doubles a request");
     }
 
     #[test]

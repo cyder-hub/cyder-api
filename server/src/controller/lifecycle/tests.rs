@@ -26,6 +26,7 @@ use crate::{
     },
 };
 use cyder_database::TestDatabase;
+use cyder_domain::logical_model::lifecycle::LIFECYCLE_CONTRACT_VERSION;
 
 async fn fixture(name: &str) -> (TestDatabase, Arc<AppState>) {
     let database = TestDatabase::new_sqlite_default(name).await;
@@ -41,11 +42,12 @@ async fn fixture(name: &str) -> (TestDatabase, Arc<AppState>) {
                 (50, 10050, 'provider-delete-http', 'Provider Delete HTTP', 0, NULL, 1, 1);
              INSERT INTO provider_version (
                 id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
+                credential_selection_mode, created_at, channel_type,
+                config_structure_version, config_json
              ) VALUES
-                (10010, 10, 1, 'Lifecycle HTTP', TRUE, 'QUEUE', NULL, 1),
-                (10030, 30, 1, 'Model Delete HTTP', TRUE, 'QUEUE', NULL, 1),
-                (10050, 50, 1, 'Provider Delete HTTP', TRUE, 'QUEUE', NULL, 1);
+                (10010, 10, 1, 'Lifecycle HTTP', TRUE, 'QUEUE', 1, 'OPENAI_COMPATIBLE', 1, json_object('base_url', 'https://lifecycle.example/v1', 'use_proxy', json('false'))),
+                (10030, 30, 1, 'Model Delete HTTP', TRUE, 'QUEUE', 1, 'OPENAI_COMPATIBLE', 1, json_object('base_url', 'https://model-delete.example/v1', 'use_proxy', json('false'))),
+                (10050, 50, 1, 'Provider Delete HTTP', TRUE, 'QUEUE', 1, 'OPENAI_COMPATIBLE', 1, json_object('base_url', 'https://provider-delete.example/v1', 'use_proxy', json('false')));
              INSERT INTO model (
                 id, provider_id, current_version_id, current_public_name, model_kind,
                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
@@ -56,12 +58,12 @@ async fn fixture(name: &str) -> (TestDatabase, Arc<AppState>) {
                 (51, 50, 10051, 'delete-provider-model', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
+                is_enabled, direct_access_enabled, created_at
              ) VALUES
-                (10020, 20, 10, 1, 'physical-a', 'physical-a', 'INHERIT_ALL', TRUE, TRUE, 1),
-                (10021, 21, 10, 1, 'physical-b', 'physical-b', 'INHERIT_ALL', TRUE, TRUE, 1),
-                (10031, 31, 30, 1, 'delete-model', 'delete-model', 'INHERIT_ALL', TRUE, TRUE, 1),
-                (10051, 51, 50, 1, 'delete-provider-model', 'delete-provider-model', 'INHERIT_ALL', TRUE, TRUE, 1);
+                (10020, 20, 10, 1, 'physical-a', 'physical-a', TRUE, TRUE, 1),
+                (10021, 21, 10, 1, 'physical-b', 'physical-b', TRUE, TRUE, 1),
+                (10031, 31, 30, 1, 'delete-model', 'delete-model', TRUE, TRUE, 1),
+                (10051, 51, 50, 1, 'delete-provider-model', 'delete-provider-model', TRUE, TRUE, 1);
              INSERT INTO logical_model (
                 id, current_version_id, current_public_name, model_kind, description,
                 revision, deleted_at, created_at, updated_at
@@ -184,7 +186,7 @@ async fn lifecycle_routes_cover_quick_switch_and_three_deletion_families() {
         Some(json!({
             "target_model_id": 21,
             "expected_revision": 0,
-            "contract_version": 2,
+            "contract_version": LIFECYCLE_CONTRACT_VERSION,
             "state_fingerprint": switch_fingerprint
         })),
     )
@@ -214,7 +216,7 @@ async fn lifecycle_routes_cover_quick_switch_and_three_deletion_families() {
             Method::POST,
             format!("/{root}/{id}/deletion/apply"),
             Some(json!({
-                "contract_version": 2,
+                "contract_version": LIFECYCLE_CONTRACT_VERSION,
                 "state_fingerprint": fingerprint
             })),
         )
@@ -243,7 +245,7 @@ async fn lifecycle_routes_cover_quick_switch_and_three_deletion_families() {
         Method::POST,
         "/logical_model/40/deletion/apply",
         Some(json!({
-            "contract_version": 2,
+            "contract_version": LIFECYCLE_CONTRACT_VERSION,
             "state_fingerprint": fingerprint
         })),
     )
@@ -315,7 +317,7 @@ async fn lifecycle_routes_are_strict_and_root_delete_is_retired_without_writes()
         Method::POST,
         "/logical_model/40/deletion/apply",
         Some(json!({
-            "contract_version": 2,
+            "contract_version": LIFECYCLE_CONTRACT_VERSION,
             "state_fingerprint": fingerprint
         })),
     )
@@ -343,7 +345,7 @@ async fn lifecycle_routes_are_strict_and_root_delete_is_retired_without_writes()
         Method::POST,
         "/logical_model/40/deletion/apply",
         Some(json!({
-            "contract_version": 2,
+            "contract_version": LIFECYCLE_CONTRACT_VERSION,
             "state_fingerprint": "A".repeat(64)
         })),
     )

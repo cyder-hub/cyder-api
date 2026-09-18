@@ -22,12 +22,12 @@ fn all_public_downstreams_insert_openai_stream_usage_on_the_final_target() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            let source_id = if fixture.profile_type != UpstreamProfileType::Openai {
+            let source_id = if fixture.channel_type != ChannelType::OpenaiCompatible {
                 router
-                    .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                    .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                     .await
             } else {
-                router.source_id
+                router.provider_id
             };
 
             let response = router
@@ -40,7 +40,7 @@ fn all_public_downstreams_insert_openai_stream_usage_on_the_final_target() {
                 .expect("stream response should complete");
             if status != StatusCode::OK {
                 let log = router
-                    .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
+                    .wait_for_record_for_provider(source_id, RequestRecordStatus::Error)
                     .await;
                 panic!(
                     "{name}: status={status}, response={}, operator={:?}",
@@ -64,7 +64,7 @@ fn all_public_downstreams_insert_openai_stream_usage_on_the_final_target() {
                 "{name}: final OpenAI target must request usage"
             );
             let log = router
-                .wait_for_record_for_source(source_id, RequestRecordStatus::Success)
+                .wait_for_record_for_provider(source_id, RequestRecordStatus::Success)
                 .await;
             let usage_fact =
                 cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -190,6 +190,9 @@ fn explicit_false_openai_stream_usage_is_overridden_before_send() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
+            .await;
         let mut request = fixture.stream.downstream_request.clone();
         request["stream_options"] = json!({"include_usage": false});
 

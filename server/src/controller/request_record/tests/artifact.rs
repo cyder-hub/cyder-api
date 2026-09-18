@@ -327,7 +327,7 @@ async fn evidence_runtime_projection_is_bounded_low_cardinality_and_rejects_quer
             "worker_panics",
         ]
     );
-    assert_eq!(data["evidence_schema_version"], 14);
+    assert_eq!(data["evidence_schema_version"], 15);
     assert_eq!(data["lifecycle"], "OPEN");
     assert_eq!(data["accepting"], true);
     assert_eq!(data["degraded"], true);
@@ -807,9 +807,13 @@ async fn artifact_content_maps_all_preflight_failures_to_numeric_safe_errors() {
     .await;
 
     let streaming_request_id = "5b1cc9e5-12f7-45eb-a020-71a0b742fef5";
-    let mut streaming_record = success_record_fixture(streaming_request_id, 1_700_000_020_050);
-    streaming_record.actual_response_mode = ActualResponseMode::Streaming;
-    streaming_record.outcome.visibility = ResponseVisibility::BodyStarted;
+    let mut streaming_input =
+        success_record_fixture(streaming_request_id, 1_700_000_020_050).into_input_for_test();
+    streaming_input.stream_mode = RequestStreamMode::Streaming;
+    streaming_input.actual_response_mode = ActualResponseMode::Streaming;
+    streaming_input.outcome.visibility = ResponseVisibility::BodyStarted;
+    let streaming_record = cyder_domain::request_evidence::RequestRecord::try_new(streaming_input)
+        .expect("streaming Artifact availability fixture should be valid");
     RequestRecordRepository::insert(&app_state.database(), &streaming_record)
         .await
         .unwrap();
@@ -913,7 +917,7 @@ async fn artifact_content_maps_all_preflight_failures_to_numeric_safe_errors() {
     let failed_request_id = "6a1cc9e5-12f7-45eb-a020-71a0b742fef6";
     let failed_record = success_record_fixture(failed_request_id, 1_700_000_020_100);
     let failed_manifest = ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
-        request_id: failed_record.request_id.clone(),
+        request_id: failed_record.request_id().clone(),
         artifact_kind: ArtifactKindV4::DownstreamResponse,
         failure_code: ArtifactFailureCodeV4::WriterUnavailable,
         content_type: ArtifactContentTypeV4::Json,
@@ -922,13 +926,7 @@ async fn artifact_content_maps_all_preflight_failures_to_numeric_safe_errors() {
         captured_at: 1_700_000_020_101,
     })
     .unwrap();
-    let failed_envelope = EvidenceEnvelopeV11::try_new(
-        failed_record.request_id.clone(),
-        failed_record,
-        Vec::new(),
-        vec![failed_manifest],
-    )
-    .unwrap();
+    let failed_envelope = current_envelope(failed_record, Vec::new(), vec![failed_manifest], None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &failed_envelope)
         .await
         .unwrap();

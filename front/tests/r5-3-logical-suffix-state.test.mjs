@@ -15,20 +15,20 @@ function entry(publicName, suffix = null) {
     base_name: "stable-chat",
     suffix,
     provenance: suffix
-      ? [{ source_id: 7, variant_id: 19, kind: "source_suffix" }]
+      ? [{ provider_id: 7, request_contract: "RESPONSES", variant_id: 19, kind: "provider_suffix" }]
       : [],
   };
 }
 
 function impact({ added = [], removed = [], retained = [entry("stable-chat")] } = {}) {
   return {
-    contract_version: 1,
+    contract_version: 2,
     operation: "PATCH_VARIANT_UPDATE",
     root: {
       kind: "PATCH_VARIANT",
       id: 19,
       affected_logical_model_ids: [41],
-      affected_source_ids: [7],
+      affected_provider_ids: [7],
       affected_variant_ids: [19],
     },
     preconditions: [],
@@ -56,7 +56,7 @@ test("public-name impact classification is derived only from authoritative delta
     removedCount: 0,
     retainedCount: 1,
     affectedLogicalModelCount: 1,
-    affectedSourceCount: 1,
+    affectedProviderCount: 1,
     affectedVariantCount: 1,
     diagnosticCount: 0,
   });
@@ -70,7 +70,7 @@ test("diagnostic identity is stable without serializing diagnostic reasons", () 
         public_name: "stable-chat-fast",
         logical_model_ids: [41, 42],
         suffixes: ["fast"],
-        source_ids: [7],
+        provider_ids: [7],
         variant_ids: [19],
       },
       reason: { value_json: "must-not-be-rendered" },
@@ -87,13 +87,13 @@ test("public-name stale and committed errors enter the shared lifecycle states",
         code: 1214,
         symbol: "PUBLIC_NAME_STATE_CONFLICT",
         reason: "STATE_CHANGED",
-        root: { type: "SOURCE", id: 7 },
+        root: { type: "PATCH_VARIANT", id: 19 },
       },
     },
   });
   assert.deepEqual(stale.stateConflict, {
     operation: null,
-    root: { type: "SOURCE", id: 7 },
+    root: { type: "PATCH_VARIANT", id: 19 },
   });
 
   const committed = normalizeLifecycleError({

@@ -10,45 +10,68 @@ impl ProviderApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        use provider_credential as provider_api_key;
-                        let query = diesel::insert_into(provider_api_key::table)
-                            .values((
-                                provider_api_key::dsl::id.eq(new_key.id),
-                                provider_api_key::dsl::provider_id.eq(new_key.provider_id),
-                                provider_api_key::dsl::description.eq(new_key.description),
-                                provider_api_key::dsl::key_prefix.eq(new_key.key_prefix),
-                                provider_api_key::dsl::key_last4.eq(new_key.key_last4),
-                                provider_api_key::dsl::secret_ciphertext
-                                    .eq(Some(new_key.encrypted_secret.ciphertext().to_vec())),
-                                provider_api_key::dsl::secret_nonce
-                                    .eq(Some(new_key.encrypted_secret.nonce().to_vec())),
-                                provider_api_key::dsl::secret_format_version
-                                    .eq(Some(new_key.encrypted_secret.format_version())),
-                                provider_api_key::dsl::secret_key_fingerprint.eq(Some(
-                                    new_key.encrypted_secret.key_fingerprint().to_string(),
-                                )),
-                                provider_api_key::dsl::secret_hmac.eq(Some(new_key.secret_hmac)),
-                                provider_api_key::dsl::is_enabled.eq(new_key.is_enabled),
-                                provider_api_key::dsl::created_at.eq(new_key.created_at),
-                                provider_api_key::dsl::updated_at.eq(new_key.updated_at),
-                            ))
-                            .returning((
-                                provider_api_key::dsl::id,
-                                provider_api_key::dsl::provider_id,
-                                provider_api_key::dsl::description,
-                                provider_api_key::dsl::key_prefix,
-                                provider_api_key::dsl::key_last4,
-                                provider_api_key::dsl::is_enabled,
-                                provider_api_key::dsl::created_at,
-                                provider_api_key::dsl::updated_at,
-                            ));
-                        diesel_async::RunQueryDsl::get_result::<ProviderApiKeySummaryTuple>(
-                            query,
-                            &mut **conn,
-                        )
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let owner = diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    provider::table
+                                        .filter(provider::dsl::id.eq(new_key.provider_id))
+                                        .filter(provider::dsl::deleted_at.is_null()),
+                                )
+                                .set(provider::dsl::id.eq(new_key.provider_id)),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            if owner != 1 {
+                                return Err(PersistenceError::NotFound(Some(
+                                    "live Provider credential owner not found".into(),
+                                )));
+                            }
+                            use provider_credential as provider_api_key;
+                            let query = diesel::insert_into(provider_api_key::table)
+                                .values((
+                                    provider_api_key::dsl::id.eq(new_key.id),
+                                    provider_api_key::dsl::provider_id.eq(new_key.provider_id),
+                                    provider_api_key::dsl::description.eq(new_key.description),
+                                    provider_api_key::dsl::key_prefix.eq(new_key.key_prefix),
+                                    provider_api_key::dsl::key_last4.eq(new_key.key_last4),
+                                    provider_api_key::dsl::secret_ciphertext
+                                        .eq(Some(new_key.encrypted_secret.ciphertext().to_vec())),
+                                    provider_api_key::dsl::secret_nonce
+                                        .eq(Some(new_key.encrypted_secret.nonce().to_vec())),
+                                    provider_api_key::dsl::secret_format_version
+                                        .eq(Some(new_key.encrypted_secret.format_version())),
+                                    provider_api_key::dsl::secret_key_fingerprint.eq(Some(
+                                        new_key.encrypted_secret.key_fingerprint().to_string(),
+                                    )),
+                                    provider_api_key::dsl::secret_hmac
+                                        .eq(Some(new_key.secret_hmac)),
+                                    provider_api_key::dsl::is_enabled.eq(new_key.is_enabled),
+                                    provider_api_key::dsl::created_at.eq(new_key.created_at),
+                                    provider_api_key::dsl::updated_at.eq(new_key.updated_at),
+                                    provider_api_key::dsl::credential_form
+                                        .eq(DbChannelCredentialForm::from(new_key.credential_form)),
+                                ))
+                                .returning((
+                                    provider_api_key::dsl::id,
+                                    provider_api_key::dsl::provider_id,
+                                    provider_api_key::dsl::description,
+                                    provider_api_key::dsl::key_prefix,
+                                    provider_api_key::dsl::key_last4,
+                                    provider_api_key::dsl::is_enabled,
+                                    provider_api_key::dsl::created_at,
+                                    provider_api_key::dsl::updated_at,
+                                    provider_api_key::dsl::credential_form,
+                                ));
+                            diesel_async::RunQueryDsl::get_result::<ProviderApiKeySummaryTuple>(
+                                query, &mut *conn,
+                            )
+                            .await
+                            .map(provider_api_key_summary_from_tuple)
+                            .map_err(|error| map_provider_api_key_write_error("insert", error))
+                        })
                         .await
-                        .map(provider_api_key_summary_from_tuple)
-                        .map_err(|error| map_provider_api_key_write_error("insert", error))
                     })
                 })
             })
@@ -92,6 +115,7 @@ impl ProviderApiKeyRepository {
                             provider_api_key::dsl::is_enabled,
                             provider_api_key::dsl::created_at,
                             provider_api_key::dsl::updated_at,
+                                provider_api_key::dsl::credential_form,
                         ));
                         diesel_async::RunQueryDsl::get_result::<ProviderApiKeySummaryTuple>(
                             query,
@@ -180,6 +204,7 @@ impl ProviderApiKeyRepository {
                                 provider_api_key::dsl::is_enabled,
                                 provider_api_key::dsl::created_at,
                                 provider_api_key::dsl::updated_at,
+                                provider_api_key::dsl::credential_form,
                             ));
                         diesel_async::RunQueryDsl::first::<ProviderApiKeySummaryTuple>(
                             query,
@@ -226,6 +251,7 @@ impl ProviderApiKeyRepository {
                                 provider_api_key::dsl::is_enabled,
                                 provider_api_key::dsl::created_at,
                                 provider_api_key::dsl::updated_at,
+                                provider_api_key::dsl::credential_form,
                             ));
                         diesel_async::RunQueryDsl::load::<ProviderApiKeySummaryTuple>(
                             query,
@@ -268,6 +294,7 @@ impl ProviderApiKeyRepository {
                                 provider_api_key::dsl::is_enabled,
                                 provider_api_key::dsl::created_at,
                                 provider_api_key::dsl::updated_at,
+                                provider_api_key::dsl::credential_form,
                             ));
                         let rows = diesel_async::RunQueryDsl::load::<ProviderApiKeySummaryTuple>(
                             query,
@@ -437,6 +464,7 @@ impl ProviderApiKeyRepository {
                                 provider_api_key::dsl::secret_format_version,
                                 provider_api_key::dsl::secret_key_fingerprint,
                                 provider_api_key::dsl::secret_hmac,
+                                provider_api_key::dsl::credential_form,
                             ));
                         let rows: Vec<ProviderApiKeySelectionTuple> =
                             diesel_async::RunQueryDsl::load(query, &mut **conn)
@@ -485,6 +513,7 @@ impl ProviderApiKeyRepository {
                                 provider_api_key::dsl::secret_format_version,
                                 provider_api_key::dsl::secret_key_fingerprint,
                                 provider_api_key::dsl::secret_hmac,
+                                provider_api_key::dsl::credential_form,
                             ));
                         let rows: Vec<ProviderApiKeySelectionTuple> =
                             diesel_async::RunQueryDsl::load(query, &mut **conn)

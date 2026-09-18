@@ -302,21 +302,6 @@ async fn disabled_expired_account_and_service_failures_map_to_public_codes() {
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(body_json(response).await["error"]["code"], code);
     }
-
-    app_state.portable_config_runtime().mark_restart_required();
-    let response = send_direct(
-        &app_state,
-        request(
-            "/account/balance",
-            Some(&format!("Bearer {}", expired.reveal.api_key)),
-        ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        body_json(response).await["error"]["code"],
-        "SERVICE_UNAVAILABLE"
-    );
 }
 
 #[test]

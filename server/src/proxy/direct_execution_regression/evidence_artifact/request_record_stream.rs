@@ -41,7 +41,7 @@ fn assert_single_terminal_proxy_metric(
 }
 
 #[test]
-fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upstream_send() {
+fn request_record_missing_credential_fails_channel_planning_before_materialization() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -79,7 +79,7 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("provider key selection failure response should be readable");
-        wait_for_artifact_success(&router.app_state, 3).await;
+        wait_for_artifact_success(&router.app_state, 2).await;
         router.app_state.flush_request_records().await;
         let record =
             RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
@@ -87,7 +87,7 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
                 .expect("provider key selection failure should persist one RequestRecord");
 
         assert_eq!(record.status, RequestRecordStatus::Error);
-        assert_eq!(record.terminal_stage, ExecutionStage::Governance);
+        assert_eq!(record.terminal_stage, ExecutionStage::Capability);
         assert_eq!(record.visibility, ResponseVisibility::NotVisible);
         assert_eq!(
             record.error_code.as_deref(),
@@ -95,9 +95,9 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
         );
         assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.model_id, Some(router.model_id));
-        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(record.provider_id, Some(router.provider_id));
         assert!(record.provider_key_id.is_none());
-        assert!(record.upstream_request_target.is_some());
+        assert!(record.actual_upstream_url_for_test().is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(record.upstream_http_status.is_none());
         assert!(upstream.requests().await.is_empty());
@@ -113,22 +113,15 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
                 .iter()
                 .map(|event| event.kind.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                "ACL_ALLOWED",
-                "SOURCE_SELECTED",
-                "GOVERNANCE_ADMITTED",
-                "PROVIDER_KEY_SELECTION_FAILED",
-            ]
+            vec!["CHANNEL_API_PLANNING_FAILED",]
         );
-        assert_eq!(diagnostics.provider_keys.len(), 1);
-        assert!(!diagnostics.provider_keys[0].selected);
-        assert_eq!(diagnostics.provider_keys[0].strategy, "QUEUE");
-        assert_eq!(diagnostics.provider_keys[0].eligible_count, 0);
-        assert!(diagnostics.provider_keys[0].provider_key_id.is_none());
+        assert_eq!(diagnostics.channel_apis.len(), 1);
+        assert!(!diagnostics.channel_apis[0].selected);
         assert_eq!(
-            diagnostics.provider_keys[0].failure_kind.as_deref(),
-            Some("NO_ENABLED_KEY")
+            diagnostics.channel_apis[0].selection_failure,
+            Some(cyder_domain::request_evidence::ChannelApiPlanningFailureV2::InstanceUnavailable)
         );
+        assert!(diagnostics.provider_keys.is_empty());
         upstream.shutdown().await;
     });
 }
@@ -399,8 +392,6 @@ fn request_record_body_drop_finishes_cancelled_once() {
             &router.app_state,
             &record,
             RatingStatus::Unrated,
-            ReportedCostProfile::None,
-            ReportedCostState::Absent,
             "body drop",
         )
         .await;
@@ -425,12 +416,11 @@ fn request_record_body_drop_finishes_cancelled_once() {
                 .map(|event| (event.sequence, event.kind.as_str()))
                 .collect::<Vec<_>>(),
             vec![
-                (1, "ACL_ALLOWED"),
-                (2, "SOURCE_SELECTED"),
+                (1, "CHANNEL_API_SELECTED"),
+                (2, "PROVIDER_KEY_SELECTED"),
                 (3, "GOVERNANCE_ADMITTED"),
-                (4, "PROVIDER_KEY_SELECTED"),
-                (5, "USAGE_OBSERVATION_DEGRADED"),
-                (6, "BILLING_DECISION"),
+                (4, "USAGE_OBSERVATION_DEGRADED"),
+                (5, "BILLING_DECISION"),
             ]
         );
         assert_metered_terminal_settlement_applied(&router, &record, &credit_before).await;
@@ -508,8 +498,6 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
             &router.app_state,
             &record,
             RatingStatus::NotBillable,
-            ReportedCostProfile::None,
-            ReportedCostState::Absent,
             "explicit cancellation",
         )
         .await;
@@ -534,12 +522,11 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
                 .map(|event| (event.sequence, event.kind.as_str()))
                 .collect::<Vec<_>>(),
             vec![
-                (1, "ACL_ALLOWED"),
-                (2, "SOURCE_SELECTED"),
+                (1, "CHANNEL_API_SELECTED"),
+                (2, "PROVIDER_KEY_SELECTED"),
                 (3, "GOVERNANCE_ADMITTED"),
-                (4, "PROVIDER_KEY_SELECTED"),
-                (5, "BILLING_DECISION"),
-                (6, "USAGE_OBSERVATION_DEGRADED"),
+                (4, "BILLING_DECISION"),
+                (5, "USAGE_OBSERVATION_DEGRADED"),
             ]
         );
         assert_eq!(upstream.requests().await.len(), 1);

@@ -217,6 +217,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<bool, String> {
     let transform_context = TransformContext::new(Arc::new(cyder_domain::id::IdGenerator::new(0)));
+    validate_benchmark_envelope_extension_contract(&transform_context);
     let scenarios = build_scenarios();
     let args = parse_args(std::env::args().skip(1).collect())?;
     let warmup_rounds = if args.quick { 2 } else { 5 };
@@ -686,12 +687,40 @@ fn build_openai_request_large_text() -> Value {
         "temperature": 0.4,
         "top_p": 0.92,
         "max_tokens": 2048,
-        "stop": ["<END_BLOCK>", "<END_TOOL>"],
-        "vendor_benchmark_extension": {
-            "opaque": true,
-            "nested": {"revision": 3}
-        }
+        "stop": ["<END_BLOCK>", "<END_TOOL>"]
     })
+}
+
+fn validate_benchmark_envelope_extension_contract(context: &TransformContext) {
+    // The original positive fixture silently lost this extension across wires.
+    // Keep that input as a negative contract check outside timed samples; the
+    // seven performance scenarios retain their text/tool/session workloads.
+    let mut extended = build_openai_request_large_text();
+    extended["vendor_benchmark_extension"] = json!({
+        "opaque": true,
+        "nested": {"revision": 3}
+    });
+    let preserved = transform_request_data(
+        context,
+        extended.clone(),
+        DownstreamProtocol::Openai,
+        UpstreamProtocol::Openai,
+        false,
+    )
+    .expect("same-contract benchmark extensions must remain intact");
+    assert_eq!(preserved.value, extended);
+    let rejected = transform_request_data(
+        context,
+        extended,
+        DownstreamProtocol::Openai,
+        UpstreamProtocol::Gemini,
+        false,
+    )
+    .expect_err("benchmark extensions have no declared cross-contract mapping");
+    assert_eq!(
+        rejected.reason_code,
+        cyder_domain::request_evidence::TransformReasonCode::UnknownSemanticUnit
+    );
 }
 
 fn build_gemini_request_multi_tool() -> Value {

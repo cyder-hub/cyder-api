@@ -1,15 +1,18 @@
 import type {
   BillingMode,
+  ChannelConfig,
+  ChannelCredentialForm,
+  ChannelType,
   ModelBillingReadiness,
+  ModelChannelSummary,
   ModelKind,
-  ModelSourceConfigSummary,
-  UpstreamSource,
   ProviderBalanceQueryConfig,
 } from "@/services/types";
 
 export interface LocalProviderCredentialItem {
   id: number;
   provider_id: number;
+  credential_form: ChannelCredentialForm;
   description: string | null;
   key_prefix: string;
   key_last4: string;
@@ -29,7 +32,7 @@ export interface LocalEditableModelItem {
   billing_mode: BillingMode;
   persisted_billing_mode?: BillingMode;
   billing_readiness?: ModelBillingReadiness;
-  source_config?: ModelSourceConfigSummary;
+  channel?: ModelChannelSummary;
   is_enabled: boolean;
   is_direct_access_enabled: boolean;
   isEditing: boolean;
@@ -44,10 +47,10 @@ export interface EditingProviderData {
   provider_key: string;
   is_enabled: boolean;
   credential_selection_mode: "QUEUE" | "RANDOM";
+  channel_type: ChannelType;
+  config_structure_version: number;
+  channel_config: ChannelConfig;
   balance_query_config: ProviderBalanceQueryConfig | null;
-  upstream_sources: EditingProviderSource[];
   models: LocalEditableModelItem[];
   provider_credentials: LocalProviderCredentialItem[];
 }
-
-export type EditingProviderSource = UpstreamSource;

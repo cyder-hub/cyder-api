@@ -38,16 +38,10 @@ impl AccountBalanceService {
         app_state: &AppState,
         api_key_secret: &str,
     ) -> Result<AccountBalanceView, AccountBalanceError> {
-        if app_state.portable_config_runtime().restart_required() {
-            return Err(AccountBalanceError::ServiceUnavailable);
-        }
         let _request_guard = app_state
             .proxy_lifecycle()
             .register_proxy_request()
             .map_err(|_| AccountBalanceError::ServiceUnavailable)?;
-        if app_state.portable_config_runtime().restart_required() {
-            return Err(AccountBalanceError::ServiceUnavailable);
-        }
         if !api_key_secret.starts_with("cyder-") {
             return Err(AccountBalanceError::InvalidApiKey);
         }
@@ -58,10 +52,6 @@ impl AccountBalanceService {
                 .await
                 .map_err(|_| AccountBalanceError::ServiceUnavailable)?
                 .ok_or(AccountBalanceError::InvalidApiKey)?;
-
-        if app_state.portable_config_runtime().restart_required() {
-            return Err(AccountBalanceError::ServiceUnavailable);
-        }
 
         match classify_api_key_authentication_snapshot(
             &snapshot.name,

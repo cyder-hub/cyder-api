@@ -13,6 +13,14 @@
       </DrawerHeader>
 
       <div class="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6">
+        <div class="rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-3">
+          <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">
+            {{ t("requestPatchVariant.fields.requestContract") }}
+          </p>
+          <p class="mt-1 break-all font-mono text-sm text-gray-900">
+            {{ t(`requestPatchVariant.contracts.${props.requestContract}`) }}
+          </p>
+        </div>
         <div class="grid gap-4 sm:grid-cols-2">
           <div class="space-y-1.5 sm:col-span-2">
             <Label class="text-gray-700">{{ t("requestPatchVariant.fields.suffix") }}</Label>
@@ -42,7 +50,6 @@
           <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <h3 class="text-sm font-semibold text-gray-900">{{ t("requestPatchVariant.fields.rules") }}</h3>
             <Button
-              v-if="!props.readOnlyRules"
               variant="outline"
               size="sm"
               class="w-full sm:w-auto"
@@ -78,7 +85,7 @@
                   </p>
                   <p v-if="rule.description" class="text-xs leading-5 text-gray-500">{{ rule.description }}</p>
                 </div>
-                <div v-if="!props.readOnlyRules" class="flex shrink-0 items-center gap-1 sm:justify-end">
+                <div class="flex shrink-0 items-center gap-1 sm:justify-end">
                   <Button variant="ghost" size="icon-sm" class="text-gray-600" :aria-label="t('requestPatchVariant.actions.editRule')" @click="openRuleEditor(index)">
                     <Pencil class="h-4 w-4" />
                   </Button>
@@ -252,6 +259,7 @@ import {
 } from "@/utils/requestPatch";
 import type {
   RequestPatchMutationPreview,
+  ApiRequestContractId,
   RequestPatchOperation,
   RequestPatchPlacement,
   RequestPatchVariantAggregate,
@@ -260,11 +268,11 @@ import type {
 
 const props = defineProps<{
   open: boolean;
-  sourceId: number;
+  providerId: number;
+  requestContract: ApiRequestContractId;
   modelId?: number | null;
   initialSuffix?: string | null;
   variant: RequestPatchVariantAggregate | null;
-  readOnlyRules?: boolean;
   requireSuffix?: boolean;
   onPreview: (payload: RequestPatchVariantInput) => Promise<RequestPatchMutationPreview>;
   onSave: (payload: RequestPatchVariantInput, preview: RequestPatchMutationPreview) => Promise<boolean>;
@@ -305,7 +313,8 @@ function createEmptyRule(): RequestPatchRuleEditorState {
 
 function createEmptyVariant(): RequestPatchVariantEditorState {
   return {
-    source_id: props.sourceId,
+    provider_id: props.providerId,
+    request_contract: props.requestContract,
     model_id: props.modelId ?? null,
     suffix: props.initialSuffix ?? null,
     enabled: true,
@@ -324,7 +333,7 @@ function resetDraft() {
 }
 
 watch(
-  () => [props.open, props.variant?.variant.id, props.sourceId, props.modelId, props.initialSuffix],
+  () => [props.open, props.variant?.variant.id, props.providerId, props.requestContract, props.modelId, props.initialSuffix],
   ([open]) => {
     if (open) resetDraft();
   },
@@ -386,7 +395,8 @@ function removeRule(index: number) {
 function buildPayload(): { payload: RequestPatchVariantInput | null; error: string | null } {
   const state = {
     ...draft.value,
-    source_id: props.sourceId,
+    provider_id: props.providerId,
+    request_contract: props.requestContract,
     model_id: props.modelId ?? null,
     suffix: draft.value.suffix?.trim() || null,
   };

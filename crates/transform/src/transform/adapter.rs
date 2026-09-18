@@ -6,7 +6,10 @@ use super::audit::{
     audit_target_request, audit_target_response, normalize_portable_tool_request,
     validate_downstream_request, validate_upstream_response,
 };
-use super::diagnostics::{record_captured_transform_fact, transform_failure, transform_success};
+use super::diagnostics::{
+    absorb_captured_transform_summary, capture_transform_diagnostics,
+    record_captured_transform_fact, transform_failure, transform_success,
+};
 use super::providers::{anthropic, gemini, openai, responses};
 use super::stream::StreamTransformContext;
 use super::stream_audit::{
@@ -23,7 +26,8 @@ use super::{
     TransformReasonCode, TransformResult, TransformSafeSummary, TransformSemanticUnit,
 };
 use crate::{SseEvent, TransformContext};
-use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
+use cyder_domain::channel::ChannelApiIdentity;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 pub(in crate::transform) type RequestDecodeFn =
     fn(Value, &TransformContext) -> TransformResult<UnifiedRequest>;
@@ -39,7 +43,7 @@ pub(in crate::transform) type TargetStreamEventsEncodeFn =
     fn(Vec<UnifiedStreamEvent>, &mut StreamTransformContext<'_>) -> TransformResult<Vec<SseEvent>>;
 pub(in crate::transform) type TargetLegacyChunkEncodeFn =
     fn(UnifiedChunkResponse, &mut StreamTransformContext<'_>) -> TransformResult<Vec<SseEvent>>;
-pub(in crate::transform) type RequestFinalizeFn = fn(Value, &UpstreamProfileType, &str) -> Value;
+pub(in crate::transform) type RequestFinalizeFn = fn(Value, &ChannelApiIdentity, &str) -> Value;
 
 #[derive(Clone, Copy)]
 pub(in crate::transform) struct DownstreamRequestCodec {
@@ -111,7 +115,7 @@ impl DecodedSourceStreamFrame {
 
 pub(in crate::transform) fn noop_finalize_request(
     data: Value,
-    _profile_type: &UpstreamProfileType,
+    _channel_api: &ChannelApiIdentity,
     _downstream_path: &str,
 ) -> Value {
     data
@@ -119,20 +123,20 @@ pub(in crate::transform) fn noop_finalize_request(
 
 fn finalize_openai_request(
     data: Value,
-    _profile_type: &UpstreamProfileType,
+    _channel_api: &ChannelApiIdentity,
     _downstream_path: &str,
 ) -> Value {
     data
 }
 
 fn finalize_responses_request(
-    mut data: Value,
-    _profile_type: &UpstreamProfileType,
+    data: Value,
+    _channel_api: &ChannelApiIdentity,
     _downstream_path: &str,
 ) -> Value {
-    if let Value::Object(object) = &mut data {
-        object.insert("store".to_string(), Value::Bool(false));
-    }
+    // The request-contract kernel supplies store=false before Patch. Readonly
+    // final validation rejects stateful overrides/removal; finalization must
+    // never normalize away that explicit conflict or invent an untracked value.
     data
 }
 
@@ -209,11 +213,29 @@ fn decode_openai_request(
     )
 }
 
+fn validate_target_request_before_encode(
+    target: UpstreamProtocol,
+    unified: &UnifiedRequest,
+) -> Result<(), super::TransformFailure> {
+    let ((), summary) = capture_transform_diagnostics(|| audit_target_request(target, unified));
+    if let Some(fact) = summary.control_fact() {
+        return Err(super::TransformFailure {
+            origin: TransformFailureOrigin::TargetCapability,
+            phase: fact.phase,
+            semantic_unit: fact.semantic_unit,
+            reason_code: fact.reason_code,
+            summary,
+        });
+    }
+    absorb_captured_transform_summary(summary);
+    Ok(())
+}
+
 fn encode_openai_request(
     unified: UnifiedRequest,
     _context: &TransformContext,
 ) -> TransformResult<Value> {
-    audit_target_request(UpstreamProtocol::Openai, &unified);
+    validate_target_request_before_encode(UpstreamProtocol::Openai, &unified)?;
     encode_json(
         openai::OpenAiRequestPayload::from(unified),
         TransformPhase::RequestEncode,
@@ -240,7 +262,7 @@ fn encode_gemini_request(
     unified: UnifiedRequest,
     _context: &TransformContext,
 ) -> TransformResult<Value> {
-    audit_target_request(UpstreamProtocol::Gemini, &unified);
+    validate_target_request_before_encode(UpstreamProtocol::Gemini, &unified)?;
     encode_json(
         gemini::GeminiRequestPayload::from(unified),
         TransformPhase::RequestEncode,
@@ -267,7 +289,7 @@ fn encode_anthropic_request(
     unified: UnifiedRequest,
     _context: &TransformContext,
 ) -> TransformResult<Value> {
-    audit_target_request(UpstreamProtocol::Anthropic, &unified);
+    validate_target_request_before_encode(UpstreamProtocol::Anthropic, &unified)?;
     encode_json(
         anthropic::AnthropicRequestPayload::from(unified),
         TransformPhase::RequestEncode,
@@ -294,7 +316,7 @@ fn encode_responses_request(
     unified: UnifiedRequest,
     context: &TransformContext,
 ) -> TransformResult<Value> {
-    audit_target_request(UpstreamProtocol::Responses, &unified);
+    validate_target_request_before_encode(UpstreamProtocol::Responses, &unified)?;
     encode_json(
         responses::responses_request_from_unified(unified, context),
         TransformPhase::RequestEncode,

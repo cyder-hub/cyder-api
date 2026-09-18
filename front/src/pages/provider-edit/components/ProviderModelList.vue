@@ -41,13 +41,13 @@
               </Badge>
             </div>
             <div>
-              <p class="text-xs text-gray-500">{{ $t("providerEditPage.modelSourceConfig.title") }}</p>
+              <p class="text-xs text-gray-500">{{ $t("providerEditPage.modelChannel.title") }}</p>
               <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <Badge variant="secondary">
-                  {{ model.source_config?.source_selection_mode === "EXPLICIT" ? $t("providerEditPage.modelSourceConfig.explicit") : $t("modelPage.allSources") }}
+                <Badge :variant="model.channel?.executable ? 'secondary' : 'outline'">
+                  {{ model.channel?.executable ? $t("providerEditPage.modelChannel.executable") : $t("providerEditPage.modelChannel.unavailable") }}
                 </Badge>
-                <span v-if="model.source_config?.declared_source_count" class="text-xs text-gray-500">
-                  {{ $t("providerEditPage.modelSourceConfig.selectedCount", { count: model.source_config.declared_source_count }) }}
+                <span v-if="model.channel?.failure" class="text-xs text-gray-500">
+                  {{ $t(`providerEditPage.modelChannel.failures.${model.channel.failure}`) }}
                 </span>
               </div>
             </div>
@@ -112,7 +112,7 @@
             <TableHead>{{ $t("providerEditPage.tableHeaderModelId") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.tableHeaderMappedModelId") }}</TableHead>
             <TableHead>{{ $t("modelBilling.label") }}</TableHead>
-            <TableHead>{{ $t("providerEditPage.modelSourceConfig.title") }}</TableHead>
+            <TableHead>{{ $t("providerEditPage.modelChannel.title") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.linkedLogical.title") }}</TableHead>
             <TableHead>{{ $t("providerEditPage.labelEnabled") }}</TableHead>
             <TableHead class="text-right">{{ $t("common.actions") }}</TableHead>
@@ -138,19 +138,13 @@
             </TableCell>
             <TableCell>
               <div class="flex flex-wrap items-center gap-1.5">
-                <Badge variant="secondary">
-                  {{ model.source_config?.source_selection_mode === "EXPLICIT" ? $t("providerEditPage.modelSourceConfig.explicit") : $t("modelPage.allSources") }}
+                <Badge :variant="model.channel?.executable ? 'secondary' : 'outline'">
+                  {{ model.channel?.executable ? $t("providerEditPage.modelChannel.executable") : $t("providerEditPage.modelChannel.unavailable") }}
                 </Badge>
-                <span v-if="model.source_config?.declared_source_count" class="text-xs text-gray-500">
-                  {{ $t("providerEditPage.modelSourceConfig.selectedCount", { count: model.source_config.declared_source_count }) }}
+                <span v-if="model.channel?.candidate_apis.length" class="text-xs text-gray-500">
+                  {{ model.channel.candidate_apis.map((api) => $t(`providerEditPage.channel.apis.${api.api_id}`)).join(", ") }}
                 </span>
-                <Badge
-                  v-if="model.source_config?.warnings.length"
-                  variant="outline"
-                  class="text-xs text-amber-700"
-                >
-                  {{ $t("providerEditPage.modelSourceConfig.warningCount", { count: model.source_config.warnings.length }) }}
-                </Badge>
+                <span v-else-if="model.channel?.failure" class="text-xs text-gray-500">{{ $t(`providerEditPage.modelChannel.failures.${model.channel.failure}`) }}</span>
               </div>
             </TableCell>
             <TableCell class="max-w-64">
@@ -216,7 +210,6 @@
   <ModelCreateSheet
     v-model:open="isCreateSheetOpen"
     :provider-id="editingData.id"
-    :sources="editingData.upstream_sources"
     @saved="handleCreateModelSaved"
   />
   <QuickPublishDialog
@@ -313,7 +306,7 @@ const handleModelSheetSaved = (savedModel: EditingModelData) => {
     billing_mode: savedModel.billing_mode,
     persisted_billing_mode: savedModel.billing_mode,
     billing_readiness: savedModel.billing_readiness,
-    source_config: savedModel.source_config,
+    channel: savedModel.channel,
     is_enabled: savedModel.is_enabled,
     is_direct_access_enabled: savedModel.direct_access_enabled,
   });
@@ -329,7 +322,7 @@ const handleCreateModelSaved = (savedModel: EditingModelData) => {
     billing_mode: savedModel.billing_mode,
     persisted_billing_mode: savedModel.billing_mode,
     billing_readiness: savedModel.billing_readiness,
-    source_config: savedModel.source_config,
+    channel: savedModel.channel,
     is_enabled: savedModel.is_enabled,
     is_direct_access_enabled: savedModel.direct_access_enabled,
     isEditing: false,

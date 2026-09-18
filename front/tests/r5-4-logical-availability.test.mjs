@@ -51,8 +51,8 @@ test("availability route IDs reject arrays, zero, signs, unsafe integers, and mi
 });
 
 test("reason and stage presentation is exhaustive and unknown-safe without message inspection", () => {
-  assert.equal(Object.keys(AVAILABILITY_REASON_PRESENTATION).length, 34);
-  assert.equal(Object.keys(AVAILABILITY_STAGE_LABELS).length, 9);
+  assert.equal(Object.keys(AVAILABILITY_REASON_PRESENTATION).length, 29);
+  assert.equal(Object.keys(AVAILABILITY_STAGE_LABELS).length, 7);
   assert.deepEqual(
     availabilityReasonPresentation("FUTURE_SERVER_REASON"),
     {
@@ -118,6 +118,6 @@ test("availability operator copy is bilingual and every typed reason has a label
     assert.ok(availability.flags.directory);
     assert.ok(availability.flags.request);
     assert.ok(availability.unknownReason);
-    assert.equal(Object.keys(availability.reasons).length, 34);
+    assert.equal(Object.keys(availability.reasons).length, 29);
   }
 });

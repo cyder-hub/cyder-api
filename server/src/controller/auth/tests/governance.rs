@@ -236,14 +236,14 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                 &enrolled.access_token,
                 Some(json!({
                     "name": "Sensitive Provider",
-                    "key": "sensitive-provider",
-                    "initial_source": {
-                        "base_url": "https://api.example.com/v1",
-                        "use_proxy": false,
-                        "profile_type": "OPENAI",
-                        "reported_cost_profile": "NONE",
-                        "is_enabled": true,
-                        "is_default": true
+                    "provider_key": "sensitive-provider",
+                    "channel_type": "OPENAI_COMPATIBLE",
+                    "channel_config": {
+                        "channel_type": "OPENAI_COMPATIBLE",
+                        "config": {
+                            "base_url": "https://api.example.com/v1",
+                            "use_proxy": false
+                        }
                     },
                     "credential_selection_mode": "QUEUE"
                 })),
@@ -474,14 +474,14 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                 &enrolled.access_token,
                 Some(json!({
                     "name": "Delete Provider",
-                    "key": "delete-provider",
-                    "initial_source": {
-                        "base_url": "https://delete.example.com/v1",
-                        "use_proxy": false,
-                        "profile_type": "OPENAI",
-                        "reported_cost_profile": "NONE",
-                        "is_enabled": true,
-                        "is_default": true
+                    "provider_key": "delete-provider",
+                    "channel_type": "OPENAI_COMPATIBLE",
+                    "channel_config": {
+                        "channel_type": "OPENAI_COMPATIBLE",
+                        "config": {
+                            "base_url": "https://delete.example.com/v1",
+                            "use_proxy": false
+                        }
                     },
                     "credential_selection_mode": "QUEUE"
                 })),
@@ -521,7 +521,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                 &format!("/manager/api/provider/{second_provider_id}/deletion/apply"),
                 &enrolled.access_token,
                 Some(json!({
-                    "contract_version": 2,
+                    "contract_version": cyder_domain::logical_model::lifecycle::LIFECYCLE_CONTRACT_VERSION,
                     "state_fingerprint": state_fingerprint
                 })),
                 None,
@@ -694,14 +694,14 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
                 &enrolled.access_token,
                 Some(json!({
                     "name": "Unavailable Provider",
-                    "key": "unavailable-provider",
-                    "initial_source": {
-                        "base_url": "https://api.example.com/v1",
-                        "use_proxy": false,
-                        "profile_type": "OPENAI",
-                        "reported_cost_profile": "NONE",
-                        "is_enabled": true,
-                        "is_default": true
+                    "provider_key": "unavailable-provider",
+                    "channel_type": "OPENAI_COMPATIBLE",
+                    "channel_config": {
+                        "channel_type": "OPENAI_COMPATIBLE",
+                        "config": {
+                            "base_url": "https://api.example.com/v1",
+                            "use_proxy": false
+                        }
                     },
                     "credential_selection_mode": "QUEUE"
                 })),

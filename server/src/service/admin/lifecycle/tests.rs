@@ -37,8 +37,10 @@ async fn fixture(name: &str) -> Fixture {
              ) VALUES (10, 10010, 'lifecycle-provider', 'Lifecycle Provider', 0, NULL, 1, 1);
              INSERT INTO provider_version (
                 id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
-             ) VALUES (10010, 10, 1, 'Lifecycle Provider', TRUE, 'QUEUE', NULL, 1);
+                credential_selection_mode, created_at, channel_type,
+                config_structure_version, config_json
+             ) VALUES (10010, 10, 1, 'Lifecycle Provider', TRUE, 'QUEUE', 1,
+                'OPENAI_COMPATIBLE', 1, json_object('base_url', 'https://lifecycle.example/v1', 'use_proxy', json('false')));
              INSERT INTO model (
                 id, provider_id, current_version_id, current_public_name, model_kind,
                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
@@ -47,10 +49,10 @@ async fn fixture(name: &str) -> Fixture {
                 (21, 10, 10021, 'physical-b', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
+                is_enabled, direct_access_enabled, created_at
              ) VALUES
-                (10020, 20, 10, 1, 'physical-a', 'physical-a', 'INHERIT_ALL', TRUE, TRUE, 1),
-                (10021, 21, 10, 1, 'physical-b', 'physical-b', 'INHERIT_ALL', TRUE, TRUE, 1);
+                (10020, 20, 10, 1, 'physical-a', 'physical-a', TRUE, TRUE, 1),
+                (10021, 21, 10, 1, 'physical-b', 'physical-b', TRUE, TRUE, 1);
              INSERT INTO logical_model (
                 id, current_version_id, current_public_name, model_kind, description,
                 revision, deleted_at, created_at, updated_at

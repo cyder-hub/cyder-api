@@ -45,14 +45,15 @@ async fn create_logical_model(
 }
 
 fn suffix_patch_input(
-    source_id: i64,
+    provider_id: i64,
     model_id: Option<i64>,
     suffix: &str,
     enabled: bool,
     target: &str,
 ) -> RequestPatchVariantInput {
     RequestPatchVariantInput {
-        source_id,
+        provider_id,
+        request_contract: ApiRequestContractId::ChatCompletions,
         model_id,
         suffix: Some(suffix.to_string()),
         enabled,
@@ -71,18 +72,25 @@ fn suffix_patch_input(
     }
 }
 
-fn suffix_header_patch_input(source_id: i64, suffix: &str) -> RequestPatchVariantInput {
-    suffix_header_patch_input_with_visibility(source_id, suffix, true, "enabled")
+fn suffix_header_patch_input(
+    provider_id: i64,
+    request_contract: ApiRequestContractId,
+    suffix: &str,
+) -> RequestPatchVariantInput {
+    let mut input = suffix_header_patch_input_with_visibility(provider_id, suffix, true, "enabled");
+    input.request_contract = request_contract;
+    input
 }
 
 fn suffix_header_patch_input_with_visibility(
-    source_id: i64,
+    provider_id: i64,
     suffix: &str,
     expose_in_models: bool,
     value: &str,
 ) -> RequestPatchVariantInput {
     RequestPatchVariantInput {
-        source_id,
+        provider_id,
+        request_contract: ApiRequestContractId::ChatCompletions,
         model_id: None,
         suffix: Some(suffix.to_string()),
         enabled: true,
@@ -97,41 +105,30 @@ fn suffix_header_patch_input_with_visibility(
     }
 }
 
-async fn create_registry_only_suffix_source(router: &RouterFixture, suffix: &str) -> i64 {
-    let source = router
-        .app_state
-        .admin()
-        .provider
-        .create_source(
-            router.provider_id,
-            UpstreamSourceCreateInput {
-                profile_type: UpstreamProfileType::Responses,
-                reported_cost_profile: ReportedCostProfile::None,
-                base_url: Some("https://registry-only.invalid/v1".to_string()),
-                use_proxy: false,
-                chat_completions_enabled: None,
-                chat_completions_path_override: None,
-                embeddings_enabled: None,
-                embeddings_path_override: None,
-                rerank_enabled: None,
-                rerank_path_override: None,
-                is_enabled: true,
-                is_default: false,
-            },
-        )
-        .await
-        .expect("registry-only alternate Source should create");
+async fn create_registry_only_suffix_contract(router: &RouterFixture, suffix: &str) -> i64 {
+    let input = RequestPatchVariantInput {
+        provider_id: router.provider_id,
+        request_contract: ApiRequestContractId::AnthropicMessages,
+        model_id: None,
+        suffix: Some(suffix.to_string()),
+        enabled: true,
+        expose_in_models: true,
+        rules: vec![RequestPatchRuleInput {
+            placement: RequestPatchPlacement::Body,
+            target: "/temperature".to_string(),
+            operation: RequestPatchOperation::Set,
+            value_json: Some(Some(json!(0.125))),
+            description: Some("contract-isolated registry suffix".to_string()),
+        }],
+    };
     router
         .app_state
         .admin()
         .request_patch
-        .create_source_variant(
-            source.id,
-            suffix_patch_input(source.id, None, suffix, true, "/temperature"),
-        )
+        .create_variant(router.provider_id, None, input)
         .await
-        .expect("registry-only Source suffix should create");
-    source.id
+        .expect("registry-only contract suffix should create");
+    router.provider_id
 }
 
 fn acl_rule(
@@ -441,7 +438,7 @@ fn logical_generation_matrix_covers_four_downstreams_and_four_upstream_wires() {
                         )
                         .await
                         .expect("Logical matrix Evidence receipt should exist"),
-                        14,
+                        15,
                         "{case_name}"
                     );
 
@@ -541,9 +538,14 @@ fn r53_logical_suffix_same_and_cross_wire_responses_use_the_full_public_identity
                     .app_state
                     .admin()
                     .request_patch
-                    .create_source_variant(
-                        router.source_id,
-                        suffix_header_patch_input(router.source_id, "fast"),
+                    .create_variant(
+                        router.provider_id,
+                        None,
+                        suffix_header_patch_input(
+                            router.provider_id,
+                            router.request_contract,
+                            "fast",
+                        ),
                     )
                     .await
                     .expect("cross-wire Logical suffix should create");
@@ -559,11 +561,30 @@ fn r53_logical_suffix_same_and_cross_wire_responses_use_the_full_public_identity
                 let response = router
                     .send_requested_model(&fixture, is_stream, downstream_request, &derived_alias)
                     .await;
-                assert_eq!(response.status(), StatusCode::OK, "{case_name}");
+                let status = response.status();
                 let request_id = assert_downstream_request_identity(&response);
                 let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
                     .unwrap_or_else(|error| panic!("{case_name}: response read failed: {error}"));
+                if status != StatusCode::OK {
+                    router.app_state.flush_request_records().await;
+                    let record = RequestRecordRepository::get_by_request_id(
+                        &router.app_state.database(),
+                        &request_id,
+                    )
+                    .await
+                    .unwrap();
+                    panic!(
+                        "{case_name}: status {status}, body {}, record {record:?}",
+                        String::from_utf8_lossy(&body)
+                    );
+                }
+                assert_eq!(
+                    status,
+                    StatusCode::OK,
+                    "{case_name}: {}",
+                    String::from_utf8_lossy(&body)
+                );
                 if is_stream {
                     let events = parse_downstream_events(fixture.protocol, &body);
                     assert_eq!(stream_text(fixture.protocol, &events), "baseline pong");
@@ -694,10 +715,11 @@ fn r53_logical_suffix_exposure_changes_directory_not_exact_execution_and_disable
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    None,
                     suffix_header_patch_input_with_visibility(
-                        router.source_id,
+                        router.provider_id,
                         "fast",
                         false,
                         "hidden",
@@ -761,18 +783,19 @@ fn r53_logical_suffix_exposure_changes_directory_not_exact_execution_and_disable
                 Some(logical.logical_model.id)
             );
             assert_eq!(hidden_record.model_id, Some(router.model_id));
-            assert_eq!(hidden_record.source_id, Some(router.source_id));
+            assert_eq!(hidden_record.provider_id, Some(router.provider_id));
             router.wait_for_api_key_lease_release().await;
 
             let visible_variant = router
                 .app_state
                 .admin()
                 .request_patch
-                .update_source_variant(
-                    router.source_id,
+                .replace_variant(
+                    router.provider_id,
+                    None,
                     variant.variant.id,
                     suffix_header_patch_input_with_visibility(
-                        router.source_id,
+                        router.provider_id,
                         "fast",
                         true,
                         "visible",
@@ -851,7 +874,7 @@ fn r53_logical_suffix_exposure_changes_directory_not_exact_execution_and_disable
                 Some(logical.logical_model.id)
             );
             assert_eq!(disabled_record.model_id, None);
-            assert_eq!(disabled_record.source_id, None);
+            assert_eq!(disabled_record.provider_id, None);
             assert_eq!(disabled_record.terminal_stage, ExecutionStage::Capability);
 
             upstream.shutdown().await;
@@ -875,10 +898,11 @@ fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mut
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    None,
                     suffix_header_patch_input_with_visibility(
-                        router.source_id,
+                        router.provider_id,
                         "fast",
                         true,
                         "version-one",
@@ -923,11 +947,12 @@ fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mut
                 .app_state
                 .admin()
                 .request_patch
-                .update_source_variant(
-                    router.source_id,
+                .replace_variant(
+                    router.provider_id,
+                    None,
                     initial_variant.variant.id,
                     suffix_header_patch_input_with_visibility(
-                        router.source_id,
+                        router.provider_id,
                         "fast",
                         true,
                         "version-two",
@@ -994,7 +1019,7 @@ fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mut
                     Some(logical.logical_model.revision + 1)
                 );
                 assert_eq!(record.model_id, Some(router.model_id));
-                assert_eq!(record.source_id, Some(router.source_id));
+                assert_eq!(record.provider_id, Some(router.provider_id));
                 assert_eq!(
                     RequestRecordRepository::evidence_schema_version_for_test(
                         &router.app_state.database(),
@@ -1002,7 +1027,7 @@ fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mut
                     )
                     .await
                     .unwrap(),
-                    14
+                    15
                 );
             }
             let first_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -1055,10 +1080,12 @@ fn closed_direct_access_blocks_four_protocol_base_and_suffix_before_upstream_but
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    None,
                     RequestPatchVariantInput {
-                        source_id: router.source_id,
+                        provider_id: router.provider_id,
+                        request_contract: router.request_contract,
                         model_id: None,
                         suffix: Some("fast".to_string()),
                         enabled: true,
@@ -1195,7 +1222,7 @@ fn logical_finite_execution_keeps_physical_upstream_and_public_downstream_identi
             )
             .await
             .expect("Evidence receipt should exist"),
-            14
+            15
         );
         let usage = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
@@ -1209,8 +1236,6 @@ fn logical_finite_execution_keeps_physical_upstream_and_public_downstream_identi
             &router.app_state,
             &record,
             RatingStatus::NotBillable,
-            ReportedCostProfile::None,
-            ReportedCostState::Absent,
             "logical-free-physical-rating",
         )
         .await;
@@ -1252,9 +1277,10 @@ fn r53_logical_suffix_execution_freezes_public_and_physical_evidence() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
-                suffix_patch_input(router.source_id, None, "fast", true, "/temperature"),
+            .create_variant(
+                router.provider_id,
+                None,
+                suffix_patch_input(router.provider_id, None, "fast", true, "/temperature"),
             )
             .await
             .expect("Logical suffix should create");
@@ -1304,7 +1330,7 @@ fn r53_logical_suffix_execution_freezes_public_and_physical_evidence() {
         );
         assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.model_id, Some(router.model_id));
-        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(
             RequestRecordRepository::evidence_schema_version_for_test(
                 &router.app_state.database(),
@@ -1312,7 +1338,7 @@ fn r53_logical_suffix_execution_freezes_public_and_physical_evidence() {
             )
             .await
             .unwrap(),
-            14
+            15
         );
 
         router.wait_for_api_key_lease_release().await;
@@ -1321,7 +1347,7 @@ fn r53_logical_suffix_execution_freezes_public_and_physical_evidence() {
 }
 
 #[test]
-fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
+fn r53_logical_suffix_channel_planning_failures_stop_before_upstream() {
     let missing_fixture = openai_fixture();
     run_case(
         "r53-logical-suffix-missing-selected-evaluator",
@@ -1332,7 +1358,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
             )
             .await;
             let router = RouterFixture::new(context, &missing_fixture, &upstream.base_url).await;
-            create_registry_only_suffix_source(&router, "remote").await;
+            create_registry_only_suffix_contract(&router, "remote").await;
             let logical = create_logical_model(&router, "public-missing", true).await;
             router
                 .app_state
@@ -1372,7 +1398,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
             assert_eq!(record.resolved_patch_suffix.as_deref(), Some("remote"));
             assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
             assert_eq!(record.model_id, Some(router.model_id));
-            assert_eq!(record.source_id, Some(router.source_id));
+            assert_eq!(record.provider_id, Some(router.provider_id));
             assert_eq!(record.terminal_stage, ExecutionStage::Patch);
             assert_eq!(
                 RequestRecordRepository::evidence_schema_version_for_test(
@@ -1381,7 +1407,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 )
                 .await
                 .unwrap(),
-                14
+                15
             );
             upstream.shutdown().await;
         },
@@ -1397,14 +1423,15 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
             )
             .await;
             let router = RouterFixture::new(context, &tombstone_fixture, &upstream.base_url).await;
-            create_registry_only_suffix_source(&router, "masked").await;
+            create_registry_only_suffix_contract(&router, "masked").await;
             let source_variant = router
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
-                    suffix_patch_input(router.source_id, None, "masked", true, "/temperature"),
+                .create_variant(
+                    router.provider_id,
+                    None,
+                    suffix_patch_input(router.provider_id, None, "masked", true, "/temperature"),
                 )
                 .await
                 .unwrap();
@@ -1412,11 +1439,11 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 .app_state
                 .admin()
                 .request_patch
-                .create_model_source_variant(
-                    router.model_id,
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    Some(router.model_id),
                     suffix_patch_input(
-                        router.source_id,
+                        router.provider_id,
                         Some(router.model_id),
                         "masked",
                         false,
@@ -1441,15 +1468,9 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 .await
                 .unwrap();
             assert!(upstream.requests().await.is_empty());
-            router.app_state.flush_request_records().await;
-            let record = RequestRecordRepository::get_by_request_id(
-                &router.app_state.database(),
-                &request_id,
-            )
-            .await
-            .unwrap();
+            let record = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
-            assert_eq!(record.source_id, Some(router.source_id));
+            assert_eq!(record.provider_id, Some(router.provider_id));
             assert_eq!(record.resolved_patch_suffix.as_deref(), Some("masked"));
             assert_eq!(record.terminal_stage, ExecutionStage::Patch);
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -1467,7 +1488,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
             assert_eq!(diagnostics.patch_layers.len(), 2);
             assert!(diagnostics.patch_layers.iter().any(|layer| {
                 layer.variant_id == source_variant.variant.id
-                    && layer.origin == "SOURCE_SUFFIX"
+                    && layer.origin == "PROVIDER_SUFFIX"
                     && layer.status == "MASKED"
             }));
             assert!(diagnostics.patch_layers.iter().any(|layer| {
@@ -1483,7 +1504,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 )
                 .await
                 .unwrap(),
-                14
+                15
             );
             upstream.shutdown().await;
         },
@@ -1503,9 +1524,10 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
-                    suffix_patch_input(router.source_id, None, "conflict", true, "/options"),
+                .create_variant(
+                    router.provider_id,
+                    None,
+                    suffix_patch_input(router.provider_id, None, "conflict", true, "/options"),
                 )
                 .await
                 .unwrap();
@@ -1513,11 +1535,11 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 .app_state
                 .admin()
                 .request_patch
-                .create_model_source_variant(
-                    router.model_id,
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    Some(router.model_id),
                     suffix_patch_input(
-                        router.source_id,
+                        router.provider_id,
                         Some(router.model_id),
                         "conflict",
                         true,
@@ -1564,7 +1586,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
             .await
             .unwrap();
             assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
-            assert_eq!(record.source_id, Some(router.source_id));
+            assert_eq!(record.provider_id, Some(router.provider_id));
             assert_eq!(record.resolved_patch_suffix.as_deref(), Some("conflict"));
             assert_eq!(record.terminal_stage, ExecutionStage::Patch);
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -1596,7 +1618,7 @@ fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
                 )
                 .await
                 .unwrap(),
-                14
+                15
             );
             upstream.shutdown().await;
         },
@@ -1619,9 +1641,10 @@ fn r53_logical_suffix_utility_is_rejected_as_a_capability_before_upstream() {
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
-                    suffix_patch_input(router.source_id, None, "fast", true, "/temperature"),
+                .create_variant(
+                    router.provider_id,
+                    None,
+                    suffix_patch_input(router.provider_id, None, "fast", true, "/temperature"),
                 )
                 .await
                 .unwrap();
@@ -1635,7 +1658,7 @@ fn r53_logical_suffix_utility_is_rejected_as_a_capability_before_upstream() {
                 )
                 .await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let request_id = canonical_request_id(&response);
+            let _request_id = canonical_request_id(&response);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .unwrap();
@@ -1645,25 +1668,21 @@ fn r53_logical_suffix_utility_is_rejected_as_a_capability_before_upstream() {
                 Some("unsupported_capability_error")
             );
             assert!(upstream.requests().await.is_empty());
-            router.app_state.flush_request_records().await;
-            let record = RequestRecordRepository::get_by_request_id(
-                &router.app_state.database(),
-                &request_id,
-            )
-            .await
-            .unwrap();
+            let record = router
+                .wait_for_record_without_source(RequestRecordStatus::Error)
+                .await;
             assert_eq!(
                 record.requested_model_name.as_deref(),
                 Some("public-chat-fast")
             );
             assert_eq!(
                 record.base_requested_model_name.as_deref(),
-                Some(LOGICAL_ALIAS)
+                Some("public-chat-fast")
             );
-            assert_eq!(record.resolved_patch_suffix.as_deref(), Some("fast"));
+            assert_eq!(record.resolved_patch_suffix, None);
             assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
             assert_eq!(record.model_id, None);
-            assert_eq!(record.source_id, None);
+            assert_eq!(record.provider_id, None);
             assert_eq!(record.terminal_stage, ExecutionStage::Capability);
             upstream.shutdown().await;
         },
@@ -1726,7 +1745,7 @@ fn logical_utilities_resolve_one_physical_target_without_inventing_public_identi
             )
             .await
             .unwrap(),
-            14
+            15
         );
         assert!(
             cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -1791,14 +1810,12 @@ fn logical_utilities_resolve_one_physical_target_without_inventing_public_identi
             )
             .await
             .unwrap(),
-            14
+            15
         );
         assert_initial_cost_evidence(
             &router.app_state,
             &record,
             RatingStatus::NotBillable,
-            ReportedCostProfile::None,
-            ReportedCostState::Absent,
             "logical-count-tokens-physical-rating",
         )
         .await;
@@ -2114,8 +2131,8 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
             )
             .await
             .unwrap(),
-            14,
-            "immutable Evidence V14 receipt must survive"
+            15,
+            "immutable Evidence V15 receipt must survive"
         );
         assert!(
             !read_artifact_identity(
@@ -2228,11 +2245,7 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
         let router = RouterFixture::new(context, &source_fixture, &upstream.base_url).await;
         create_logical_model(&router, "public-invalid-source", true).await;
         router
-            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
-                chat_completions_path_override: Some(Some("../chat".to_string())),
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .corrupt_channel_base_url_for_test("http://user:secret@127.0.0.1:1/v1")
             .await;
         let response = router
             .send_requested_model(
@@ -2547,9 +2560,10 @@ fn r53_logical_suffix_acl_is_independent_from_physical_acl_for_base_and_derived(
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
-                    suffix_patch_input(router.source_id, None, "fast", true, "/temperature"),
+                .create_variant(
+                    router.provider_id,
+                    None,
+                    suffix_patch_input(router.provider_id, None, "fast", true, "/temperature"),
                 )
                 .await
                 .expect("Logical ACL suffix should create");
@@ -2715,7 +2729,7 @@ fn r53_logical_suffix_acl_is_independent_from_physical_acl_for_base_and_derived(
                 Some(created.logical_model.id)
             );
             assert_eq!(allowed_base_record.model_id, Some(router.model_id));
-            assert_eq!(allowed_base_record.source_id, Some(router.source_id));
+            assert_eq!(allowed_base_record.provider_id, Some(router.provider_id));
 
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -2795,9 +2809,10 @@ fn r53_logical_suffix_models_list_surfaces_use_public_shapes_without_upstream_di
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
-                suffix_patch_input(router.source_id, None, "fast", true, "/temperature"),
+            .create_variant(
+                router.provider_id,
+                None,
+                suffix_patch_input(router.provider_id, None, "fast", true, "/temperature"),
             )
             .await
             .expect("Logical directory suffix should create");

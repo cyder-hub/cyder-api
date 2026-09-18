@@ -17,4 +17,3 @@ export * from "./rateCards";
 export * from "./pricingAdjustments";
 export * from "./costFacts";
 export * from "./costAnalysis";
-export * from "./portableConfig";

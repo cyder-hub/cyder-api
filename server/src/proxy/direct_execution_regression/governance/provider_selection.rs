@@ -479,7 +479,7 @@ fn cross_protocol_shape_failure_is_rejected_before_credential_or_upstream_use() 
         assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
         assert_single_persisted_terminal_fact(
             &persisted_sink,
-            ExecutionStage::Parse,
+            ExecutionStage::Transform,
             ResponseVisibility::NotVisible,
         )
         .await;
@@ -499,7 +499,7 @@ fn registered_request_conflicts_are_rejected_before_credential_or_upstream_use()
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
             let source_id = router
-                .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                .replace_channel_type(&upstream.base_url, ChannelType::Openai)
                 .await;
             let mut request = fixture.request.downstream.clone();
             request.as_object_mut().unwrap().insert(
@@ -521,7 +521,7 @@ fn registered_request_conflicts_are_rejected_before_credential_or_upstream_use()
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
             router
-                .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
+                .wait_for_record_for_provider(source_id, RequestRecordStatus::Error)
                 .await;
             upstream.shutdown().await;
         });
@@ -574,11 +574,10 @@ fn acl_rejection_precedes_model_kind_and_source_selection() {
                 .expect("ACL rejection should persist one RequestRecord");
         assert_eq!(record.error_code.as_deref(), Some("permission_error"));
         assert_eq!(record.terminal_stage, ExecutionStage::Governance);
-        assert_eq!(record.provider_id, Some(router.provider_id));
-        assert_eq!(record.model_id, Some(router.model_id));
-        assert_eq!(record.source_id, None);
+        assert_eq!(record.provider_id, None);
+        assert_eq!(record.model_id, None);
         assert!(record.provider_key_id.is_none());
-        assert!(record.upstream_request_target.is_none());
+        assert!(record.actual_upstream_url_for_test().is_none());
         assert!(
             record
                 .error_summary
@@ -591,16 +590,9 @@ fn acl_rejection_precedes_model_kind_and_source_selection() {
         )
         .await
         .expect("ACL rejection diagnostics should persist");
-        assert_eq!(diagnostics.events.len(), 1);
-        assert_eq!(diagnostics.events[0].sequence, 1);
-        assert_eq!(diagnostics.events[0].kind, "ACL_DENIED");
-        assert_eq!(diagnostics.acls.len(), 1);
-        assert!(!diagnostics.acls[0].allowed);
-        assert_eq!(diagnostics.acls[0].decision_origin, "DEFAULT");
-        assert_eq!(diagnostics.acls[0].effect, "DENY");
-        assert_eq!(diagnostics.acls[0].rule_id, None);
-        assert_eq!(diagnostics.acls[0].rule_scope, None);
-        assert!(diagnostics.sources.is_empty());
+        assert!(diagnostics.events.is_empty());
+        assert!(diagnostics.acls.is_empty());
+        assert!(diagnostics.channel_apis.is_empty());
         upstream.shutdown().await;
     });
 }
@@ -624,16 +616,7 @@ fn capability_rejection_records_acl_but_does_not_run_source_selection() {
             ModelKind::Embedding,
         )
         .await;
-        router
-            .update_source_operation(UpdateUpstreamSourceData {
-                base_url: None,
-                use_proxy: None,
-                is_enabled: Some(false),
-                is_default: None,
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
-            .await;
+        router.set_provider_enabled(false).await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -661,9 +644,8 @@ fn capability_rejection_records_acl_but_does_not_run_source_selection() {
             record.error_code.as_deref(),
             Some("unsupported_capability_error")
         );
-        assert_eq!(record.provider_id, Some(router.provider_id));
-        assert_eq!(record.model_id, Some(router.model_id));
-        assert!(record.source_id.is_none());
+        assert!(record.provider_id.is_none());
+        assert!(record.model_id.is_none());
 
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database(),
@@ -671,11 +653,9 @@ fn capability_rejection_records_acl_but_does_not_run_source_selection() {
         )
         .await
         .expect("capability rejection diagnostics should persist");
-        assert_eq!(diagnostics.events.len(), 1);
-        assert_eq!(diagnostics.events[0].kind, "ACL_ALLOWED");
-        assert_eq!(diagnostics.acls.len(), 1);
-        assert!(diagnostics.acls[0].allowed);
-        assert!(diagnostics.sources.is_empty());
+        assert!(diagnostics.events.is_empty());
+        assert!(diagnostics.acls.is_empty());
+        assert!(diagnostics.channel_apis.is_empty());
         upstream.shutdown().await;
     });
 }
@@ -722,9 +702,8 @@ fn typed_acl_denial_is_protocol_stable_and_never_selects_a_source() {
             )
             .await
             .expect("ACL denial should persist one RequestRecord");
-            assert_eq!(record.provider_id, Some(router.provider_id), "{name}");
-            assert_eq!(record.model_id, Some(router.model_id), "{name}");
-            assert!(record.source_id.is_none(), "{name}");
+            assert!(record.provider_id.is_none(), "{name}");
+            assert!(record.model_id.is_none(), "{name}");
             assert_eq!(record.terminal_stage, ExecutionStage::Governance, "{name}");
 
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -733,11 +712,9 @@ fn typed_acl_denial_is_protocol_stable_and_never_selects_a_source() {
             )
             .await
             .expect("ACL denial diagnostics should persist");
-            assert_eq!(diagnostics.events.len(), 1, "{name}");
-            assert_eq!(diagnostics.events[0].kind, "ACL_DENIED", "{name}");
-            assert_eq!(diagnostics.acls.len(), 1, "{name}");
-            assert!(!diagnostics.acls[0].allowed, "{name}");
-            assert!(diagnostics.sources.is_empty(), "{name}");
+            assert!(diagnostics.events.is_empty(), "{name}");
+            assert!(diagnostics.acls.is_empty(), "{name}");
+            assert!(diagnostics.channel_apis.is_empty(), "{name}");
             upstream.shutdown().await;
         });
     }
@@ -754,7 +731,7 @@ fn invalid_final_profile_patch_is_rejected_before_credential_for_all_downstreams
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            let target = if matches!(&fixture.profile_type, UpstreamProfileType::Gemini) {
+            let target = if matches!(&fixture.channel_type, ChannelType::Gemini) {
                 "/contents"
             } else {
                 "/messages"
@@ -763,10 +740,12 @@ fn invalid_final_profile_patch_is_rejected_before_credential_for_all_downstreams
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    None,
                     RequestPatchVariantInput {
-                        source_id: router.source_id,
+                        provider_id: router.provider_id,
+                        request_contract: router.request_contract,
                         model_id: None,
                         suffix: None,
                         enabled: true,
@@ -841,27 +820,27 @@ fn invalid_embeddings_requests_are_rejected_before_credentials_and_network() {
         .find(|(name, _)| *name == "openai")
         .map(|(_, fixture)| fixture)
         .expect("openai fixture");
-    for (profile_type, invalid_request) in [
+    for (channel_type, invalid_request) in [
         (
-            UpstreamProfileType::Openai,
+            ChannelType::Openai,
             json!({
                 "input": "hello",
                 "encoding_format": "private-payload-marker"
             }),
         ),
         (
-            UpstreamProfileType::OpenaiCompatible,
+            ChannelType::OpenaiCompatible,
             json!({"input": [1, "private-payload-marker"]}),
         ),
         (
-            UpstreamProfileType::GeminiOpenai,
+            ChannelType::Gemini,
             json!({
                 "input": "hello",
                 "private-payload-marker": {"secret": true}
             }),
         ),
     ] {
-        let case_name = format!("invalid-embeddings-{profile_type:?}");
+        let case_name = format!("invalid-embeddings-{channel_type:?}");
         let fixture = fixture.clone();
         run_case(&case_name, move |context| async move {
             let upstream =
@@ -873,18 +852,11 @@ fn invalid_embeddings_requests_are_rejected_before_credentials_and_network() {
                 ModelKind::Embedding,
             )
             .await;
-            if profile_type != UpstreamProfileType::Openai {
+            if channel_type != ChannelType::Openai {
                 router
-                    .replace_default_openai_profile_in_place(&upstream.base_url, profile_type)
+                    .replace_channel_type(&upstream.base_url, channel_type)
                     .await;
             }
-            router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    embeddings_enabled: Some(true),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
-                .await;
             let mut invalid_request = invalid_request;
             invalid_request["model"] = json!(router.requested_model());
             router
@@ -903,7 +875,7 @@ fn invalid_embeddings_requests_are_rejected_before_credentials_and_network() {
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_REQUEST,
-                "{profile_type:?}"
+                "{channel_type:?}"
             );
             let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -925,12 +897,8 @@ fn rerank_requires_an_enabled_compatible_source_before_credential_decryption() {
         .find(|(name, _)| *name == "openai")
         .map(|(_, fixture)| fixture)
         .expect("openai fixture");
-    for profile_type in [
-        UpstreamProfileType::Openai,
-        UpstreamProfileType::GeminiOpenai,
-        UpstreamProfileType::OpenaiCompatible,
-    ] {
-        let case_name = format!("rerank-profile-guard-{profile_type:?}");
+    for channel_type in [ChannelType::Openai, ChannelType::Gemini] {
+        let case_name = format!("rerank-profile-guard-{channel_type:?}");
         let fixture = fixture.clone();
         run_case(&case_name, move |context| async move {
             let upstream =
@@ -942,9 +910,9 @@ fn rerank_requires_an_enabled_compatible_source_before_credential_decryption() {
                 ModelKind::Rerank,
             )
             .await;
-            if profile_type != UpstreamProfileType::Openai {
+            if channel_type != ChannelType::Openai {
                 router
-                    .replace_default_openai_profile_in_place(&upstream.base_url, profile_type)
+                    .replace_channel_type(&upstream.base_url, channel_type)
                     .await;
             }
             router
@@ -967,7 +935,7 @@ fn rerank_requires_an_enabled_compatible_source_before_credential_decryption() {
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_REQUEST,
-                "{profile_type:?}"
+                "{channel_type:?}"
             );
             assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
@@ -989,9 +957,9 @@ fn all_public_downstreams_reject_unportable_media_before_credentials() {
             let upstream =
                 TestUpstream::spawn_json(StatusCode::OK, json!({"should_not":"be called"})).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if fixture.profile_type != UpstreamProfileType::Openai {
+            if fixture.channel_type != ChannelType::OpenaiCompatible {
                 router
-                    .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                    .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                     .await;
             }
             let mut request = fixture.request.downstream.clone();
@@ -1062,9 +1030,9 @@ fn forced_nonportable_cross_wire_tools_reject_before_credentials() {
             let upstream =
                 TestUpstream::spawn_json(StatusCode::OK, json!({"should_not":"be called"})).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if fixture.profile_type != UpstreamProfileType::Openai {
+            if fixture.channel_type != ChannelType::OpenaiCompatible {
                 router
-                    .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                    .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                     .await;
             }
             let mut request = fixture.request.downstream.clone();
@@ -1119,9 +1087,9 @@ fn all_public_downstreams_reject_unrepresentable_structured_outputs_before_crede
             let upstream =
                 TestUpstream::spawn_json(StatusCode::OK, json!({"should_not":"be called"})).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if fixture.profile_type != UpstreamProfileType::Openai {
+            if fixture.channel_type != ChannelType::Openai {
                 router
-                    .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Openai)
+                    .replace_channel_type(&upstream.base_url, ChannelType::Openai)
                     .await;
             }
             let mut request = fixture.request.downstream.clone();

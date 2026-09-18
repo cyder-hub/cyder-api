@@ -160,6 +160,8 @@ impl HttpClientBundle {
 
 pub struct AppInfra {
     http_clients: Arc<HttpClientBundle>,
+    #[cfg(test)]
+    provider_url_rewrite: Mutex<Option<(String, String)>>,
     request_cleanup_accepting: AtomicBool,
     request_cleanup_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -176,6 +178,8 @@ impl AppInfra {
         );
         Self {
             http_clients,
+            #[cfg(test)]
+            provider_url_rewrite: Mutex::new(None),
             request_cleanup_accepting: AtomicBool::new(true),
             request_cleanup_tasks: Mutex::new(Vec::new()),
         }
@@ -195,6 +199,7 @@ impl AppInfra {
         );
         Self {
             http_clients,
+            provider_url_rewrite: Mutex::new(None),
             request_cleanup_accepting: AtomicBool::new(true),
             request_cleanup_tasks: Mutex::new(Vec::new()),
         }
@@ -202,6 +207,30 @@ impl AppInfra {
 
     pub(crate) async fn client_bundle(&self) -> Arc<HttpClientBundle> {
         Arc::clone(&self.http_clients)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_provider_url_rewrite_for_test(&self, from: &str, to: &str) {
+        *self
+            .provider_url_rewrite
+            .lock()
+            .expect("provider URL rewrite lock poisoned") = Some((
+            from.trim_end_matches('/').to_string(),
+            to.trim_end_matches('/').to_string(),
+        ));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rewrite_provider_url_for_test(&self, url: &str) -> String {
+        let rewrite = self
+            .provider_url_rewrite
+            .lock()
+            .expect("provider URL rewrite lock poisoned");
+        let Some((from, to)) = rewrite.as_ref() else {
+            return url.to_string();
+        };
+        url.strip_prefix(from)
+            .map_or_else(|| url.to_string(), |suffix| format!("{to}{suffix}"))
     }
 
     pub(crate) async fn provider_client(

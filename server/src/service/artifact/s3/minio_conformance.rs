@@ -102,12 +102,17 @@ async fn persist(
     request_id_value: &str,
     manifests: Vec<ArtifactInitialManifestV4>,
 ) {
-    let envelope = EvidenceEnvelopeV11::try_new(
-        RequestRecordId::parse(request_id_value).unwrap(),
-        models_list_record_fixture(request_id_value, 1_700_000_000_000),
-        Vec::new(),
-        manifests,
-    )
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
+        usage_fact: None,
+        billing_context: None,
+        rating_context: None,
+        initial_cost_fact: None,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: Vec::new(),
+        artifact_initial_manifests: manifests,
+    })
     .unwrap();
     RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
         .await

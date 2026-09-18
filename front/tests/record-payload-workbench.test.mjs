@@ -43,7 +43,7 @@ const metadata = (artifacts, overrides = {}) => ({
 });
 const record = (downstream = "OPENAI", upstream = "OPENAI") => ({
   request: { downstream_protocol: downstream },
-  target: upstream ? { source: { upstream_protocol: upstream } } : null,
+  upstream: { protocol: upstream },
 });
 const availability = (overrides = {}) =>
   payloadModeUnavailableReason({

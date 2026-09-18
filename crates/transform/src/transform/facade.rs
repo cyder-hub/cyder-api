@@ -3,15 +3,16 @@ use serde_json::Value;
 use super::TransformResult;
 pub use super::response::{ResponseApplicationOutcome, ResponseTransformValue};
 use super::{request, response};
-use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
+use cyder_domain::channel::ChannelApiIdentity;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 pub fn finalize_request_data(
     data: Value,
     upstream_protocol: UpstreamProtocol,
-    profile_type: &UpstreamProfileType,
+    channel_api: &ChannelApiIdentity,
     downstream_path: &str,
 ) -> Value {
-    request::finalize_request_data(data, upstream_protocol, profile_type, downstream_path)
+    request::finalize_request_data(data, upstream_protocol, channel_api, downstream_path)
 }
 
 pub fn transform_request_data(
@@ -33,22 +34,22 @@ pub fn transform_request_data(
 pub fn validate_final_generation_request(
     data: &Value,
     upstream_protocol: UpstreamProtocol,
-    profile_type: &UpstreamProfileType,
+    channel_api: &ChannelApiIdentity,
 ) -> Result<(), request::FinalRequestValidationError> {
-    request::validate_final_generation_request(data, upstream_protocol, profile_type)
+    request::validate_final_generation_request(data, upstream_protocol, channel_api)
 }
 
 pub fn validate_final_generation_request_for_downstream(
     data: &Value,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
-    profile_type: &UpstreamProfileType,
+    channel_api: &ChannelApiIdentity,
 ) -> Result<(), request::FinalRequestValidationError> {
     request::validate_final_generation_request_for_downstream(
         data,
         Some(downstream_protocol),
         upstream_protocol,
-        profile_type,
+        channel_api,
     )
 }
 

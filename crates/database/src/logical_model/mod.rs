@@ -20,7 +20,7 @@ use cyder_domain::{
     logical_model::{
         CreateLogicalModelInput, LogicalModel, LogicalModelRenamePlan, LogicalModelUpdatePlan,
         LogicalModelValidationError, LogicalPublicNameImpactFingerprint,
-        LogicalPublicNameImpactRoot, LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV1,
+        LogicalPublicNameImpactRoot, LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV2,
         RenameLogicalModelInput, UpdateLogicalModelInput,
     },
     model::Model,
@@ -54,7 +54,6 @@ pub struct LogicalTargetModelRow {
     pub(crate) model_name: String,
     pub(crate) real_model_name: String,
     pub(crate) model_kind: DbModelKind,
-    pub(crate) source_selection_mode: String,
     pub(crate) billing_mode: DbBillingMode,
     pub(crate) is_enabled: bool,
     pub(crate) is_direct_access_enabled: bool,
@@ -101,7 +100,6 @@ macro_rules! target_projection {
             model_version::dsl::public_name,
             model_version::dsl::upstream_model_name,
             model::dsl::model_kind,
-            model_version::dsl::source_selection_mode,
             model::dsl::billing_mode,
             model_version::dsl::is_enabled,
             model_version::dsl::direct_access_enabled,
@@ -167,7 +165,6 @@ impl From<LogicalTargetModelRow> for Model {
             model_name: value.model_name,
             real_model_name: Some(value.real_model_name),
             model_kind: value.model_kind.into(),
-            source_selection_mode: value.source_selection_mode,
             billing_mode: value.billing_mode.into(),
             deleted_at: value.deleted_at,
             is_enabled: value.is_enabled,
@@ -219,7 +216,7 @@ pub struct LogicalModelWriteResult {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LogicalModelRenamePreview {
-    pub impact: LogicalPublicNameImpactV1,
+    pub impact: LogicalPublicNameImpactV2,
     pub state_fingerprint: LogicalPublicNameImpactFingerprint,
 }
 
@@ -305,7 +302,7 @@ fn logical_public_name_root(logical_model_id: i64) -> LogicalPublicNameImpactRoo
         kind: LogicalPublicNameImpactRootKind::LogicalModel,
         id: logical_model_id,
         affected_logical_model_ids: vec![logical_model_id],
-        affected_source_ids: Vec::new(),
+        affected_provider_ids: Vec::new(),
         affected_variant_ids: Vec::new(),
     }
 }

@@ -109,7 +109,29 @@ fn execution_plan_errors_preserve_stable_error_classification() {
             ExecutionStage::Parse,
         ),
         (
+            ExecutionPlanBuildError::InvalidRequest("invalid request".to_string()),
+            ProxyErrorCode::InvalidRequestError,
+            ExecutionStage::Transform,
+        ),
+        (
+            ExecutionPlanBuildError::InvalidPatch("invalid patch".to_string()),
+            ProxyErrorCode::InvalidRequestError,
+            ExecutionStage::Patch,
+        ),
+        (
+            ExecutionPlanBuildError::PatchConfiguration("invalid patch config".to_string()),
+            ProxyErrorCode::ProviderConfigurationError,
+            ExecutionStage::Patch,
+        ),
+        (
             ExecutionPlanBuildError::TargetNotFound("missing target".to_string()),
+            ProxyErrorCode::UnsupportedCapabilityError,
+            ExecutionStage::Capability,
+        ),
+        (
+            ExecutionPlanBuildError::UnsupportedCapability(
+                "unsupported channel capability".to_string(),
+            ),
             ProxyErrorCode::UnsupportedCapabilityError,
             ExecutionStage::Capability,
         ),
@@ -178,7 +200,11 @@ async fn execution_plan_failure_event_uses_typed_contract_without_model_or_error
 
     for error in [
         ExecutionPlanBuildError::InvalidModelFormat(String::new()),
+        ExecutionPlanBuildError::InvalidRequest(String::new()),
+        ExecutionPlanBuildError::InvalidPatch(String::new()),
+        ExecutionPlanBuildError::PatchConfiguration(String::new()),
         ExecutionPlanBuildError::TargetNotFound(String::new()),
+        ExecutionPlanBuildError::UnsupportedCapability(String::new()),
         ExecutionPlanBuildError::AccessDenied(String::new()),
         ExecutionPlanBuildError::ModelKindMismatch(String::new()),
         ExecutionPlanBuildError::TargetInvariant(String::new()),

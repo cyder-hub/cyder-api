@@ -8,11 +8,11 @@ use crate::service::{
     },
     catalog::CatalogService,
 };
-use cyder_database::{
-    TestDatabase,
-    provider::{NewProvider, NewUpstreamSource},
+use cyder_database::{TestDatabase, provider::NewProvider};
+use cyder_domain::{
+    channel::{CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig},
+    enums::{BillingMode, ModelKind, ProviderApiKeyMode},
 };
-use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode, UpstreamProfileType};
 
 struct Fixture {
     database: TestDatabase,
@@ -35,19 +35,13 @@ async fn fixture(name: &str) -> Fixture {
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id: provider_id + 1,
-            provider_id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://logical-admin.example/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://logical-admin.example/v1".to_string()),
+                use_proxy: false,
+            }),
         },
     )
     .await
@@ -261,9 +255,9 @@ async fn logical_public_name_report_remains_db_backed_while_catalog_is_stale() {
         .execute_unbounded_fixture_batch(
             r#"BEGIN;
              INSERT INTO request_patch_variant (
-                id, source_id, model_id, current_version_id, current_suffix,
-                revision, deleted_at, created_at, updated_at
-             ) VALUES (86901, 86002, NULL, 86902, 'fast', 0, NULL, 1, 1);
+                id, provider_id, request_contract, model_id, current_version_id,
+                current_suffix, revision, deleted_at, created_at, updated_at
+             ) VALUES (86901, 86001, 'CHAT_COMPLETIONS', NULL, 86902, 'fast', 0, NULL, 1, 1);
              INSERT INTO request_patch_variant_version (
                 id, variant_id, version_no, suffix, is_enabled, expose_in_models,
                 rules_schema_version, rules_payload, payload_hash, created_at
@@ -290,7 +284,7 @@ async fn logical_public_name_report_remains_db_backed_while_catalog_is_stale() {
             == cyder_domain::logical_model::LogicalPublicNameDiagnosticKind::PublicNameConflict
             && diagnostic.key.logical_model_ids
                 == vec![first.logical_model.id, second.logical_model.id]
-            && diagnostic.key.source_ids == vec![86_002]
+            && diagnostic.key.provider_ids == vec![86_001]
             && diagnostic.key.variant_ids == vec![86_901]
     }));
 }

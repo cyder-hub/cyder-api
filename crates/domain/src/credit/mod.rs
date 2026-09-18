@@ -46,6 +46,10 @@ pub use settlement::{
     TerminalCreditSettlementDraft,
 };
 
+/// Existing Manager account-creation default. Maintenance uses this only when
+/// the old Key has no account; an explicitly stored currency is never replaced.
+pub const DEFAULT_ACCOUNT_CURRENCY: AccountCurrency = AccountCurrency::Cny;
+
 impl AccountCurrency {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -90,6 +94,15 @@ pub struct AccountCurrencyError;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_creation_default_is_cny_and_zero_balance_has_no_funds_or_exposure() {
+        assert_eq!(DEFAULT_ACCOUNT_CURRENCY, AccountCurrency::Cny);
+        let balance = CreditBalanceProjection::default();
+        assert_eq!(balance.available_amount_picos, 0);
+        assert_eq!(balance.consumed_amount_picos, 0);
+        assert_eq!(balance.unknown_exposure_count, 0);
+    }
 
     #[test]
     fn account_currency_is_a_strict_subset_of_the_rate_card_registry() {

@@ -24,8 +24,6 @@ db_object_no_default! {
         pub provider_version_id: Option<i64>,
         pub model_id: Option<i64>,
         pub model_version_id: Option<i64>,
-        pub source_id: Option<i64>,
-        pub source_version_id: Option<i64>,
         pub provider_credential_id: Option<i64>,
         #[diesel(deserialize_as = crate::schema::db_enum::DbRequestOperation)]
         #[diesel(serialize_as = crate::schema::db_enum::DbRequestOperation)]
@@ -58,6 +56,7 @@ db_object_no_default! {
         pub upstream_request_sent_after_ms: Option<i64>,
         pub first_response_body_after_ms: Option<i64>,
         pub first_token_after_ms: Option<i64>,
+        pub channel_snapshot_record_id: Option<i64>,
     }
 
     #[derive(Insertable, Debug, Clone)]
@@ -75,8 +74,6 @@ db_object_no_default! {
         pub(crate) provider_version_id: Option<i64>,
         pub(crate) model_id: Option<i64>,
         pub(crate) model_version_id: Option<i64>,
-        pub(crate) source_id: Option<i64>,
-        pub(crate) source_version_id: Option<i64>,
         pub(crate) provider_credential_id: Option<i64>,
         #[diesel(deserialize_as = crate::schema::db_enum::DbRequestOperation)]
         #[diesel(serialize_as = crate::schema::db_enum::DbRequestOperation)]
@@ -109,6 +106,7 @@ db_object_no_default! {
         pub(crate) upstream_request_sent_after_ms: Option<i64>,
         pub(crate) first_response_body_after_ms: Option<i64>,
         pub(crate) first_token_after_ms: Option<i64>,
+        pub(crate) channel_snapshot_record_id: Option<i64>,
     }
 
     #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
@@ -122,10 +120,6 @@ db_object_no_default! {
         pub(crate) downstream_route_id: String,
         pub(crate) base_requested_model_name: Option<String>,
         pub(crate) resolved_patch_suffix: Option<String>,
-        pub(crate) source_selection_reason: Option<String>,
-        pub(crate) upstream_request_target: Option<String>,
-        pub(crate) upstream_request_target_truncated: Option<bool>,
-        pub(crate) upstream_request_target_original_bytes: Option<i64>,
         #[diesel(deserialize_as = crate::schema::db_enum::DbUpstreamOutcome)]
         #[diesel(serialize_as = crate::schema::db_enum::DbUpstreamOutcome)]
         pub(crate) upstream_outcome: UpstreamOutcome,
@@ -158,10 +152,6 @@ db_object_no_default! {
         pub(crate) downstream_route_id: String,
         pub(crate) base_requested_model_name: Option<String>,
         pub(crate) resolved_patch_suffix: Option<String>,
-        pub(crate) source_selection_reason: Option<String>,
-        pub(crate) upstream_request_target: Option<String>,
-        pub(crate) upstream_request_target_truncated: Option<bool>,
-        pub(crate) upstream_request_target_original_bytes: Option<i64>,
         #[diesel(deserialize_as = crate::schema::db_enum::DbUpstreamOutcome)]
         #[diesel(serialize_as = crate::schema::db_enum::DbUpstreamOutcome)]
         pub(crate) upstream_outcome: UpstreamOutcome,
@@ -183,10 +173,40 @@ db_object_no_default! {
         pub(crate) upstream_first_body_chunk_after_ms: Option<i64>,
         pub(crate) max_upstream_response_idle_ms: Option<i64>,
     }
+    /// Immutable selected API, credential metadata, Patch identity and actual
+    /// redacted target. The terminal writer owns its insertion transaction.
+    #[derive(Queryable, Selectable, Insertable, Identifiable, Debug, Clone)]
+    #[diesel(table_name = request_channel_api_snapshot)]
+    #[diesel(primary_key(request_record_id))]
+    #[diesel(treat_none_as_default_value = false)]
+    pub struct RequestChannelApiSnapshotRow {
+        pub(crate) request_record_id: i64,
+        pub(crate) provider_id: i64,
+        pub(crate) provider_version_id: i64,
+        pub(crate) model_id: i64,
+        pub(crate) model_version_id: i64,
+        pub(crate) channel_type: String,
+        pub(crate) api_id: String,
+        pub(crate) request_contract: String,
+        pub(crate) rules_version: i32,
+        pub(crate) selection_reason: String,
+        pub(crate) provider_credential_id: Option<i64>,
+        pub(crate) credential_form: Option<String>,
+        pub(crate) credential_key_prefix: Option<String>,
+        pub(crate) credential_key_last4: Option<String>,
+        pub(crate) patch_snapshot_schema_version: Option<i32>,
+        pub(crate) patch_snapshot_payload: Option<String>,
+        pub(crate) patch_snapshot_sha256: Option<Vec<u8>>,
+        pub(crate) actual_upstream_method: Option<String>,
+        pub(crate) actual_upstream_url: Option<String>,
+        pub(crate) actual_upstream_url_truncated: Option<bool>,
+        pub(crate) actual_upstream_url_original_bytes: Option<i64>,
+    }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct NewTerminalRequestRecordAggregate {
     pub(crate) parent: NewTerminalRequestRecordRow,
     pub(crate) detail: NewTerminalRequestRecordDetailRow,
+    pub(crate) channel_api: Option<RequestChannelApiSnapshotRow>,
 }

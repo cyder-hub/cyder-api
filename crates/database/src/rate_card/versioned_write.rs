@@ -761,8 +761,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the dedicated PostgreSQL 17 database"]
     async fn r97_postgres_rate_card_root_and_first_version_are_atomic_and_owner_bound() {
-        const URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-        const DATABASE: &str = "cyder_r1_migration_smoke";
+        const URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+        const DATABASE: &str = "cyder_schema_test";
         let database_url = std::env::var(URL_ENV).unwrap_or_else(|_| {
             panic!("{URL_ENV} must point to the dedicated PostgreSQL database")
         });

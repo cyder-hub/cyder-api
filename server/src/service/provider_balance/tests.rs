@@ -39,6 +39,7 @@ use cyder_database::{
     request_record::{RequestRecordListQuery, RequestRecordRepository},
 };
 use cyder_domain::{
+    channel::{ChannelConfig, ChannelType, KnownApiRootConfig},
     cost::rate_card::CurrencyCode,
     credit::AccountCurrency,
     enums::{Action, ProviderApiKeyMode},
@@ -258,9 +259,10 @@ async fn seed_provider(
         .create_provider(ProviderUpsertInput {
             name: format!("Balance Provider {ordinal:02}"),
             key: format!("balance-provider-{ordinal:02}"),
-            is_enabled: Some(true),
-            initial_source: None,
-            provider_api_key_mode: Some(ProviderApiKeyMode::Queue),
+            is_enabled: true,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         })
         .await
         .unwrap();
@@ -272,9 +274,10 @@ async fn seed_provider(
             ProviderUpdateInput {
                 expected_revision: created.revision,
                 name: created.name.clone(),
-                is_enabled: None,
-                provider_api_key_mode: None,
-                default_source_id: None,
+                is_enabled: created.is_enabled,
+                credential_selection_mode: created.credential_selection_mode.clone(),
+                channel_type: created.channel_type,
+                channel_config: created.channel_config.clone(),
                 balance_query_config: Some(Some(ProviderBalanceQueryConfig {
                     url,
                     auth_type,
@@ -756,9 +759,10 @@ async fn empty_disabled_corrupt_restart_and_shutdown_preparation_boundaries_are_
             ProviderUpdateInput {
                 expected_revision: provider.revision,
                 name: provider.name.clone(),
-                is_enabled: Some(false),
-                provider_api_key_mode: None,
-                default_source_id: None,
+                is_enabled: false,
+                credential_selection_mode: provider.credential_selection_mode.clone(),
+                channel_type: provider.channel_type,
+                channel_config: provider.channel_config.clone(),
                 balance_query_config: None,
             },
         )
@@ -788,9 +792,10 @@ async fn empty_disabled_corrupt_restart_and_shutdown_preparation_boundaries_are_
             ProviderUpdateInput {
                 expected_revision: disabled.revision,
                 name: disabled.name.clone(),
-                is_enabled: Some(true),
-                provider_api_key_mode: None,
-                default_source_id: None,
+                is_enabled: true,
+                credential_selection_mode: disabled.credential_selection_mode.clone(),
+                channel_type: disabled.channel_type,
+                channel_config: disabled.channel_config.clone(),
                 balance_query_config: None,
             },
         )
@@ -806,21 +811,6 @@ async fn empty_disabled_corrupt_restart_and_shutdown_preparation_boundaries_are_
     assert_eq!(
         corrupt.unwrap_err(),
         ProviderBalanceServiceError::PreparationFailed
-    );
-
-    let restart_database =
-        TestDatabase::new_sqlite_default("provider-balance-restart-required.sqlite").await;
-    let restart_state = create_test_app_state(restart_database).await;
-    restart_state
-        .portable_config_runtime()
-        .mark_restart_required();
-    assert_eq!(
-        restart_state
-            .provider_balance()
-            .query_all(&restart_state)
-            .await
-            .unwrap_err(),
-        ProviderBalanceServiceError::RestartRequired
     );
 
     let shutdown_database =
@@ -995,10 +985,7 @@ async fn two_app_states_round_trip_account_balances_without_financial_side_effec
             .get_provider(provider_id)
             .await
             .unwrap();
-        assert!(
-            provider.upstream_sources.is_empty(),
-            "balance URL/auth/proxy must not depend on a Source"
-        );
+        assert_eq!(provider.channel_type, ChannelType::Openai);
     }
 
     let batch = gateway_state

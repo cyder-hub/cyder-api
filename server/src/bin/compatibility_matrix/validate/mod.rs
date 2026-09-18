@@ -34,10 +34,8 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_r49_executable_evidence(&evidence)?;
     validate_downstream_error_contracts(&matrix.downstream_error_contracts, &evidence)?;
     validate_transform_runtime_contract(&matrix.transform_runtime_contract, &evidence)?;
-    validate_upstream_source_contract(&matrix.upstream_source_contract, &evidence)?;
-    validate_upstream_source_profiles(&matrix.upstream_source_profiles)?;
-    validate_openai_wire_profiles(&matrix.openai_wire_profiles, &evidence)?;
-    validate_gemini_wire_contract(&matrix.gemini_wire_contract, &evidence)?;
+    validate_channel_contract(&matrix.channel_contract, &evidence)?;
+    validate_channels(&matrix.channels)?;
     validate_usage_fact_contract(&matrix.usage_fact_contract, &evidence)?;
     validate_routes(&matrix.routes)?;
     validate_generation_cells(&matrix.generation_cells, &evidence)?;

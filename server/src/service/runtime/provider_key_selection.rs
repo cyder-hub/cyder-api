@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 use crate::service::app_state::AppStoreError;
 use crate::service::cache::types::CacheProviderKey;
 use crate::service::catalog::CatalogService;
+use cyder_domain::channel::ChannelCredentialForm;
 use cyder_domain::enums::ProviderApiKeyMode;
 
 mod redis_cursor_store;
@@ -149,6 +150,7 @@ impl ProviderKeySelector {
     pub async fn select_provider_key(
         &self,
         provider_id: i64,
+        required_credential_form: ChannelCredentialForm,
         strategy: GroupItemSelectionStrategy,
     ) -> ProviderKeySelectionOutcome {
         let keys = match self.catalog.get_provider_api_keys(provider_id).await {
@@ -161,6 +163,11 @@ impl ProviderKeySelector {
                 };
             }
         };
+        let keys = keys
+            .iter()
+            .filter(|key| key.credential_form == required_credential_form)
+            .cloned()
+            .collect::<Vec<_>>();
         let eligible_count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
 
         match keys.len() {

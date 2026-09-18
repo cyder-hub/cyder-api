@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 
 import {
@@ -38,28 +37,18 @@ test("consumption periods use local calendar boundaries and half-open ranges", (
 });
 
 test("consumption period boundaries retain DST transitions in local time", () => {
-  const moduleUrl = new URL("../src/composables/useConsumptionPeriod.ts", import.meta.url).href;
-  const script = `
-    import { buildConsumptionPeriodRange } from ${JSON.stringify(moduleUrl)};
+  const previousTimezone = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
     const now = new Date(2026, 10, 2, 12, 0, 0, 0);
     const range = buildConsumptionPeriodRange("yesterday", now);
-    console.log(JSON.stringify({
-      start: range.start.toISOString(),
-      end: range.end.toISOString(),
-      startHour: range.start.getHours(),
-      endHour: range.end.getHours(),
-      duration: range.end.getTime() - range.start.getTime(),
-    }));
-  `;
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
-    env: { ...process.env, TZ: "America/New_York" },
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const parsed = JSON.parse(result.stdout);
-  assert.equal(parsed.startHour, 0);
-  assert.equal(parsed.endHour, 0);
-  assert.equal(parsed.duration, 25 * 60 * 60 * 1000);
+    assert.equal(range.start.getHours(), 0);
+    assert.equal(range.end.getHours(), 0);
+    assert.equal(range.end.getTime() - range.start.getTime(), 25 * 60 * 60 * 1000);
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
 });
 
 test("period summary scope preserves exact bounds and independent filters", () => {

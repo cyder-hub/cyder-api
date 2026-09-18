@@ -1,8 +1,11 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
+use crate::channel::{
+    ApiRequestContractId, ChannelParameterViolation, ChannelType, validate_channel_patch_parameter,
+};
 use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
-use crate::logical_model::LogicalPublicNameImpactV1;
+use crate::logical_model::LogicalPublicNameImpactV2;
 
 use super::versioned::RequestPatchRuleIdentity;
 
@@ -15,7 +18,7 @@ pub enum RequestPatchPublicNameMutationClass {
 }
 
 pub fn classify_request_patch_public_name_mutation(
-    impact: &LogicalPublicNameImpactV1,
+    impact: &LogicalPublicNameImpactV2,
 ) -> RequestPatchPublicNameMutationClass {
     if !impact.families_changed() {
         RequestPatchPublicNameMutationClass::FamilyUnchanged
@@ -26,12 +29,13 @@ pub fn classify_request_patch_public_name_mutation(
     }
 }
 
-/// Immutable Source-bound Variant snapshot carried by the shared catalog.
+/// Immutable Provider/request-contract-bound Variant snapshot carried by the shared catalog.
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CatalogRequestPatchVariant {
     pub id: i64,
     pub version_id: i64,
-    pub source_id: i64,
+    pub provider_id: i64,
+    pub request_contract: ApiRequestContractId,
     pub model_id: Option<i64>,
     pub suffix: Option<String>,
     pub enabled: bool,
@@ -39,23 +43,89 @@ pub struct CatalogRequestPatchVariant {
     pub rules: Vec<CatalogRequestPatchRule>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RequestPatchApplicability {
+    Applicable,
+    UnsupportedRequestContract,
+    DuplicateScope,
+    InvalidRules,
+}
+
+impl CatalogRequestPatchVariant {
+    pub fn applicability(&self, channel_type: ChannelType) -> RequestPatchApplicability {
+        let applicability =
+            request_patch_contract_applicability(channel_type, self.request_contract);
+        if applicability == RequestPatchApplicability::Applicable
+            && !self.parameter_violations(channel_type).is_empty()
+        {
+            RequestPatchApplicability::InvalidRules
+        } else {
+            applicability
+        }
+    }
+
+    pub fn parameter_violations(
+        &self,
+        channel_type: ChannelType,
+    ) -> Vec<ChannelParameterViolation> {
+        if self.rules.len() > crate::payload::MAX_REQUEST_PATCH_RULES {
+            return vec![ChannelParameterViolation {
+                rule_id: crate::channel::ChannelParameterRuleId::RuleBudget,
+                target: "RULES",
+            }];
+        }
+        self.rules
+            .iter()
+            .filter_map(|rule| {
+                validate_channel_patch_parameter(
+                    channel_type,
+                    self.request_contract,
+                    rule.placement,
+                    &rule.target,
+                    rule.operation,
+                    rule.value_json.as_deref(),
+                )
+                .err()
+            })
+            .collect()
+    }
+}
+
+pub fn request_patch_contract_applicability(
+    channel_type: ChannelType,
+    request_contract: ApiRequestContractId,
+) -> RequestPatchApplicability {
+    if request_contract.accepts_patch()
+        && channel_type
+            .definition()
+            .apis
+            .iter()
+            .any(|api| api.request_contract == request_contract)
+    {
+        RequestPatchApplicability::Applicable
+    } else {
+        RequestPatchApplicability::UnsupportedRequestContract
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub enum RequestPatchVariantOrigin {
-    SourceBase,
+    ProviderBase,
     ModelBase,
-    SourceSuffix,
+    ProviderSuffix,
     ModelSuffix,
 }
 
-/// Identity reservation selected for one Source/Model suffix pair.
+/// Identity reservation selected for one Provider/request-contract/Model suffix pair.
 ///
-/// This contract deliberately ignores rules, exposure, and runtime Source state.
+/// This contract deliberately ignores rules, exposure, and runtime channel state.
 /// It is shared by Request Patch evaluation and Logical public-name governance so
 /// the Model tombstone rule has exactly one implementation.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub enum RequestPatchSuffixIdentity {
     Absent,
-    Source { variant_id: i64 },
+    Provider { variant_id: i64 },
     Model { variant_id: i64 },
     ModelTombstone { variant_id: i64 },
 }

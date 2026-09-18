@@ -1,5 +1,6 @@
 import type { ModelKind } from "./models";
-import type { UpstreamProfileType } from "./providers";
+import type { ChannelApiId, ChannelType } from "./providers";
+import type { ApiRequestContractId, RequestPatchApplicability, RequestPatchExplainStatus } from "./requestPatch";
 import type {
   RequestUsageFact,
   UsageBillability,
@@ -52,6 +53,10 @@ export interface HistoricalCredential {
   key_last4: string;
 }
 
+export interface HistoricalProviderCredential extends HistoricalCredential {
+  credential_form: "API_KEY" | "VERTEX_SERVICE_ACCOUNT";
+}
+
 export interface HistoricalApiKey {
   id: number;
   version_id: number;
@@ -77,29 +82,70 @@ export interface HistoricalModel {
   model_kind: ModelKind;
 }
 
-export interface HistoricalSourceSummary {
-  id: number;
-  version_id: number;
-  version_no: number;
-  profile_type: UpstreamProfileType;
-  upstream_protocol: UpstreamProtocol;
+export interface ChannelApiIdentity {
+  channel_type: ChannelType;
+  api_id: ChannelApiId;
 }
 
-export interface HistoricalSource extends HistoricalSourceSummary {
-  selection_reason: string | null;
-  provider_credential: HistoricalCredential | null;
+export interface FrozenChannelApiIdentity {
+  provider_id: number;
+  provider_version_id: number;
+  model_id: number;
+  model_version_id: number;
+  api: ChannelApiIdentity;
+  request_contract: ApiRequestContractId;
+  rules_version: number;
+}
+
+export type ChannelApiSelectionReason =
+  | "ONLY_LEGAL_API"
+  | "LOWEST_LOSS"
+  | "PROTOCOL_MATCH"
+  | "CHANNEL_DEFAULT";
+
+export interface HistoricalChannelApiSummary {
+  identity: FrozenChannelApiIdentity;
+  selection_reason: ChannelApiSelectionReason;
+}
+
+export interface HistoricalChannelApi extends HistoricalChannelApiSummary {
+  provider_credential: HistoricalProviderCredential | null;
+  request_patch: {
+    provider_id: number;
+    model_id: number;
+    request_contract: ApiRequestContractId;
+    suffix: string | null;
+    provider_base: HistoricalPatchVariant | null;
+    model_base: HistoricalPatchVariant | null;
+    provider_suffix: HistoricalPatchVariant | null;
+    model_suffix: HistoricalPatchVariant | null;
+    executable: boolean;
+    has_conflicts: boolean;
+  } | null;
+  actual_upstream_method: string | null;
+  actual_upstream_url: string | null;
+  actual_upstream_url_truncated: boolean | null;
+  actual_upstream_url_original_bytes: number | null;
+}
+
+export interface HistoricalPatchVariant {
+  variant_id: number;
+  version_id: number;
+  enabled: boolean;
+  applicability: RequestPatchApplicability;
+  status: RequestPatchExplainStatus;
 }
 
 export interface HistoricalTargetSummary {
   provider: HistoricalProvider;
   model: HistoricalModel;
-  source: HistoricalSourceSummary | null;
+  channel_api: HistoricalChannelApiSummary | null;
 }
 
 export interface HistoricalTarget {
   provider: HistoricalProvider;
   model: HistoricalModel;
-  source: HistoricalSource | null;
+  channel_api: HistoricalChannelApi | null;
 }
 
 export interface RequestedModelIdentity {
@@ -377,7 +423,7 @@ export interface RequestArtifactContentResponse {
 }
 
 export type DiagnosticScope =
-  | "SOURCE"
+  | "CHANNEL_API"
   | "API_KEY_ACL"
   | "API_KEY_GOVERNANCE"
   | "PROVIDER_KEY"
@@ -388,8 +434,8 @@ export type DiagnosticScope =
   | "BILLING";
 
 export type DiagnosticEventKind =
-  | "SOURCE_SELECTED"
-  | "SOURCE_SELECTION_FAILED"
+  | "CHANNEL_API_SELECTED"
+  | "CHANNEL_API_PLANNING_FAILED"
   | "ACL_ALLOWED"
   | "ACL_DENIED"
   | "GOVERNANCE_ADMITTED"
@@ -412,7 +458,7 @@ export interface RequestDiagnosticEventCommon {
   sequence: number;
   scope: DiagnosticScope;
   stage: ExecutionStage;
-  event_schema_version: 3;
+  event_schema_version: 4;
   occurred_after_ms: number;
   summary: string;
   summary_truncated: boolean;
@@ -427,39 +473,31 @@ export type RequestDiagnosticEventOf<
   detail: Detail;
 };
 
-export type SourceSelectionMode = "INHERIT_ALL" | "EXPLICIT";
-export type SourceSelectionReason =
-  | "PROTOCOL_MATCH"
-  | "PROVIDER_DEFAULT_TRANSFORM"
-  | "MODEL_DEFAULT_TRANSFORM";
-export type SourceSelectionFailure =
-  | "INVALID_MODE_BINDING_STATE"
-  | "BINDING_PROVIDER_MISMATCH"
-  | "BINDING_SOURCE_MISSING"
-  | "DUPLICATE_SOURCE"
-  | "DUPLICATE_DEFAULT"
-  | "EXPLICIT_EMPTY"
-  | "NO_ENABLED_SOURCE"
-  | "NO_PROTOCOL_MATCH"
-  | "PROVIDER_DEFAULT_MISSING"
-  | "PROVIDER_DEFAULT_UNAVAILABLE"
-  | "MODEL_DEFAULT_MISSING"
-  | "MODEL_DEFAULT_UNAVAILABLE";
+export type ChannelApiPlanningFailure =
+  | "INSTANCE_UNAVAILABLE"
+  | "UNSUPPORTED_OPERATION"
+  | "NO_LEGAL_API"
+  | "AMBIGUOUS_API"
+  | "UNSUPPORTED_REQUEST_CONTRACT"
+  | "INVALID_PATCH"
+  | "UNSUPPORTED_CONTROL_FIELD"
+  | "CRITICAL_SEMANTIC_MISMATCH";
 
-export interface SourceSelectedDiagnosticDetail {
-  mode: SourceSelectionMode;
+export interface ChannelApiSelectedDiagnosticDetail {
+  identity: FrozenChannelApiIdentity;
   downstream_protocol: DownstreamProtocol;
-  reason: SourceSelectionReason;
-  source_id: number;
+  reason: ChannelApiSelectionReason;
   total_count: number;
   eligible_count: number;
   protocol_match_count: number;
 }
 
-export interface SourceSelectionFailedDiagnosticDetail {
-  mode: SourceSelectionMode;
+export interface ChannelApiPlanningFailedDiagnosticDetail {
+  provider_id: number;
+  channel_type: ChannelType;
+  operation: RequestOperation;
   downstream_protocol: DownstreamProtocol;
-  failure: SourceSelectionFailure;
+  failure: ChannelApiPlanningFailure;
   total_count: number;
   eligible_count: number;
   protocol_match_count: number;
@@ -505,9 +543,9 @@ export interface ProviderKeySelectionFailedDiagnosticDetail {
 }
 
 export type PatchVariantOrigin =
-  | "SOURCE_BASE"
+  | "PROVIDER_BASE"
   | "MODEL_BASE"
-  | "SOURCE_SUFFIX"
+  | "PROVIDER_SUFFIX"
   | "MODEL_SUFFIX";
 export type PatchLayerStatus =
   | "EFFECTIVE"
@@ -519,7 +557,9 @@ export type PatchPlacement = "HEADER" | "QUERY" | "BODY";
 export type PatchAction = "SET" | "REMOVE";
 
 export interface PatchEvaluatedDiagnosticDetail {
-  source_id: number;
+  provider_id: number;
+  request_contract: ApiRequestContractId;
+  applicability: RequestPatchApplicability;
   model_id: number | null;
   suffix: string | null;
   suffix_truncated: boolean | null;
@@ -533,6 +573,7 @@ export interface PatchEvaluatedDiagnosticDetail {
 }
 
 export interface PatchLayerDiagnosticDetail {
+  applicability: RequestPatchApplicability;
   variant_id: number;
   version_id: number;
   origin: PatchVariantOrigin;
@@ -766,8 +807,9 @@ export interface TransformDiagnosticsSummary
   top_issues: TransformDiagnosticIssueAggregate[];
 }
 
-export interface TransformSourceDiagnosticsSignal {
-  source_id: number;
+export interface TransformProviderApiDiagnosticsSignal {
+  provider_id: number;
+  channel_api: ChannelApiIdentity;
   scope_request_count: number;
   classified_request_count: number;
   not_reached_request_count: number;
@@ -860,10 +902,10 @@ export interface BillingDecisionDiagnosticDetail {
 export type EmptyDiagnosticDetail = { readonly [Key in never]: never };
 
 export type RequestDiagnosticEvent =
-  | RequestDiagnosticEventOf<"SOURCE_SELECTED", SourceSelectedDiagnosticDetail>
+  | RequestDiagnosticEventOf<"CHANNEL_API_SELECTED", ChannelApiSelectedDiagnosticDetail>
   | RequestDiagnosticEventOf<
-      "SOURCE_SELECTION_FAILED",
-      SourceSelectionFailedDiagnosticDetail
+      "CHANNEL_API_PLANNING_FAILED",
+      ChannelApiPlanningFailedDiagnosticDetail
     >
   | RequestDiagnosticEventOf<"ACL_ALLOWED", AclDecisionDiagnosticDetail>
   | RequestDiagnosticEventOf<"ACL_DENIED", AclDecisionDiagnosticDetail>
@@ -939,7 +981,7 @@ export interface TransformContext {
 }
 
 export interface RequestDiagnosticTimeline {
-  diagnostics_schema_version: 3;
+  diagnostics_schema_version: 4;
   request_id: string;
   event_count: number;
   has_truncation: boolean;
@@ -953,7 +995,8 @@ export interface RequestRecordListParams {
   api_key_id?: number;
   provider_id?: number;
   model_id?: number;
-  source_id?: number;
+  channel_type?: ChannelType;
+  api_id?: ChannelApiId;
   provider_credential_id?: number;
   logical_model_id?: number;
   requested_model_namespace?: RequestedModelNamespace;

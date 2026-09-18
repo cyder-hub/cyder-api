@@ -73,19 +73,38 @@ fn record(request_id: &str) -> RequestRecord {
     cyder_database::request_record::success_record_fixture(request_id, 1_700_000_000_000)
 }
 
-fn envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
-    EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-        .expect("test RequestRecord should form a valid Envelope")
+fn envelope_with(
+    record: RequestRecord,
+    diagnostic_events: Vec<DiagnosticEventV4>,
+    artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+) -> EvidenceEnvelopeV15 {
+    let base = cyder_database::request_record::terminal_envelope_fixture(record.clone())
+        .expect("test RequestRecord should form a valid current Envelope");
+    EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: record,
+        usage_fact: base.usage_fact().cloned(),
+        billing_context: base.billing_context().cloned(),
+        rating_context: base.rating_context().cloned(),
+        initial_cost_fact: base.initial_cost_fact().cloned(),
+        usd_initial_capture: base.usd_initial_capture().cloned(),
+        terminal_credit: None,
+        diagnostic_events,
+        artifact_initial_manifests,
+    })
+    .expect("current test Evidence should satisfy V15 admission")
 }
 
-fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
-    let events = DiagnosticCollectorV3::full_non_patch_contract_for_test(
-        record.request_id.clone(),
+fn envelope(record: RequestRecord) -> EvidenceEnvelopeV15 {
+    envelope_with(record, Vec::new(), Vec::new())
+}
+
+fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV15 {
+    let events = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+        &record,
         &"diagnostic-target.".repeat(128),
     )
     .into_events();
-    EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, events, Vec::new())
-        .expect("full diagnostic Envelope should be valid")
+    envelope_with(record, events, Vec::new())
 }
 
 fn writer_config(
@@ -295,7 +314,7 @@ impl ScriptedPersister {
 impl EvidencePersister for ScriptedPersister {
     async fn persist(
         &self,
-        envelope: &VersionedEvidenceEnvelope,
+        envelope: &EvidenceEnvelopeV15,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         self.observed_envelopes.lock().await.push((
@@ -338,7 +357,7 @@ impl FirstCallBlockingPersister {
 impl EvidencePersister for FirstCallBlockingPersister {
     async fn persist(
         &self,
-        _envelope: &VersionedEvidenceEnvelope,
+        _envelope: &EvidenceEnvelopeV15,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         if self.first.swap(false, Ordering::AcqRel) {
             self.started.notify_one();
@@ -785,13 +804,7 @@ async fn transient_failures_retry_the_same_frozen_v4_artifacts_with_jitter_and_r
         captured_at: 1_700_000_000_000,
     })
     .expect("failed Artifact retry fixture should be valid");
-    let frozen = EvidenceEnvelopeV11::try_new(
-        request_id.clone(),
-        record,
-        Vec::new(),
-        vec![failed_artifact],
-    )
-    .expect("Artifact retry Envelope should be valid");
+    let frozen = envelope_with(record, Vec::new(), vec![failed_artifact]);
     let expected_digest = frozen.content_sha256().to_string();
 
     assert!(writer.admit_envelope(frozen).await.accepted());
@@ -1800,9 +1813,9 @@ async fn canonical_byte_budget_rejects_oversize_and_exhaustion_but_allows_large_
     ));
     oversize_writer.close_and_drain().await;
 
-    let mut large_record = record("72000000-0000-4000-8000-000000000003");
+    let mut large_record = record("72000000-0000-4000-8000-000000000003").into_input_for_test();
     large_record.api_key.name = "正".repeat(100_000);
-    let large = envelope(large_record);
+    let large = envelope(RequestRecord::try_new(large_record).unwrap());
     assert!(large.canonical_size_bytes() > 256 * 1024);
     let large_writer = EvidenceWriter::with_config(
         Arc::clone(&runtime),

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn r3_19_structured_output_combines_with_tools_reasoning_media_and_stream_once() {
+fn r3_19_strict_tools_reasoning_media_and_stream_reject_before_dispatch() {
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
         .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
@@ -44,40 +44,14 @@ fn r3_19_structured_output_combines_with_tools_reasoning_media_and_stream_once()
 
             let response = router.send(&fixture, true, &request).await;
 
-            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
-                .expect("combined stream response should complete");
-            assert!(
-                !String::from_utf8_lossy(&response_body).contains("error"),
-                "{}",
-                String::from_utf8_lossy(&response_body)
-            );
-            let requests = upstream.requests().await;
-            assert_eq!(requests.len(), 1);
-            let body: Value = serde_json::from_slice(&requests[0].body)
-                .expect("combined Gemini request should be JSON");
-            assert_eq!(
-                body["generationConfig"]["responseMimeType"],
-                "application/json"
-            );
-            assert_eq!(
-                body["generationConfig"]["responseJsonSchema"]["properties"]["answer"]["x-future"],
-                true
-            );
-            assert_eq!(
-                body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-                "high"
-            );
-            assert!(body["tools"].is_array());
-            assert!(
-                body["contents"][0]["parts"]
-                    .as_array()
-                    .is_some_and(|parts| {
-                        parts.iter().any(|part| part.get("inlineData").is_some())
-                    })
-            );
-            router.wait_for_record(RequestRecordStatus::Success).await;
+                .expect("combined strict-capability rejection should complete");
+            assert!(!response_body.is_empty());
+            assert!(upstream.requests().await.is_empty());
+            let record = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(record.terminal_stage, ExecutionStage::Transform);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -348,18 +322,13 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
                 &router.requested_model(),
                 &request_id,
             );
-            router.app_state.flush_request_records().await;
-            let record = RequestRecordRepository::get_by_request_id(
-                &router.app_state.database(),
-                &request_id,
-            )
-            .await
-            .expect("successful stream should persist one RequestRecord");
+            let record = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_eq!(record.request_id, request_id, "{name}");
             assert_eq!(record.status, RequestRecordStatus::Success, "{name}");
             assert_eq!(record.stream_mode, RequestStreamMode::Streaming, "{name}");
             assert_eq!(record.provider_id, Some(router.provider_id), "{name}");
             assert_eq!(record.model_id, Some(router.model_id), "{name}");
-            assert_eq!(record.source_id, Some(router.source_id), "{name}");
+            assert_eq!(record.provider_id, Some(router.provider_id), "{name}");
             assert_eq!(
                 record.provider_key_id,
                 Some(router.provider_key_id),
@@ -369,8 +338,6 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
                 &router.app_state,
                 &record,
                 RatingStatus::NotBillable,
-                ReportedCostProfile::None,
-                ReportedCostState::Absent,
                 name,
             )
             .await;
@@ -405,8 +372,7 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
                     .all(|segment| segment.segment != "NON_STREAM_RESPONSE"),
                 "{name}: stream execution must never persist a non-stream segment"
             );
-            let upstream_protocol =
-                upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+            let upstream_protocol = fixture_upstream_protocol(&fixture);
             let stream_segments = diagnostics
                 .transform_segments
                 .iter()
@@ -567,21 +533,24 @@ fn four_public_protocols_emit_one_native_terminal_on_cross_wire_stream_decode_fa
             let source_id = match fixture.protocol {
                 DownstreamProtocol::Openai => {
                     router
-                        .replace_default_source_profile(
-                            &upstream.base_url,
-                            UpstreamProfileType::Gemini,
-                        )
+                        .replace_channel_type(&upstream.base_url, ChannelType::GeminiCompatible)
                         .await
                 }
                 DownstreamProtocol::Gemini => {
                     router
-                        .replace_default_source_profile(
-                            &upstream.base_url,
-                            UpstreamProfileType::Openai,
-                        )
+                        .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
                         .await
                 }
-                DownstreamProtocol::Responses | DownstreamProtocol::Anthropic => router.source_id,
+                DownstreamProtocol::Responses => {
+                    router
+                        .replace_channel_type(&upstream.base_url, ChannelType::AnthropicCompatible)
+                        .await
+                }
+                DownstreamProtocol::Anthropic => {
+                    router
+                        .replace_channel_type(&upstream.base_url, ChannelType::ResponsesCompatible)
+                        .await
+                }
             };
             let persisted_sink = router.install_recording_persisted_sink();
 
@@ -607,7 +576,7 @@ fn four_public_protocols_emit_one_native_terminal_on_cross_wire_stream_decode_fa
             dropped.wait().await;
 
             let log = router
-                .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
+                .wait_for_record_for_provider(source_id, RequestRecordStatus::Error)
                 .await;
             assert_eq!(log.request_id, request_id, "{name}");
             assert_eq!(
@@ -658,10 +627,10 @@ fn four_public_protocols_emit_one_native_terminal_on_cross_wire_stream_decode_fa
 
 #[test]
 fn cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_resources() {
-    let (name, fixture) = fixtures()
+    let (name, fixture) = gemini_target_fixtures()
         .into_iter()
-        .find(|(name, _)| *name == "openai")
-        .expect("openai fixture");
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
+        .expect("OpenAI to Gemini target fixture");
     run_case(name, move |context| async move {
         const PRIVATE_MARKER: &str = "target-image-private-marker";
         const CODE: &str = "unsupported_capability_error";
@@ -689,9 +658,7 @@ fn cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_res
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let source_id = router
-            .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Gemini)
-            .await;
+        let source_id = router.provider_id;
         let persisted_sink = router.install_recording_persisted_sink();
 
         let response = router
@@ -723,13 +690,13 @@ fn cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_res
         dropped.wait().await;
 
         let log = router
-            .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
+            .wait_for_record_for_provider(source_id, RequestRecordStatus::Error)
             .await;
         assert_eq!(log.request_id, request_id);
         assert_eq!(log.error_code.as_deref(), Some(CODE));
         assert_eq!(
-            log.source_selection_reason.as_deref(),
-            Some("provider_default_transform")
+            log.channel_api_selection_reason_for_test(),
+            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi)
         );
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database(),

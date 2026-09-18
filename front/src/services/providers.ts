@@ -3,6 +3,9 @@ import type {
   ProviderCredentialReveal,
   ProviderCredentialSummary,
   ProviderBase,
+  ChannelDefinition,
+  ChannelConfig,
+  ChannelSwitchPreview,
   ProviderBootstrapPayload,
   ProviderBootstrapResponse,
   ProviderBalanceQueryOptions,
@@ -16,14 +19,8 @@ import type {
   LifecycleApplyPayload,
   LifecycleApplyResult,
   LifecyclePreviewData,
-  SourceImpactAction,
-  SourceImpactReport,
-  PublicNameApplyPayload,
   ProviderSummaryItem,
   ProviderUpdatePayload,
-  UpstreamSource,
-  UpstreamSourcePayload,
-  UpstreamSourceUpdatePayload,
 } from "./types";
 
 export function getProviderDetailList(): Promise<ProviderListItem[]> {
@@ -32,6 +29,10 @@ export function getProviderDetailList(): Promise<ProviderListItem[]> {
 
 export function getProviderSummaryList(): Promise<ProviderSummaryItem[]> {
   return request.get("/ai/manager/api/provider/summary/list");
+}
+
+export function getChannelDefinitions(): Promise<ChannelDefinition[]> {
+  return request.get("/ai/manager/api/provider/channel-definitions");
 }
 
 export function getProviderBalanceQueryOptions(): Promise<ProviderBalanceQueryOptions> {
@@ -87,53 +88,13 @@ export function getProviderDetail(
   return request.get(`/ai/manager/api/provider/${id}/detail`);
 }
 
-export function createProviderSource(
+export function previewProviderChannelSwitch(
   providerId: number | string,
-  payload: UpstreamSourcePayload,
-): Promise<UpstreamSource> {
-  return request.post(`/ai/manager/api/provider/${providerId}/sources`, payload);
-}
-
-export function updateProviderSource(
-  providerId: number | string,
-  sourceId: number | string,
-  payload: UpstreamSourceUpdatePayload,
-): Promise<UpstreamSource> {
-  return request.put(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}`,
-    payload,
-  );
-}
-
-export function previewProviderSourceDeletion(
-  providerId: number | string,
-  sourceId: number | string,
-): Promise<SourceImpactReport> {
+  targetChannelConfig: ChannelConfig,
+): Promise<ChannelSwitchPreview> {
   return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/deletion/preview`,
-    {},
-  );
-}
-
-export function applyProviderSourceDeletion(
-  providerId: number | string,
-  sourceId: number | string,
-  payload: PublicNameApplyPayload,
-): Promise<void> {
-  return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/deletion/apply`,
-    payload,
-  );
-}
-
-export function previewProviderSourceImpact(
-  providerId: number | string,
-  sourceId: number | string,
-  action: SourceImpactAction,
-): Promise<SourceImpactReport> {
-  return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/model-impact`,
-    { action },
+    `/ai/manager/api/provider/${providerId}/channel-switch/preview`,
+    { target_channel_config: targetChannelConfig },
   );
 }
 
@@ -176,11 +137,10 @@ export function deleteProviderCredential(
 
 export function checkProviderConnection(
   providerId: number | string,
-  sourceId: number | string,
-  payload?: ProviderCheckPayload,
+  payload: ProviderCheckPayload,
 ): Promise<ProviderCheckResponse> {
   return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/check`,
-    payload || {},
+    `/ai/manager/api/provider/${providerId}/check`,
+    payload,
   );
 }

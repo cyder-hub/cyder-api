@@ -411,29 +411,59 @@ mod tests {
     };
 
     async fn insert_parent(database: &TestDatabase, record_id: i64, request_id: &str) {
+        let envelope = crate::request_record::terminal_envelope_fixture(
+            crate::request_record::success_record_fixture(request_id, 1000),
+        )
+        .unwrap();
+        let aggregate =
+            crate::request_record::NewTerminalRequestRecordAggregate::try_from_envelope(
+                record_id, 1100, &envelope,
+            )
+            .unwrap();
+        let snapshot = aggregate.channel_api.unwrap();
+        let patch = snapshot.patch_snapshot_payload.unwrap().replace('\'', "''");
+        let patch_hash = snapshot
+            .patch_snapshot_sha256
+            .unwrap()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let target_url = snapshot.actual_upstream_url.unwrap().replace('\'', "''");
+        let target_url_bytes = snapshot.actual_upstream_url_original_bytes.unwrap();
         database
             .execute_sqlite_batch(format!(
-                "INSERT INTO request_record (
+                "BEGIN;INSERT INTO request_record (
                     record_id, request_id, client_request_id,
                     api_key_id, api_key_version_id, api_key_credential_id,
                     logical_model_id, logical_model_version_id,
                     provider_id, provider_version_id, model_id, model_version_id,
-                    source_id, source_version_id, provider_credential_id,
+                    provider_credential_id,
                     operation, downstream_protocol, upstream_protocol, stream_mode,
                     requested_model_name, requested_model_namespace,
                     requested_model_variant, status, terminal_stage, visibility,
                     error_code, received_at, persisted_at, total_duration_ms,
                     upstream_request_sent_after_ms, first_response_body_after_ms,
-                    first_token_after_ms
+                    first_token_after_ms, channel_snapshot_record_id
                 ) VALUES (
                     {record_id}, '{request_id}', NULL,
                     101, 102, 103, NULL, NULL,
-                    201, 202, 301, 302, 401, 402, 501,
+                    201, 202, 301, 302, 501,
                     'GENERATION', 'OPENAI', 'OPENAI', 'NON_STREAMING',
                     'gateway-model', 'PHYSICAL', 'BASE', 'SUCCESS',
                     'downstream_send', 'headers_committed', NULL,
-                    1000, 1001, 1, 0, 1, NULL
-                );"
+                    1000, 1001, 1, 0, 1, NULL, {record_id}
+                );
+                INSERT INTO request_channel_api_snapshot (
+                    request_record_id,provider_id,provider_version_id,model_id,model_version_id,
+                    channel_type,api_id,request_contract,rules_version,selection_reason,
+                    provider_credential_id,credential_form,credential_key_prefix,credential_key_last4,
+                    patch_snapshot_schema_version,patch_snapshot_payload,patch_snapshot_sha256,
+                    actual_upstream_method,actual_upstream_url,actual_upstream_url_truncated,actual_upstream_url_original_bytes
+                ) VALUES (
+                    {record_id},201,202,301,302,'OPENAI','chat_completions','CHAT_COMPLETIONS',1,'PROTOCOL_MATCH',
+                    501,'API_KEY','sk-test','test',1,'{patch}',X'{patch_hash}',
+                    'POST','{target_url}',FALSE,{target_url_bytes}
+                );COMMIT;"
             ))
             .await
             .expect("UsageFact parent RequestRecord should insert");

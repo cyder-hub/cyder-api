@@ -1,8 +1,8 @@
 use axum::http::HeaderMap;
 use cyder_domain::request_evidence::{
-    DiagnosticTextV1, DiagnosticValidationError, PatchConflictDetailV1, PatchEvaluatedDetailV1,
-    PatchEvaluationFailureKindV1, PatchLayerDetailV1, PatchLayerStatusV1, PatchRuleAppliedDetailV1,
-    PatchRuleOverriddenDetailV1, PatchTargetRelationV1, PatchVariantOriginV1,
+    DiagnosticTextV1, DiagnosticValidationError, PatchConflictDetailV2, PatchEvaluatedDetailV2,
+    PatchEvaluationFailureKindV2, PatchLayerDetailV2, PatchLayerStatusV1, PatchRuleAppliedDetailV2,
+    PatchRuleOverriddenDetailV2, PatchTargetRelationV1, PatchVariantOriginV2,
 };
 use reqwest::{
     Url,
@@ -13,13 +13,16 @@ use serde_json::{Map, Value};
 use cyder_tools::log::debug;
 use {
     crate::proxy::{ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility},
-    crate::service::{cache::types::CacheUpstreamSource, request_evidence::RequestEvidenceHandle},
-    cyder_domain::enums::{RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType},
+    crate::service::request_evidence::RequestEvidenceHandle,
     cyder_domain::request_patch::{
         RequestPatchConflict, RequestPatchEvaluation, RequestPatchExplainEntry,
         RequestPatchExplainStatus, RequestPatchLayerState, RequestPatchSource,
         RequestPatchTargetRelation, RequestPatchVariantOrigin, RuntimeRequestPatchConflict,
         RuntimeResolvedRequestPatch, validate_reserved_target,
+    },
+    cyder_domain::{
+        channel::ApiRequestContractId,
+        enums::{RequestPatchOperation, RequestPatchPlacement},
     },
 };
 
@@ -39,9 +42,10 @@ fn patch_error(message: impl Into<String>) -> ProxyError {
 
 #[derive(Debug, Clone)]
 pub(crate) struct RuntimeRequestPatchTrace {
-    pub source_id: i64,
+    pub provider_id: i64,
+    pub request_contract: ApiRequestContractId,
+    pub applicability: cyder_domain::request_patch::RequestPatchApplicability,
     pub model_id: Option<i64>,
-    pub profile_type: UpstreamProfileType,
     pub suffix: Option<String>,
     pub layers: Vec<RequestPatchLayerState>,
     pub explain: Vec<RequestPatchExplainEntry>,
@@ -113,12 +117,12 @@ fn bounded_patch_count(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-fn diagnostic_patch_origin(origin: &RequestPatchVariantOrigin) -> PatchVariantOriginV1 {
+fn diagnostic_patch_origin(origin: &RequestPatchVariantOrigin) -> PatchVariantOriginV2 {
     match origin {
-        RequestPatchVariantOrigin::SourceBase => PatchVariantOriginV1::SourceBase,
-        RequestPatchVariantOrigin::ModelBase => PatchVariantOriginV1::ModelBase,
-        RequestPatchVariantOrigin::SourceSuffix => PatchVariantOriginV1::SourceSuffix,
-        RequestPatchVariantOrigin::ModelSuffix => PatchVariantOriginV1::ModelSuffix,
+        RequestPatchVariantOrigin::ProviderBase => PatchVariantOriginV2::ProviderBase,
+        RequestPatchVariantOrigin::ModelBase => PatchVariantOriginV2::ModelBase,
+        RequestPatchVariantOrigin::ProviderSuffix => PatchVariantOriginV2::ProviderSuffix,
+        RequestPatchVariantOrigin::ModelSuffix => PatchVariantOriginV2::ModelSuffix,
     }
 }
 
@@ -150,7 +154,7 @@ fn is_relevant_patch_layer(layer: &RequestPatchLayerState) -> bool {
             || (layer.origin == RequestPatchVariantOrigin::ModelSuffix && !layer.enabled))
 }
 
-fn runtime_patch_source_identity(source: &RequestPatchSource) -> (i64, i64, PatchVariantOriginV1) {
+fn runtime_patch_source_identity(source: &RequestPatchSource) -> (i64, i64, PatchVariantOriginV2) {
     match source {
         RequestPatchSource::Variant {
             variant_id,
@@ -178,8 +182,10 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
         .iter()
         .filter(|entry| entry.status == RequestPatchExplainStatus::Overridden)
         .count();
-    let evaluation = PatchEvaluatedDetailV1 {
-        source_id: trace.source_id,
+    let evaluation = PatchEvaluatedDetailV2 {
+        provider_id: trace.provider_id,
+        request_contract: trace.request_contract,
+        applicability: trace.applicability,
         model_id: trace.model_id,
         suffix: trace.suffix.as_deref().map(DiagnosticTextV1::new),
         executable: trace.executable,
@@ -188,9 +194,9 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
         overridden_count: bounded_patch_count(overridden_count),
         conflict_count: bounded_patch_count(trace.conflicts.len()),
         failure: (!trace.executable).then_some(if trace.has_conflicts {
-            PatchEvaluationFailureKindV1::Conflict
+            PatchEvaluationFailureKindV2::Conflict
         } else {
-            PatchEvaluationFailureKindV1::InvalidConfiguration
+            PatchEvaluationFailureKindV2::InvalidConfiguration
         }),
     };
 
@@ -198,7 +204,8 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
         .layers
         .iter()
         .filter(|layer| is_relevant_patch_layer(layer))
-        .map(|layer| PatchLayerDetailV1 {
+        .map(|layer| PatchLayerDetailV2 {
+            applicability: layer.applicability,
             variant_id: layer
                 .variant_id
                 .expect("relevant Request Patch layer must have a Variant ID"),
@@ -216,7 +223,7 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
             runtime_patch_source_identity(&conflict.lower_priority_source);
         let (higher_variant_id, higher_version_id, higher_origin) =
             runtime_patch_source_identity(&conflict.higher_priority_source);
-        PatchConflictDetailV1 {
+        PatchConflictDetailV2 {
             lower_variant_id,
             lower_version_id,
             lower_rule_ordinal: conflict.lower_priority_rule_ordinal,
@@ -233,7 +240,7 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
     });
     let applied = trace.applied_rules.iter().enumerate().map(|(index, rule)| {
         let (variant_id, version_id, origin) = runtime_patch_source_identity(&rule.source);
-        PatchRuleAppliedDetailV1 {
+        PatchRuleAppliedDetailV2 {
             variant_id,
             version_id,
             rule_ordinal: rule
@@ -254,7 +261,7 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
             let effective = entry
                 .effective_rule
                 .expect("overridden Request Patch rule must retain its effective identity");
-            PatchRuleOverriddenDetailV1 {
+            PatchRuleOverriddenDetailV2 {
                 variant_id: entry.rule.variant_id,
                 version_id: entry.rule.version_id,
                 rule_ordinal: entry.rule.ordinal,
@@ -272,30 +279,30 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
 }
 
 pub(crate) fn runtime_request_patch_trace_from_plan(
-    source: &CacheUpstreamSource,
-    model_id: Option<i64>,
-    suffix: Option<String>,
-    evaluation: RequestPatchEvaluation,
+    evaluation: &RequestPatchEvaluation,
 ) -> RuntimeRequestPatchTrace {
     let runtime_rules = evaluation
         .effective_rules
-        .into_iter()
+        .iter()
+        .cloned()
         .map(RuntimeResolvedRequestPatch::from)
         .collect::<Vec<_>>();
     let runtime_conflicts = evaluation
         .conflicts
-        .into_iter()
+        .iter()
+        .cloned()
         .map(to_runtime_request_patch_conflict)
         .collect::<Vec<_>>();
     let has_conflicts = evaluation.has_conflicts || !runtime_conflicts.is_empty();
     let executable = evaluation.executable && !has_conflicts;
     RuntimeRequestPatchTrace {
-        source_id: source.id,
-        model_id,
-        profile_type: source.profile_type,
-        suffix,
-        layers: evaluation.layers,
-        explain: evaluation.explain,
+        provider_id: evaluation.provider_id,
+        request_contract: evaluation.request_contract,
+        applicability: evaluation.applicability,
+        model_id: evaluation.model_id,
+        suffix: evaluation.suffix.clone(),
+        layers: evaluation.layers.clone(),
+        explain: evaluation.explain.clone(),
         applied_rules: if executable {
             runtime_rules
         } else {
@@ -304,7 +311,7 @@ pub(crate) fn runtime_request_patch_trace_from_plan(
         conflicts: runtime_conflicts,
         has_conflicts,
         executable,
-        failure_reason: evaluation.failure_reason,
+        failure_reason: evaluation.failure_reason.clone(),
     }
 }
 

@@ -1,0 +1,20 @@
+DROP TABLE IF EXISTS model_version_source_binding CASCADE;
+DROP TABLE IF EXISTS portable_config_import_receipt CASCADE;
+DROP TABLE IF EXISTS reported_cost_evidence CASCADE;
+DROP TABLE IF EXISTS upstream_source_version CASCADE;
+DROP TABLE IF EXISTS upstream_source CASCADE;
+
+DROP FUNCTION IF EXISTS r99_request_artifact_lifecycle() CASCADE;
+DROP FUNCTION IF EXISTS r99_request_artifact_initial_lifecycle() CASCADE;
+DROP FUNCTION IF EXISTS r99_fx_fact_parent_chain() CASCADE;
+DROP FUNCTION IF EXISTS r99_manager_credential_reset() CASCADE;
+DROP FUNCTION IF EXISTS r99_provider_credential_lifecycle() CASCADE;
+DROP FUNCTION IF EXISTS r99_api_key_credential_revoke_only() CASCADE;
+DROP FUNCTION IF EXISTS r99_pricing_adjustment_no_delete() CASCADE;
+DROP FUNCTION IF EXISTS r99_pricing_adjustment_lifecycle() CASCADE;
+DROP FUNCTION IF EXISTS r99_rate_card_version_no_delete() CASCADE;
+DROP FUNCTION IF EXISTS r99_rate_card_version_lifecycle() CASCADE;
+DROP FUNCTION IF EXISTS r99_pricing_adjustment_no_overlap() CASCADE;
+DROP FUNCTION IF EXISTS r99_patch_scope_provider() CASCADE;
+DROP FUNCTION IF EXISTS r99_allow_only_columns() CASCADE;
+DROP FUNCTION IF EXISTS r99_reject_mutation() CASCADE;

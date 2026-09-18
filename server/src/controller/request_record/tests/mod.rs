@@ -1,9 +1,10 @@
 use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
     ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectStateV4, ArtifactPartialReasonV4,
-    ArtifactStorageBackendV4, DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticCollectorV3,
-    EvidenceErrorCategory, EvidenceGapReason, FailedArtifactManifestInputV4,
-    MAX_DIAGNOSTIC_EVENTS_V3, RequestRecordId, TransformSegmentV3,
+    ArtifactStorageBackendV4, DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4, DiagnosticCollectorV4,
+    DiagnosticEventV4, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, EvidenceErrorCategory,
+    EvidenceGapReason, FailedArtifactManifestInputV4, MAX_DIAGNOSTIC_EVENTS_V4, RequestRecord,
+    RequestRecordId, TransformSegmentV3, build_initial_cost_fact,
 };
 use std::{fs, io::Read, path::PathBuf, sync::Arc};
 
@@ -29,7 +30,7 @@ use {
     crate::service::{
         admin::request_record::RequestRecordListInput,
         admin::request_record::diagnostic::{
-            DIAGNOSTICS_API_SCHEMA_VERSION_V3, RequestDiagnosticDetailResponse,
+            DIAGNOSTICS_API_SCHEMA_VERSION_V4, RequestDiagnosticDetailResponse,
             TransformContextResponse, TransformEventPresence, TransformSegmentEvidence,
             TransformSegmentStatusResponse, request_transform_classification,
             request_transform_status, response_transform_context, response_transform_status,
@@ -46,7 +47,7 @@ use {
         request_diagnostic::RequestDiagnosticRecordContext,
         request_record::{
             RequestRecordRepository, models_list_record_fixture, parse_error_record_fixture,
-            success_record_fixture,
+            success_record_fixture, terminal_envelope_fixture,
         },
     },
     cyder_domain::enums::{
@@ -55,14 +56,41 @@ use {
     },
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
     cyder_domain::request_evidence::{
-        EvidenceEnvelopeV11, EvidenceEnvelopeV12, LogicalModelSnapshot, TransformAction,
-        TransformFailureOrigin, TransformOutcomeKind, TransformReasonCode,
+        LogicalModelSnapshot, TransformAction, TransformFailureOrigin, TransformOutcomeKind,
+        TransformReasonCode,
     },
     cyder_domain::usage::{
         UsageDetail, UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
         UsageProducerProfile,
     },
 };
+
+fn current_envelope(
+    record: RequestRecord,
+    diagnostic_events: Vec<DiagnosticEventV4>,
+    artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    usage_fact: Option<UsageFact>,
+) -> EvidenceEnvelopeV15 {
+    let base = terminal_envelope_fixture(record.clone())
+        .expect("Request Record test fixture should form a valid current Envelope");
+    let usage_fact = usage_fact.or_else(|| base.usage_fact().cloned());
+    let billing_context = base.billing_context().cloned();
+    let initial_cost_fact =
+        build_initial_cost_fact(&record, usage_fact.as_ref(), billing_context.as_ref(), None)
+            .expect("Request Record test CostFact should follow current admission");
+    EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: record,
+        usage_fact,
+        billing_context,
+        rating_context: None,
+        initial_cost_fact,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events,
+        artifact_initial_manifests,
+    })
+    .expect("Request Record test Evidence should satisfy V15 admission")
+}
 
 fn complete_openai_usage_fact() -> UsageFact {
     let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
@@ -202,13 +230,7 @@ async fn persist_artifact_record(
     }
     manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
     let record = success_record_fixture(request_id, 1_700_000_009_000);
-    let envelope = EvidenceEnvelopeV11::try_new(
-        record.request_id.clone(),
-        record,
-        Vec::new(),
-        manifests.clone(),
-    )
-    .expect("Artifact Evidence fixture should be valid");
+    let envelope = current_envelope(record, Vec::new(), manifests.clone(), None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
         .await
         .expect("Artifact Evidence fixture should persist");
@@ -240,17 +262,12 @@ async fn persist_partial_response_artifacts(
         manifests.push(handle.resolve().await.unwrap());
     }
     manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
-    let mut record = success_record_fixture(request_id, 1_700_000_010_500);
-    record.stream_mode = RequestStreamMode::Streaming;
-    record.actual_response_mode = ActualResponseMode::Streaming;
-    record.outcome.visibility = ResponseVisibility::BodyStarted;
-    let envelope = EvidenceEnvelopeV11::try_new(
-        record.request_id.clone(),
-        record,
-        Vec::new(),
-        manifests.clone(),
-    )
-    .unwrap();
+    let mut input = success_record_fixture(request_id, 1_700_000_010_500).into_input_for_test();
+    input.stream_mode = RequestStreamMode::Streaming;
+    input.actual_response_mode = ActualResponseMode::Streaming;
+    input.outcome.visibility = ResponseVisibility::BodyStarted;
+    let record = RequestRecord::try_new(input).expect("streaming Artifact record should be valid");
+    let envelope = current_envelope(record, Vec::new(), manifests.clone(), None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
         .await
         .unwrap();

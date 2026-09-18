@@ -49,7 +49,11 @@ struct HistoryReference {
     logical_model: Option<(i64, i64)>,
     provider: Option<(i64, i64)>,
     model: Option<(i64, i64)>,
-    source: Option<(i64, i64)>,
+    channel_snapshot_record_id: Option<i64>,
+    operation: RequestOperation,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: Option<UpstreamProtocol>,
+    dispatched: bool,
     provider_credential_id: Option<i64>,
 }
 
@@ -63,8 +67,12 @@ impl HistoryReference {
             logical_model: row.logical_model_id.zip(row.logical_model_version_id),
             provider: row.provider_id.zip(row.provider_version_id),
             model: row.model_id.zip(row.model_version_id),
-            source: row.source_id.zip(row.source_version_id),
-            provider_credential_id: None,
+            channel_snapshot_record_id: row.channel_snapshot_record_id,
+            operation: row.operation,
+            downstream_protocol: row.downstream_protocol,
+            upstream_protocol: row.upstream_protocol,
+            dispatched: row.upstream_request_sent_after_ms.is_some(),
+            provider_credential_id: row.provider_credential_id,
         }
     }
 
@@ -77,7 +85,11 @@ impl HistoryReference {
             logical_model: row.logical_model_id.zip(row.logical_model_version_id),
             provider: row.provider_id.zip(row.provider_version_id),
             model: row.model_id.zip(row.model_version_id),
-            source: row.source_id.zip(row.source_version_id),
+            channel_snapshot_record_id: row.channel_snapshot_record_id,
+            operation: row.operation,
+            downstream_protocol: row.downstream_protocol,
+            upstream_protocol: row.upstream_protocol,
+            dispatched: row.upstream_request_sent_after_ms.is_some(),
             provider_credential_id: row.provider_credential_id,
         }
     }
@@ -93,9 +105,7 @@ struct HistoryRows {
     provider_versions: Vec<(i64, i64, i64, String)>,
     model_roots: Vec<(i64, i64, DbModelKind)>,
     model_versions: Vec<(i64, i64, i64, i64, String, String)>,
-    source_roots: Vec<(i64, i64, DbUpstreamProfileType, DbUpstreamProtocol)>,
-    source_versions: Vec<(i64, i64, i64)>,
-    provider_credentials: Vec<(i64, i64, String, String)>,
+    channel_snapshots: Vec<RequestChannelApiSnapshotRow>,
 }
 
 fn inconsistent_history(message: &'static str) -> PersistenceError {
@@ -139,13 +149,8 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
-        let envelope = cyder_domain::request_evidence::EvidenceEnvelopeV11::try_new(
-            record.request_id.clone(),
-            record.clone(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
+        let envelope = super::fixtures::terminal_envelope_fixture(record.clone())
+            .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
         match Self::persist_envelope(database, &envelope).await {
             Ok(PersistOutcome::Inserted { .. }) => {}
             Ok(PersistOutcome::AlreadyPersisted { .. } | PersistOutcome::Conflict { .. }) => {
@@ -160,7 +165,7 @@ impl RequestRecordRepository {
                 ))));
             }
         }
-        Self::get_by_request_id(database, record.request_id.as_str()).await
+        Self::get_by_request_id(database, record.request_id().as_str()).await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -168,18 +173,13 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<TerminalRequestRecordRow> {
-        let request_id = record.request_id.as_str().to_string();
-        let envelope = cyder_domain::request_evidence::EvidenceEnvelopeV13::try_new(
-            record.request_id.clone(),
-            record.clone(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
+        let request_id = record.request_id().as_str().to_string();
+        let envelope = super::fixtures::terminal_envelope_fixture(record.clone())
+            .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
         let record_id = database.id_generator().generate_id();
         let persisted_at = chrono::Utc::now()
             .timestamp_millis()
-            .max(record.timing.received_at);
+            .max(record.timing().received_at);
         let new_record = NewTerminalRequestRecordAggregate::try_from_envelope(
             record_id,
             persisted_at,
@@ -202,6 +202,17 @@ impl RequestRecordRepository {
                                 )
                                 .await
                                 .map_err(map_insert_error)?;
+                                if let Some(snapshot) = new_record.channel_api.as_ref() {
+                                    diesel_async::RunQueryDsl::execute(
+                                        diesel::insert_into(request_channel_api_snapshot::table)
+                                            .values(RequestChannelApiSnapshotRowDb::to_db(
+                                                snapshot,
+                                            )),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .map_err(map_insert_error)?;
+                                }
                                 Ok::<_, PersistenceError>(())
                             })
                             .await
@@ -219,13 +230,8 @@ impl RequestRecordRepository {
         record: &DomainRequestRecord,
     ) -> DbResult<TerminalRequestRecordRow> {
         let row = Self::insert_record_without_detail_for_test(database, record).await?;
-        let envelope = cyder_domain::request_evidence::EvidenceEnvelopeV13::try_new(
-            record.request_id.clone(),
-            record.clone(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
+        let envelope = super::fixtures::terminal_envelope_fixture(record.clone())
+            .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
         let new_record = NewTerminalRequestRecordAggregate::try_from_envelope(
             row.record_id,
             row.persisted_at,
@@ -309,7 +315,6 @@ fn validate_filters(filters: &RequestRecordListFilters) -> DbResult<()> {
         (filters.api_key_id, "api_key_id"),
         (filters.provider_id, "provider_id"),
         (filters.model_id, "model_id"),
-        (filters.source_id, "source_id"),
         (filters.provider_credential_id, "provider_credential_id"),
         (filters.logical_model_id, "logical_model_id"),
     ] {
@@ -410,7 +415,8 @@ pub(super) fn filters_fingerprint(filters: &RequestRecordListFilters) -> DbResul
     include_filter!("received_at_from", filters.received_at_from);
     include_filter!("received_at_to", filters.received_at_to);
     include_filter!("request_id", filters.request_id.as_ref());
-    include_filter!("source_id", filters.source_id);
+    include_filter!("channel_type", filters.channel_type);
+    include_filter!("api_id", filters.api_id);
     include_filter!("status", filters.status);
     include_filter!("stream_mode", filters.stream_mode);
     include_filter!("terminal_stage", filters.terminal_stage);
@@ -530,22 +536,10 @@ fn assemble_histories(
             },
         )
         .collect::<BTreeMap<_, _>>();
-    let source_roots = rows
-        .source_roots
+    let channel_snapshots = rows
+        .channel_snapshots
         .into_iter()
-        .map(|(id, provider_id, profile, protocol)| {
-            (id, (provider_id, profile.into(), protocol.into()))
-        })
-        .collect::<BTreeMap<i64, (i64, UpstreamProfileType, UpstreamProtocol)>>();
-    let source_versions = rows
-        .source_versions
-        .into_iter()
-        .map(|(id, root_id, version_no)| (id, (root_id, version_no)))
-        .collect::<BTreeMap<_, _>>();
-    let provider_credentials = rows
-        .provider_credentials
-        .into_iter()
-        .map(|(id, provider_id, prefix, last4)| (id, (provider_id, prefix, last4)))
+        .map(|row| (row.request_record_id, row))
         .collect::<BTreeMap<_, _>>();
 
     references
@@ -593,7 +587,9 @@ fn assemble_histories(
             };
 
             let target = match (reference.provider, reference.model) {
-                (None, None) if reference.source.is_none() => None,
+                (None, None) if reference.channel_snapshot_record_id.is_none()
+                    && reference.provider_credential_id.is_none() && !reference.dispatched
+                    && !channel_snapshots.contains_key(&reference.record_id) => None,
                 (Some((provider_id, provider_version_id)), Some((model_id, model_version_id))) => {
                     let provider_key = provider_roots
                         .get(&provider_id)
@@ -636,53 +632,45 @@ fn assemble_histories(
                         upstream_model_name: upstream_model_name.clone(),
                         model_kind: *model_kind,
                     };
-                    let source = match reference.source {
-                        None if reference.provider_credential_id.is_none() => None,
-                        Some((source_id, source_version_id)) => {
-                            let (source_provider_id, profile_type, upstream_protocol) =
-                                source_roots
-                                    .get(&source_id)
-                                    .ok_or_else(|| inconsistent_history("missing Source Root"))?;
-                            let (source_owner, source_version_no) = source_versions
-                                .get(&source_version_id)
-                                .ok_or_else(|| inconsistent_history("missing Source Version"))?;
-                            if *source_provider_id != provider_id || *source_owner != source_id {
-                                return Err(inconsistent_history("Source ownership mismatch"));
+                    let channel_api = match reference.channel_snapshot_record_id {
+                        None if reference.provider_credential_id.is_none() && !reference.dispatched
+                            && !channel_snapshots.contains_key(&reference.record_id) => None,
+                        Some(snapshot_record_id) if snapshot_record_id == reference.record_id => {
+                            let snapshot = channel_snapshots.get(&snapshot_record_id)
+                                .ok_or_else(|| inconsistent_history("missing channel API snapshot"))?;
+                            let api = super::channel_read::decode_channel_snapshot(snapshot.clone())?;
+                            let identity = api.identity;
+                            let wire = identity.request_contract().wire_protocol();
+                            let downstream_wire = match reference.downstream_protocol {
+                                DownstreamProtocol::Openai => UpstreamProtocol::Openai,
+                                DownstreamProtocol::Responses => UpstreamProtocol::Responses,
+                                DownstreamProtocol::Anthropic => UpstreamProtocol::Anthropic,
+                                DownstreamProtocol::Gemini => UpstreamProtocol::Gemini,
+                            };
+                            if identity.provider_id() != provider_id
+                                || identity.provider_version_id() != provider_version_id
+                                || identity.model_id() != model_id
+                                || identity.model_version_id() != model_version_id
+                                || identity.request_contract().operation() != reference.operation
+                                || api.provider_credential.as_ref().map(|credential| credential.id) != reference.provider_credential_id
+                                || api.selection_reason == cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
+                                    && wire != downstream_wire
+                                || reference.upstream_protocol.is_some_and(|actual| actual != wire)
+                                || reference.dispatched && (api.provider_credential.is_none()
+                                    || api.actual_upstream_method.is_none() || api.actual_upstream_url.is_none()
+                                    || reference.operation == RequestOperation::Generation
+                                        && !api.request_patch.as_ref().is_some_and(|patch| patch.executable))
+                            {
+                                return Err(inconsistent_history("channel API snapshot owner/dispatch mismatch"));
                             }
-                            let provider_credential = reference
-                                .provider_credential_id
-                                .map(|credential_id| {
-                                    let (owner, prefix, last4) =
-                                        provider_credentials.get(&credential_id).ok_or_else(
-                                            || inconsistent_history("missing Provider Credential"),
-                                        )?;
-                                    if *owner != provider_id {
-                                        return Err(inconsistent_history(
-                                            "Provider Credential ownership mismatch",
-                                        ));
-                                    }
-                                    Ok(RequestProviderCredentialHistory {
-                                        id: credential_id,
-                                        key_prefix: prefix.clone(),
-                                        key_last4: last4.clone(),
-                                    })
-                                })
-                                .transpose()?;
-                            Some(RequestSourceHistory {
-                                id: source_id,
-                                version_id: source_version_id,
-                                version_no: *source_version_no,
-                                profile_type: *profile_type,
-                                upstream_protocol: *upstream_protocol,
-                                provider_credential,
-                            })
+                            Some(api)
                         }
-                        None => return Err(inconsistent_history("Credential without Source")),
+                        _ => return Err(inconsistent_history("invalid channel API snapshot reference")),
                     };
                     Some(RequestTargetHistory {
                         provider,
                         model,
-                        source,
+                        channel_api,
                     })
                 }
                 _ => return Err(inconsistent_history("incomplete target identity")),
@@ -776,8 +764,24 @@ impl RequestRecordRepository {
                             if let Some(value) = filters.model_id {
                                 query = query.filter(request_record::dsl::model_id.eq(value));
                             }
-                            if let Some(value) = filters.source_id {
-                                query = query.filter(request_record::dsl::source_id.eq(value));
+                            if filters.channel_type.is_some() || filters.api_id.is_some() {
+                                let mut snapshot_ids = request_channel_api_snapshot::table
+                                    .select(request_channel_api_snapshot::dsl::request_record_id)
+                                    .into_boxed();
+                                if let Some(value) = filters.channel_type {
+                                    snapshot_ids = snapshot_ids.filter(
+                                        request_channel_api_snapshot::dsl::channel_type
+                                            .eq(super::mapping::enum_storage_name(value)?),
+                                    );
+                                }
+                                if let Some(value) = filters.api_id {
+                                    snapshot_ids = snapshot_ids.filter(
+                                        request_channel_api_snapshot::dsl::api_id
+                                            .eq(super::mapping::enum_storage_name(value)?),
+                                    );
+                                }
+                                query = query
+                                    .filter(request_record::dsl::record_id.eq_any(snapshot_ids));
                             }
                             if let Some(value) = filters.provider_credential_id {
                                 query = query
@@ -1356,15 +1360,11 @@ fn validate_detail(
             "RequestRecord Detail has an invalid Evidence digest".to_string(),
         )));
     }
-    if let Some(target) = detail.upstream_request_target.as_deref()
-        && (!target.starts_with('/')
-            || detail
-                .upstream_request_target_original_bytes
-                .is_none_or(|bytes| bytes < target.len() as i64))
+    if parent.upstream_request_sent_after_ms.is_some() != detail.upstream_request_sent_at.is_some()
     {
-        return Err(PersistenceError::DatabaseFatal(Some(
-            "RequestRecord Detail has an invalid redacted upstream request-target".to_string(),
-        )));
+        return Err(inconsistent_history(
+            "dispatch wall-clock/offset shape mismatch",
+        ));
     }
     Ok(())
 }
@@ -1508,190 +1508,158 @@ impl RequestRecordRepository {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let source_root_ids = references
+        let snapshot_record_ids = references
             .iter()
-            .filter_map(|reference| reference.source.map(|value| value.0))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let source_version_ids = references
-            .iter()
-            .filter_map(|reference| reference.source.map(|value| value.1))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let provider_credential_ids = references
-            .iter()
-            .filter_map(|reference| reference.provider_credential_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
+            .map(|reference| reference.record_id)
             .collect::<Vec<_>>();
 
         let rows = database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let api_key_versions =
-                            diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
-                                api_key_version::table
-                                    .filter(api_key_version::dsl::id.eq_any(api_key_version_ids))
+                    async_db_execute!(
+                        connection as conn,
+                        models(terminal_postgres_model, terminal_sqlite_model),
+                        {
+                            let api_key_versions =
+                                diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
+                                    api_key_version::table
+                                        .filter(
+                                            api_key_version::dsl::id.eq_any(api_key_version_ids),
+                                        )
+                                        .select((
+                                            api_key_version::dsl::id,
+                                            api_key_version::dsl::api_key_id,
+                                            api_key_version::dsl::version_no,
+                                            api_key_version::dsl::name,
+                                        )),
+                                    &mut **conn,
+                                )
+                                .await?;
+                            let api_key_credentials =
+                                diesel_async::RunQueryDsl::load::<(i64, i64, String, String)>(
+                                    api_key_credential::table
+                                        .filter(
+                                            api_key_credential::dsl::id
+                                                .eq_any(api_key_credential_ids),
+                                        )
+                                        .select((
+                                            api_key_credential::dsl::id,
+                                            api_key_credential::dsl::api_key_id,
+                                            api_key_credential::dsl::key_prefix,
+                                            api_key_credential::dsl::key_last4,
+                                        )),
+                                    &mut **conn,
+                                )
+                                .await?;
+                            let logical_roots =
+                                diesel_async::RunQueryDsl::load::<(i64, Option<i64>)>(
+                                    logical_model::table
+                                        .filter(logical_model::dsl::id.eq_any(logical_root_ids))
+                                        .select((
+                                            logical_model::dsl::id,
+                                            logical_model::dsl::deleted_at,
+                                        )),
+                                    &mut **conn,
+                                )
+                                .await?;
+                            let logical_versions =
+                                diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
+                                    logical_model_version::table
+                                        .filter(
+                                            logical_model_version::dsl::id
+                                                .eq_any(logical_version_ids),
+                                        )
+                                        .select((
+                                            logical_model_version::dsl::id,
+                                            logical_model_version::dsl::logical_model_id,
+                                            logical_model_version::dsl::version_no,
+                                            logical_model_version::dsl::public_name,
+                                        )),
+                                    &mut **conn,
+                                )
+                                .await?;
+                            let provider_roots = diesel_async::RunQueryDsl::load::<(i64, String)>(
+                                provider::table
+                                    .filter(provider::dsl::id.eq_any(provider_root_ids))
+                                    .select((provider::dsl::id, provider::dsl::provider_key)),
+                                &mut **conn,
+                            )
+                            .await?;
+                            let provider_versions =
+                                diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
+                                    provider_version::table
+                                        .filter(
+                                            provider_version::dsl::id.eq_any(provider_version_ids),
+                                        )
+                                        .select((
+                                            provider_version::dsl::id,
+                                            provider_version::dsl::provider_id,
+                                            provider_version::dsl::version_no,
+                                            provider_version::dsl::name,
+                                        )),
+                                    &mut **conn,
+                                )
+                                .await?;
+                            let model_roots =
+                                diesel_async::RunQueryDsl::load::<(i64, i64, DbModelKind)>(
+                                    model::table
+                                        .filter(model::dsl::id.eq_any(model_root_ids))
+                                        .select((
+                                            model::dsl::id,
+                                            model::dsl::provider_id,
+                                            model::dsl::model_kind,
+                                        )),
+                                    &mut **conn,
+                                )
+                                .await?;
+                            let model_versions = diesel_async::RunQueryDsl::load::<(
+                                i64,
+                                i64,
+                                i64,
+                                i64,
+                                String,
+                                String,
+                            )>(
+                                model_version::table
+                                    .filter(model_version::dsl::id.eq_any(model_version_ids))
                                     .select((
-                                        api_key_version::dsl::id,
-                                        api_key_version::dsl::api_key_id,
-                                        api_key_version::dsl::version_no,
-                                        api_key_version::dsl::name,
+                                        model_version::dsl::id,
+                                        model_version::dsl::model_id,
+                                        model_version::dsl::provider_id,
+                                        model_version::dsl::version_no,
+                                        model_version::dsl::public_name,
+                                        model_version::dsl::upstream_model_name,
                                     )),
                                 &mut **conn,
                             )
                             .await?;
-                        let api_key_credentials =
-                            diesel_async::RunQueryDsl::load::<(i64, i64, String, String)>(
-                                api_key_credential::table
-                                    .filter(
-                                        api_key_credential::dsl::id.eq_any(api_key_credential_ids),
-                                    )
-                                    .select((
-                                        api_key_credential::dsl::id,
-                                        api_key_credential::dsl::api_key_id,
-                                        api_key_credential::dsl::key_prefix,
-                                        api_key_credential::dsl::key_last4,
-                                    )),
-                                &mut **conn,
-                            )
-                            .await?;
-                        let logical_roots = diesel_async::RunQueryDsl::load::<(i64, Option<i64>)>(
-                            logical_model::table
-                                .filter(logical_model::dsl::id.eq_any(logical_root_ids))
-                                .select((logical_model::dsl::id, logical_model::dsl::deleted_at)),
-                            &mut **conn,
-                        )
-                        .await?;
-                        let logical_versions =
-                            diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
-                                logical_model_version::table
-                                    .filter(
-                                        logical_model_version::dsl::id.eq_any(logical_version_ids),
-                                    )
-                                    .select((
-                                        logical_model_version::dsl::id,
-                                        logical_model_version::dsl::logical_model_id,
-                                        logical_model_version::dsl::version_no,
-                                        logical_model_version::dsl::public_name,
-                                    )),
-                                &mut **conn,
-                            )
-                            .await?;
-                        let provider_roots = diesel_async::RunQueryDsl::load::<(i64, String)>(
-                            provider::table
-                                .filter(provider::dsl::id.eq_any(provider_root_ids))
-                                .select((provider::dsl::id, provider::dsl::provider_key)),
-                            &mut **conn,
-                        )
-                        .await?;
-                        let provider_versions =
-                            diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
-                                provider_version::table
-                                    .filter(provider_version::dsl::id.eq_any(provider_version_ids))
-                                    .select((
-                                        provider_version::dsl::id,
-                                        provider_version::dsl::provider_id,
-                                        provider_version::dsl::version_no,
-                                        provider_version::dsl::name,
-                                    )),
-                                &mut **conn,
-                            )
-                            .await?;
-                        let model_roots =
-                            diesel_async::RunQueryDsl::load::<(i64, i64, DbModelKind)>(
-                                model::table
-                                    .filter(model::dsl::id.eq_any(model_root_ids))
-                                    .select((
-                                        model::dsl::id,
-                                        model::dsl::provider_id,
-                                        model::dsl::model_kind,
-                                    )),
-                                &mut **conn,
-                            )
-                            .await?;
-                        let model_versions = diesel_async::RunQueryDsl::load::<(
-                            i64,
-                            i64,
-                            i64,
-                            i64,
-                            String,
-                            String,
-                        )>(
-                            model_version::table
-                                .filter(model_version::dsl::id.eq_any(model_version_ids))
-                                .select((
-                                    model_version::dsl::id,
-                                    model_version::dsl::model_id,
-                                    model_version::dsl::provider_id,
-                                    model_version::dsl::version_no,
-                                    model_version::dsl::public_name,
-                                    model_version::dsl::upstream_model_name,
-                                )),
-                            &mut **conn,
-                        )
-                        .await?;
-                        let source_roots = diesel_async::RunQueryDsl::load::<(
-                            i64,
-                            i64,
-                            DbUpstreamProfileType,
-                            DbUpstreamProtocol,
-                        )>(
-                            upstream_source::table
-                                .filter(upstream_source::dsl::id.eq_any(source_root_ids))
-                                .select((
-                                    upstream_source::dsl::id,
-                                    upstream_source::dsl::provider_id,
-                                    upstream_source::dsl::profile_type,
-                                    upstream_source::dsl::wire_family,
-                                )),
-                            &mut **conn,
-                        )
-                        .await?;
-                        let source_versions = diesel_async::RunQueryDsl::load::<(i64, i64, i64)>(
-                            upstream_source_version::table
-                                .filter(upstream_source_version::dsl::id.eq_any(source_version_ids))
-                                .select((
-                                    upstream_source_version::dsl::id,
-                                    upstream_source_version::dsl::source_id,
-                                    upstream_source_version::dsl::version_no,
-                                )),
-                            &mut **conn,
-                        )
-                        .await?;
-                        let provider_credentials =
-                            diesel_async::RunQueryDsl::load::<(i64, i64, String, String)>(
-                                provider_credential::table
-                                    .filter(
-                                        provider_credential::dsl::id
-                                            .eq_any(provider_credential_ids),
-                                    )
-                                    .select((
-                                        provider_credential::dsl::id,
-                                        provider_credential::dsl::provider_id,
-                                        provider_credential::dsl::key_prefix,
-                                        provider_credential::dsl::key_last4,
-                                    )),
-                                &mut **conn,
-                            )
-                            .await?;
-                        Ok(HistoryRows {
-                            api_key_versions,
-                            api_key_credentials,
-                            logical_roots,
-                            logical_versions,
-                            provider_roots,
-                            provider_versions,
-                            model_roots,
-                            model_versions,
-                            source_roots,
-                            source_versions,
-                            provider_credentials,
-                        })
-                    })
+                            let channel_snapshots =
+                                diesel_async::RunQueryDsl::load::<RequestChannelApiSnapshotRowDb>(
+                                    request_channel_api_snapshot::table
+                                        .filter(
+                                            request_channel_api_snapshot::dsl::request_record_id
+                                                .eq_any(snapshot_record_ids),
+                                        )
+                                        .select(RequestChannelApiSnapshotRowDb::as_select()),
+                                    &mut **conn,
+                                )
+                                .await?
+                                .into_iter()
+                                .map(RequestChannelApiSnapshotRowDb::from_db)
+                                .collect();
+                            Ok(HistoryRows {
+                                api_key_versions,
+                                api_key_credentials,
+                                logical_roots,
+                                logical_versions,
+                                provider_roots,
+                                provider_versions,
+                                model_roots,
+                                model_versions,
+                                channel_snapshots,
+                            })
+                        }
+                    )
                 })
             })
             .await

@@ -28,7 +28,6 @@ use crate::service::lifecycle::{
 use crate::service::lifecycle::{ProxyRequestGuard, ProxyRequestRegistrationError};
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
-use crate::service::portable_config_runtime::PortableConfigRuntimeState;
 use crate::service::provider_balance::ProviderBalanceService;
 use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
 use crate::service::runtime::{
@@ -112,7 +111,6 @@ pub struct AppState {
     prometheus_exporter: Option<Arc<PrometheusExporter>>,
     settings: RequestSettings,
     lifecycle: Arc<AppLifecycle>,
-    portable_config_runtime: Arc<PortableConfigRuntimeState>,
     #[cfg(test)]
     test: TestContext,
 }
@@ -202,7 +200,6 @@ impl AppState {
             prometheus_exporter,
             settings,
             lifecycle,
-            portable_config_runtime: Arc::new(PortableConfigRuntimeState::new()),
             #[cfg(test)]
             test,
         }
@@ -307,10 +304,6 @@ impl AppState {
 
     pub(crate) fn process_metrics(&self) -> &Arc<ProcessMetrics> {
         &self.process_metrics
-    }
-
-    pub(crate) fn portable_config_runtime(&self) -> &Arc<PortableConfigRuntimeState> {
-        &self.portable_config_runtime
     }
 
     pub(crate) fn prometheus_exporter(&self) -> Option<&Arc<PrometheusExporter>> {

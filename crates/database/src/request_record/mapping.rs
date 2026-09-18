@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 
 use cyder_domain::{
+    canonical::{CanonicalJsonCodec, ContentDigest, MAX_CANONICAL_JSON_DEPTH},
     enums::{DownstreamProtocol, RequestOperation, RequestStreamMode},
     request_evidence::{
         EvidenceEnvelopePayload, RequestedModelNamespace, RequestedModelVariant, UrlSnapshot,
@@ -8,6 +9,10 @@ use cyder_domain::{
 };
 
 use super::*;
+
+pub(super) const PATCH_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub(super) const PATCH_SNAPSHOT_DIGEST_DOMAIN: &str = "request_record.patch_snapshot";
+pub(super) const PATCH_SNAPSHOT_MAX_BYTES: usize = 4096;
 
 impl NewTerminalRequestRecordAggregate {
     pub(crate) fn try_from_envelope<E>(
@@ -18,15 +23,16 @@ impl NewTerminalRequestRecordAggregate {
     where
         E: EvidenceEnvelopePayload + ?Sized,
     {
-        let record = envelope.request_record();
+        let domain_record = envelope.request_record();
+        let record = domain_record.facts();
         if record_id <= 0 || persisted_at < record.timing.received_at {
             return Err(invalid_mapping("record identity or persisted_at"));
         }
         let target = record.target.as_ref();
-        let source = target.and_then(|target| target.source.as_ref());
-        let provider_credential = source.and_then(|source| source.provider_credential.as_ref());
+        let selected_api = target.and_then(|target| target.channel_api.as_ref());
+        let provider_credential = selected_api.and_then(|api| api.provider_credential());
         let error = record.outcome.error.as_ref();
-        let downstream_route_id = downstream_route_id(record)?;
+        let downstream_route_id = downstream_route_id(domain_record)?;
         let client_ip = record
             .client_ip
             .as_deref()
@@ -37,21 +43,13 @@ impl NewTerminalRequestRecordAggregate {
                     .map_err(|_| invalid_mapping("client_ip"))
             })
             .transpose()?;
-        let (
-            upstream_request_target,
-            upstream_request_target_truncated,
-            upstream_request_target_original_bytes,
-        ) = request_target_columns(
-            record
-                .upstream
-                .as_ref()
-                .and_then(|upstream| upstream.request_url.as_ref()),
-        )?;
         let dispatched_protocol = if record.timing.upstream_request_sent_at.is_some() {
             Some(
-                source
-                    .ok_or_else(|| invalid_mapping("dispatch Source"))?
-                    .upstream_protocol,
+                selected_api
+                    .ok_or_else(|| invalid_mapping("dispatch selected API"))?
+                    .identity()
+                    .request_contract()
+                    .wire_protocol(),
             )
         } else {
             None
@@ -73,20 +71,18 @@ impl NewTerminalRequestRecordAggregate {
             provider_version_id: target.map(|target| target.provider.version_id),
             model_id: target.map(|target| target.model.id),
             model_version_id: target.map(|target| target.model.version_id),
-            source_id: source.map(|source| source.id),
-            source_version_id: source.map(|source| source.version_id),
-            provider_credential_id: provider_credential.map(|credential| credential.id),
+            provider_credential_id: provider_credential.map(|credential| credential.id()),
             operation: record.operation,
             downstream_protocol: record.downstream_protocol,
             upstream_protocol: dispatched_protocol,
             stream_mode: record.stream_mode,
             requested_model_name: record.requested_model_name.clone(),
-            requested_model_namespace: match record.requested_model_namespace() {
+            requested_model_namespace: match domain_record.requested_model_namespace() {
                 RequestedModelNamespace::Physical => "PHYSICAL",
                 RequestedModelNamespace::Logical => "LOGICAL",
             }
             .to_string(),
-            requested_model_variant: match record.requested_model_variant() {
+            requested_model_variant: match domain_record.requested_model_variant() {
                 RequestedModelVariant::Base => "BASE",
                 RequestedModelVariant::Suffix => "SUFFIX",
             }
@@ -101,6 +97,7 @@ impl NewTerminalRequestRecordAggregate {
             upstream_request_sent_after_ms: record.timing.upstream_request_sent_after_ms,
             first_response_body_after_ms: record.timing.first_response_body_after_ms,
             first_token_after_ms: record.timing.first_token_after_ms,
+            channel_snapshot_record_id: selected_api.map(|_| record_id),
         };
         let detail = NewTerminalRequestRecordDetailRow {
             request_record_id: record_id,
@@ -110,11 +107,6 @@ impl NewTerminalRequestRecordAggregate {
             downstream_route_id: downstream_route_id.to_string(),
             base_requested_model_name: record.base_requested_model_name.clone(),
             resolved_patch_suffix: record.resolved_patch_suffix.clone(),
-            source_selection_reason: source
-                .map(|source| source.selection_reason.as_key().to_string()),
-            upstream_request_target,
-            upstream_request_target_truncated,
-            upstream_request_target_original_bytes,
             upstream_outcome: record.upstream_outcome,
             actual_response_mode: record.actual_response_mode,
             upstream_http_status: record
@@ -144,11 +136,82 @@ impl NewTerminalRequestRecordAggregate {
         {
             return Err(invalid_mapping("dispatch wall-clock/offset shape"));
         }
-        Ok(Self { parent, detail })
+        let channel_api = selected_api
+            .map(|api| {
+                let identity = api.identity();
+                let patch = api
+                    .request_patch()
+                    .map(|patch| {
+                        let codec = CanonicalJsonCodec::try_new(
+                            PATCH_SNAPSHOT_MAX_BYTES,
+                            MAX_CANONICAL_JSON_DEPTH,
+                        )
+                        .map_err(|_| invalid_mapping("Patch snapshot codec"))?;
+                        let canonical = codec
+                            .encode(patch)
+                            .map_err(|_| invalid_mapping("Patch snapshot payload"))?;
+                        let digest = ContentDigest::compute(
+                            PATCH_SNAPSHOT_DIGEST_DOMAIN,
+                            PATCH_SNAPSHOT_SCHEMA_VERSION,
+                            &canonical,
+                        )
+                        .map_err(|_| invalid_mapping("Patch snapshot digest"))?;
+                        let payload = String::from_utf8(canonical.into_vec())
+                            .map_err(|_| invalid_mapping("Patch snapshot UTF-8"))?;
+                        Ok::<_, PersistenceError>((payload, digest.as_bytes().to_vec()))
+                    })
+                    .transpose()?;
+                let url = record
+                    .upstream
+                    .as_ref()
+                    .and_then(|upstream| upstream.request_url.as_ref());
+                Ok::<_, PersistenceError>(RequestChannelApiSnapshotRow {
+                    request_record_id: record_id,
+                    provider_id: identity.provider_id(),
+                    provider_version_id: identity.provider_version_id(),
+                    model_id: identity.model_id(),
+                    model_version_id: identity.model_version_id(),
+                    channel_type: enum_storage_name(identity.api().channel_type)?,
+                    api_id: enum_storage_name(identity.api().api_id)?,
+                    request_contract: enum_storage_name(identity.request_contract())?,
+                    rules_version: i32::try_from(identity.rules_version().0)
+                        .map_err(|_| invalid_mapping("channel rules version"))?,
+                    selection_reason: api.selection_reason().as_str().to_string(),
+                    provider_credential_id: provider_credential.map(|credential| credential.id()),
+                    credential_form: provider_credential
+                        .map(|credential| enum_storage_name(credential.credential_form()))
+                        .transpose()?,
+                    credential_key_prefix: provider_credential
+                        .map(|credential| credential.key_prefix().to_string()),
+                    credential_key_last4: provider_credential
+                        .map(|credential| credential.key_last4().to_string()),
+                    patch_snapshot_schema_version: patch
+                        .as_ref()
+                        .map(|_| PATCH_SNAPSHOT_SCHEMA_VERSION as i32),
+                    patch_snapshot_payload: patch.as_ref().map(|(payload, _)| payload.clone()),
+                    patch_snapshot_sha256: patch.map(|(_, digest)| digest),
+                    actual_upstream_method: record
+                        .upstream
+                        .as_ref()
+                        .and_then(|upstream| upstream.method.clone()),
+                    actual_upstream_url: url.map(|url| url.value().to_string()),
+                    actual_upstream_url_truncated: url.map(UrlSnapshot::truncated),
+                    actual_upstream_url_original_bytes: url
+                        .map(|url| checked_i64(url.original_bytes(), "actual upstream URL"))
+                        .transpose()?,
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            parent,
+            detail,
+            channel_api,
+        })
     }
 }
 
 fn downstream_route_id(record: &DomainRequestRecord) -> Result<&'static str, PersistenceError> {
+    let record = record.facts();
     let path = record
         .downstream_request_url
         .as_ref()
@@ -222,38 +285,12 @@ fn downstream_route_id(record: &DomainRequestRecord) -> Result<&'static str, Per
     }
 }
 
-fn request_target_columns(
-    snapshot: Option<&UrlSnapshot>,
-) -> Result<(Option<String>, Option<bool>, Option<i64>), PersistenceError> {
-    let Some(snapshot) = snapshot else {
-        return Ok((None, None, None));
-    };
-    let value = snapshot.value();
-    let (target, removed_prefix_bytes) = if value.starts_with('/') {
-        (value, 0)
-    } else {
-        let scheme_end = value
-            .find("://")
-            .ok_or_else(|| invalid_mapping("upstream_request_target"))?;
-        let authority_end = value[scheme_end + 3..]
-            .find('/')
-            .map(|offset| scheme_end + 3 + offset)
-            .unwrap_or(value.len());
-        (&value[authority_end..], authority_end)
-    };
-    let target = if target.is_empty() { "/" } else { target };
-    if target.len() > 4096 {
-        return Err(invalid_mapping("upstream_request_target size"));
-    }
-    let original_bytes = snapshot
-        .original_bytes()
-        .saturating_sub(removed_prefix_bytes)
-        .max(target.len());
-    Ok((
-        Some(target.to_string()),
-        Some(snapshot.truncated()),
-        Some(checked_i64(original_bytes, "upstream_request_target")?),
-    ))
+pub(super) fn enum_storage_name<T: Serialize>(value: T) -> Result<String, PersistenceError> {
+    serde_json::to_value(value)
+        .map_err(|_| invalid_mapping("channel enum encoding"))?
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| invalid_mapping("channel enum encoding"))
 }
 
 fn decode_sha256(value: &str) -> Result<Vec<u8>, PersistenceError> {
@@ -300,11 +337,10 @@ fn invalid_mapping(field: &'static str) -> PersistenceError {
 mod tests {
     use super::*;
     use crate::request_record::{models_list_record_fixture, success_record_fixture};
-    use cyder_domain::request_evidence::EvidenceEnvelopeV11;
+    use cyder_domain::request_evidence::EvidenceEnvelopeV15;
 
-    fn envelope(record: DomainRequestRecord) -> EvidenceEnvelopeV11 {
-        EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-            .unwrap()
+    fn envelope(record: DomainRequestRecord) -> EvidenceEnvelopeV15 {
+        super::super::fixtures::terminal_envelope_fixture(record).unwrap()
     }
 
     #[test]
@@ -322,22 +358,58 @@ mod tests {
         assert_eq!(mapped.parent.api_key_credential_id, 103);
         assert_eq!(mapped.parent.provider_version_id, Some(202));
         assert_eq!(mapped.parent.model_version_id, Some(302));
-        assert_eq!(mapped.parent.source_version_id, Some(402));
+        assert_eq!(mapped.parent.channel_snapshot_record_id, Some(71));
         assert_eq!(mapped.parent.provider_credential_id, Some(501));
         assert_eq!(
             mapped.parent.upstream_protocol,
             Some(UpstreamProtocol::Openai)
         );
         assert_eq!(mapped.detail.request_record_id, 71);
+        assert_eq!(mapped.detail.evidence_schema_version, 15);
         assert_eq!(mapped.detail.evidence_content_sha256.len(), 32);
         assert_eq!(mapped.detail.downstream_route_id, "OPENAI_CHAT_COMPLETIONS");
         assert_eq!(
             mapped.detail.upstream_request_sent_at,
             Some(received_at + 10)
         );
-        let request_target = mapped.detail.upstream_request_target.unwrap();
-        assert!(request_target.starts_with("/v1/chat/completions?"));
-        assert!(!request_target.contains("upstream.example"));
+        let snapshot = mapped.channel_api.unwrap();
+        assert_eq!(snapshot.provider_version_id, 202);
+        assert_eq!(snapshot.model_version_id, 302);
+        assert_eq!(snapshot.channel_type, "OPENAI");
+        assert_eq!(snapshot.api_id, "chat_completions");
+        assert_eq!(snapshot.request_contract, "CHAT_COMPLETIONS");
+        assert_eq!(snapshot.rules_version, 1);
+        assert_eq!(snapshot.selection_reason, "PROTOCOL_MATCH");
+        assert_eq!(snapshot.credential_form.as_deref(), Some("API_KEY"));
+        assert_eq!(snapshot.credential_key_prefix.as_deref(), Some("sk-test"));
+        assert_eq!(snapshot.patch_snapshot_schema_version, Some(1));
+        let patch = snapshot.patch_snapshot_payload.as_ref().unwrap();
+        let canonical =
+            CanonicalJsonCodec::try_new(PATCH_SNAPSHOT_MAX_BYTES, MAX_CANONICAL_JSON_DEPTH)
+                .unwrap()
+                .canonicalize(patch.as_bytes())
+                .unwrap();
+        assert_eq!(canonical.as_slice(), patch.as_bytes());
+        assert_eq!(
+            snapshot.patch_snapshot_sha256.as_deref(),
+            Some(
+                ContentDigest::compute(
+                    PATCH_SNAPSHOT_DIGEST_DOMAIN,
+                    PATCH_SNAPSHOT_SCHEMA_VERSION,
+                    &canonical
+                )
+                .unwrap()
+                .as_bytes()
+                .as_slice()
+            )
+        );
+        let patch: serde_json::Value = serde_json::from_str(patch).unwrap();
+        assert_eq!(patch["provider_id"], 201);
+        assert_eq!(patch["model_id"], 301);
+        assert_eq!(patch["executable"], true);
+        assert!(patch["provider_base"].is_null());
+        let request_target = snapshot.actual_upstream_url.unwrap();
+        assert!(request_target.starts_with("https://upstream.example/v1/chat/completions?"));
         assert!(!request_target.contains("secret"));
     }
 
@@ -355,15 +427,21 @@ mod tests {
         assert_eq!(mapped.parent.upstream_request_sent_after_ms, None);
         assert_eq!(mapped.detail.upstream_request_sent_at, None);
         assert_eq!(mapped.detail.downstream_route_id, "OPENAI_MODELS");
+        assert_eq!(mapped.parent.channel_snapshot_record_id, None);
+        assert!(mapped.channel_api.is_none());
+        assert!(envelope.usage_fact().is_none());
+        assert!(envelope.initial_cost_fact().is_none());
     }
 
     #[test]
     fn client_ip_is_parsed_and_canonicalized_at_the_mapping_boundary() {
         let received_at = 1_788_206_400_000;
         let mut record =
-            success_record_fixture("00000000-0000-4000-8000-000000000073", received_at);
+            success_record_fixture("00000000-0000-4000-8000-000000000073", received_at)
+                .facts()
+                .clone();
         record.client_ip = Some("not-an-ip".to_string());
-        let envelope = envelope(record);
+        let envelope = envelope(DomainRequestRecord::try_new(record).unwrap());
         assert!(
             NewTerminalRequestRecordAggregate::try_from_envelope(73, received_at + 51, &envelope,)
                 .is_err()

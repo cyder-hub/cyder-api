@@ -98,11 +98,15 @@ fn request_scopes(request: &RequestRecordRow) -> Vec<MetricsScope> {
         target.model.public_name.clone(),
         event,
     ));
-    if let Some(source) = target.source.as_ref() {
+    if let Some(channel_api) = target.channel_api.as_ref() {
         scopes.push(historical_scope(
-            MetricsScopeType::Source,
-            source.id.to_string(),
-            format!("{:?} · #{}", source.profile_type, source.id),
+            MetricsScopeType::ProviderApi,
+            super::types::provider_api_scope_id(target.provider.id, channel_api.identity.api()),
+            format!(
+                "{} · {}",
+                channel_api.identity.api().channel_type.as_str(),
+                channel_api.identity.api().api_id.as_str()
+            ),
             event,
         ));
     }

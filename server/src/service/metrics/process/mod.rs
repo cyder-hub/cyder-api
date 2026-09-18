@@ -13,7 +13,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use entity::{EntityMetrics, ProviderSourceKey};
+use entity::{EntityMetrics, ProviderApiKey};
 use labels::{
     CompletionLabels, CostAmountLabels, CostFactLabels, DurationLabels, EntityBudgetLabels,
     ErrorLabels, GovernanceDimensionLabels, GovernanceFailureLabels, ProtocolLabels,
@@ -40,7 +40,7 @@ use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 use cyder_domain::{
     cost::rating::CostFactDraft,
     enums::{DownstreamProtocol, RequestRecordStatus, UpstreamProtocol},
-    request_evidence::{DiagnosticDetailV3, DiagnosticEventV3},
+    request_evidence::{DiagnosticDetailV4, DiagnosticEventV4},
     usage::{UsageFact, UsageMeter, UsageValue},
 };
 use reconciliation::ReconciliationLastTick;
@@ -300,7 +300,7 @@ impl ProcessMetrics {
         upstream_protocol: Option<UpstreamProtocol>,
         usage_fact: Option<&UsageFact>,
         cost_fact: Option<&CostFactDraft>,
-        diagnostic_events: &[DiagnosticEventV3],
+        diagnostic_events: &[DiagnosticEventV4],
     ) {
         if let Some(usage_fact) = usage_fact {
             self.record_best_effort(RecordingComponent::Usage, |inner| {
@@ -315,7 +315,7 @@ impl ProcessMetrics {
         self.record_best_effort(RecordingComponent::Governance, |inner| {
             for event in diagnostic_events {
                 match event.detail() {
-                    DiagnosticDetailV3::GovernanceRejected(detail) => increment_counter(
+                    DiagnosticDetailV4::GovernanceRejected(detail) => increment_counter(
                         inner,
                         &inner.governance_rejections.get_or_create_owned(
                             &GovernanceDimensionLabels::from(detail.dimension),
@@ -323,7 +323,7 @@ impl ProcessMetrics {
                         1,
                         RecordingComponent::Governance,
                     ),
-                    DiagnosticDetailV3::GovernanceFailed(detail) => increment_counter(
+                    DiagnosticDetailV4::GovernanceFailed(detail) => increment_counter(
                         inner,
                         &inner
                             .governance_failures
@@ -337,7 +337,7 @@ impl ProcessMetrics {
         });
         self.record_best_effort(RecordingComponent::Transform, |inner| {
             for event in diagnostic_events {
-                let DiagnosticDetailV3::TransformSegmentSummarized(detail) = event.detail() else {
+                let DiagnosticDetailV4::TransformSegmentSummarized(detail) = event.detail() else {
                     continue;
                 };
                 let Some(upstream_protocol) = upstream_protocol else {
@@ -453,7 +453,7 @@ impl ProcessMetrics {
     pub(crate) fn record_proxy_completion(
         &self,
         facts: &RequestCompletionFacts,
-        provider_source: Option<(i64, i64)>,
+        provider_api: Option<(i64, cyder_domain::channel::ChannelApiIdentity)>,
     ) {
         let Some(inner) = &self.inner else {
             return;
@@ -500,10 +500,10 @@ impl ProcessMetrics {
             })
             .observe(facts.duration_ms.max(0) as f64 / 1_000.0);
 
-        if let Some((provider_id, source_id)) = provider_source {
-            let Some(key) = ProviderSourceKey::try_new(provider_id, source_id) else {
+        if let Some((provider_id, channel_api)) = provider_api {
+            let Some(key) = ProviderApiKey::try_new(provider_id, channel_api) else {
                 inner.record_failure_unchecked(
-                    RecordingComponent::ProviderSource,
+                    RecordingComponent::ProviderApi,
                     RecordingFailureReason::InternalError,
                 );
                 return;
@@ -946,6 +946,10 @@ mod tests {
 
     use super::*;
     use cyder_domain::{
+        channel::{
+            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
+            ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+        },
         cost::{
             rate_card::CurrencyCode,
             rating::{
@@ -955,12 +959,28 @@ mod tests {
         },
         enums::{BillingMode, CostNonBillableReason, ExecutionStage},
         request_evidence::{
-            DiagnosticCollectorV3, GovernanceDimensionV1, GovernanceFailedDetailV1,
+            DiagnosticCollectorV4, GovernanceDimensionV1, GovernanceFailedDetailV1,
             GovernanceFailureKindV1, GovernanceRejectedDetailV1, RequestRecordId,
             TransformOutcomeKind, TransformSegmentSummaryDetailV3, TransformSegmentV3,
         },
         usage::{UsageEvidenceSource, UsageFinality, UsageObservation, UsageProducerProfile},
     };
+
+    fn frozen_channel_api() -> FrozenChannelApiIdentity {
+        FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+            provider_id: 1,
+            provider_version_id: 2,
+            model_id: 3,
+            model_version_id: 4,
+            api: ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
+            request_contract: ApiRequestContractId::ChatCompletions,
+            rules_version: CHANNEL_RULES_VERSION,
+        })
+        .expect("metrics fixture channel API should be valid")
+    }
 
     fn sample_label_keys(body: &str, metric_name: &str) -> BTreeSet<String> {
         let line = body
@@ -1403,9 +1423,7 @@ mod tests {
     fn metered_cost_fact(status: RatingStatus) -> CostFactDraft {
         let context = RatingContextSnapshot::try_new(
             2_000,
-            1,
-            2,
-            3,
+            frozen_channel_api(),
             None,
             None,
             None,
@@ -1455,8 +1473,8 @@ mod tests {
         .expect("free cost fact should be valid")
     }
 
-    fn governance_event(rejected: bool) -> Vec<DiagnosticEventV3> {
-        let mut collector = DiagnosticCollectorV3::new(
+    fn governance_event(rejected: bool) -> Vec<DiagnosticEventV4> {
+        let mut collector = DiagnosticCollectorV4::new(
             RequestRecordId::parse(if rejected {
                 "2b2a890d-fc28-4fe2-9898-0050b4cd7271"
             } else {
@@ -1465,14 +1483,14 @@ mod tests {
             .expect("request id should parse"),
         );
         let detail = if rejected {
-            DiagnosticDetailV3::GovernanceRejected(GovernanceRejectedDetailV1 {
+            DiagnosticDetailV4::GovernanceRejected(GovernanceRejectedDetailV1 {
                 dimension: GovernanceDimensionV1::DailyTokens,
                 limit: 10,
                 observed: 11,
                 retry_after_ms: None,
             })
         } else {
-            DiagnosticDetailV3::GovernanceFailed(GovernanceFailedDetailV1 {
+            DiagnosticDetailV4::GovernanceFailed(GovernanceFailedDetailV1 {
                 failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
             })
         };
@@ -1486,9 +1504,9 @@ mod tests {
         request_id: &str,
         segment: TransformSegmentV3,
         outcome: TransformOutcomeKind,
-    ) -> Vec<DiagnosticEventV3> {
+    ) -> Vec<DiagnosticEventV4> {
         let count = |candidate| u64::from(candidate == outcome);
-        let mut collector = DiagnosticCollectorV3::new(
+        let mut collector = DiagnosticCollectorV4::new(
             RequestRecordId::parse(request_id).expect("request id should parse"),
         );
         collector
@@ -1496,7 +1514,7 @@ mod tests {
                 ExecutionStage::Transform,
                 1,
                 segment,
-                vec![DiagnosticDetailV3::TransformSegmentSummarized(
+                vec![DiagnosticDetailV4::TransformSegmentSummarized(
                     TransformSegmentSummaryDetailV3 {
                         segment,
                         total_fact_count: 1,

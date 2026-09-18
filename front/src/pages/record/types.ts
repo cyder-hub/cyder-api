@@ -1,4 +1,6 @@
 import type {
+  ChannelApiId,
+  ChannelType,
   DownstreamProtocol,
   ExecutionStage,
   RequestOperation,
@@ -25,7 +27,8 @@ export interface RecordFilters {
   api_key_id: string;
   provider_id: string;
   model_id: string;
-  source_id: string;
+  channel_type: AllValue | ChannelType;
+  api_id: AllValue | ChannelApiId;
   provider_credential_id: string;
   logical_model_id: string;
   requested_model_namespace: AllValue | RequestedModelNamespace;

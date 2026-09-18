@@ -269,16 +269,9 @@ pub(crate) fn render_gemini_tool_result_text(result: &UnifiedToolResult) -> Stri
 pub(crate) fn gemini_function_response_to_unified_output(
     response: Value,
 ) -> UnifiedToolResultOutput {
-    match response {
-        Value::Object(object) => {
-            if let Some(result) = object.get("result") {
-                unified_tool_result_output_from_value(result.clone())
-            } else {
-                unified_tool_result_output_from_value(Value::Object(object))
-            }
-        }
-        other => unified_tool_result_output_from_value(other),
-    }
+    // FunctionResponse.response is business JSON. Even a single `result`,
+    // `error`, or a familiar `type` is not an internal typed wrapper.
+    UnifiedToolResultOutput::Json { value: response }
 }
 
 pub(crate) fn unified_tool_result_to_gemini_response(output: &UnifiedToolResultOutput) -> Value {

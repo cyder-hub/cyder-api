@@ -106,7 +106,7 @@ pub(in crate::transform::providers::responses) fn function_output_payload_to_uni
                 })
                 .collect(),
         },
-        FunctionCallOutputPayload::Unknown(value) => unified_tool_result_output_from_value(value),
+        FunctionCallOutputPayload::Unknown(value) => UnifiedToolResultOutput::Json { value },
     }
 }
 

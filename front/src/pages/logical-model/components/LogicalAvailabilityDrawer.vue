@@ -136,6 +136,14 @@ function reasonLabel(reasonCode: string): string {
   return presentation.known ? label : `${label} (${reasonCode})`;
 }
 
+function channelTypeLabel(channelType: string): string {
+  return t(`providerEditPage.channel.types.${channelType}` as AppI18nKey);
+}
+
+function channelApiLabel(apiId: string): string {
+  return t(`providerEditPage.channel.apis.${apiId}` as AppI18nKey);
+}
+
 function toneClass(tone: AvailabilityTone): string {
   return {
     positive: "border-emerald-200 bg-emerald-50 text-emerald-700",
@@ -325,10 +333,14 @@ function availabilityValueClass(value: boolean | null): string {
                   <div><dt class="text-gray-500">{{ t("logicalModelPage.availability.flags.requestDirectory") }}</dt><dd class="mt-1 font-medium" :class="availabilityValueClass(cell.request_directory_visible)">{{ availabilityValue(cell.request_directory_visible) }}</dd></div>
                 </dl>
 
-                <p v-if="cell.selected_source" class="mt-3 text-xs text-gray-500">
-                  {{ t("logicalModelPage.availability.selectedSource") }}:
-                  <span class="font-mono text-gray-800">{{ cell.selected_source.profile_type }} · {{ cell.selected_source.upstream_protocol }} · {{ cell.selected_source.selection_reason }}</span>
-                </p>
+                <div v-if="cell.candidate_apis.length" class="mt-3">
+                  <p class="text-xs text-gray-500">{{ t("logicalModelPage.availability.candidateApis") }}</p>
+                  <div class="mt-1.5 flex flex-wrap gap-1.5">
+                    <Badge v-for="api in cell.candidate_apis" :key="`${api.identity.channel_type}:${api.identity.api_id}`" variant="secondary" class="font-mono text-[11px]">
+                      {{ channelTypeLabel(api.identity.channel_type) }} · {{ channelApiLabel(api.identity.api_id) }}
+                    </Badge>
+                  </div>
+                </div>
 
                 <Collapsible class="mt-3 border-t border-gray-100 pt-3">
                   <CollapsibleTrigger class="text-xs font-medium text-gray-700">

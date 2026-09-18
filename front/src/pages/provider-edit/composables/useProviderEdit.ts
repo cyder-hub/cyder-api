@@ -1,6 +1,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
+import { useChannelDefinitionStore } from "@/store/channelDefinitionStore";
 
 import * as providerService from "@/services/providers";
 import { toastController } from "@/services/uiFeedback";
@@ -12,6 +13,7 @@ import { mapProviderCredentialSummary } from "./providerEditState";
 export function useProviderEdit() {
   const { t } = useI18n();
   const route = useRoute();
+  const channelDefinitions = useChannelDefinitionStore();
 
   const isLoading = ref(true);
   const errorMsg = ref<string | null>(null);
@@ -50,13 +52,24 @@ export function useProviderEdit() {
     }
   };
 
-  const getEmptyProvider = (): EditingProviderData => ({
-    ...createEmptyEditingProviderData(),
-  });
-
   const loadProvider = async () => {
     isLoading.value = true;
     errorMsg.value = null;
+
+    let definitions;
+    try {
+      definitions = await channelDefinitions.fetchDefinitions();
+    } catch {
+      errorMsg.value = t("providerEditPage.alert.channelDefinitionsFailed");
+      isLoading.value = false;
+      return;
+    }
+    const initialDefinition = definitions[0];
+    if (!initialDefinition) {
+      errorMsg.value = t("providerEditPage.alert.channelDefinitionsEmpty");
+      isLoading.value = false;
+      return;
+    }
 
     if (providerId.value) {
       const detail = await fetchProviderDetail(providerId.value);
@@ -68,10 +81,12 @@ export function useProviderEdit() {
           provider_key: detail.provider.provider_key,
           is_enabled: detail.provider.is_enabled,
           credential_selection_mode: detail.provider.credential_selection_mode,
+          channel_type: detail.provider.channel_type,
+          config_structure_version: detail.provider.config_structure_version,
+          channel_config: detail.provider.channel_config,
           balance_query_config: detail.provider.balance_query_config
             ? { ...detail.provider.balance_query_config }
             : null,
-          upstream_sources: detail.provider.upstream_sources.map((source) => ({ ...source })),
           models: detail.models.map((m) => ({
             id: m.model.id,
             revision: m.model.revision,
@@ -81,7 +96,7 @@ export function useProviderEdit() {
             billing_mode: m.model.billing_mode,
             persisted_billing_mode: m.model.billing_mode,
             billing_readiness: m.billing_readiness,
-            source_config: m.source_config,
+            channel: m.channel,
             is_enabled: m.model.is_enabled,
             is_direct_access_enabled: m.model.direct_access_enabled,
             isEditing: false,
@@ -97,7 +112,7 @@ export function useProviderEdit() {
         });
       }
     } else {
-      editingData.value = getEmptyProvider();
+      editingData.value = createEmptyEditingProviderData(initialDefinition);
     }
 
     isLoading.value = false;

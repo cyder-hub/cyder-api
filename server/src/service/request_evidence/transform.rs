@@ -4,7 +4,7 @@ use cyder_domain::request_evidence::{
 use cyder_transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
-    DiagnosticDetailV3, DiagnosticValidationError, TransformIssueDetailV3,
+    DiagnosticDetailV4, DiagnosticValidationError, TransformIssueDetailV3,
     TransformSegmentSummaryDetailV3, TransformSegmentV3,
 };
 
@@ -13,7 +13,7 @@ pub(crate) fn project_transform_segment(
     protocols_share_wire_format: bool,
     summary: &TransformOutcomeSummary,
     failure: Option<&TransformFailure>,
-) -> Result<Vec<DiagnosticDetailV3>, DiagnosticValidationError> {
+) -> Result<Vec<DiagnosticDetailV4>, DiagnosticValidationError> {
     if summary.total_fact_count == 0 {
         return if failure.is_none() {
             Ok(Vec::new())
@@ -72,7 +72,7 @@ pub(crate) fn project_transform_segment(
                 group.key.reason_code,
             ) == key
         });
-        details.push(DiagnosticDetailV3::TransformIssueGrouped(
+        details.push(DiagnosticDetailV4::TransformIssueGrouped(
             TransformIssueDetailV3 {
                 segment,
                 phase: group.key.phase,
@@ -105,7 +105,7 @@ pub(crate) fn project_transform_segment(
             "does not fit the persisted count",
         )
     })?;
-    details.push(DiagnosticDetailV3::TransformSegmentSummarized(
+    details.push(DiagnosticDetailV4::TransformSegmentSummarized(
         TransformSegmentSummaryDetailV3 {
             segment,
             total_fact_count: summary.total_fact_count,
@@ -172,7 +172,7 @@ mod tests {
     };
     use serde_json::json;
     use {
-        crate::service::request_evidence::{DiagnosticCollectorV3, RequestRecordId},
+        crate::service::request_evidence::{DiagnosticCollectorV4, RequestRecordId},
         cyder_domain::{
             enums::{DownstreamProtocol, ExecutionStage, UpstreamProtocol},
             id::IdGenerator,
@@ -230,13 +230,13 @@ mod tests {
         )
         .expect("application projection must accept the transform failure facts");
 
-        let DiagnosticDetailV3::TransformIssueGrouped(issue) = &details[0] else {
+        let DiagnosticDetailV4::TransformIssueGrouped(issue) = &details[0] else {
             panic!("transform failure must project an Issue first")
         };
         assert_eq!(issue.failure_origin, Some(failure.origin));
         assert!(matches!(
             details.last(),
-            Some(DiagnosticDetailV3::TransformSegmentSummarized(_))
+            Some(DiagnosticDetailV4::TransformSegmentSummarized(_))
         ));
     }
 
@@ -252,7 +252,7 @@ mod tests {
         let details =
             project_transform_segment(TransformSegmentV3::Request, false, &summary, None).unwrap();
         assert_eq!(details.len(), 1);
-        let DiagnosticDetailV3::TransformSegmentSummarized(detail) = &details[0] else {
+        let DiagnosticDetailV4::TransformSegmentSummarized(detail) = &details[0] else {
             panic!("cross-wire normal segment must end in a Summary")
         };
         assert_eq!(detail.lossless_count, 3);
@@ -269,11 +269,11 @@ mod tests {
         let details =
             project_transform_segment(TransformSegmentV3::Request, true, &summary, None).unwrap();
         assert_eq!(details.len(), 2);
-        let DiagnosticDetailV3::TransformIssueGrouped(issue) = &details[0] else {
+        let DiagnosticDetailV4::TransformIssueGrouped(issue) = &details[0] else {
             panic!("Issue must precede Summary")
         };
         assert_eq!(issue.occurrence_count, 40);
-        let mut collector = DiagnosticCollectorV3::new(RequestRecordId::parse(REQUEST_ID).unwrap());
+        let mut collector = DiagnosticCollectorV4::new(RequestRecordId::parse(REQUEST_ID).unwrap());
         assert!(
             collector
                 .record_transform_segment(
@@ -307,7 +307,7 @@ mod tests {
         let details =
             project_transform_segment(TransformSegmentV3::Request, true, &summary, None).unwrap();
         assert_eq!(details.len(), 2);
-        let DiagnosticDetailV3::TransformSegmentSummarized(summary) = &details[1] else {
+        let DiagnosticDetailV4::TransformSegmentSummarized(summary) = &details[1] else {
             panic!("degraded segment must end in Summary")
         };
         assert_eq!(summary.observation_degraded_count, 1);
@@ -334,7 +334,7 @@ mod tests {
         let details =
             project_transform_segment(TransformSegmentV3::Request, true, &summary, Some(&failure))
                 .unwrap();
-        let DiagnosticDetailV3::TransformIssueGrouped(issue) = &details[0] else {
+        let DiagnosticDetailV4::TransformIssueGrouped(issue) = &details[0] else {
             panic!("failure must enrich an Issue")
         };
         assert_eq!(

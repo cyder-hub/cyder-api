@@ -36,34 +36,45 @@ const screenshots = {
 };
 
 const now = 1_788_000_000_000;
-const sourceConfig = {
-  source_selection_mode: "INHERIT_ALL",
-  bindings: [],
-  declared_source_count: 0,
-  enabled_source_count: 0,
-  model_default_source_id: null,
-  warnings: [],
+const channelType = "OPENAI";
+const channelConfig = {
+  channel_type: channelType,
+  config: { base_url_override: null, use_proxy: false },
 };
+const channelSummary = (providerId, modelKind, modelEnabled, directAccessEnabled) => ({
+  provider_id: providerId,
+  channel_type: channelType,
+  provider_enabled: providerId === 7,
+  model_enabled: modelEnabled,
+  direct_access_enabled: directAccessEnabled,
+  model_kind: modelKind,
+  operation: "GENERATION",
+  executable: providerId === 7 && modelEnabled,
+  failure: providerId === 7 && modelEnabled ? null : "DISABLED",
+  candidate_apis: [
+    {
+      api_id: "chat_completions",
+      request_contract: "CHAT_COMPLETIONS",
+      supports_streaming: true,
+    },
+  ],
+});
 const providers = [
   {
     id: 7,
     provider_key: "openai-main",
     name: "OpenAI Main",
     is_enabled: true,
-    source_count: 0,
-    enabled_source_count: 0,
-    default_source_id: null,
-    default_source_profile_type: null,
+    channel_type: channelType,
+    balance_query_available: false,
   },
   {
     id: 8,
     provider_key: "standby",
     name: "Standby Provider",
     is_enabled: false,
-    source_count: 0,
-    enabled_source_count: 0,
-    default_source_id: null,
-    default_source_profile_type: null,
+    channel_type: channelType,
+    balance_query_available: false,
   },
 ];
 const models = [
@@ -79,8 +90,7 @@ const models = [
     model_kind: "CHAT",
     billing_mode: "FREE",
     billing_readiness: "FREE",
-    source_selection_mode: "INHERIT_ALL",
-    source_config: sourceConfig,
+    channel: channelSummary(7, "CHAT", true, true),
     rate_card: null,
     is_enabled: true,
     direct_access_enabled: true,
@@ -97,8 +107,7 @@ const models = [
     model_kind: "CHAT",
     billing_mode: "FREE",
     billing_readiness: "FREE",
-    source_selection_mode: "INHERIT_ALL",
-    source_config: sourceConfig,
+    channel: channelSummary(8, "CHAT", false, false),
     rate_card: null,
     is_enabled: false,
     direct_access_enabled: false,
@@ -116,7 +125,6 @@ function modelDetail(model) {
       upstream_model_name: model.upstream_model_name,
       model_kind: model.model_kind,
       billing_mode: model.billing_mode,
-      source_selection_mode: model.source_selection_mode,
       deleted_at: null,
       is_enabled: model.is_enabled,
       direct_access_enabled: model.direct_access_enabled,
@@ -124,7 +132,7 @@ function modelDetail(model) {
       updated_at: now,
     },
     request_patch_variants: [],
-    source_config: model.source_config,
+    channel: model.channel,
     rate_card: null,
     billing_readiness: model.billing_readiness,
   };
@@ -141,7 +149,9 @@ function providerDetail(provider) {
       created_at: now,
       updated_at: now,
       credential_selection_mode: "RANDOM",
-      upstream_sources: [],
+      channel_type: channelType,
+      config_structure_version: 1,
+      channel_config: channelConfig,
     },
     models: models
       .filter((model) => model.provider_id === provider.id)
@@ -317,9 +327,7 @@ function availabilityData(apiKeyId) {
               { stage: "LOGICAL_ACL", status: keyed ? "PASSED" : "NOT_EVALUATED", reason_code: keyed ? "LOGICAL_ACL_ALLOWED_BY_RULE" : "LOGICAL_ACL_NOT_EVALUATED" },
               { stage: "TARGET_RESOLUTION", status: "PASSED", reason_code: "TARGET_RESOLVED" },
               { stage: "OPERATION_CAPABILITY", status: "PASSED", reason_code: "OPERATION_SUPPORTED" },
-              { stage: "SOURCE_SELECTION", status: "PASSED", reason_code: "SOURCE_SELECTED" },
-              { stage: "UPSTREAM_OPERATION", status: "PASSED", reason_code: "UPSTREAM_OPERATION_SUPPORTED" },
-              { stage: "PROTOCOL_BRIDGE", status: "PASSED", reason_code: "PROTOCOL_BRIDGE_SUPPORTED" },
+              { stage: "CHANNEL_API_AVAILABILITY", status: "PASSED", reason_code: "CHANNEL_API_AVAILABLE" },
               { stage: "REQUEST_PATCH", status: "PASSED", reason_code: "PATCH_PLAN_EXECUTABLE" },
             ],
             primary_blocker: null,
@@ -327,12 +335,12 @@ function availabilityData(apiKeyId) {
             directory_visible: true,
             request_usable: keyed ? true : null,
             request_directory_visible: keyed ? true : null,
-            selected_source: {
-              id: 21,
-              profile_type: "OPENAI",
-              upstream_protocol: "OPENAI",
-              selection_reason: "PROTOCOL_MATCH",
-            },
+            candidate_apis: [{
+              identity: { channel_type: "OPENAI", api_id: "responses" },
+              request_contract: "RESPONSES",
+              patch_applicability: null,
+              patch_executable: null,
+            }],
           },
         ],
       },
@@ -371,20 +379,30 @@ function recordTarget(detail = false) {
       upstream_model_name: "gpt-4o-2024-11-20",
       model_kind: "CHAT",
     },
-    source: {
-      id: 21,
-      version_id: 121,
-      version_no: 1,
-      profile_type: "OPENAI",
-      upstream_protocol: "OPENAI",
+    channel_api: {
+      identity: {
+        provider_id: 7,
+        provider_version_id: 107,
+        model_id: 11,
+        model_version_id: 111,
+        api: { channel_type: channelType, api_id: "chat_completions" },
+        request_contract: "CHAT_COMPLETIONS",
+        rules_version: 1,
+      },
+      selection_reason: "PROTOCOL_MATCH",
       ...(detail
         ? {
-            selection_reason: "PROTOCOL_MATCH",
             provider_credential: {
               id: 31,
+              credential_form: "API_KEY",
               key_prefix: "sk-provider",
               key_last4: "r52p",
             },
+            request_patch: null,
+            actual_upstream_method: "POST",
+            actual_upstream_url: "https://api.openai.com/v1/chat/completions",
+            actual_upstream_url_truncated: false,
+            actual_upstream_url_original_bytes: 42,
           }
         : {}),
     },
@@ -519,9 +537,8 @@ function costRequest(identity, index) {
     model_id: 11,
     model_public_name: "gpt-4o",
     model_exists: true,
-    source_id: 21,
-    source_name: "primary-openai",
-    source_exists: true,
+    channel_type: channelType,
+    api_id: "chat_completions",
     downstream_protocol: "OPENAI",
     upstream_protocol: "OPENAI",
     model_kind: "CHAT",
@@ -543,8 +560,7 @@ function costRequest(identity, index) {
       selected_price_profile: null,
       pricing_adjustment_id: null,
     },
-    reported_cost: { profile: "NONE", state: "ABSENT", currency_code: null, reported_amount_picos: null },
-    reported_comparison: { state: "NOT_CONFIGURED", reason: "PRODUCER_NOT_CONFIGURED", difference_amount_picos: null },
+    usd_cost: { coverage: "COMPLETE", amount_picos: "25000000", capture_source: "REALTIME" },
     gaps: [],
   };
 }
@@ -619,7 +635,8 @@ function preview(operation, root, { expanded = true, transition = null } = {}) {
   const publicFamily = {
     logical_model_id: 41,
     base_name: "stable-chat",
-    declared_source_ids: [],
+    provider_id: 7,
+    declared_request_contracts: ["CHAT_COMPLETIONS"],
     entries: [publicEntry],
   };
   const deleting = operation.startsWith("DELETE");
@@ -631,7 +648,7 @@ function preview(operation, root, { expanded = true, transition = null } = {}) {
   }[operation];
   return {
     projection: {
-      contract_version: 2,
+      contract_version: 3,
       operation,
       root,
       target_transition: transition,
@@ -670,13 +687,13 @@ function preview(operation, root, { expanded = true, transition = null } = {}) {
         },
       ],
       public_name_impact: {
-        contract_version: 1,
+        contract_version: 2,
         operation: impactOperation,
         root: {
           kind: root.kind,
           id: root.id,
           affected_logical_model_ids: [41],
-          affected_source_ids: [],
+          affected_provider_ids: [7],
           affected_variant_ids: [],
         },
         preconditions: [],
@@ -776,7 +793,8 @@ const server = createServer(async (req, res) => {
           {
             logical_model_id: 41,
             base_name: "stable-chat",
-            declared_source_ids: [],
+            provider_id: 7,
+            declared_request_contracts: ["CHAT_COMPLETIONS"],
             entries: [entry],
           },
         ],
@@ -839,8 +857,8 @@ const server = createServer(async (req, res) => {
         summary: {
           total_provider_count: providers.length,
           enabled_provider_count: 1,
-          total_source_count: 0,
-          enabled_source_count: 0,
+          total_channel_api_count: 2,
+          enabled_channel_api_count: 1,
           healthy_count: 0,
           degraded_count: 0,
           no_traffic_count: 0,
@@ -1023,7 +1041,18 @@ const server = createServer(async (req, res) => {
       : json(res, 404, { code: 1204, msg: "request record not found" });
   }
   if (/^\/ai\/manager\/api\/request-records\/[^/]+\/cost-facts$/.test(url.pathname) && req.method === "GET") {
-    return json(res, 200, { data: { fact: null, settlement: null } });
+    return json(res, 200, {
+      data: {
+        request_id: decodeURIComponent(url.pathname.split("/").at(-2)),
+        local: null,
+        settlement: null,
+        usd: {
+          status: "MISSING",
+          fact: null,
+          initial: null,
+        },
+      },
+    });
   }
 
   if (url.pathname === "/ai/manager/api/cost-analysis/status" && req.method === "GET") {
@@ -1039,7 +1068,7 @@ const server = createServer(async (req, res) => {
           api_keys: [{ id: 91, snapshot_label: "ops-key", request_count: 3 }],
           providers: [{ id: 7, snapshot_label: "OpenAI Main", request_count: 3 }],
           models: [{ id: 11, snapshot_label: "gpt-4o", request_count: 3 }],
-          sources: [{ id: 21, snapshot_label: "primary-openai", request_count: 3 }],
+          channel_apis: [{ provider_id: 7, channel_type: channelType, api_id: "chat_completions", snapshot_label: "OpenAI Main / chat_completions", request_count: 3 }],
           logical_models: [
             { id: 41, snapshot_label: "stable-chat", request_count: 1, exists: true },
             { id: 42, snapshot_label: "stable-deleted", request_count: 1, exists: false },
@@ -1074,13 +1103,6 @@ const server = createServer(async (req, res) => {
           rating_failed_request_count: 0,
           rating_evidence_missing_request_count: 0,
         },
-        reported_coverage: {
-          configured_request_count: 0,
-          valid_reported_request_count: 0,
-          missing_reported_request_count: 0,
-          invalid_reported_request_count: 0,
-          comparable_request_count: 0,
-        },
         by_currency: [{ currency_code: "USD", request_count: 3, rated_request_count: 3, known_cost_micros: 75 }],
         money: null,
         usage_meters: [],
@@ -1103,7 +1125,6 @@ const server = createServer(async (req, res) => {
           },
         ],
         gaps: [],
-        reported_comparison: null,
       },
     });
   }

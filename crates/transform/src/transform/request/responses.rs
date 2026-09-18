@@ -34,6 +34,17 @@ pub(super) fn reject_responses_stateful_controls(data: &Value) -> Result<(), Tra
 
 pub(super) fn enforce_responses_stateless_target(data: &mut Value) {
     if let Value::Object(object) = data {
+        if !object.contains_key("store") {
+            record_captured_transform_fact(crate::TransformDiagnosticFact {
+                sequence: 0,
+                phase: TransformPhase::RequestEncode,
+                semantic_unit: TransformSemanticUnit::RequestEnvelope,
+                outcome: TransformOutcomeKind::Lossless,
+                action: TransformAction::Synthesize,
+                reason_code: TransformReasonCode::SyntheticEnvelope,
+                safe_summary: None,
+            });
+        }
         object.insert("store".to_string(), Value::Bool(false));
     }
 }

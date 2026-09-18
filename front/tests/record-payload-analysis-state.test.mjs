@@ -40,7 +40,7 @@ const metadata = (requestId, artifacts, overrides = {}) => ({
 
 const record = (downstream = "OPENAI", upstream = "ANTHROPIC") => ({
   request: { downstream_protocol: downstream },
-  target: upstream ? { source: { upstream_protocol: upstream } } : null,
+  upstream: { protocol: upstream },
 });
 
 const buildInput = (overrides = {}) => ({

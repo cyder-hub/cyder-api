@@ -601,6 +601,8 @@ async fn execute_generation_operation(
         &requested_model,
         operation.downstream_protocol,
         RequestOperation::Generation,
+        Some(&parsed_request.data),
+        is_stream,
     )
     .await
     .map_err(|error| {
@@ -611,7 +613,6 @@ async fn execute_generation_operation(
         );
         execution_plan_build_error(error)
     })?;
-    attach_execution_plan_identity(&context.request_context, &execution_plan);
     log_execution_plan(RequestOperation::Generation, &execution_plan);
 
     execute_generation_proxy(
@@ -655,6 +656,8 @@ async fn execute_utility_operation(
         &requested_model,
         operation.operation.downstream_protocol,
         operation.operation.request_operation,
+        None,
+        false,
     )
     .await
     .map_err(|error| {
@@ -665,7 +668,6 @@ async fn execute_utility_operation(
         );
         execution_plan_build_error(error)
     })?;
-    attach_execution_plan_identity(&context.request_context, &execution_plan);
     log_execution_plan(operation.operation.request_operation, &execution_plan);
 
     execute_utility_proxy(
@@ -710,6 +712,10 @@ async fn parse_downstream_request(
 
 fn log_execution_plan(operation: RequestOperation, execution_plan: &ExecutionPlan) {
     let target = &execution_plan.target;
+    let logical_model_id = execution_plan
+        .logical_model
+        .as_ref()
+        .map(|logical_model| logical_model.id);
     let logical_model_version_no = execution_plan
         .logical_model
         .as_ref()
@@ -724,12 +730,25 @@ fn log_execution_plan(operation: RequestOperation, execution_plan: &ExecutionPla
                 Some(execution_plan.resolution_namespace.as_str().to_string()),
             ),
             (
+                "logical_model_id",
+                logical_model_id.map(|logical_model_id| logical_model_id.to_string()),
+            ),
+            (
                 "logical_model_version_no",
                 logical_model_version_no.map(|revision| revision.to_string()),
             ),
+            ("provider_id", Some(target.provider.id.to_string())),
+            ("model_id", Some(target.model.id.to_string())),
             (
-                "source_profile_type",
-                Some(upstream_profile_type_name(target.upstream_source.profile_type).to_string()),
+                "channel_type",
+                Some(
+                    target
+                        .channel_api
+                        .identity()
+                        .channel_type
+                        .as_str()
+                        .to_string(),
+                ),
             ),
             (
                 "downstream_protocol",
@@ -739,31 +758,23 @@ fn log_execution_plan(operation: RequestOperation, execution_plan: &ExecutionPla
                 ),
             ),
             (
+                "channel_api_id",
+                Some(target.channel_api.identity().api_id.as_str().to_string()),
+            ),
+            (
                 "upstream_protocol",
-                Some(crate::logging::upstream_protocol_name(target.upstream_protocol).to_string()),
+                Some(
+                    crate::logging::upstream_protocol_name(
+                        target.channel_api.request_contract().wire_protocol(),
+                    )
+                    .to_string(),
+                ),
             ),
             (
                 "selection_reason",
-                Some(target.selection_reason.as_key().to_string()),
+                Some(target.channel_api.selection_reason().as_str().to_string()),
             ),
         ],
-    );
-}
-
-fn attach_execution_plan_identity(
-    request_context: &ProxyRequestContext,
-    execution_plan: &ExecutionPlan,
-) {
-    let target = &execution_plan.target;
-    let logical_model_id = execution_plan
-        .logical_model
-        .as_ref()
-        .map(|logical_model| logical_model.id);
-    let _ = request_context.observation().attach_execution_target(
-        logical_model_id,
-        target.provider.id,
-        target.model.id,
-        target.upstream_source.id,
     );
 }
 
@@ -799,28 +810,16 @@ fn log_execution_plan_build_failure(
 fn execution_plan_build_error_kind(error: &ExecutionPlanBuildError) -> &'static str {
     match error {
         ExecutionPlanBuildError::InvalidModelFormat(_) => "invalid_model_format",
+        ExecutionPlanBuildError::InvalidRequest(_) => "invalid_request",
+        ExecutionPlanBuildError::InvalidPatch(_) => "invalid_patch",
+        ExecutionPlanBuildError::PatchConfiguration(_) => "patch_configuration",
         ExecutionPlanBuildError::TargetNotFound(_) => "target_not_found",
         ExecutionPlanBuildError::AccessDenied(_) => "access_denied",
         ExecutionPlanBuildError::ModelKindMismatch(_) => "model_kind_mismatch",
+        ExecutionPlanBuildError::UnsupportedCapability(_) => "unsupported_capability",
         ExecutionPlanBuildError::TargetInvariant(_) => "target_invariant",
         ExecutionPlanBuildError::ProviderConfiguration(_) => "provider_configuration",
         ExecutionPlanBuildError::CatalogUnavailable(_) => "catalog_unavailable",
-    }
-}
-
-fn upstream_profile_type_name(
-    profile_type: cyder_domain::enums::UpstreamProfileType,
-) -> &'static str {
-    use cyder_domain::enums::UpstreamProfileType;
-
-    match profile_type {
-        UpstreamProfileType::Openai => "openai",
-        UpstreamProfileType::OpenaiCompatible => "openai_compatible",
-        UpstreamProfileType::Gemini => "gemini",
-        UpstreamProfileType::Vertex => "vertex",
-        UpstreamProfileType::Anthropic => "anthropic",
-        UpstreamProfileType::Responses => "responses",
-        UpstreamProfileType::GeminiOpenai => "gemini_openai",
     }
 }
 
@@ -842,6 +841,21 @@ fn execution_plan_build_error(error: ExecutionPlanBuildError) -> ProxyError {
             ExecutionStage::Parse,
             Some(message.clone()),
         ),
+        ExecutionPlanBuildError::InvalidRequest(_) => (
+            ProxyErrorCode::InvalidRequestError,
+            ExecutionStage::Transform,
+            Some(message.clone()),
+        ),
+        ExecutionPlanBuildError::InvalidPatch(_) => (
+            ProxyErrorCode::InvalidRequestError,
+            ExecutionStage::Patch,
+            Some(message.clone()),
+        ),
+        ExecutionPlanBuildError::PatchConfiguration(_) => (
+            ProxyErrorCode::ProviderConfigurationError,
+            ExecutionStage::Patch,
+            Some(message.clone()),
+        ),
         ExecutionPlanBuildError::TargetNotFound(_) => (
             ProxyErrorCode::UnsupportedCapabilityError,
             ExecutionStage::Capability,
@@ -853,6 +867,11 @@ fn execution_plan_build_error(error: ExecutionPlanBuildError) -> ProxyError {
             Some(message.clone()),
         ),
         ExecutionPlanBuildError::ModelKindMismatch(_) => (
+            ProxyErrorCode::UnsupportedCapabilityError,
+            ExecutionStage::Capability,
+            Some(message.clone()),
+        ),
+        ExecutionPlanBuildError::UnsupportedCapability(_) => (
             ProxyErrorCode::UnsupportedCapabilityError,
             ExecutionStage::Capability,
             Some(message.clone()),

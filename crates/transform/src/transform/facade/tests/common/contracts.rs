@@ -179,7 +179,7 @@ fn malformed_cross_protocol_request_is_an_explicit_downstream_input_failure() {
 }
 
 #[test]
-fn ordinary_unknown_object_fields_are_silently_ignored_across_wires() {
+fn unknown_protocol_envelope_controls_are_rejected_before_cross_contract_decode() {
     let cases = [
         (
             DownstreamProtocol::Openai,
@@ -235,14 +235,23 @@ fn ordinary_unknown_object_fields_are_silently_ignored_across_wires() {
     ];
 
     for (source, target, request) in cases {
-        transform_request_data(
+        let failure = transform_request_data(
             &crate::test_transform_context(),
             request,
             source,
             target,
             false,
         )
-        .unwrap_or_else(|failure| panic!("{source:?}->{target:?}: {failure:?}"));
+        .expect_err("unmapped controls must not disappear during Serde decoding");
+        assert_eq!(failure.origin, TransformFailureOrigin::DownstreamInput);
+        assert_eq!(failure.phase, TransformPhase::RequestDecode);
+        assert_eq!(
+            failure.reason_code,
+            TransformReasonCode::UnknownSemanticUnit
+        );
+        let diagnostic = format!("{failure:?}");
+        assert!(!diagnostic.contains("vendor_request_extension"));
+        assert!(!diagnostic.contains("vendor_message_extension"));
     }
 }
 
@@ -502,7 +511,10 @@ fn portable_function_definitions_reject_invalid_names_parameters_descriptions_an
     let final_error = validate_final_generation_request(
         &invalid_same_wire.value,
         UpstreamProtocol::Responses,
-        &UpstreamProfileType::Responses,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::Responses,
+        },
     )
     .expect_err("invalid same-wire function parameters must fail final validation");
     assert_eq!(final_error.path, "/tools");

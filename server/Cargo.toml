@@ -65,4 +65,5 @@ tower = { version = "0.5.2", features = ["util"] }
 cyder-database = { workspace = true, features = ["test-support"] }
 cyder-domain = { workspace = true, features = ["test-support"] }
 cyder-object-store = { workspace = true, features = ["test-support"] }
+diesel = { version = "2.3.12", features = ["postgres", "sqlite"] }
 tokio = { version = "1.49.0", features = ["test-util"] }

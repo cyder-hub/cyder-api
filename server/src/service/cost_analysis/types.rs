@@ -1,14 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use {
+    cyder_domain::channel::{ChannelApiId, ChannelType},
     cyder_domain::cost::{
         UsdCaptureSource, UsdCostCoverage,
         analysis::{CostAnalysisFilter, CostAnalysisLogicalBucket, CostAnalysisTimeRange},
         rate_card::CurrencyCode,
-        rating::{
-            RatingContextState, RatingStatus, ReportedCostProfile, ReportedCostState,
-            SelectedPriceProfile,
-        },
+        rating::{RatingContextState, RatingStatus, SelectedPriceProfile},
     },
     cyder_domain::enums::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
     cyder_domain::logical_model::RequestedModelIdentity,
@@ -63,30 +61,7 @@ pub enum CostAnalysisGapCode {
     Overflow,
     ContextResolutionFailed,
     InternalRatingFailure,
-    ReportedCostMissing,
-    ReportedCostInvalid,
-    ReportedCurrencyMismatch,
     ProjectionIntegrity,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ReportedComparisonState {
-    NotConfigured,
-    NotComparable,
-    Comparable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ReportedComparisonReason {
-    ProducerNotConfigured,
-    ReportedCostMissing,
-    ReportedCostInvalid,
-    LocalCostNotRated,
-    LocalCurrencyUnavailable,
-    CurrencyMismatch,
-    Comparable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,7 +70,7 @@ pub enum CostAnalysisTopDimension {
     Provider,
     Model,
     ApiKey,
-    Source,
+    ChannelApi,
     LogicalModel,
 }
 
@@ -236,11 +211,21 @@ pub struct CurrencyFacetOption {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ChannelApiFacetOption {
+    pub provider_id: i64,
+    pub channel_type: ChannelType,
+    pub api_id: ChannelApiId,
+    pub snapshot_label: String,
+    pub request_count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CostAnalysisFacets {
     pub api_keys: Vec<FacetOption>,
     pub providers: Vec<FacetOption>,
     pub models: Vec<FacetOption>,
-    pub sources: Vec<FacetOption>,
+    pub channel_apis: Vec<ChannelApiFacetOption>,
     pub logical_models: Vec<LogicalFacetOption>,
     pub direct_request_count: u64,
     pub unresolved_logical_request_count: u64,
@@ -277,16 +262,6 @@ pub struct RatingCoverageSummary {
     pub unrated_request_count: u64,
     pub rating_failed_request_count: u64,
     pub rating_evidence_missing_request_count: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReportedCoverageSummary {
-    pub configured_request_count: u64,
-    pub valid_reported_request_count: u64,
-    pub missing_reported_request_count: u64,
-    pub invalid_reported_request_count: u64,
-    pub comparable_request_count: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,8 +354,10 @@ pub enum CostAnalysisTopRow {
         rated_request_count: u64,
         known_cost_micros: i64,
     },
-    Source {
-        id: i64,
+    ChannelApi {
+        provider_id: i64,
+        channel_type: ChannelType,
+        api_id: ChannelApiId,
         snapshot_label: String,
         request_count: u64,
         rated_request_count: u64,
@@ -400,7 +377,7 @@ impl CostAnalysisTopRow {
             Self::Provider { .. } => CostAnalysisTopDimension::Provider,
             Self::Model { .. } => CostAnalysisTopDimension::Model,
             Self::ApiKey { .. } => CostAnalysisTopDimension::ApiKey,
-            Self::Source { .. } => CostAnalysisTopDimension::Source,
+            Self::ChannelApi { .. } => CostAnalysisTopDimension::ChannelApi,
             Self::LogicalModel { .. } => CostAnalysisTopDimension::LogicalModel,
         }
     }
@@ -416,7 +393,7 @@ impl CostAnalysisTopRow {
             | Self::ApiKey {
                 known_cost_micros, ..
             }
-            | Self::Source {
+            | Self::ChannelApi {
                 known_cost_micros, ..
             }
             | Self::LogicalModel {
@@ -436,24 +413,12 @@ pub struct GapDistributionRow {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReportedComparisonSummary {
-    pub comparable_request_count: u64,
-    pub local_cost_micros: i64,
-    pub reported_cost_micros: i64,
-    pub difference_micros: i64,
-    pub absolute_difference_micros: i64,
-    pub relative_difference_ppm: Option<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CostAnalysisQueryResponse {
     pub scope: NormalizedCostAnalysisScope,
     pub scan_count: u64,
     pub freshness: ProjectionFreshness,
     pub request_coverage: RequestCoverageSummary,
     pub rating_coverage: RatingCoverageSummary,
-    pub reported_coverage: ReportedCoverageSummary,
     pub by_currency: Vec<CurrencyPartitionSummary>,
     pub money: Option<CostMoneySummary>,
     pub usage_meters: Vec<UsageMeterAggregate>,
@@ -461,7 +426,6 @@ pub struct CostAnalysisQueryResponse {
     pub trend: Vec<CostAnalysisTrendPoint>,
     pub top: Vec<CostAnalysisTopRow>,
     pub gaps: Vec<GapDistributionRow>,
-    pub reported_comparison: Option<ReportedComparisonSummary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -609,23 +573,6 @@ pub struct RequestUsdCostDetail {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RequestReportedCostDetail {
-    pub profile: ReportedCostProfile,
-    pub state: ReportedCostState,
-    pub currency_code: Option<CurrencyCode>,
-    pub reported_amount_picos: Option<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequestReportedComparisonDetail {
-    pub state: ReportedComparisonState,
-    pub reason: ReportedComparisonReason,
-    pub difference_amount_picos: Option<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RequestLogicalModelSnapshot {
     pub id: i64,
     pub public_name: String,
@@ -654,9 +601,8 @@ pub struct CostRequestDetail {
     pub model_id: Option<i64>,
     pub model_public_name: Option<String>,
     pub model_exists: bool,
-    pub source_id: Option<i64>,
-    pub source_name: Option<String>,
-    pub source_exists: bool,
+    pub channel_type: Option<ChannelType>,
+    pub api_id: Option<ChannelApiId>,
     pub downstream_protocol: DownstreamProtocol,
     pub upstream_protocol: Option<UpstreamProtocol>,
     pub model_kind: Option<ModelKind>,
@@ -668,8 +614,6 @@ pub struct CostRequestDetail {
     pub usage_details: Vec<RequestUsageDetailValue>,
     pub local_cost: RequestLocalCostDetail,
     pub usd_cost: RequestUsdCostDetail,
-    pub reported_cost: RequestReportedCostDetail,
-    pub reported_comparison: RequestReportedComparisonDetail,
     pub gaps: Vec<CostGapDetail>,
 }
 
@@ -732,7 +676,6 @@ mod tests {
             CostAnalysisProjectionMode::Ready
         );
         assert!(serde_json::from_str::<CostAnalysisProjectionMode>(r#""PAUSED""#).is_err());
-        assert!(serde_json::from_str::<ReportedComparisonState>(r#""UNKNOWN""#).is_err());
         assert!(serde_json::from_str::<CostAnalysisFilter>(r#"{"workspace_id":1}"#).is_err());
     }
 
@@ -836,7 +779,6 @@ mod tests {
             },
             request_coverage: RequestCoverageSummary::default(),
             rating_coverage: RatingCoverageSummary::default(),
-            reported_coverage: ReportedCoverageSummary::default(),
             by_currency: Vec::new(),
             money: None,
             usage_meters: Vec::new(),
@@ -844,7 +786,6 @@ mod tests {
             trend: Vec::new(),
             top: Vec::new(),
             gaps: Vec::new(),
-            reported_comparison: None,
         }
     }
 }

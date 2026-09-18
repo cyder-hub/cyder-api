@@ -66,7 +66,7 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
             Some(error_summary.len() as i64)
         );
         assert!(record.provider_id.is_none());
-        assert!(record.upstream_request_target.is_none());
+        assert!(record.actual_upstream_url_for_test().is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(record.upstream_response_headers_after_ms.is_none());
         assert!(record.upstream_first_body_chunk_after_ms.is_none());
@@ -313,7 +313,12 @@ fn cross_wire_non_stream_minor_loss_is_persisted_without_payload() {
                 .transform_segments
                 .iter()
                 .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
-                .expect("minor loss should persist a response summary");
+                .unwrap_or_else(|| {
+                    panic!(
+                        "minor loss should persist a response summary: {:?}",
+                        diagnostics.transform_segments
+                    )
+                });
             assert_eq!(response_summary.highest_outcome, "OBSERVATION_DEGRADED");
             let issues = diagnostics
                 .transform_issues
@@ -462,7 +467,7 @@ fn request_transform_explicit_reject_persists_before_zero_upstream_calls() {
             )
             .await
             .expect("request Transform rejection should persist RequestRecord");
-            assert_eq!(record.terminal_stage, ExecutionStage::Parse);
+            assert_eq!(record.terminal_stage, ExecutionStage::Transform);
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database(),
                 &request_id,
@@ -517,7 +522,8 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let one_rule = |model_id, suffix: Option<&str>, placement, target: &str, value| {
             RequestPatchVariantInput {
-                source_id: router.source_id,
+                provider_id: router.provider_id,
+                request_contract: router.request_contract,
                 model_id,
                 suffix: suffix.map(str::to_string),
                 enabled: true,
@@ -535,8 +541,9 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 one_rule(
                     None,
                     None,
@@ -551,9 +558,9 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
             .app_state
             .admin()
             .request_patch
-            .create_model_source_variant(
-                router.model_id,
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                Some(router.model_id),
                 one_rule(
                     Some(router.model_id),
                     None,
@@ -568,8 +575,9 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 one_rule(
                     None,
                     Some("four"),
@@ -584,9 +592,9 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
             .app_state
             .admin()
             .request_patch
-            .create_model_source_variant(
-                router.model_id,
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                Some(router.model_id),
                 one_rule(
                     Some(router.model_id),
                     Some("four"),
@@ -610,11 +618,17 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
             )
             .await;
 
-        assert_eq!(response.status(), StatusCode::OK);
+        let status = response.status();
         let request_id = canonical_request_id(&response);
-        axum::body::to_bytes(response.into_body(), usize::MAX)
+        let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("four-layer Patch response should be readable");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&response_body)
+        );
         let captured = upstream.requests().await;
         assert_eq!(captured.len(), 1);
         assert_eq!(
@@ -651,9 +665,9 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
         assert!(evaluation.failure_kind.is_none());
         assert_eq!(diagnostics.patch_layers.len(), 4);
         for (variant_id, origin, expected_status) in [
-            (source_base.variant.id, "SOURCE_BASE", "OVERRIDDEN"),
+            (source_base.variant.id, "PROVIDER_BASE", "OVERRIDDEN"),
             (model_base.variant.id, "MODEL_BASE", "EFFECTIVE"),
-            (source_suffix.variant.id, "SOURCE_SUFFIX", "EFFECTIVE"),
+            (source_suffix.variant.id, "PROVIDER_SUFFIX", "EFFECTIVE"),
             (model_suffix.variant.id, "MODEL_SUFFIX", "EFFECTIVE"),
         ] {
             let layer = diagnostics
@@ -678,7 +692,7 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
             (
                 source_suffix.rules[0].version_id,
                 source_suffix.rules[0].ordinal,
-                "SOURCE_SUFFIX",
+                "PROVIDER_SUFFIX",
                 2,
             ),
             (
@@ -708,7 +722,7 @@ fn request_patch_four_layers_record_actual_application_and_override_order() {
             })
             .expect("overridden Source base Rule should persist");
         assert_eq!(overridden.disposition, "OVERRIDDEN");
-        assert_eq!(overridden.origin, "SOURCE_BASE");
+        assert_eq!(overridden.origin, "PROVIDER_BASE");
         assert!(overridden.application_order.is_none());
         assert_eq!(
             overridden.effective_version_id,
@@ -761,10 +775,12 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: Some("tool-use-v2".to_string()),
                     enabled: true,
@@ -825,8 +841,8 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
             record.base_requested_model_name.as_deref(),
             Some(router.requested_model().as_str())
         );
-        let upstream_target = record
-            .upstream_request_target
+        let actual_upstream_url = record.actual_upstream_url_for_test();
+        let upstream_target = actual_upstream_url
             .as_deref()
             .expect("materialized upstream request target should persist");
         assert!(!upstream_target.contains(PATCH_QUERY_SECRET));
@@ -843,7 +859,7 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
         .expect("query Patch diagnostics should persist");
         assert_eq!(diagnostics.patch_evaluations.len(), 1);
         let evaluation = &diagnostics.patch_evaluations[0];
-        assert_eq!(evaluation.source_id, router.source_id);
+        assert_eq!(evaluation.provider_id, router.provider_id);
         assert_eq!(evaluation.model_id, Some(router.model_id));
         assert_eq!(evaluation.suffix.as_deref(), Some("tool-use-v2"));
         assert!(evaluation.executable);
@@ -857,7 +873,7 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
             diagnostics.patch_layers[0].variant_id,
             patch_variant.variant.id
         );
-        assert_eq!(diagnostics.patch_layers[0].origin, "SOURCE_SUFFIX");
+        assert_eq!(diagnostics.patch_layers[0].origin, "PROVIDER_SUFFIX");
         assert_eq!(diagnostics.patch_layers[0].status, "EFFECTIVE");
         assert_eq!(diagnostics.patch_layers[0].rule_count, 1);
         assert!(diagnostics.patch_layers[0].enabled);
@@ -868,7 +884,7 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
         assert_eq!(rule.variant_id, patch_variant.variant.id);
         assert_eq!(rule.version_id, patch_variant.rules[0].version_id);
         assert_eq!(rule.rule_ordinal, patch_variant.rules[0].ordinal);
-        assert_eq!(rule.origin, "SOURCE_SUFFIX");
+        assert_eq!(rule.origin, "PROVIDER_SUFFIX");
         assert_eq!(rule.placement, RequestPatchPlacement::Query);
         assert_eq!(rule.target, "token");
         assert_eq!(rule.action, RequestPatchOperation::Set);
@@ -965,8 +981,6 @@ fn direct_execution_regression_non_stream_request_response_usage_and_log_golden(
                 &router.app_state,
                 &record,
                 RatingStatus::NotBillable,
-                ReportedCostProfile::None,
-                ReportedCostState::Absent,
                 name,
             )
             .await;
@@ -1032,11 +1046,11 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
         );
         assert_eq!(record.real_model_name.as_deref(), Some(UPSTREAM_MODEL));
         assert_eq!(record.model_kind, Some(ModelKind::Chat));
-        assert_eq!(record.source_id, Some(router.source_id));
-        assert_eq!(record.source_profile_type, Some(fixture.profile_type));
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(record.channel_type_for_test(), Some(fixture.channel_type));
         assert_eq!(
-            record.source_selection_reason.as_deref(),
-            Some("protocol_match")
+            record.channel_api_selection_reason_for_test(),
+            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch)
         );
         assert_eq!(record.provider_key_id, Some(router.provider_key_id));
         assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
@@ -1044,7 +1058,7 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
         assert_eq!(record.upstream_http_status, Some(200));
         assert!(
             record
-                .upstream_request_target
+                .actual_upstream_url_for_test()
                 .as_deref()
                 .is_some_and(|url| url.ends_with("/v1/chat/completions"))
         );
@@ -1082,8 +1096,8 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
         assert_eq!(after_provider_delete.provider_name, record.provider_name);
         assert_eq!(after_provider_delete.model_name, record.model_name);
         assert_eq!(
-            after_provider_delete.upstream_request_target,
-            record.upstream_request_target
+            after_provider_delete.actual_upstream_url_for_test(),
+            record.actual_upstream_url_for_test()
         );
         assert_eq!(
             after_provider_delete.provider_key_prefix,
@@ -1298,52 +1312,9 @@ fn direct_execution_model_default_selection_reason_is_persisted_after_flush() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let model_default_source = router
-            .app_state
-            .admin()
-            .provider
-            .create_source(
-                router.provider_id,
-                UpstreamSourceCreateInput {
-                    profile_type: UpstreamProfileType::Responses,
-                    reported_cost_profile: ReportedCostProfile::None,
-                    base_url: Some(format!("{}/v1", upstream.base_url)),
-                    use_proxy: false,
-                    chat_completions_enabled: None,
-                    chat_completions_path_override: None,
-                    embeddings_enabled: None,
-                    embeddings_path_override: None,
-                    rerank_enabled: None,
-                    rerank_path_override: None,
-                    is_enabled: true,
-                    is_default: false,
-                },
-            )
-            .await
-            .expect("model default Source should be created through Admin");
-        let source_config = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-            source_id: model_default_source.id,
-            is_default: true,
-        }]);
-        let source_config_preview = router
-            .app_state
-            .admin()
-            .model
-            .preview_model_source_config_replacement(router.model_id, source_config.clone())
-            .await
-            .expect("model Source Config should preview through Admin");
         router
-            .app_state
-            .admin()
-            .model
-            .apply_model_source_config_replacement(
-                router.model_id,
-                source_config,
-                source_config_preview.public_name_impact.contract_version(),
-                source_config_preview.state_fingerprint,
-            )
-            .await
-            .expect("model Source Config should apply through Admin");
+            .replace_channel_type(&upstream.base_url, ChannelType::ResponsesCompatible)
+            .await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -1356,11 +1327,11 @@ fn direct_execution_model_default_selection_reason_is_persisted_after_flush() {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].path, "/v1/responses");
         let log = router
-            .wait_for_record_for_source(model_default_source.id, RequestRecordStatus::Success)
+            .wait_for_record_for_provider(router.provider_id, RequestRecordStatus::Success)
             .await;
         assert_eq!(
-            log.source_selection_reason.as_deref(),
-            Some("model_default_transform")
+            log.channel_api_selection_reason_for_test(),
+            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi)
         );
         upstream.shutdown().await;
     });
@@ -1394,8 +1365,6 @@ fn unprofiled_openai_compatible_stream_ignores_usage_cost_and_persists_token_usa
             "prompt_cache_miss_tokens": 91
         }
         }),
-        ReportedCostProfile::None,
-        ReportedCostState::Absent,
         91,
         98,
         88,
@@ -1443,8 +1412,6 @@ fn openrouter_openai_compatible_stream_persists_usage_from_terminal_choice_frame
                 }
             }
         }),
-        ReportedCostProfile::OpenrouterUsageCostUsd,
-        ReportedCostState::Reported,
         18,
         13,
         0,

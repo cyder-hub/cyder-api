@@ -1,4 +1,6 @@
 // @generated automatically by Diesel CLI.
+// SQLite INTEGER widths follow the paired PostgreSQL contract; INTEGER primary
+// keys are non-null at rest despite SQLite CLI metadata reporting nullable.
 
 diesel::table! {
     api_key (id) {
@@ -95,10 +97,6 @@ diesel::table! {
         image_output_tokens_source -> Nullable<Int2>,
         calculated_amount_picos -> Nullable<Int8>,
         known_subtotal_amount_picos -> Nullable<Int8>,
-        reported_profile -> Text,
-        reported_state -> Text,
-        reported_currency_code -> Nullable<Text>,
-        reported_amount_picos -> Nullable<Int8>,
         detail_schema_version -> Int2,
         detail_sha256 -> Binary,
         detail_payload -> Text,
@@ -143,7 +141,6 @@ diesel::table! {
         api_key_id -> Int8,
         provider_id -> Nullable<Int8>,
         model_id -> Nullable<Int8>,
-        source_id -> Nullable<Int8>,
         logical_model_id -> Nullable<Int8>,
         requested_model_namespace -> Text,
         requested_model_variant -> Text,
@@ -157,16 +154,18 @@ diesel::table! {
         usage_finality -> Nullable<Int2>,
         rating_status -> Nullable<Text>,
         local_currency_code -> Nullable<Text>,
+        channel_type -> Nullable<Text>,
+        api_id -> Nullable<Text>,
     }
 }
 
 diesel::table! {
     cost_fact (request_record_id) {
         request_record_id -> Int8,
-        fact_schema_version -> Int2,
-        detail_schema_version -> Int2,
+        fact_schema_version -> Int4,
+        detail_schema_version -> Int4,
         pricing_schema_version -> Nullable<Int2>,
-        pricing_engine_version -> Int2,
+        pricing_engine_version -> Int4,
         billing_mode -> Text,
         non_billable_reason -> Nullable<Text>,
         rating_status -> Text,
@@ -182,31 +181,6 @@ diesel::table! {
         input_fingerprint -> Binary,
         detail_sha256 -> Binary,
         detail_payload -> Text,
-        created_at -> Int8,
-    }
-}
-
-diesel::table! {
-    cost_usd_fact (request_record_id) {
-        request_record_id -> Int8,
-        schema_version -> Int4,
-        source_coverage -> Text,
-        source_currency_code -> Text,
-        source_amount_picos -> Int8,
-        pricing_at -> Int8,
-        source_input_fingerprint -> Binary,
-        source_detail_sha256 -> Binary,
-        fx_rate_fact_id -> Nullable<Int8>,
-        fx_rate_observation_id -> Nullable<Int8>,
-        fx_rate_derivation -> Nullable<Text>,
-        fx_rate_provider -> Nullable<Text>,
-        fx_rate_numerator -> Int8,
-        fx_rate_denominator -> Int8,
-        fx_published_at -> Nullable<Int8>,
-        fx_observed_at -> Nullable<Int8>,
-        fx_effective_at -> Nullable<Int8>,
-        usd_amount_picos -> Int8,
-        capture_source -> Text,
         created_at -> Int8,
     }
 }
@@ -231,11 +205,26 @@ diesel::table! {
 }
 
 diesel::table! {
-    request_record_usd_initial (request_record_id) {
+    cost_usd_fact (request_record_id) {
         request_record_id -> Int8,
-        payload_schema_version -> Int4,
-        payload -> Text,
-        payload_sha256 -> Binary,
+        schema_version -> Int4,
+        source_coverage -> Text,
+        source_currency_code -> Text,
+        source_amount_picos -> Int8,
+        pricing_at -> Int8,
+        source_input_fingerprint -> Binary,
+        source_detail_sha256 -> Binary,
+        fx_rate_fact_id -> Nullable<Int8>,
+        fx_rate_observation_id -> Nullable<Int8>,
+        fx_rate_derivation -> Nullable<Text>,
+        fx_rate_provider -> Nullable<Text>,
+        fx_rate_numerator -> Int8,
+        fx_rate_denominator -> Int8,
+        fx_published_at -> Nullable<Int8>,
+        fx_observed_at -> Nullable<Int8>,
+        fx_effective_at -> Nullable<Int8>,
+        usd_amount_picos -> Int8,
+        capture_source -> Text,
         created_at -> Int8,
     }
 }
@@ -552,33 +541,9 @@ diesel::table! {
         version_no -> Int8,
         public_name -> Text,
         upstream_model_name -> Text,
-        source_selection_mode -> Text,
         is_enabled -> Bool,
         direct_access_enabled -> Bool,
         created_at -> Int8,
-    }
-}
-
-diesel::table! {
-    model_version_source_binding (model_version_id, source_id) {
-        model_version_id -> Int8,
-        provider_id -> Int8,
-        source_id -> Int8,
-        is_default -> Bool,
-    }
-}
-
-diesel::table! {
-    portable_config_import_receipt (manifest_id) {
-        manifest_id -> Text,
-        package_digest -> Binary,
-        container_version -> Int2,
-        resource_schema_version -> Int2,
-        exported_at -> Int8,
-        applied_at -> Int8,
-        payload_schema_version -> Int2,
-        summary_payload -> Text,
-        summary_sha256 -> Binary,
     }
 }
 
@@ -626,6 +591,7 @@ diesel::table! {
         deleted_at -> Nullable<Int8>,
         created_at -> Int8,
         updated_at -> Int8,
+        credential_form -> Text,
     }
 }
 
@@ -637,8 +603,10 @@ diesel::table! {
         name -> Text,
         is_enabled -> Bool,
         credential_selection_mode -> Text,
-        default_source_id -> Nullable<Int8>,
         created_at -> Int8,
+        channel_type -> Text,
+        config_structure_version -> Int4,
+        config_json -> Text,
     }
 }
 
@@ -673,20 +641,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    reported_cost_evidence (request_record_id) {
-        request_record_id -> Int8,
-        schema_version -> Int2,
-        profile -> Text,
-        state -> Text,
-        currency_code -> Text,
-        amount_picos -> Nullable<Int8>,
-        observed_at -> Int8,
-        evidence_payload_schema_version -> Int2,
-        evidence_payload -> Text,
-    }
-}
-
-diesel::table! {
     request_artifact (request_record_id, artifact_kind) {
         request_record_id -> Int8,
         artifact_kind -> Text,
@@ -702,6 +656,32 @@ diesel::table! {
 }
 
 diesel::table! {
+    request_channel_api_snapshot (request_record_id) {
+        request_record_id -> Int8,
+        provider_id -> Int8,
+        provider_version_id -> Int8,
+        model_id -> Int8,
+        model_version_id -> Int8,
+        channel_type -> Text,
+        api_id -> Text,
+        request_contract -> Text,
+        rules_version -> Int4,
+        selection_reason -> Text,
+        provider_credential_id -> Nullable<Int8>,
+        credential_form -> Nullable<Text>,
+        credential_key_prefix -> Nullable<Text>,
+        credential_key_last4 -> Nullable<Text>,
+        patch_snapshot_schema_version -> Nullable<Int4>,
+        patch_snapshot_payload -> Nullable<Text>,
+        patch_snapshot_sha256 -> Nullable<Binary>,
+        actual_upstream_method -> Nullable<Text>,
+        actual_upstream_url -> Nullable<Text>,
+        actual_upstream_url_truncated -> Nullable<Bool>,
+        actual_upstream_url_original_bytes -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
     request_diagnostic (request_record_id) {
         request_record_id -> Int8,
         payload_schema_version -> Int4,
@@ -712,7 +692,6 @@ diesel::table! {
 diesel::table! {
     request_patch_variant (id) {
         id -> Int8,
-        source_id -> Int8,
         model_id -> Nullable<Int8>,
         current_version_id -> Int8,
         current_suffix -> Nullable<Text>,
@@ -720,6 +699,8 @@ diesel::table! {
         deleted_at -> Nullable<Int8>,
         created_at -> Int8,
         updated_at -> Int8,
+        provider_id -> Int8,
+        request_contract -> Text,
     }
 }
 
@@ -752,8 +733,6 @@ diesel::table! {
         provider_version_id -> Nullable<Int8>,
         model_id -> Nullable<Int8>,
         model_version_id -> Nullable<Int8>,
-        source_id -> Nullable<Int8>,
-        source_version_id -> Nullable<Int8>,
         provider_credential_id -> Nullable<Int8>,
         operation -> Text,
         downstream_protocol -> Text,
@@ -772,6 +751,7 @@ diesel::table! {
         upstream_request_sent_after_ms -> Nullable<Int8>,
         first_response_body_after_ms -> Nullable<Int8>,
         first_token_after_ms -> Nullable<Int8>,
+        channel_snapshot_record_id -> Nullable<Int8>,
     }
 }
 
@@ -784,10 +764,6 @@ diesel::table! {
         downstream_route_id -> Text,
         base_requested_model_name -> Nullable<Text>,
         resolved_patch_suffix -> Nullable<Text>,
-        source_selection_reason -> Nullable<Text>,
-        upstream_request_target -> Nullable<Text>,
-        upstream_request_target_truncated -> Nullable<Bool>,
-        upstream_request_target_original_bytes -> Nullable<Int8>,
         upstream_outcome -> Text,
         actual_response_mode -> Text,
         upstream_http_status -> Nullable<Int4>,
@@ -802,6 +778,16 @@ diesel::table! {
         upstream_response_headers_after_ms -> Nullable<Int8>,
         upstream_first_body_chunk_after_ms -> Nullable<Int8>,
         max_upstream_response_idle_ms -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
+    request_record_usd_initial (request_record_id) {
+        request_record_id -> Int8,
+        payload_schema_version -> Int4,
+        payload -> Text,
+        payload_sha256 -> Binary,
+        created_at -> Int8,
     }
 }
 
@@ -823,39 +809,6 @@ diesel::table! {
         request_record_id -> Int8,
         segment -> Text,
         highest_outcome -> Text,
-    }
-}
-
-diesel::table! {
-    upstream_source (id) {
-        id -> Int8,
-        provider_id -> Int8,
-        current_version_id -> Int8,
-        wire_family -> Text,
-        profile_type -> Text,
-        revision -> Int8,
-        deleted_at -> Nullable<Int8>,
-        created_at -> Int8,
-        updated_at -> Int8,
-    }
-}
-
-diesel::table! {
-    upstream_source_version (id) {
-        id -> Int8,
-        source_id -> Int8,
-        version_no -> Int8,
-        is_enabled -> Bool,
-        reported_cost_profile -> Text,
-        base_url -> Text,
-        use_proxy -> Bool,
-        chat_completions_enabled -> Nullable<Bool>,
-        chat_completions_path_override -> Nullable<Text>,
-        embeddings_enabled -> Nullable<Bool>,
-        embeddings_path_override -> Nullable<Text>,
-        rerank_enabled -> Nullable<Bool>,
-        rerank_path_override -> Nullable<Text>,
-        created_at -> Int8,
     }
 }
 
@@ -902,7 +855,6 @@ diesel::joinable!(cost_fact -> request_record (request_record_id));
 diesel::joinable!(cost_usd_fact -> cost_fact (request_record_id));
 diesel::joinable!(cost_usd_fact -> fx_rate_fact (fx_rate_fact_id));
 diesel::joinable!(cost_usd_fact -> fx_rate_observation (fx_rate_observation_id));
-diesel::joinable!(request_record_usd_initial -> request_record (request_record_id));
 diesel::joinable!(credit_account -> api_key (api_key_id));
 diesel::joinable!(credit_adjustment_receipt -> credit_account (credit_account_id));
 diesel::joinable!(credit_balance_projection -> credit_account (credit_account_id));
@@ -918,14 +870,12 @@ diesel::joinable!(model -> provider (provider_id));
 diesel::joinable!(pricing_adjustment -> model (model_id));
 diesel::joinable!(provider_credential -> provider (provider_id));
 diesel::joinable!(rate_card_version -> rate_card (rate_card_id));
-diesel::joinable!(reported_cost_evidence -> request_record (request_record_id));
 diesel::joinable!(request_artifact -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic -> request_record (request_record_id));
-diesel::joinable!(request_patch_variant -> model (model_id));
-diesel::joinable!(request_patch_variant -> upstream_source (source_id));
+diesel::joinable!(request_patch_variant -> provider (provider_id));
 diesel::joinable!(request_record_detail -> request_record (request_record_id));
+diesel::joinable!(request_record_usd_initial -> request_record (request_record_id));
 diesel::joinable!(request_transform_segment_projection -> request_diagnostic (request_record_id));
-diesel::joinable!(upstream_source -> provider (provider_id));
 diesel::joinable!(usage_fact -> request_record (request_record_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
@@ -962,16 +912,14 @@ diesel::allow_tables_to_appear_in_same_query!(
     metric_usage_rollup_minute,
     model,
     model_version,
-    model_version_source_binding,
-    portable_config_import_receipt,
     pricing_adjustment,
     provider,
     provider_credential,
     provider_version,
     rate_card,
     rate_card_version,
-    reported_cost_evidence,
     request_artifact,
+    request_channel_api_snapshot,
     request_diagnostic,
     request_patch_variant,
     request_patch_variant_version,
@@ -980,7 +928,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     request_record_usd_initial,
     request_transform_issue_projection,
     request_transform_segment_projection,
-    upstream_source,
-    upstream_source_version,
     usage_fact,
 );

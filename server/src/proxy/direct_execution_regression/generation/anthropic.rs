@@ -220,10 +220,12 @@ fn cross_wire_unknown_anthropic_target_field_is_zero_call() {
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.source_id,
+                .create_variant(
+                    router.provider_id,
+                    None,
                     RequestPatchVariantInput {
-                        source_id: router.source_id,
+                        provider_id: router.provider_id,
+                        request_contract: router.request_contract,
                         model_id: None,
                         suffix: None,
                         enabled: true,

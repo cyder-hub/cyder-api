@@ -123,10 +123,19 @@ async fn persist(
     request_id_value: &str,
     manifest: super::super::ArtifactInitialManifestV4,
 ) {
-    let request_id = RequestRecordId::parse(request_id_value).unwrap();
     let record = models_list_record_fixture(request_id_value, 1_700_000_000_000);
-    let envelope =
-        EvidenceEnvelopeV11::try_new(request_id, record, Vec::new(), vec![manifest]).unwrap();
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: record,
+        usage_fact: None,
+        billing_context: None,
+        rating_context: None,
+        initial_cost_fact: None,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: Vec::new(),
+        artifact_initial_manifests: vec![manifest],
+    })
+    .unwrap();
     RequestRecordRepository::persist_envelope(fixture.database.runtime().as_ref(), &envelope)
         .await
         .unwrap();
@@ -493,12 +502,17 @@ async fn finalized_object_is_preserved_while_evidence_persistence_owns_it() {
         .iter()
         .map(|manifest| object_path(&fixture, manifest))
         .collect::<Vec<_>>();
-    let envelope = EvidenceEnvelopeV11::try_new(
-        request_id.clone(),
-        models_list_record_fixture(request_id.as_str(), 1_700_000_000_000),
-        Vec::new(),
-        manifests,
-    )
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: models_list_record_fixture(request_id.as_str(), 1_700_000_000_000),
+        usage_fact: None,
+        billing_context: None,
+        rating_context: None,
+        initial_cost_fact: None,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: Vec::new(),
+        artifact_initial_manifests: manifests,
+    })
     .unwrap();
     let submission = EvidenceSubmission::with_resources(
         SubmissionSequence::new(1).unwrap(),
@@ -637,12 +651,17 @@ async fn s3_generic_scan_reconciles_probe_multipart_final_orphan_and_preserves_d
     let retained_id = "2f1cc9e5-12f7-45eb-a020-71a0b742fef2";
     let orphan = capture(orphan_id).await;
     let retained = capture(retained_id).await;
-    let envelope = EvidenceEnvelopeV11::try_new(
-        RequestRecordId::parse(retained_id).unwrap(),
-        models_list_record_fixture(retained_id, 1_700_000_000_000),
-        Vec::new(),
-        vec![retained.clone()],
-    )
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: models_list_record_fixture(retained_id, 1_700_000_000_000),
+        usage_fact: None,
+        billing_context: None,
+        rating_context: None,
+        initial_cost_fact: None,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: Vec::new(),
+        artifact_initial_manifests: vec![retained.clone()],
+    })
     .unwrap();
     RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
         .await

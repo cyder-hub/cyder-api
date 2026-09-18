@@ -201,22 +201,6 @@ async fn missing_projection_restart_shutdown_and_database_close_fail_closed() {
         Err(AccountBalanceError::AccountUnavailable)
     );
 
-    let restart_db =
-        TestDatabase::new_sqlite_default("account-balance-service-restart.sqlite").await;
-    let restart_key =
-        create_verifier_only_key(&restart_db, "restart", AccountCurrency::Cny, true, None).await;
-    let restart_state = create_test_app_state(restart_db).await;
-    restart_state
-        .portable_config_runtime()
-        .mark_restart_required();
-    assert_eq!(
-        restart_state
-            .account_balance()
-            .query(&restart_state, &restart_key.reveal.api_key)
-            .await,
-        Err(AccountBalanceError::ServiceUnavailable)
-    );
-
     let shutdown_db =
         TestDatabase::new_sqlite_default("account-balance-service-shutdown.sqlite").await;
     let shutdown_key =

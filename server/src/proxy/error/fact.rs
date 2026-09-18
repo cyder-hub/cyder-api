@@ -330,16 +330,6 @@ impl ProxyError {
         }
     }
 
-    pub(crate) fn configuration_restart_required() -> Self {
-        Self::gateway(
-            ProxyErrorCode::ConfigurationRestartRequiredError,
-            ExecutionStage::Receive,
-            super::visibility::ResponseVisibility::NotVisible,
-            None,
-            "portable config changed the runtime configuration; restart is required",
-        )
-    }
-
     pub(crate) fn upstream_timeout(
         phase: TimeoutPhase,
         stage: ExecutionStage,

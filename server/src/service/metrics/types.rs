@@ -1,13 +1,14 @@
 use serde::{Deserialize, Serialize};
 
 use cyder_database::metrics::MetricUsageAggregate;
+use cyder_domain::channel::ChannelApiIdentity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricsScopeType {
     Global,
     Provider,
-    Source,
+    ProviderApi,
     Model,
     ApiKey,
     ProviderCredential,
@@ -19,7 +20,7 @@ impl MetricsScopeType {
         match self {
             Self::Global => "GLOBAL",
             Self::Provider => "PROVIDER",
-            Self::Source => "SOURCE",
+            Self::ProviderApi => "PROVIDER_API",
             Self::Model => "MODEL",
             Self::ApiKey => "API_KEY",
             Self::ProviderCredential => "PROVIDER_CREDENTIAL",
@@ -47,6 +48,15 @@ impl MetricsScope {
             label_request_record_id: None,
         }
     }
+}
+
+pub(crate) fn provider_api_scope_id(provider_id: i64, channel_api: ChannelApiIdentity) -> String {
+    format!(
+        "{}:{}:{}",
+        provider_id,
+        channel_api.channel_type.as_str(),
+        channel_api.api_id.as_str()
+    )
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

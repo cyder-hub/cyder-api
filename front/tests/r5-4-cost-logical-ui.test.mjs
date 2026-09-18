@@ -75,13 +75,6 @@ function query() {
       rating_failed_request_count: 0,
       rating_evidence_missing_request_count: 0,
     },
-    reported_coverage: {
-      configured_request_count: 0,
-      valid_reported_request_count: 0,
-      missing_reported_request_count: 0,
-      invalid_reported_request_count: 0,
-      comparable_request_count: 0,
-    },
     by_currency: [
       {
         currency_code: "USD",
@@ -105,7 +98,6 @@ function query() {
     trend: [],
     top: [],
     gaps: [],
-    reported_comparison: null,
   };
 }
 
@@ -116,7 +108,8 @@ test("Cost Logical filters round-trip with physical filters and scope changes re
     timezone: "UTC",
     provider_id: "7",
     model_id: "8",
-    source_id: "9",
+    channel_type: "OPENAI",
+    api_id: "responses",
     logical_model_id: "41",
     requested_model_namespace: "LOGICAL",
     requested_model_variant: "SUFFIX",
@@ -196,16 +189,16 @@ test("Cost Top, facets, request drawer, and export preview keep identity layers 
   assert.match(filters, /unresolved_logical_request_count/);
   assert.match(filters, /unknown_namespace_request_count/);
   assert.match(filters, /logicalFilterChips/);
-  assert.match(overview, /"PROVIDER"[\s\S]*"MODEL"[\s\S]*"API_KEY"[\s\S]*"SOURCE"[\s\S]*"LOGICAL_MODEL"/);
+  assert.match(overview, /"PROVIDER"[\s\S]*"MODEL"[\s\S]*"API_KEY"[\s\S]*"CHANNEL_API"[\s\S]*"LOGICAL_MODEL"/);
   assert.match(overview, /row\.bucket\.snapshot_label/);
   assert.match(overview, /!row\.bucket\.exists/);
   assert.match(overview, /costTopRowKey\(row\)/);
   assert.match(list, /presentRequestIdentity\(item\.requested_model, item\.logical_model\)/);
-  assert.match(list, /provider_name, item\.model_public_name, item\.source_name/);
+  assert.match(list, /provider_name, item\.model_public_name, item\.channel_type, item\.api_id/);
   assert.match(drawer, /request\.requested_model\.namespace/);
   assert.match(drawer, /request\.provider_name/);
   assert.match(drawer, /request\.model_public_name/);
-  assert.match(drawer, /request\.source_name/);
+  assert.match(drawer, /request\.channel_type && request\.api_id/);
   assert.match(exportDialog, /costPage\.export\.requestedIdentity/);
   assert.match(exportDialog, /costPage\.export\.logicalIdentity/);
   assert.match(exportDialog, /costPage\.export\.physicalIdentity/);

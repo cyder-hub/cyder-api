@@ -14,7 +14,7 @@ Cyder 提供两条相互独立的余额能力：管理员在 Provider 页面手�
 - `PUT {base_path}/manager/api/provider/{id}`：`balance_query_config` 省略表示保留，`null` 表示清除，对象表示完整替换；
 - `POST {base_path}/manager/api/provider/balances/query`：请求体必须是 `{}`，目标只能由服务端选择。
 
-Provider 只有同时满足以下条件时才进入批次：Provider 当前启用、根上存在有效配置，并且至少有一个启用且未删除的 Provider Credential。Source 是否存在、是否启用、使用哪个 profile 或代理设置均不参与余额查询。
+Provider 只有同时满足以下条件时才进入批次：Provider 当前启用、根上存在有效配置，并且至少有一个启用且未删除的 Provider Credential。Channel 类型、生成 API 与 Channel 的代理设置均不参与余额查询。
 
 ### 五个配置字段
 
@@ -22,11 +22,11 @@ Provider 只有同时满足以下条件时才进入批次：Provider 当前启�
 | --- | --- |
 | `url` | 完整 HTTP(S) GET URL，最多 4096 UTF-8 bytes；保留 path/query，拒绝 userinfo、fragment、控制字符和非 HTTP(S) scheme |
 | `auth_type` | `BEARER_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 或 `VERTEX_OAUTH` |
-| `currency` | 从 options 返回的完整活动 `CurrencyCode` 注册表中选择；这是显示/汇总币种，不从响应或 Source 推断 |
+| `currency` | 从 options 返回的完整活动 `CurrencyCode` 注册表中选择；这是显示/汇总币种，不从响应或 Channel 推断 |
 | `use_proxy` | `false` 使用共享直连客户端；`true` 使用启动配置中的全局代理，未配置代理时该 Key 失败 |
 | `expression` | 最多 2048 UTF-8 bytes 的受限 Decimal/Rhai 数字表达式 |
 
-Manager options 接口仍返回完整活动币种注册表，后端与 Portable 也继续接受其中的合法代码；当前管理控制台的币种下拉暂时只提供 `CNY` 和 `USD`，前端新建或修改余额配置时同样只接受这两项。
+Manager options 接口仍返回完整活动币种注册表；当前管理控制台的币种下拉暂时只提供 `CNY` 和 `USD`，前端新建或修改余额配置时同样只接受这两项。普通 Portable Config 在 R10 渠道开发期不可用，不构成此配置的传输路径。
 
 四种鉴权都复用该 Provider 已保存的 Credential，不存在额外的“余额 Key”字段：
 
@@ -37,7 +37,7 @@ Manager options 接口仍返回完整活动币种注册表，后端与 Portable 
 | `GEMINI_API_KEY` | `x-goog-api-key: <Provider Credential>` |
 | `VERTEX_OAUTH` | 将 Credential 作为既有 Vertex service-account JSON，换取并发送 OAuth Bearer token |
 
-只发送所选鉴权所需的头，不叠加 Source header、生成协议 header 或 Request Patch。所有启用 Credential 都会分别查询；同一个上游账户 Secret 若保存多次，会被查询并重复计入 Provider 小计。若某种上游只允许专用管理凭证，而该凭证不适合生成流量，当前合同不会把它隔离成另一类余额专用 Key。
+只发送所选鉴权所需的头，不叠加 Channel API header、生成协议 header 或 Request Patch。所有启用 Credential 都会分别查询；同一个上游账户 Secret 若保存多次，会被查询并重复计入 Provider 小计。若某种上游只允许专用管理凭证，而该凭证不适合生成流量，当前合同不会把它隔离成另一类余额专用 Key。
 
 ### 表达式
 
@@ -122,7 +122,7 @@ OpenRouter 官方 Credits 接口是 `GET https://openrouter.ai/api/v1/credits`�
 
 当前官方接口要求 Management Key；普通 Key 可能返回 403。Cyder 仍只查询 Provider 已有的启用 Credential，不新增另一套管理 Key 字段，也不会从 OpenRouter 账户自动发现凭证。参见 [OpenRouter Get remaining credits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits)。
 
-一个 Cyder 实例也可以作为另一个实例的只读余额上游：将完整 URL 配为 `https://gateway.example{base_path}/account/balance`，使用 `BEARER_API_KEY`，把 B 实例发行的下游 API Key 保存为 A 的普通 Provider Credential，并使用 `num("/balance")`。显示币种仍由 A 手工配置，必须与 B 返回账户币种保持一致；Source 不参与这条调用。
+一个 Cyder 实例也可以作为另一个实例的只读余额上游：将完整 URL 配为 `https://gateway.example{base_path}/account/balance`，使用 `BEARER_API_KEY`，把 B 实例发行的下游 API Key 保存为 A 的普通 Provider Credential，并使用 `num("/balance")`。显示币种仍由 A 手工配置，必须与 B 返回账户币种保持一致；Channel 不参与这条调用。
 
 ## 本平台 API Key 自助余额
 
@@ -152,14 +152,14 @@ Authorization: Bearer cyder-...
 | 400 | `INVALID_REQUEST` | 带有非空 query 参数 |
 | 401 | `INVALID_API_KEY` | Bearer 缺失/畸形，Key 未知、已删除或 credential 已撤销 |
 | 403 | `API_KEY_DISABLED` / `API_KEY_EXPIRED` | 当前 Key 停用或过期 |
-| 503 | `ACCOUNT_UNAVAILABLE` / `SERVICE_UNAVAILABLE` | 账户/投影缺失，或进程正在关闭/等待 Portable 重启/数据库不可用 |
+| 503 | `ACCOUNT_UNAVAILABLE` / `SERVICE_UNAVAILABLE` | 账户/投影缺失，或进程正在关闭/数据库不可用 |
 
 所有响应都带 `Cache-Control: no-store`，401 另带 `WWW-Authenticate: Bearer`。该读取使用当前 credential hash、Key 生命周期和账户/投影的一条 SQL snapshot；它不经过生成 ACL、RPM、并发或请求/token 配额，不创建 RequestRecord、UsageFact、CostFact、信用流水或 Evidence，也不修改账户。它只显示已经进入持久投影的 available balance，不包含尚未生成或尚未入账的实时费用。
 
-## Portable、升级与回退
+## 配置迁移、升级与回退
 
-Provider 根的五字段配置随 Portable Resource V2 导出/导入；查询结果、错误和查询时间不进入包。旧包缺字段时导入为未配置，未配置 Provider 的既有黄金表示不变；包含新字段的包会被不认识该字段的旧二进制按 `deny_unknown_fields` 拒绝。Apply 仍要求正常重启后生效，Secret 按目标 ID/AAD 和目标 encryption key 重加密。
+普通 Portable Config 在 R10 渠道开发期关闭，因此余额配置没有导出、导入或 Apply 路径。升级前应备份数据库；需要跨实例迁移时由管理员在空 R10.1 目标上手工重建 Provider 根余额配置和对应 Credential。查询结果、错误与查询时间不迁移，生产切换和回退均由管理员负责。
 
 SQLite/PostgreSQL 增量迁移只给 `provider` 根增加 nullable 配置列并更新已知 Schema 前缀。回退本次 migration 会丢失新增配置，因此回退前必须按既有运维流程备份；它不会回写 ProviderVersion、余额结果、账户、凭证或历史 Evidence。不要让旧二进制打开已经应用新 Schema 的数据库。
 
-更完整的接口结构见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml) 和 [Account Balance OpenAPI](openapi/account-balance.openapi.yaml)；Portable 边界见 [Portable Config V2](portable-config.md)。
+更完整的接口结构见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml) 和 [Account Balance OpenAPI](openapi/account-balance.openapi.yaml)；关闭边界见 [Portable Config](portable-config.md)。

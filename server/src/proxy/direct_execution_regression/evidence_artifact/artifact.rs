@@ -118,7 +118,7 @@ fn r3_19_three_cross_wire_requests_capture_ordered_roles_and_generation_controls
 }
 
 #[test]
-fn r3_19_four_tool_cells_capture_native_gemini_requests_once() {
+fn r3_19_cross_wire_strict_tools_reject_and_native_gemini_captures_once() {
     let target = gemini_target_golden();
     let upstream_response = target.non_stream_response.clone();
     for request_case in target.requests {
@@ -143,6 +143,16 @@ fn r3_19_four_tool_cells_capture_native_gemini_requests_once() {
                 .send(&fixture, false, &advanced.downstream_request)
                 .await;
 
+            if request_case.downstream != DownstreamProtocol::Gemini {
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case_name}");
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("strict tools rejection should complete");
+                assert!(upstream.requests().await.is_empty(), "{case_name}");
+                router.wait_for_record(RequestRecordStatus::Error).await;
+                upstream.shutdown().await;
+                return;
+            }
             assert_eq!(response.status(), StatusCode::OK, "{case_name}");
             axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -164,7 +174,7 @@ fn r3_19_four_tool_cells_capture_native_gemini_requests_once() {
 }
 
 #[test]
-fn r3_19_four_reasoning_cells_capture_native_gemini_requests_once() {
+fn r3_19_cross_wire_reasoning_rejects_and_native_gemini_captures_once() {
     let target = gemini_target_golden();
     let upstream_response = target.non_stream_response.clone();
     for request_case in target.requests {
@@ -189,6 +199,16 @@ fn r3_19_four_reasoning_cells_capture_native_gemini_requests_once() {
                 .send(&fixture, false, &advanced.downstream_request)
                 .await;
 
+            if request_case.downstream != DownstreamProtocol::Gemini {
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case_name}");
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("reasoning rejection should complete");
+                assert!(upstream.requests().await.is_empty(), "{case_name}");
+                router.wait_for_record(RequestRecordStatus::Error).await;
+                upstream.shutdown().await;
+                return;
+            }
             assert_eq!(response.status(), StatusCode::OK, "{case_name}");
             axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await

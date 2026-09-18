@@ -13,7 +13,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { ProviderRuntimeItem, ProviderRuntimeLevel } from "@/services/types";
-import { formatSafeSourceBaseUrl } from "@/utils/sourceEvidence";
 import { providerTransformDiagnosticsView } from "../composables/transformDiagnosticsPresentation";
 
 const props = defineProps<{
@@ -27,7 +26,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  editProvider: [providerId: number, sourceId: number];
+  editProvider: [providerId: number];
   viewRecords: [item: ProviderRuntimeItem];
   viewTransformRecords: [item: ProviderRuntimeItem];
 }>();
@@ -50,7 +49,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
       <TableHeader sticky>
         <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
           <TableHead>{{ $t("providerRuntimePage.table.provider") }}</TableHead>
-          <TableHead>{{ $t("providerRuntimePage.table.source") }}</TableHead>
+          <TableHead>{{ $t("providerRuntimePage.table.channelApi") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.table.runtime") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.table.transform") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.requests") }}</TableHead>
@@ -63,7 +62,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="item in props.items" :key="item.source_id">
+        <TableRow v-for="item in props.items" :key="`${item.provider_id}:${item.channel_api.api_id}`">
           <TableCell class="align-top">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -93,18 +92,18 @@ const transformLabel = (item: ProviderRuntimeItem) => {
           <TableCell class="max-w-xs align-top">
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-mono text-xs text-gray-700">
-                {{ item.source_profile_type }}
+                {{ item.channel_api.channel_type }} · {{ item.channel_api.api_id }}
               </span>
             </div>
             <p
               class="mt-1 truncate font-mono text-[11px] text-gray-500"
-              :title="formatSafeSourceBaseUrl(item.source_base_url, '-')"
+              :title="item.channel_api_root"
             >
-              {{ formatSafeSourceBaseUrl(item.source_base_url, "-") }}
+              {{ item.channel_api_root }}
             </p>
             <p class="mt-1 font-mono text-[11px] text-gray-400">
               {{ $t("providerRuntimePage.metrics.proxy") }}:
-              {{ item.source_use_proxy ? $t("common.yes") : $t("common.no") }}
+              {{ item.channel_use_proxy ? $t("common.yes") : $t("common.no") }}
             </p>
           </TableCell>
           <TableCell class="align-top">
@@ -200,7 +199,7 @@ const transformLabel = (item: ProviderRuntimeItem) => {
                 variant="ghost"
                 size="sm"
                 class="text-gray-500"
-                @click="emit('editProvider', item.provider_id, item.source_id)"
+                @click="emit('editProvider', item.provider_id)"
               >
                 <Pencil class="mr-1 h-3.5 w-3.5" />
                 {{ $t("providerRuntimePage.editProvider") }}

@@ -15,7 +15,7 @@ use {
     cyder_domain::{
         cost::rating::{
             CostFactDetailError, CostFactDraft, CostFactValidationError, RatingFingerprint,
-            StoredCostFactV1,
+            StoredCostFactV2,
         },
         enums::{BillingMode, CostNonBillableReason},
     },
@@ -29,10 +29,10 @@ db_object_no_default! {
     #[diesel(primary_key(request_record_id))]
     pub struct CostFactRow {
         pub(crate) request_record_id: i64,
-        pub(crate) fact_schema_version: i16,
-        pub(crate) detail_schema_version: i16,
+        pub(crate) fact_schema_version: i32,
+        pub(crate) detail_schema_version: i32,
         pub(crate) pricing_schema_version: Option<i16>,
-        pub(crate) pricing_engine_version: i16,
+        pub(crate) pricing_engine_version: i32,
         #[diesel(deserialize_as = crate::schema::db_enum::DbBillingMode)]
         #[diesel(serialize_as = crate::schema::db_enum::DbBillingMode)]
         pub(crate) billing_mode: BillingMode,
@@ -60,7 +60,7 @@ db_object_no_default! {
 pub struct PersistedCostFact {
     pub request_record_id: i64,
     pub created_at: i64,
-    pub fact: StoredCostFactV1,
+    pub fact: StoredCostFactV2,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

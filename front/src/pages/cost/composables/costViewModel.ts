@@ -19,10 +19,6 @@ export type CostExplorerKnownCostState =
   | "UNAVAILABLE"
   | "COMPLETE"
   | "LOWER_BOUND";
-export type CostExplorerReportedState =
-  | "UNAVAILABLE"
-  | "MATCHED"
-  | "MISMATCH";
 
 export interface CostExplorerViewModel {
   projection: CostExplorerProjectionState;
@@ -33,7 +29,6 @@ export interface CostExplorerViewModel {
   known_cost_state: CostExplorerKnownCostState;
   has_partially_rated_known: boolean;
   has_rating_failed_known: boolean;
-  reported_state: CostExplorerReportedState;
   usage_meter_count: number;
   usage_detail_count: number;
 }
@@ -91,13 +86,6 @@ export function buildCostExplorerViewModel(
     : partialKnown || failedKnown
       ? "LOWER_BOUND"
       : "COMPLETE";
-  const comparison = query?.reported_comparison;
-  const reportedState: CostExplorerReportedState = !comparison
-    ? "UNAVAILABLE"
-    : comparison.difference_micros === 0
-      ? "MATCHED"
-      : "MISMATCH";
-
   return {
     projection,
     analysis_visible: analysisVisible,
@@ -107,7 +95,6 @@ export function buildCostExplorerViewModel(
     known_cost_state: knownCostState,
     has_partially_rated_known: partialKnown,
     has_rating_failed_known: failedKnown,
-    reported_state: reportedState,
     usage_meter_count: query?.usage_meters.length ?? 0,
     usage_detail_count: query?.usage_details.length ?? 0,
   };

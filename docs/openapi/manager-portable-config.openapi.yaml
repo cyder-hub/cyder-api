@@ -1,683 +1,95 @@
 openapi: 3.1.0
 info:
-  title: Cyder Manager Portable Config Living Contract
-  version: 1.0.0-pre.3
-  description: Strict Container V1 inspection, Resource V2 export, status, and stateless Resource V2 import Preview/Apply operations for the single-manager gateway. Resource V2 is the only supported resource schema and uses Container V1. Apply is idempotent across a lost response and requires a process restart.
-servers:
-  - url: /
-security:
-  - managerAccessToken: []
-x-cyder-default-cache-control: no-store
-x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
-x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
-x-cyder-route-body-limit-bytes: 33685504
-x-cyder-portable-config-error-codes: [1541, 1542, 1543, 1544, 1545, 1546, 1547, 1548, 1549, 1550, 1551, 1552, 1553, 1554, 1555, 1556, 1557, 1558, 1559, 1560, 1561, 1562]
-x-cyder-secret-governance-operation-ids: [exportPortableConfig, previewPortableConfigImport, applyPortableConfigImport]
+  title: Cyder Manager Portable Config
+  version: 1.0.0-pre.4
+  description: >
+    Import and export are unavailable during channel development until R10.10.
+    The original HTTP paths retain ordinary Manager authentication and return
+    the same unavailable response before reading any request input.
+x-cyder-portable-config-error-codes: [1563]
 paths:
+  /ai/manager/api/portable-config/status:
+    get:
+      operationId: getPortableConfigStatus
+      summary: Portable Config unavailable during channel development
+      security:
+        - ManagerBearer: []
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /ai/manager/api/portable-config/inspect:
     post:
       operationId: inspectPortableConfig
-      description: Parses only the bounded outer container and transport digest. It never accepts a passphrase, derives a key, decrypts a resource, or returns business identities.
-      x-cyder-error-codes: [1431, 1432, 1433, 1434, 1435, 1436, 1541, 1542, 1543, 1544, 1545, 1546, 1547, 1561]
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [file]
-              properties:
-                file:
-                  type: string
-                  format: binary
+      summary: Portable Config unavailable during channel development
+      security:
+        - ManagerBearer: []
       responses:
-        "200": { $ref: "#/components/responses/InspectSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "413": { $ref: "#/components/responses/ManagerError" }
-        "422": { $ref: "#/components/responses/ManagerError" }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /ai/manager/api/portable-config/export:
     post:
       operationId: exportPortableConfig
-      description: Revalidates secret-governance authorization, snapshots the current configuration, and returns one encrypted Resource V2 .cyderpc package in Container V1.
-      x-cyder-error-codes: [1491, 1541, 1548, 1549, 1550, 1551, 1558, 1560, 1561]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PortableConfigExportRequest"
+      summary: Portable Config unavailable during channel development
+      security:
+        - ManagerBearer: []
       responses:
-        "200": { $ref: "#/components/responses/ExportSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "413": { $ref: "#/components/responses/ManagerError" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-        "429": { $ref: "#/components/responses/RetryableManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
-  /ai/manager/api/portable-config/status:
-    get:
-      operationId: portableConfigStatus
-      description: Reads the current configuration-domain eligibility, last committed safe import receipt, and process-local activation state. It does not require secret-governance reauthentication.
-      x-cyder-error-codes: [1431, 1432, 1433, 1434, 1435, 1436, 1558]
-      responses:
-        "200": { $ref: "#/components/responses/StatusSuccess" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /ai/manager/api/portable-config/import/preview:
     post:
       operationId: previewPortableConfigImport
-      description: Revalidates secret-governance authorization, dispatches and deeply validates a Resource V2 package, checks target configuration eligibility, and returns a stateless safe plan. The client must replay the same file and expected values for Apply.
-      x-cyder-error-codes: [1491, 1541, 1542, 1543, 1544, 1545, 1546, 1547, 1548, 1550, 1551, 1552, 1553, 1554, 1558, 1561, 1562]
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [file, passphrase]
-              properties:
-                file:
-                  type: string
-                  format: binary
-                passphrase:
-                  type: string
-                  minLength: 15
-                  maxLength: 128
-                  description: NFC-normalized passphrase; it is accepted only as a multipart text field and never echoed.
+      summary: Portable Config unavailable during channel development
+      security:
+        - ManagerBearer: []
       responses:
-        "200": { $ref: "#/components/responses/PreviewSuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/TargetNotEmptyError" }
-        "413": { $ref: "#/components/responses/ManagerError" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-        "429": { $ref: "#/components/responses/RetryableManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /ai/manager/api/portable-config/import/apply:
     post:
       operationId: applyPortableConfigImport
-      description: Revalidates secret-governance authorization, replays the same package and expected Preview contract, and commits the full target graph in one transaction. A committed package remains idempotent when the response is lost; a new process is required before runtime services activate the imported configuration.
-      x-cyder-error-codes: [1491, 1541, 1542, 1543, 1544, 1545, 1546, 1547, 1548, 1550, 1551, 1552, 1553, 1555, 1556, 1557, 1558, 1559, 1561, 1562]
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [file, passphrase, preview_contract_version, manifest_id, package_digest, plan_fingerprint]
-              properties:
-                file:
-                  type: string
-                  format: binary
-                passphrase:
-                  type: string
-                  minLength: 15
-                  maxLength: 128
-                  description: NFC-normalized passphrase; accepted only as a multipart text field and never echoed.
-                preview_contract_version:
-                  type: string
-                  const: "2"
-                manifest_id:
-                  type: string
-                  pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-                package_digest:
-                  type: string
-                  pattern: "^[0-9a-f]{64}$"
-                plan_fingerprint:
-                  type: string
-                  pattern: "^[0-9a-f]{64}$"
+      summary: Portable Config unavailable during channel development
+      security:
+        - ManagerBearer: []
       responses:
-        "200": { $ref: "#/components/responses/ApplySuccess" }
-        "400": { $ref: "#/components/responses/ManagerError" }
-        "401": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/ManagerError" }
-        "413": { $ref: "#/components/responses/ManagerError" }
-        "422": { $ref: "#/components/responses/ManagerError" }
-        "429": { $ref: "#/components/responses/RetryableManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 components:
   securitySchemes:
-    managerAccessToken:
+    ManagerBearer:
       type: http
       scheme: bearer
-      bearerFormat: opaque-manager-access-token
-  headers:
-    NoStore:
-      description: Manager responses must not be cached.
-      schema: { type: string, const: no-store }
-    PortableConfigCount:
-      description: Low-sensitivity count; never contains a key identity.
-      schema: { type: integer, minimum: 0, format: uint64 }
-    PortableConfigContentLength:
-      description: Exact package byte length.
-      schema: { type: integer, minimum: 0, format: uint64 }
+      bearerFormat: JWT
   responses:
-    InspectSuccess:
-      description: Untrusted outer metadata and transport-integrity result.
+    Unauthorized:
+      description: Ordinary Manager access authentication failed.
       headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
+        Cache-Control:
+          schema: { type: string, const: no-store }
+    Unavailable:
+      description: Portable Config is temporarily unavailable; no business operation occurs.
+      headers:
+        Cache-Control:
+          schema: { type: string, const: no-store }
       content:
         application/json:
-          schema: { $ref: "#/components/schemas/InspectEnvelope" }
-    ExportSuccess:
-      description: Encrypted Container V1 package containing Resource V2.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-        Content-Type:
-          schema: { type: string, const: application/vnd.cyder.portable-config }
-        Content-Length: { $ref: "#/components/headers/PortableConfigContentLength" }
-        Content-Disposition:
-          description: Safe generated .cyderpc attachment name; the source file name is never used.
-          schema: { type: string }
-        X-Cyder-Portable-Config-Exported-Keys: { $ref: "#/components/headers/PortableConfigCount" }
-        X-Cyder-Portable-Config-Skipped-Disabled-Keys: { $ref: "#/components/headers/PortableConfigCount" }
-        X-Cyder-Portable-Config-Skipped-Deleted-Keys: { $ref: "#/components/headers/PortableConfigCount" }
-        X-Cyder-Portable-Config-Skipped-Expired-Keys: { $ref: "#/components/headers/PortableConfigCount" }
-        X-Cyder-Portable-Config-Skipped-Invalid-Credential-Keys: { $ref: "#/components/headers/PortableConfigCount" }
-      content:
-        application/vnd.cyder.portable-config:
-          schema: { type: string, format: binary }
-    PreviewSuccess:
-      description: Safe stateless preview plan; no secret, URL, patch value, or database identity is returned.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/PreviewEnvelope" }
-    TargetNotEmptyError:
-      description: The target configuration domain is not empty. Only fixed logical categories and counts are returned.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/TargetNotEmptyError" }
-    ManagerError:
-      description: Stable manager API error. Raw crypto, database, serialization, and secret details are not returned.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ManagerError" }
-    RetryableManagerError:
-      description: Stable manager API error with Retry-After for a busy crypto executor.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-        Retry-After:
-          schema: { type: string, const: "1" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ManagerError" }
-    StatusSuccess:
-      description: Current Portable Config activation and target eligibility projection.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/StatusEnvelope" }
-    ApplySuccess:
-      description: Safe final receipt projection for a committed or idempotently replayed import.
-      headers:
-        Cache-Control: { $ref: "#/components/headers/NoStore" }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/ApplyEnvelope" }
+          schema:
+            $ref: '#/components/schemas/PortableConfigUnavailable'
   schemas:
-    PortableConfigExportRequest:
+    PortableConfigUnavailable:
       type: object
       additionalProperties: false
-      required: [passphrase]
+      required: [code, symbol, msg]
       properties:
-        passphrase:
-          type: string
-          minLength: 15
-          maxLength: 128
-          description: NFC-normalized passphrase. It is accepted only in the JSON body and never echoed.
-    ManagerError:
-      type: object
-      additionalProperties: false
-      required: [code, msg]
-      properties:
-        code: { type: integer, minimum: 0 }
-        symbol: { type: string }
+        code: { type: integer, const: 1563 }
+        symbol: { type: string, const: PORTABLE_CONFIG_UNAVAILABLE }
         msg: { type: string }
-        details:
-          description: Present only for the fixed target-not-empty summary.
-          $ref: "#/components/schemas/TargetNotEmptyDetails"
-    TargetNotEmptyError:
-      type: object
-      additionalProperties: false
-      required: [code, msg, details]
-      properties:
-        code: { type: integer, const: 1554 }
-        msg: { type: string, const: portable config target is not empty }
-        details: { $ref: "#/components/schemas/TargetNotEmptyDetails" }
-    TargetNotEmptyDetails:
-      type: object
-      additionalProperties: false
-      required: [provider_connectivity, physical_model, logical_model, request_patch, cost_configuration]
-      properties:
-        provider_connectivity: { type: integer, minimum: 0, format: uint64 }
-        physical_model: { type: integer, minimum: 0, format: uint64 }
-        logical_model: { type: integer, minimum: 0, format: uint64 }
-        request_patch: { type: integer, minimum: 0, format: uint64 }
-        cost_configuration: { type: integer, minimum: 0, format: uint64 }
-    StatusEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/PortableConfigStatus" }
-    PortableConfigStatus:
-      type: object
-      additionalProperties: false
-      required: [activation_state, configuration_target_eligibility, last_import]
-      properties:
-        activation_state:
-          type: string
-          enum: [NO_IMPORT, ACTIVE, RESTART_REQUIRED]
-        configuration_target_eligibility:
-          type: string
-          enum: [CLEAN, NON_EMPTY]
-        last_import:
-          oneOf:
-            - $ref: "#/components/schemas/PortableConfigSafeLastImport"
-            - type: "null"
-    ApplyEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/PortableConfigApply" }
-    PortableConfigApply:
-      type: object
-      additionalProperties: false
-      required: [outcome, last_import]
-      properties:
-        outcome:
-          type: string
-          enum: [APPLIED_RESTART_REQUIRED, ALREADY_APPLIED_RESTART_REQUIRED, ALREADY_APPLIED]
-        last_import: { $ref: "#/components/schemas/PortableConfigSafeLastImport" }
-    PortableConfigSafeLastImport:
-      type: object
-      additionalProperties: false
-      required: [container_version, resource_schema_version, exported_at, applied_at, modules, inserted]
-      properties:
-        container_version: { type: integer, const: 1 }
-        resource_schema_version: { type: integer, const: 2 }
-        exported_at: { type: integer, minimum: 0, format: int64 }
-        applied_at: { type: integer, minimum: 0, format: int64 }
-        modules: { $ref: "#/components/schemas/PortableConfigSafeModuleSummary" }
-        inserted: { $ref: "#/components/schemas/PortableConfigSafeInsertSummary" }
-    PortableConfigSafeInsertSummary:
-      type: object
-      additionalProperties: false
-      required: [providers, sources, provider_credentials, physical_models, source_bindings, logical_models, patch_variants, patch_rules, rate_cards, rate_versions, price_bands, price_items, time_windows, model_rate_card_bindings, pricing_adjustments, api_keys, skipped_existing, skipped_expired]
-      properties:
-        providers: { type: integer, minimum: 0, format: uint64 }
-        sources: { type: integer, minimum: 0, format: uint64 }
-        provider_credentials: { type: integer, minimum: 0, format: uint64 }
-        physical_models: { type: integer, minimum: 0, format: uint64 }
-        source_bindings: { type: integer, minimum: 0, format: uint64 }
-        logical_models: { type: integer, minimum: 0, format: uint64 }
-        patch_variants: { type: integer, minimum: 0, format: uint64 }
-        patch_rules: { type: integer, minimum: 0, format: uint64 }
-        rate_cards: { type: integer, minimum: 0, format: uint64 }
-        rate_versions: { type: integer, minimum: 0, format: uint64 }
-        price_bands: { type: integer, minimum: 0, format: uint64 }
-        price_items: { type: integer, minimum: 0, format: uint64 }
-        time_windows: { type: integer, minimum: 0, format: uint64 }
-        model_rate_card_bindings: { type: integer, minimum: 0, format: uint64 }
-        pricing_adjustments: { type: integer, minimum: 0, format: uint64 }
-        api_keys: { type: integer, minimum: 0, format: uint64 }
-        skipped_existing: { type: integer, minimum: 0, format: uint64 }
-        skipped_expired: { type: integer, minimum: 0, format: uint64 }
-    PortableConfigApplyExpected:
-      type: object
-      additionalProperties: false
-      required: [preview_contract_version, manifest_id, package_digest, plan_fingerprint]
-      properties:
-        preview_contract_version: { type: string, const: "2" }
-        manifest_id: { type: string, format: uuid }
-        package_digest: { type: string, pattern: "^[0-9a-f]{64}$" }
-        plan_fingerprint: { type: string, pattern: "^[0-9a-f]{64}$" }
-    PreviewEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/PortableConfigPreview" }
-    PortableConfigPreview:
-      type: object
-      additionalProperties: false
-      required: [preview_contract_version, state, manifest_id, package_digest, plan_fingerprint, configuration_target_eligibility, modules, details, key_plan, dispositions, reset_warnings]
-      properties:
-        preview_contract_version: { type: integer, const: 2 }
-        state: { type: string, const: READY_TO_APPLY }
-        manifest_id: { type: string, format: uuid }
-        package_digest:
-          type: string
-          pattern: "^[0-9a-f]{64}$"
-        plan_fingerprint:
-          type: string
-          pattern: "^[0-9a-f]{64}$"
-        configuration_target_eligibility: { type: string, const: CLEAN }
-        modules: { $ref: "#/components/schemas/PortableConfigSafeModuleSummary" }
-        details: { $ref: "#/components/schemas/PortableConfigSafePreviewDetails" }
-        key_plan: { $ref: "#/components/schemas/PortableConfigImportKeyPlan" }
-        dispositions:
-          type: array
-          items: { $ref: "#/components/schemas/CompatibilityDisposition" }
-        reset_warnings:
-          type: array
-          items: { type: string }
-    PortableConfigSafeModuleSummary:
-      type: object
-      additionalProperties: false
-      required: [providers, sources, provider_credentials, physical_models, source_bindings, logical_models, patch_variants, patch_rules, rate_cards, rate_versions, price_bands, price_items, time_windows, model_rate_card_bindings, pricing_adjustments, api_keys]
-      properties:
-        providers: { type: integer, minimum: 0, format: uint64 }
-        sources: { type: integer, minimum: 0, format: uint64 }
-        provider_credentials: { type: integer, minimum: 0, format: uint64 }
-        physical_models: { type: integer, minimum: 0, format: uint64 }
-        source_bindings: { type: integer, minimum: 0, format: uint64 }
-        logical_models: { type: integer, minimum: 0, format: uint64 }
-        patch_variants: { type: integer, minimum: 0, format: uint64 }
-        patch_rules: { type: integer, minimum: 0, format: uint64 }
-        rate_cards: { type: integer, minimum: 0, format: uint64 }
-        rate_versions: { type: integer, minimum: 0, format: uint64 }
-        price_bands: { type: integer, minimum: 0, format: uint64 }
-        price_items: { type: integer, minimum: 0, format: uint64 }
-        time_windows: { type: integer, minimum: 0, format: uint64 }
-        model_rate_card_bindings: { type: integer, minimum: 0, format: uint64 }
-        pricing_adjustments: { type: integer, minimum: 0, format: uint64 }
-        api_keys: { type: integer, minimum: 0, format: uint64 }
-    PortableConfigSafePreviewDetails:
-      type: object
-      additionalProperties: false
-      required: [providers, physical_models, logical_models, patch_variants, rate_cards, model_rate_card_bindings, pricing_adjustments, downstream_api_keys]
-      properties:
-        providers:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafeProviderPreview" }
-        physical_models:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafePhysicalModelPreview" }
-        logical_models:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafeLogicalModelPreview" }
-        patch_variants:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafePatchVariantPreview" }
-        rate_cards:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafeRateCardPreview" }
-        model_rate_card_bindings:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafeModelRateCardBindingPreview" }
-        pricing_adjustments:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafePricingAdjustmentPreview" }
-        downstream_api_keys:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafeDownstreamApiKeyPreview" }
-    PortableConfigSafeProviderPreview:
-      type: object
-      additionalProperties: false
-      required: [provider_key, name, is_enabled, credential_selection_mode, sources, credentials]
-      properties:
-        provider_key: { type: string }
-        name: { type: string }
-        is_enabled: { type: boolean }
-        credential_selection_mode: { type: string, enum: [QUEUE, RANDOM] }
-        sources:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafeSourcePreview" }
-        credentials:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafeProviderCredentialPreview" }
-    PortableConfigSafeSourcePreview:
-      type: object
-      additionalProperties: false
-      required: [profile_type, reported_cost_profile, is_enabled, is_default, chat_completions_enabled, embeddings_enabled, rerank_enabled, physical_model_dependencies, patch_variant_dependencies]
-      properties:
-        profile_type: { type: string }
-        reported_cost_profile: { type: string }
-        is_enabled: { type: boolean }
-        is_default: { type: boolean }
-        chat_completions_enabled: { type: boolean, nullable: true }
-        embeddings_enabled: { type: boolean, nullable: true }
-        rerank_enabled: { type: boolean, nullable: true }
-        physical_model_dependencies: { type: integer, minimum: 0, format: uint64 }
-        patch_variant_dependencies: { type: integer, minimum: 0, format: uint64 }
-    PortableConfigSafeProviderCredentialPreview:
-      type: object
-      additionalProperties: false
-      required: [description, is_enabled, key_prefix, key_last4]
-      properties:
-        description: { type: string, nullable: true }
-        is_enabled: { type: boolean }
-        key_prefix: { type: string }
-        key_last4: { type: string }
-    PortableConfigSafePhysicalModelPreview:
-      type: object
-      additionalProperties: false
-      required: [public_name, upstream_model_name, provider_key, model_kind, source_selection_mode, billing_mode, is_enabled, direct_access_enabled, source_binding_count, default_source_binding_count]
-      properties:
-        public_name: { type: string }
-        upstream_model_name: { type: string }
-        provider_key: { type: string }
-        model_kind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
-        source_selection_mode: { type: string, enum: [INHERIT_ALL, EXPLICIT] }
-        billing_mode: { type: string, enum: [FREE, METERED] }
-        is_enabled: { type: boolean }
-        direct_access_enabled: { type: boolean }
-        source_binding_count: { type: integer, minimum: 0, format: uint64 }
-        default_source_binding_count: { type: integer, minimum: 0, format: uint64 }
-    PortableConfigSafeLogicalModelPreview:
-      type: object
-      additionalProperties: false
-      required: [public_name, description, model_kind, target_model_public_name, is_enabled]
-      properties:
-        public_name: { type: string }
-        description: { type: string, nullable: true }
-        model_kind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
-        target_model_public_name: { type: string }
-        is_enabled: { type: boolean }
-    PortableConfigSafePatchVariantPreview:
-      type: object
-      additionalProperties: false
-      required: [source_profile_type, model_public_name, suffix, is_enabled, expose_in_models, rule_count]
-      properties:
-        source_profile_type: { type: string }
-        model_public_name: { type: string, nullable: true }
-        suffix: { type: string, nullable: true }
-        is_enabled: { type: boolean }
-        expose_in_models: { type: boolean }
-        rule_count: { type: integer, minimum: 0, format: uint64 }
-    PortableConfigSafeRateCardPreview:
-      type: object
-      additionalProperties: false
-      required: [name, name_key, description, model_kind, currency_code, archived, versions]
-      properties:
-        name: { type: string }
-        name_key: { type: string }
-        description: { type: string, nullable: true }
-        model_kind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
-        currency_code: { type: string }
-        archived: { type: boolean }
-        versions:
-          type: array
-          items: { $ref: "#/components/schemas/PortableConfigSafeRateVersionPreview" }
-    PortableConfigSafeRateVersionPreview:
-      type: object
-      additionalProperties: false
-      required: [version_no, effective_from, price_band_count, price_item_count, time_window_count]
-      properties:
-        version_no: { type: integer, format: int64, minimum: 1 }
-        effective_from: { type: integer, format: int64, minimum: 0 }
-        price_band_count: { type: integer, minimum: 0, format: uint64 }
-        price_item_count: { type: integer, minimum: 0, format: uint64 }
-        time_window_count: { type: integer, minimum: 0, format: uint64 }
-    PortableConfigSafeModelRateCardBindingPreview:
-      type: object
-      additionalProperties: false
-      required: [model_public_name, rate_card_name]
-      properties:
-        model_public_name: { type: string }
-        rate_card_name: { type: string }
-    PortableConfigSafePricingAdjustmentPreview:
-      type: object
-      additionalProperties: false
-      required: [name, status, target, starts_at, ends_at, factor_ppm]
-      properties:
-        name: { type: string }
-        status: { type: string, enum: [FUTURE, ACTIVE, ENDED, STOPPED] }
-        target: { type: string }
-        starts_at: { type: integer, format: int64 }
-        ends_at: { type: integer, format: int64 }
-        factor_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
-    PortableConfigSafeDownstreamApiKeyPreview:
-      type: object
-      additionalProperties: false
-      required: [name, description, expires_at, account_currency, credential_kind, credential_mask, credential_capability]
-      properties:
-        name: { type: string }
-        description: { type: string, nullable: true }
-        expires_at: { type: integer, format: int64, nullable: true }
-        account_currency: { type: string, enum: [CNY, USD] }
-        credential_kind: { type: string, enum: [PLAINTEXT_SECRET, SHA256_VERIFIER_V1] }
-        credential_mask: { type: string }
-        credential_capability: { type: string, enum: [REVEALABLE, AUTHENTICATION_ONLY] }
-    PortableConfigImportKeyPlan:
-      type: object
-      additionalProperties: false
-      required: [will_import, skipped_existing, skipped_expired, plaintext_credentials, verifier_only_credentials]
-      properties:
-        will_import: { type: integer, minimum: 0, format: uint64 }
-        skipped_existing: { type: integer, minimum: 0, format: uint64 }
-        skipped_expired: { type: integer, minimum: 0, format: uint64 }
-        plaintext_credentials: { type: integer, minimum: 0, format: uint64 }
-        verifier_only_credentials: { type: integer, minimum: 0, format: uint64 }
-    CompatibilityDisposition:
-      type: object
-      additionalProperties: false
-      required: [field_category, disposition, message]
-      properties:
-        field_category: { type: string }
-        disposition:
-          type: string
-          enum: [PRESERVED, MAPPED, RESET_WITH_WARNING, BLOCKED]
-        message: { type: string }
-    InspectEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/PortableConfigInspect" }
-    PortableConfigInspect:
-      type: object
-      additionalProperties: false
-      required: [structure, versions, exported_at, modules, file_size, ciphertext_len, digest, checks]
-      properties:
-        structure: { type: string, const: UNTRUSTED_METADATA }
-        versions:
-          type: object
-          additionalProperties: false
-          required: [container, resource_schema]
-          properties:
-            container: { type: integer, const: 1 }
-            resource_schema: { type: integer, const: 2 }
-        exported_at: { type: integer, minimum: 0, format: int64 }
-        modules:
-          type: array
-          minItems: 6
-          maxItems: 6
-          items: { $ref: "#/components/schemas/PortableConfigModule" }
-        file_size: { type: integer, minimum: 0, format: uint64 }
-        ciphertext_len: { type: integer, minimum: 16, format: uint64 }
-        digest:
-          type: string
-          pattern: "^[0-9a-f]{64}$"
-        checks:
-          type: object
-          additionalProperties: false
-          required: [structure, digest, compatibility]
-          properties:
-            structure: { type: string, const: VALID }
-            digest: { type: string, const: VALID }
-            compatibility: { type: string, const: SUPPORTED }
-    PortableConfigModule:
-      oneOf:
-        - $ref: "#/components/schemas/ProviderConnectivityModule"
-        - $ref: "#/components/schemas/PhysicalModelModule"
-        - $ref: "#/components/schemas/LogicalModelModule"
-        - $ref: "#/components/schemas/RequestPatchModule"
-        - $ref: "#/components/schemas/CostConfigurationModule"
-        - $ref: "#/components/schemas/DownstreamApiKeyModule"
-    ProviderConnectivityModule:
-      type: object
-      additionalProperties: false
-      required: [module, schema_version, providers, sources, provider_credentials]
-      properties:
-        module: { type: string, const: PROVIDER_CONNECTIVITY }
-        schema_version: { type: integer, const: 1 }
-        providers: { type: integer, minimum: 0, format: uint64 }
-        sources: { type: integer, minimum: 0, format: uint64 }
-        provider_credentials: { type: integer, minimum: 0, format: uint64 }
-    PhysicalModelModule:
-      type: object
-      additionalProperties: false
-      required: [module, schema_version, physical_models, source_bindings]
-      properties:
-        module: { type: string, const: PHYSICAL_MODEL }
-        schema_version: { type: integer, const: 1 }
-        physical_models: { type: integer, minimum: 0, format: uint64 }
-        source_bindings: { type: integer, minimum: 0, format: uint64 }
-    LogicalModelModule:
-      type: object
-      additionalProperties: false
-      required: [module, schema_version, logical_models]
-      properties:
-        module: { type: string, const: LOGICAL_MODEL }
-        schema_version: { type: integer, const: 1 }
-        logical_models: { type: integer, minimum: 0, format: uint64 }
-    RequestPatchModule:
-      type: object
-      additionalProperties: false
-      required: [module, schema_version, patch_variants, patch_rules]
-      properties:
-        module: { type: string, const: REQUEST_PATCH }
-        schema_version: { type: integer, const: 1 }
-        patch_variants: { type: integer, minimum: 0, format: uint64 }
-        patch_rules: { type: integer, minimum: 0, format: uint64 }
-    CostConfigurationModule:
-      type: object
-      additionalProperties: false
-      required: [module, schema_version, rate_cards, rate_versions, price_bands, price_items, time_windows, model_rate_card_bindings, pricing_adjustments]
-      properties:
-        module: { type: string, const: COST_CONFIGURATION }
-        schema_version: { type: integer, const: 1 }
-        rate_cards: { type: integer, minimum: 0, format: uint64 }
-        rate_versions: { type: integer, minimum: 0, format: uint64 }
-        price_bands: { type: integer, minimum: 0, format: uint64 }
-        price_items: { type: integer, minimum: 0, format: uint64 }
-        time_windows: { type: integer, minimum: 0, format: uint64 }
-        model_rate_card_bindings: { type: integer, minimum: 0, format: uint64 }
-        pricing_adjustments: { type: integer, minimum: 0, format: uint64 }
-    DownstreamApiKeyModule:
-      type: object
-      additionalProperties: false
-      required: [module, schema_version, api_keys]
-      properties:
-        module: { type: string, const: DOWNSTREAM_API_KEY }
-        schema_version: { type: integer, const: 1 }
-        api_keys: { type: integer, minimum: 0, format: uint64 }

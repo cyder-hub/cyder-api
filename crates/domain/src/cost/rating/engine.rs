@@ -524,9 +524,7 @@ mod tests {
         });
         RatingContextSnapshot::try_new(
             MONDAY_0100,
-            1,
-            2,
-            3,
+            super::super::test_support::channel_identity(model_kind),
             Some(RateCardBindingSnapshot::try_new(2, 4, 9).unwrap()),
             Some(version),
             adjustment,
@@ -682,7 +680,7 @@ mod tests {
         assert_eq!(line.amount_picos, 70);
         let encoded = crate::cost::rating::encode_cost_fact_detail(&fact).unwrap();
         let decoded = crate::cost::rating::decode_cost_fact_detail(
-            crate::cost::rating::COST_FACT_DETAIL_SCHEMA_VERSION_V1,
+            crate::cost::rating::COST_FACT_DETAIL_SCHEMA_VERSION_V2,
             encoded.payload(),
             encoded.digest(),
         )
@@ -770,9 +768,7 @@ mod tests {
         );
         let missing = RatingContextSnapshot::try_new(
             MONDAY_0100,
-            1,
-            2,
-            3,
+            super::super::test_support::channel_identity(ModelKind::Chat),
             None,
             None,
             None,

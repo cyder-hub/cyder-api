@@ -1,4 +1,54 @@
 impl RouterFixture {
+    fn generation_contract(fixture: &DirectExecutionFixture) -> ApiRequestContractId {
+        fixture_request_contract(fixture)
+    }
+
+    fn channel_config(channel_type: ChannelType, base_url: &str, use_proxy: bool) -> ChannelConfig {
+        match channel_type {
+            ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some(format!("{base_url}/v1")),
+                use_proxy,
+            }),
+            ChannelType::Anthropic => ChannelConfig::Anthropic(KnownApiRootConfig {
+                base_url_override: Some(format!("{base_url}/v1")),
+                use_proxy,
+            }),
+            ChannelType::Gemini => ChannelConfig::Gemini(KnownApiRootConfig {
+                base_url_override: Some(format!("{base_url}/v1beta")),
+                use_proxy,
+            }),
+            ChannelType::VertexAi => ChannelConfig::VertexAi(VertexChannelConfig {
+                project: "project-fixture".to_string(),
+                location: "us-central1".to_string(),
+                use_proxy,
+            }),
+            ChannelType::OpenaiCompatible => {
+                ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+                    base_url: format!("{base_url}/v1"),
+                    use_proxy,
+                })
+            }
+            ChannelType::ResponsesCompatible => {
+                ChannelConfig::ResponsesCompatible(CompatibleApiRootConfig {
+                    base_url: format!("{base_url}/v1"),
+                    use_proxy,
+                })
+            }
+            ChannelType::AnthropicCompatible => {
+                ChannelConfig::AnthropicCompatible(CompatibleApiRootConfig {
+                    base_url: format!("{base_url}/v1"),
+                    use_proxy,
+                })
+            }
+            ChannelType::GeminiCompatible => {
+                ChannelConfig::GeminiCompatible(CompatibleApiRootConfig {
+                    base_url: format!("{base_url}/v1beta"),
+                    use_proxy,
+                })
+            }
+        }
+    }
+
     pub(super) async fn new(
         context: TestDatabase,
         fixture: &DirectExecutionFixture,
@@ -157,12 +207,9 @@ impl RouterFixture {
         process_metrics_enabled: bool,
     ) -> Self {
         let nonce = crate::service::id_generator::generate_id();
-        let endpoint = match fixture.profile_type {
-            UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
-            _ => format!("{base_url}/v1"),
-        };
         let provider_key = format!("{provider_key_prefix}-{nonce}");
         let provider_name = format!("{provider_name_prefix} {nonce}");
+        let fixture_context = context.clone();
         let app_state = if process_metrics_enabled {
             let app_state = Arc::new(
                 crate::service::bootstrap::TestAppStateBuilder::new(context)
@@ -187,23 +234,11 @@ impl RouterFixture {
                 provider_id: nonce,
                 provider_key: provider_key.clone(),
                 name: provider_name.clone(),
-                source: crate::service::admin::provider::UpstreamSourceCreateInput {
-                    profile_type: fixture.profile_type.clone(),
-                    reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
-                    base_url: Some(endpoint),
-                    use_proxy: false,
-                    chat_completions_enabled: None,
-                    chat_completions_path_override: None,
-                    embeddings_enabled: None,
-                    embeddings_path_override: None,
-                    rerank_enabled: None,
-                    rerank_path_override: None,
-                    is_enabled: true,
-                    is_default: true,
-                },
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
-                api_key: PROVIDER_SECRET.to_string(),
-                api_key_description: Some("direct execution regression".to_string()),
+                channel_type: fixture.channel_type,
+                channel_config: Self::channel_config(fixture.channel_type, base_url, false),
+                credential_selection_mode: ProviderApiKeyMode::Queue,
+                credential: PROVIDER_SECRET.to_string(),
+                credential_description: Some("direct execution regression".to_string()),
                 model_name,
                 real_model_name: Some(UPSTREAM_MODEL.to_string()),
                 model_kind,
@@ -236,6 +271,7 @@ impl RouterFixture {
         let downstream_api_key_id = created_key.reveal.id;
         let downstream_key = created_key.reveal.api_key;
         Self {
+            context: fixture_context,
             app_state,
             downstream_key,
             downstream_key_name,
@@ -243,8 +279,9 @@ impl RouterFixture {
             provider_id: bootstrapped.provider.id,
             provider_key,
             provider_name,
-            source_id: bootstrapped.provider.upstream_sources[0].id,
-            provider_key_id: bootstrapped.created_key.id,
+            channel_type: fixture.channel_type,
+            request_contract: Self::generation_contract(fixture),
+            provider_key_id: bootstrapped.created_credential.id,
             model_id: bootstrapped.created_model.id,
             model_name: bootstrapped.created_model.model_name,
             canonical_request_ids: AsyncMutex::new(Vec::new()),
@@ -291,75 +328,17 @@ impl RouterFixture {
         self.app_state = Arc::new(app_state);
     }
 
-    async fn replace_default_source_profile(
+    async fn replace_channel_type(
         &self,
         base_url: &str,
-        profile_type: UpstreamProfileType,
+        channel_type: ChannelType,
     ) -> i64 {
-        let old_source_id = self.current_default_source_id().await;
-        let preview = self
-            .app_state
-            .admin()
-            .provider
-            .preview_source_impact(self.provider_id, old_source_id, SourceImpactAction::Delete)
-            .await
-            .expect("original default Source deletion should preview");
-        let contract_version = preview
-            .public_name_impact
-            .as_ref()
-            .expect("Source deletion preview must include public-name impact")
-            .contract_version();
-        let state_fingerprint = preview
-            .state_fingerprint
-            .expect("Source deletion preview must include a fingerprint");
-        self.app_state
-            .admin()
-            .provider
-            .apply_source_deletion(
-                self.provider_id,
-                old_source_id,
-                contract_version,
-                state_fingerprint,
-            )
-            .await
-            .expect("original default Source should be retired");
-
-        let endpoint = match &profile_type {
-            UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
-            UpstreamProfileType::Vertex => format!(
-                "{base_url}/v1/projects/project-fixture/locations/us-central1/publishers/google/models"
-            ),
-            _ => format!("{base_url}/v1"),
-        };
-        let source = self
-            .app_state
-            .admin()
-            .provider
-            .create_source(
-                self.provider_id,
-                UpstreamSourceCreateInput {
-                    profile_type,
-                    reported_cost_profile: ReportedCostProfile::None,
-                    base_url: Some(endpoint),
-                    use_proxy: false,
-                    chat_completions_enabled: None,
-                    chat_completions_path_override: None,
-                    embeddings_enabled: None,
-                    embeddings_path_override: None,
-                    rerank_enabled: None,
-                    rerank_path_override: None,
-                    is_enabled: true,
-                    is_default: false,
-                },
-            )
-            .await
-            .expect("replacement Source should be created");
         let provider = cyder_database::provider::ProviderVersionedRepository::get(
             &self.app_state.database(),
             self.provider_id,
         )
         .await
-        .expect("Provider aggregate should reload before selecting replacement Source");
+        .expect("Provider aggregate should reload before changing channel type");
         self.app_state
             .admin()
             .provider
@@ -368,53 +347,22 @@ impl RouterFixture {
                 ProviderUpdateInput {
                     expected_revision: provider.root.revision,
                     name: provider.current.name,
-                    is_enabled: None,
-                    provider_api_key_mode: None,
-                    default_source_id: Some(Some(source.id)),
+                    is_enabled: provider.current.is_enabled,
+                    credential_selection_mode: provider.current.credential_selection_mode,
+                    channel_type,
+                    channel_config: Self::channel_config(channel_type, base_url, false),
                     balance_query_config: None,
                 },
             )
             .await
-            .expect("replacement Source should become Provider default");
-        source.id
-    }
-
-    async fn current_default_source_id(&self) -> i64 {
-        cyder_database::provider::ProviderVersionedRepository::get(
-            &self.app_state.database(),
-            self.provider_id,
-        )
-        .await
-        .expect("Provider aggregate should load")
-        .current
-        .default_source_id
-        .expect("Provider fixture should have a default Source")
-    }
-
-    async fn replace_default_openai_profile_in_place(
-        &self,
-        base_url: &str,
-        profile_type: UpstreamProfileType,
-    ) -> i64 {
-        match profile_type {
-            UpstreamProfileType::Openai
-            | UpstreamProfileType::OpenaiCompatible
-            | UpstreamProfileType::GeminiOpenai => {}
-            _ => panic!("replacement is only for the unique OpenAI wire family"),
+            .expect("Provider channel type should update with CAS");
+        if channel_type == ChannelType::VertexAi {
+            self.app_state.infra().set_provider_url_rewrite_for_test(
+                "https://us-central1-aiplatform.googleapis.com",
+                base_url,
+            );
         }
-        self.replace_default_source_profile(base_url, profile_type).await
-    }
-
-    async fn replace_default_gemini_profile_in_place(
-        &self,
-        base_url: &str,
-        profile_type: UpstreamProfileType,
-    ) -> i64 {
-        match profile_type {
-            UpstreamProfileType::Gemini | UpstreamProfileType::Vertex => {}
-            _ => panic!("replacement is only for the unique Gemini wire family"),
-        }
-        self.replace_default_source_profile(base_url, profile_type).await
+        self.provider_id
     }
 
     async fn prepare_cached_vertex_credential(&self, access_token: &str) -> i64 {
@@ -425,22 +373,7 @@ impl RouterFixture {
         key_id
     }
 
-    async fn current_source_revision(&self, source_id: i64) -> i64 {
-        cyder_database::provider::ProviderVersionedRepository::get(
-            &self.app_state.database(),
-            self.provider_id,
-        )
-        .await
-        .expect("Provider aggregate should load")
-        .sources
-        .into_iter()
-        .find(|source| source.root.id == source_id)
-        .expect("Source should belong to Provider")
-        .root
-        .revision
-    }
-
-    async fn set_provider_default_source(&self, source_id: i64) {
+    async fn set_provider_enabled(&self, is_enabled: bool) {
         let provider = cyder_database::provider::ProviderVersionedRepository::get(
             &self.app_state.database(),
             self.provider_id,
@@ -455,108 +388,121 @@ impl RouterFixture {
                 ProviderUpdateInput {
                     expected_revision: provider.root.revision,
                     name: provider.current.name,
-                    is_enabled: None,
-                    provider_api_key_mode: None,
-                    default_source_id: Some(Some(source_id)),
+                    is_enabled,
+                    credential_selection_mode: provider.current.credential_selection_mode,
+                    channel_type: provider.current.channel_type,
+                    channel_config: provider.current.channel_config,
                     balance_query_config: None,
                 },
             )
             .await
-            .expect("Provider default Source should update with CAS");
+            .expect("Provider enabled state should update with CAS");
     }
 
-    async fn update_source_operation(&self, update: UpdateUpstreamSourceData) {
-        let source_id = self.current_default_source_id().await;
-        let expected_revision = self.current_source_revision(source_id).await;
+    async fn update_channel_connection(
+        &self,
+        base_url: Option<String>,
+        use_proxy: Option<bool>,
+    ) {
+        let provider = cyder_database::provider::ProviderVersionedRepository::get(
+            &self.app_state.database(),
+            self.provider_id,
+        )
+        .await
+        .expect("Provider aggregate should load");
+        let channel_config = match provider.current.channel_config.clone() {
+            ChannelConfig::Openai(mut value) => {
+                value.base_url_override = base_url.or(value.base_url_override);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::Openai(value)
+            }
+            ChannelConfig::Anthropic(mut value) => {
+                value.base_url_override = base_url.or(value.base_url_override);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::Anthropic(value)
+            }
+            ChannelConfig::Gemini(mut value) => {
+                value.base_url_override = base_url.or(value.base_url_override);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::Gemini(value)
+            }
+            ChannelConfig::OpenaiCompatible(mut value) => {
+                value.base_url = base_url.unwrap_or(value.base_url);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::OpenaiCompatible(value)
+            }
+            ChannelConfig::ResponsesCompatible(mut value) => {
+                value.base_url = base_url.unwrap_or(value.base_url);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::ResponsesCompatible(value)
+            }
+            ChannelConfig::AnthropicCompatible(mut value) => {
+                value.base_url = base_url.unwrap_or(value.base_url);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::AnthropicCompatible(value)
+            }
+            ChannelConfig::GeminiCompatible(mut value) => {
+                value.base_url = base_url.unwrap_or(value.base_url);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::GeminiCompatible(value)
+            }
+            ChannelConfig::VertexAi(mut value) => {
+                assert!(base_url.is_none(), "Vertex has no configurable API root");
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::VertexAi(value)
+            }
+        };
         self.app_state
             .admin()
             .provider
-            .update_source(
+            .update_provider(
                 self.provider_id,
-                source_id,
-                UpstreamSourceUpdateInput {
-                    expected_revision,
-                    reported_cost_profile: update.reported_cost_profile,
-                    base_url: update.base_url.map(Some),
-                    use_proxy: update.use_proxy,
-                    chat_completions_enabled: update.chat_completions_enabled,
-                    chat_completions_path_override: update.chat_completions_path_override,
-                    embeddings_enabled: update.embeddings_enabled,
-                    embeddings_path_override: update.embeddings_path_override,
-                    rerank_enabled: update.rerank_enabled,
-                    rerank_path_override: update.rerank_path_override,
-                    is_enabled: update.is_enabled,
+                ProviderUpdateInput {
+                    expected_revision: provider.root.revision,
+                    name: provider.current.name,
+                    is_enabled: provider.current.is_enabled,
+                    credential_selection_mode: provider.current.credential_selection_mode,
+                    channel_type: provider.current.channel_type,
+                    channel_config,
+                    balance_query_config: None,
                 },
             )
             .await
-            .expect("Source operation test state should publish through the Models Catalog fence");
+            .expect("Provider connection settings should update with CAS");
     }
 
-    async fn update_source_operation_unchecked_for_test(&self, update: UpdateUpstreamSourceData) {
-        let source_id = self.current_default_source_id().await;
-        let database = self.app_state.database();
-        let aggregate = cyder_database::provider::ProviderVersionedRepository::get(
-            &database,
+    async fn corrupt_channel_base_url_for_test(&self, base_url: impl AsRef<str>) {
+        let provider = cyder_database::provider::ProviderVersionedRepository::get(
+            &self.app_state.database(),
             self.provider_id,
         )
         .await
-        .expect("Provider aggregate should load for the invalid fixture");
-        let source = aggregate
-            .sources
-            .into_iter()
-            .find(|source| source.root.id == source_id)
-            .expect("invalid fixture Source should belong to Provider");
-        let draft = SourceVersionDraft {
-            is_enabled: update.is_enabled.unwrap_or(source.current.is_enabled),
-            reported_cost_profile: update
-                .reported_cost_profile
-                .unwrap_or(source.current.reported_cost_profile),
-            base_url: update.base_url.unwrap_or(source.current.base_url),
-            use_proxy: update.use_proxy.unwrap_or(source.current.use_proxy),
-            chat_completions_enabled: update
-                .chat_completions_enabled
-                .or(source.current.chat_completions_enabled),
-            chat_completions_path_override: update
-                .chat_completions_path_override
-                .unwrap_or(source.current.chat_completions_path_override),
-            embeddings_enabled: update.embeddings_enabled.or(source.current.embeddings_enabled),
-            embeddings_path_override: update
-                .embeddings_path_override
-                .unwrap_or(source.current.embeddings_path_override),
-            rerank_enabled: update.rerank_enabled.or(source.current.rerank_enabled),
-            rerank_path_override: update
-                .rerank_path_override
-                .unwrap_or(source.current.rerank_path_override),
+        .expect("Provider aggregate should load for invalid fixture");
+        let config = match &provider.current.channel_config {
+            ChannelConfig::Openai(_) | ChannelConfig::Anthropic(_) | ChannelConfig::Gemini(_) => {
+                serde_json::json!({
+                    "base_url_override": base_url.as_ref(),
+                    "use_proxy": false
+                })
+            }
+            ChannelConfig::OpenaiCompatible(_)
+            | ChannelConfig::ResponsesCompatible(_)
+            | ChannelConfig::AnthropicCompatible(_)
+            | ChannelConfig::GeminiCompatible(_) => serde_json::json!({
+                "base_url": base_url.as_ref(),
+                "use_proxy": false
+            }),
+            ChannelConfig::VertexAi(value) => serde_json::json!({
+                "project": base_url.as_ref(),
+                "location": value.location,
+                "use_proxy": false
+            }),
         };
-        let fence = self
-            .app_state
-            .catalog()
-            .begin_models_catalog_mutation()
+        let config = config.to_string();
+        self.context
+            .replace_provider_version_config_json_for_test(provider.current.id, &config)
             .await;
-        cyder_database::provider::ProviderVersionedRepository::append_source_version_unchecked_for_test(
-            &database,
-            self.provider_id,
-            source_id,
-            crate::service::id_generator::generate_id(),
-            update.updated_at,
-            draft,
-        )
-        .await
-        .expect("invalid Source Version fixture should append immutably");
-        let error = self
-            .app_state
-            .catalog()
-            .finish_models_catalog_mutation_committed(
-                fence,
-                crate::service::catalog::ModelsCatalogCommittedResource::new(
-                    "upstream_source",
-                    source_id,
-                    None,
-                ),
-            )
-            .await
-            .expect_err("terminal Models Catalog must reject the invalid Source Version");
-        assert!(error.committed);
+        self.app_state.catalog().clear_cache().await;
     }
 
     async fn update_model_unchecked_for_test(&self, update: UpdateModelData) {
@@ -567,34 +513,6 @@ impl RouterFixture {
             cyder_database::model::ModelRepository::update(&database, self.model_id, &update),
         )
         .await;
-    }
-
-    async fn retire_default_source_for_test(&self) {
-        let source_id = self.current_default_source_id().await;
-        let preview = self
-            .app_state
-            .admin()
-            .provider
-            .preview_source_impact(self.provider_id, source_id, SourceImpactAction::Delete)
-            .await
-            .expect("Source retirement should preview");
-        self.app_state
-            .admin()
-            .provider
-            .apply_source_deletion(
-                self.provider_id,
-                source_id,
-                preview
-                    .public_name_impact
-                    .as_ref()
-                    .expect("Source retirement preview should include public-name impact")
-                    .contract_version(),
-                preview
-                    .state_fingerprint
-                    .expect("Source retirement preview should include a fingerprint"),
-            )
-            .await
-            .expect("Source retirement should commit through the terminal contract");
     }
 
     async fn run_models_catalog_fixture_mutation<T, E, Fut>(
@@ -1387,7 +1305,7 @@ impl RouterFixture {
     }
 
     async fn wait_for_record(&self, expected: RequestRecordStatus) -> RequestRecordRow {
-        self.wait_for_record_for_source(self.current_default_source_id().await, expected)
+        self.wait_for_record_for_provider(self.provider_id, expected)
             .await
     }
 
@@ -1410,22 +1328,23 @@ impl RouterFixture {
                     .await
             {
                 assert_eq!(record.status, expected);
-                assert!(record.source_id.is_none());
-                assert!(record.source_profile_type.is_none());
-                assert!(record.source_selection_reason.is_none());
+                assert!(record.provider_id.is_none());
+                assert!(record.channel_type_for_test().is_none());
+                assert!(record.channel_api_selection_reason_for_test().is_none());
                 return record;
             }
             assert!(
                 Instant::now() < deadline,
-                "RequestRecord {request_id} should reach {expected:?} before deadline"
+                "RequestRecord {request_id} should reach {expected:?} before deadline; evidence writer: {:?}",
+                self.app_state.evidence_writer().snapshot()
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
-    async fn wait_for_record_for_source(
+    async fn wait_for_record_for_provider(
         &self,
-        source_id: i64,
+        provider_id: i64,
         expected: RequestRecordStatus,
     ) -> RequestRecordRow {
         let request_id = self
@@ -1436,29 +1355,43 @@ impl RouterFixture {
             .cloned()
             .expect("proxy response should have a canonical request id");
         let deadline = Instant::now() + WAIT_TIMEOUT;
+        let mut last_read_error = None;
         loop {
             self.app_state.flush_request_records().await;
-            if let Ok(record) =
-                RequestRecordRepository::get_by_request_id(&self.app_state.database(), &request_id)
-                    .await
+            match RequestRecordRepository::get_by_request_id(
+                &self.app_state.database(),
+                &request_id,
+            )
+            .await
             {
-                assert_eq!(record.status, expected);
-                assert_eq!(record.source_id, Some(source_id));
-                assert!(record.source_profile_type.is_some());
-                if expected == RequestRecordStatus::Success {
-                    assert!(record.upstream_request_target.is_some());
+                Ok(record) => {
+                    assert_eq!(record.status, expected);
+                    assert_eq!(record.provider_id, Some(provider_id));
+                    if expected == RequestRecordStatus::Success {
+                        assert!(record.channel_type_for_test().is_some());
+                        assert!(record.actual_upstream_url_for_test().is_some());
+                    }
+                    if record.channel_type_for_test().is_some() {
+                        assert!(matches!(
+                            record.channel_api_selection_reason_for_test(),
+                            Some(
+                                cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi
+                                    | cyder_domain::request_evidence::ChannelApiSelectionReason::LowestLoss
+                                    | cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
+                                    | cyder_domain::request_evidence::ChannelApiSelectionReason::ChannelDefault
+                            )
+                        ));
+                    } else {
+                        assert!(record.channel_api_selection_reason_for_test().is_none());
+                    }
+                    return record;
                 }
-                assert!(matches!(
-                    record.source_selection_reason.as_deref(),
-                    Some(
-                        "protocol_match" | "provider_default_transform" | "model_default_transform"
-                    )
-                ));
-                return record;
+                Err(error) => last_read_error = Some(format!("{error:?}")),
             }
             assert!(
                 Instant::now() < deadline,
-                "RequestRecord {request_id} should reach {expected:?} before deadline"
+                "RequestRecord {request_id} should reach {expected:?} before deadline; last read error: {last_read_error:?}; evidence writer: {:?}",
+                self.app_state.evidence_writer().snapshot()
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1590,8 +1523,6 @@ async fn assert_initial_cost_evidence(
     app_state: &AppState,
     record: &RequestRecordRow,
     expected_status: RatingStatus,
-    expected_reported_profile: ReportedCostProfile,
-    expected_reported_state: ReportedCostState,
     case_name: &str,
 ) {
     let cost_fact = CostFactRepository::load(&app_state.database(), record.internal_record_id())
@@ -1603,29 +1534,6 @@ async fn assert_initial_cost_evidence(
         expected_status,
         "{case_name}: local rating status"
     );
-    let reported =
-        ReportedCostEvidenceRepository::load(&app_state.database(), record.internal_record_id())
-            .await
-            .expect("reported cost evidence should load");
-    if expected_reported_profile == ReportedCostProfile::None {
-        assert_eq!(expected_reported_state, ReportedCostState::Absent);
-        assert!(
-            reported.is_none(),
-            "{case_name}: an unprofiled Source must not invent reported-cost evidence"
-        );
-    } else {
-        let reported = reported.expect("a profiled request must persist reported-cost evidence");
-        assert_eq!(
-            reported.evidence.profile(),
-            expected_reported_profile,
-            "{case_name}: reported producer profile"
-        );
-        assert_eq!(
-            reported.evidence.state(),
-            expected_reported_state,
-            "{case_name}: reported producer state"
-        );
-    }
     let projection = CostAnalysisRepository::load_projection(
         &app_state.database(),
         record.internal_record_id(),
@@ -1639,32 +1547,10 @@ async fn assert_initial_cost_evidence(
         .as_str()
         .unwrap()
         .to_string();
-    let expected_reported_profile = serde_json::to_value(expected_reported_profile)
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string();
-    let expected_reported_state = if expected_reported_profile == "NONE" {
-        "NOT_CONFIGURED".to_string()
-    } else {
-        serde_json::to_value(expected_reported_state)
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
     assert_eq!(
         projection.parent.rating_status.as_deref(),
         Some(expected_rating_status.as_str()),
         "{case_name}: projected rating status"
-    );
-    assert_eq!(
-        projection.measure.reported_profile, expected_reported_profile,
-        "{case_name}: projected reported profile"
-    );
-    assert_eq!(
-        projection.measure.reported_state, expected_reported_state,
-        "{case_name}: projected reported state"
     );
 }
 
@@ -1687,13 +1573,6 @@ async fn assert_pre_dispatch_has_no_cost_evidence(
             .is_none(),
         "{case_name}: no pre-dispatch CostFact"
     );
-    assert!(
-        ReportedCostEvidenceRepository::load(&app_state.database(), record.internal_record_id())
-            .await
-            .expect("pre-dispatch reported cost lookup should succeed")
-            .is_none(),
-        "{case_name}: no pre-dispatch reported cost evidence"
-    );
     let projection = CostAnalysisRepository::load_projection(
         &app_state.database(),
         record.internal_record_id(),
@@ -1705,11 +1584,6 @@ async fn assert_pre_dispatch_has_no_cost_evidence(
     assert!(!projection.parent.upstream_dispatched, "{case_name}");
     assert_eq!(projection.parent.rating_status, None, "{case_name}");
     assert_eq!(projection.parent.usage_billability, None, "{case_name}");
-    assert_eq!(projection.measure.reported_profile, "NONE", "{case_name}");
-    assert_eq!(
-        projection.measure.reported_state, "NOT_CONFIGURED",
-        "{case_name}"
-    );
 }
 
 async fn wait_for_evidence_writer_gauges(

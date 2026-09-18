@@ -559,14 +559,14 @@ async fn background_limit_reserves_capacity_for_foreground() {
 }
 
 #[tokio::test]
-#[ignore = "requires the destructive dedicated R3.22 PostgreSQL 17 database"]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved() {
-    const DATABASE_URL_ENV: &str = "CYDER_R322_POSTGRES_SMOKE_URL";
-    const DATABASE_NAME: &str = "cyder_r322_async_boundary";
-    const DATABASE_USER: &str = "cyder_r322";
+    const DATABASE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const DATABASE_NAME: &str = "cyder_schema_test";
+    const DATABASE_USER: &str = "postgres";
 
     let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{DATABASE_URL_ENV} must point to the dedicated R3.22 PostgreSQL 17 database")
+        panic!("{DATABASE_URL_ENV} must point to the dedicated PostgreSQL 17 database")
     });
     let version = TestDatabase::reset_dedicated_postgres17_schema(
         &database_url,
@@ -684,14 +684,14 @@ async fn postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved(
 }
 
 #[tokio::test]
-#[ignore = "requires the destructive dedicated R4.2 PostgreSQL 17 database"]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_background_capacity_four_preserves_foreground_fairness() {
-    const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
-    const DATABASE_NAME: &str = "cyder_r42_migration_test";
-    const DATABASE_USER: &str = "cyder_r42_test";
+    const DATABASE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const DATABASE_NAME: &str = "cyder_schema_test";
+    const DATABASE_USER: &str = "postgres";
 
     let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{DATABASE_URL_ENV} must point to the dedicated R4.2 PostgreSQL 17 database")
+        panic!("{DATABASE_URL_ENV} must point to the dedicated PostgreSQL 17 database")
     });
     let version = TestDatabase::reset_dedicated_postgres17_schema(
         &database_url,

@@ -65,7 +65,7 @@ later successful scrape.
   Use `cyder_api_process_start_time_seconds` to identify the process boundary.
 - No collector reads, replays, or repairs database rollups. Starting a new
   AppState against an existing database does not recreate prior request, Usage,
-  Cost, Transform, or Provider/Source samples.
+  Cost, Transform, or Provider/Channel-API samples.
 - Fixed business label sets are created only by a real observation. Missing
   facts and unknown optional Runtime values are absent, not zero.
 - A domain-known quantity or amount of zero creates a real zero sample. Fixed
@@ -92,9 +92,9 @@ All names use the `cyder_api_` prefix. Counter names below include the final
 | `cyder_api_proxy_request_errors_total` | Counter | `downstream_protocol,stage,error_code` | Error terminal observations only |
 | `cyder_api_proxy_request_duration_seconds` | Histogram | `downstream_protocol,operation,status` | Full request lifetime, including streaming lifetime |
 | `cyder_api_proxy_requests_in_flight` | Gauge | `downstream_protocol` | Live outer-surface requests; completion or the Context drop backstop releases it |
-| `cyder_api_provider_source_requests_total` | Counter | `provider_id,source_id,result` | Terminal requests after a physical target exists |
-| `cyder_api_provider_source_errors_total` | Counter | `provider_id,source_id,error_code` | Error terminal requests after a physical target exists |
-| `cyder_api_provider_source_request_duration_seconds` | Histogram | `provider_id,source_id` | Full target-bound request lifetime |
+| `cyder_api_provider_channel_api_requests_total` | Counter | `provider_id,channel_type,api_id,result` | Terminal requests after a frozen Provider Channel API target exists |
+| `cyder_api_provider_channel_api_errors_total` | Counter | `provider_id,channel_type,api_id,error_code` | Error terminal requests after a frozen Provider Channel API target exists |
+| `cyder_api_provider_channel_api_request_duration_seconds` | Histogram | `provider_id,channel_type,api_id` | Full target-bound request lifetime |
 
 `operation` is one of `generation`, `embedding`, `rerank`, `count_tokens`,
 `models_list`, or the pre-routing value `unresolved`. `status` and `result` are
@@ -104,20 +104,19 @@ stream mode, response visibility, API Key, Provider Credential, Model, Logical M
 request identity, names, URLs, and arbitrary input are not labels.
 
 Recording-failure `component` is restricted to `prometheus`, `proxy`,
-`provider_source`, `usage`, `cost`, `governance`, `transform`,
-`evidence_writer`, `artifact_writer`, `database_runtime`, or
+`provider_api`, `usage`, `cost`, `governance`, `transform`, or
 `metrics_reconciliation`.
 
 Both request-duration Histograms use explicit buckets at 0.025, 0.05, 0.1,
 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, and 600 seconds.
 
-### Provider/Source series budgets
+### Provider/Channel-API series budgets
 
 The three entity families have independent, non-configurable limits of 4096
 actual series per process:
 
 - request and error label sets cost one series;
-- one duration `(provider_id,source_id)` label set costs 17 series: 14 explicit
+- one duration `(provider_id,channel_type,api_id)` label set costs 17 series: 14 explicit
   buckets, `+Inf`, sum, and count;
 - updating an existing label set consumes no additional budget;
 - when a new label set would exceed its family budget, it is rejected and the
@@ -125,7 +124,8 @@ actual series per process:
   detail for the remainder of the process;
 - the other entity families and all global metrics continue normally.
 
-Only positive decimal Provider and Source IDs are dynamic labels. There is no
+Only positive decimal Provider IDs are dynamic labels; Channel types and API
+IDs come from the closed code-owned definition registry. There is no
 Top N, LRU, eviction, silent truncation, runtime budget setting, or recovery
 before process restart.
 

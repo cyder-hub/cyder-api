@@ -255,11 +255,11 @@ impl From<OpenAiRequestPayload> for UnifiedRequest {
                     content.retain(|p| !matches!(p, UnifiedContentPart::Text { .. }));
 
                     content.push(UnifiedContentPart::ToolResult(
-                        UnifiedToolResult::from_legacy_content(
+                        UnifiedToolResult {
                             tool_call_id,
-                            msg.name,
-                            result_content,
-                        ),
+                            name: msg.name,
+                            output: UnifiedToolResultOutput::Text { text: result_content },
+                        },
                     ));
                 }
 

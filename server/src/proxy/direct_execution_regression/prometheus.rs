@@ -60,7 +60,7 @@ fn assert_descriptor_and_label_allowlist(body: &str) {
         "cyder_api_process_",
         "cyder_api_prometheus_",
         "cyder_api_proxy_",
-        "cyder_api_provider_source_",
+        "cyder_api_provider_channel_api_",
         "cyder_api_usage_",
         "cyder_api_cost_",
         "cyder_api_governance_",
@@ -73,6 +73,7 @@ fn assert_descriptor_and_label_allowlist(body: &str) {
     ];
     const ALLOWED_LABELS: &[&str] = &[
         "amount_kind",
+        "api_id",
         "backend",
         "billability",
         "billing_mode",
@@ -92,12 +93,12 @@ fn assert_descriptor_and_label_allowlist(body: &str) {
         "operation",
         "outcome",
         "provider_id",
+        "channel_type",
         "rating_status",
         "reason",
         "result",
         "segment",
         "source",
-        "source_id",
         "stage",
         "state",
         "status",
@@ -200,14 +201,22 @@ fn r82_prometheus_four_protocol_http_exposition_matches_real_proxy_and_evidence(
                     "{case_name}: {name}\n{body}"
                 );
             }
+            let selected_api = record
+                .target
+                .as_ref()
+                .and_then(|target| target.channel_api.as_ref())
+                .expect("successful proxy record should freeze one Channel API")
+                .identity
+                .api();
             let entity_labels = vec![
                 format!("provider_id=\"{}\"", router.provider_id),
-                format!("source_id=\"{}\"", router.source_id),
+                format!("channel_type=\"{}\"", selected_api.channel_type.as_str()),
+                format!("api_id=\"{}\"", selected_api.api_id.as_str()),
             ];
             assert_eq!(
                 metric_sum(
                     &body,
-                    "cyder_api_provider_source_requests_total",
+                    "cyder_api_provider_channel_api_requests_total",
                     &entity_labels,
                 ),
                 1.0,
@@ -216,7 +225,7 @@ fn r82_prometheus_four_protocol_http_exposition_matches_real_proxy_and_evidence(
             assert_eq!(
                 metric_sum(
                     &body,
-                    "cyder_api_provider_source_request_duration_seconds_count",
+                    "cyder_api_provider_channel_api_request_duration_seconds_count",
                     &entity_labels,
                 ),
                 1.0,
@@ -288,7 +297,7 @@ fn r82_prometheus_four_protocol_http_exposition_matches_real_proxy_and_evidence(
                     "cyder_api_usage_facts_total{",
                     "cyder_api_cost_facts_total{",
                     "cyder_api_transform_segment_outcomes_total{",
-                    "cyder_api_provider_source_requests_total{",
+                    "cyder_api_provider_channel_api_requests_total{",
                 ] {
                     assert!(
                         !reset_body.contains(absent),

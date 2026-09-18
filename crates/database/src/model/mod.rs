@@ -19,21 +19,6 @@ pub use versioned_write::{ModelVersionedWriteError, ModelVersionedWriter};
 
 use serde::Serialize;
 
-#[derive(Deserialize, Debug, Clone)]
-pub struct NewModel {
-    pub id: i64,
-    pub provider_id: i64,
-    pub model_name: String,
-    pub real_model_name: Option<String>,
-    pub model_kind: ModelKind,
-    pub source_selection_mode: String,
-    pub billing_mode: BillingMode,
-    pub is_enabled: bool,
-    pub is_direct_access_enabled: bool,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
 #[derive(Deserialize, Debug, Default, Clone)]
 pub struct UpdateModelData {
     pub model_name: Option<String>,
@@ -52,7 +37,6 @@ pub(crate) struct ModelDb {
     model_name: String,
     real_model_name: String,
     model_kind: DbModelKind,
-    source_selection_mode: String,
     billing_mode: DbBillingMode,
     deleted_at: Option<i64>,
     is_enabled: bool,
@@ -71,7 +55,6 @@ impl ModelDb {
             model_name: self.model_name,
             real_model_name: Some(self.real_model_name),
             model_kind: self.model_kind.into(),
-            source_selection_mode: self.source_selection_mode,
             billing_mode: self.billing_mode.into(),
             deleted_at: self.deleted_at,
             is_enabled: self.is_enabled,
@@ -95,7 +78,6 @@ macro_rules! model_projection {
             model_version::dsl::public_name,
             model_version::dsl::upstream_model_name,
             model::dsl::model_kind,
-            model_version::dsl::source_selection_mode,
             model::dsl::billing_mode,
             model::dsl::deleted_at,
             model_version::dsl::is_enabled,
@@ -247,41 +229,6 @@ impl ModelRepository {
             .await
     }
 
-    pub async fn create_with_source_config(
-        database: &DatabaseRuntime,
-        provider_id_val: i64,
-        model_name_val: &str,
-        real_model_name_val: Option<&str>,
-        model_kind_val: ModelKind,
-        billing_mode_val: BillingMode,
-        is_enabled_val: bool,
-        source_config: Option<&cyder_domain::model::ModelSourceConfig>,
-    ) -> DbResult<Model> {
-        let now = Utc::now().timestamp_millis();
-        let source_selection_mode = source_config
-            .map(|config| config.source_selection_mode.clone())
-            .unwrap_or_else(|| "INHERIT_ALL".to_string());
-        let new_model = NewModel {
-            id: database.id_generator().generate_id(),
-            provider_id: provider_id_val,
-            model_name: model_name_val.to_string(),
-            real_model_name: real_model_name_val.map(str::to_string),
-            model_kind: model_kind_val,
-            source_selection_mode,
-            billing_mode: billing_mode_val,
-            is_enabled: is_enabled_val,
-            is_direct_access_enabled: true,
-            created_at: now,
-            updated_at: now,
-        };
-        crate::model_source_binding::ModelSourceBindingRepository::create_model_with_config(
-            database,
-            &new_model,
-            source_config,
-        )
-        .await
-    }
-
     pub async fn update(
         database: &DatabaseRuntime,
         id_value: i64,
@@ -310,7 +257,6 @@ impl ModelRepository {
                                         model_version::dsl::version_no,
                                         model_version::dsl::public_name,
                                         model_version::dsl::upstream_model_name,
-                                        model_version::dsl::source_selection_mode,
                                         model_version::dsl::is_enabled,
                                         model_version::dsl::direct_access_enabled,
                                     ));
@@ -321,7 +267,6 @@ impl ModelRepository {
                                 version_no,
                                 current_public_name,
                                 current_upstream_name,
-                                source_selection_mode,
                                 current_enabled,
                                 current_direct_access,
                             ) = diesel_async::RunQueryDsl::first::<(
@@ -329,7 +274,6 @@ impl ModelRepository {
                                 i64,
                                 DbBillingMode,
                                 i64,
-                                String,
                                 String,
                                 String,
                                 bool,
@@ -347,6 +291,14 @@ impl ModelRepository {
                                 Some(None) => public_name.clone(),
                                 None => current_upstream_name.clone(),
                             };
+                            let upstream_model_name =
+                                cyder_domain::model::normalize_initial_upstream_name(
+                                    &public_name,
+                                    Some(&upstream_model_name),
+                                )
+                                .map_err(|error| {
+                                    PersistenceError::ParamInvalid(Some(error.to_string()))
+                                })?;
                             let is_enabled = data.is_enabled.unwrap_or(current_enabled);
                             let direct_access_enabled = data
                                 .is_direct_access_enabled
@@ -372,68 +324,16 @@ impl ModelRepository {
                                     "model revision overflow".to_string(),
                                 ))
                             })?;
+                            let next_version_no = if execution_changed {
+                                Some(version_no.checked_add(1).ok_or_else(|| {
+                                    PersistenceError::ParamInvalid(Some(
+                                        "model version number overflow".to_string(),
+                                    ))
+                                })?)
+                            } else {
+                                None
+                            };
                             let current_version_id = if execution_changed {
-                                let next_version_no =
-                                    version_no.checked_add(1).ok_or_else(|| {
-                                        PersistenceError::ParamInvalid(Some(
-                                            "model version number overflow".to_string(),
-                                        ))
-                                    })?;
-                                diesel_async::RunQueryDsl::execute(
-                                    diesel::insert_into(model_version::table).values((
-                                        model_version::dsl::id.eq(new_version_id),
-                                        model_version::dsl::model_id.eq(id_value),
-                                        model_version::dsl::provider_id.eq(provider_id),
-                                        model_version::dsl::version_no.eq(next_version_no),
-                                        model_version::dsl::public_name.eq(&public_name),
-                                        model_version::dsl::upstream_model_name
-                                            .eq(&upstream_model_name),
-                                        model_version::dsl::source_selection_mode
-                                            .eq(&source_selection_mode),
-                                        model_version::dsl::is_enabled.eq(is_enabled),
-                                        model_version::dsl::direct_access_enabled
-                                            .eq(direct_access_enabled),
-                                        model_version::dsl::created_at.eq(current_time),
-                                    )),
-                                    &mut *conn,
-                                )
-                                .await
-                                .map_err(PersistenceError::from)?;
-                                let bindings = diesel_async::RunQueryDsl::load::<(i64, i64, bool)>(
-                                    model_version_source_binding::table
-                                        .inner_join(model::table.on(
-                                            model::dsl::current_version_id.eq(
-                                                model_version_source_binding::dsl::model_version_id,
-                                            ),
-                                        ))
-                                        .filter(model::dsl::id.eq(id_value))
-                                        .select((
-                                            model_version_source_binding::dsl::provider_id,
-                                            model_version_source_binding::dsl::source_id,
-                                            model_version_source_binding::dsl::is_default,
-                                        )),
-                                    &mut *conn,
-                                )
-                                .await
-                                .map_err(PersistenceError::from)?;
-                                for (binding_provider_id, source_id, is_default) in bindings {
-                                    diesel_async::RunQueryDsl::execute(
-                                        diesel::insert_into(model_version_source_binding::table)
-                                            .values((
-                                                model_version_source_binding::dsl::model_version_id
-                                                    .eq(new_version_id),
-                                                model_version_source_binding::dsl::provider_id
-                                                    .eq(binding_provider_id),
-                                                model_version_source_binding::dsl::source_id
-                                                    .eq(source_id),
-                                                model_version_source_binding::dsl::is_default
-                                                    .eq(is_default),
-                                            )),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(PersistenceError::from)?;
-                                }
                                 new_version_id
                             } else {
                                 diesel_async::RunQueryDsl::first::<i64>(
@@ -449,11 +349,12 @@ impl ModelRepository {
                                 diesel::update(
                                     model::table
                                         .filter(model::dsl::id.eq(id_value))
-                                        .filter(model::dsl::revision.eq(revision)),
+                                        .filter(model::dsl::revision.eq(revision))
+                                        .filter(model::dsl::deleted_at.is_null()),
                                 )
                                 .set((
                                     model::dsl::current_version_id.eq(current_version_id),
-                                    model::dsl::current_public_name.eq(public_name),
+                                    model::dsl::current_public_name.eq(&public_name),
                                     model::dsl::billing_mode.eq(billing_mode),
                                     model::dsl::revision.eq(next_revision),
                                     model::dsl::updated_at.eq(current_time),
@@ -466,6 +367,26 @@ impl ModelRepository {
                                 return Err(PersistenceError::DatabaseFatal(Some(
                                     "model revision changed during update".to_string(),
                                 )));
+                            }
+                            if let Some(next_version_no) = next_version_no {
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::insert_into(model_version::table).values((
+                                        model_version::dsl::id.eq(new_version_id),
+                                        model_version::dsl::model_id.eq(id_value),
+                                        model_version::dsl::provider_id.eq(provider_id),
+                                        model_version::dsl::version_no.eq(next_version_no),
+                                        model_version::dsl::public_name.eq(&public_name),
+                                        model_version::dsl::upstream_model_name
+                                            .eq(&upstream_model_name),
+                                        model_version::dsl::is_enabled.eq(is_enabled),
+                                        model_version::dsl::direct_access_enabled
+                                            .eq(direct_access_enabled),
+                                        model_version::dsl::created_at.eq(current_time),
+                                    )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(PersistenceError::from)?;
                             }
                             Ok(())
                         })
@@ -643,7 +564,6 @@ impl ModelRepository {
                                 model_version::dsl::public_name,
                                 model_version::dsl::upstream_model_name,
                                 model::dsl::model_kind,
-                                model_version::dsl::source_selection_mode,
                                 model::dsl::billing_mode,
                                 model_version::dsl::is_enabled,
                                 model_version::dsl::direct_access_enabled,
@@ -658,7 +578,6 @@ impl ModelRepository {
                             String,
                             String,
                             DbModelKind,
-                            String,
                             DbBillingMode,
                             bool,
                             bool,
@@ -683,7 +602,6 @@ impl ModelRepository {
                                     model_name,
                                     real_model_name,
                                     model_kind,
-                                    source_selection_mode,
                                     billing_mode,
                                     is_enabled,
                                     is_direct_access_enabled,
@@ -697,7 +615,6 @@ impl ModelRepository {
                                     model_name,
                                     real_model_name: Some(real_model_name),
                                     model_kind: model_kind.into(),
-                                    source_selection_mode,
                                     billing_mode: billing_mode.into(),
                                     is_enabled,
                                     is_direct_access_enabled,
@@ -710,7 +627,7 @@ impl ModelRepository {
             .await
     }
 
-    /// Creates a new model record.
+    /// Creates a Provider-owned model and its immutable initial version.
     pub async fn create(
         database: &DatabaseRuntime,
         provider_id_val: i64,
@@ -720,17 +637,109 @@ impl ModelRepository {
         billing_mode_val: BillingMode,
         is_enabled_val: bool,
     ) -> DbResult<Model> {
-        Self::create_with_source_config(
-            database,
-            provider_id_val,
+        let now = Utc::now().timestamp_millis();
+        let model_id = database.id_generator().generate_id();
+        let upstream_model_name = cyder_domain::model::normalize_initial_upstream_name(
             model_name_val,
             real_model_name_val,
-            model_kind_val,
-            billing_mode_val,
-            is_enabled_val,
-            None,
         )
-        .await
+        .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
+        let aggregate = cyder_domain::model::VersionedModelAggregate {
+            root: cyder_domain::model::ModelRoot {
+                id: model_id,
+                provider_id: provider_id_val,
+                current_version_id: model_id,
+                current_public_name: model_name_val.to_owned(),
+                model_kind: model_kind_val,
+                billing_mode: billing_mode_val,
+                current_rate_card_id: None,
+                revision: 0,
+                deleted_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+            current: cyder_domain::model::ModelVersion {
+                id: model_id,
+                model_id,
+                provider_id: provider_id_val,
+                version_no: 1,
+                public_name: model_name_val.to_owned(),
+                upstream_model_name,
+                is_enabled: is_enabled_val,
+                direct_access_enabled: true,
+                created_at: now,
+            },
+        };
+        aggregate
+            .validate()
+            .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let owner = diesel_async::RunQueryDsl::first::<i64>(
+                                provider::table
+                                    .filter(provider::dsl::id.eq(provider_id_val))
+                                    .filter(provider::dsl::deleted_at.is_null())
+                                    .select(provider::dsl::id),
+                                &mut *conn,
+                            )
+                            .await
+                            .optional()
+                            .map_err(PersistenceError::from)?;
+                            if owner.is_none() {
+                                return Err(PersistenceError::ParamInvalid(Some(
+                                    "Model Provider is missing or deleted".into(),
+                                )));
+                            }
+                            let root = &aggregate.root;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(model::table).values((
+                                    model::dsl::id.eq(root.id),
+                                    model::dsl::provider_id.eq(root.provider_id),
+                                    model::dsl::current_version_id.eq(root.current_version_id),
+                                    model::dsl::current_public_name.eq(&root.current_public_name),
+                                    model::dsl::model_kind.eq(DbModelKind::from(root.model_kind)),
+                                    model::dsl::billing_mode
+                                        .eq(DbBillingMode::from(root.billing_mode)),
+                                    model::dsl::current_rate_card_id.eq(None::<i64>),
+                                    model::dsl::revision.eq(0_i64),
+                                    model::dsl::created_at.eq(now),
+                                    model::dsl::updated_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            let version = &aggregate.current;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(model_version::table).values((
+                                    model_version::dsl::id.eq(version.id),
+                                    model_version::dsl::model_id.eq(version.model_id),
+                                    model_version::dsl::provider_id.eq(version.provider_id),
+                                    model_version::dsl::version_no.eq(1_i64),
+                                    model_version::dsl::public_name.eq(&version.public_name),
+                                    model_version::dsl::upstream_model_name
+                                        .eq(&version.upstream_model_name),
+                                    model_version::dsl::is_enabled.eq(version.is_enabled),
+                                    model_version::dsl::direct_access_enabled
+                                        .eq(version.direct_access_enabled),
+                                    model_version::dsl::created_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            Ok::<(), PersistenceError>(())
+                        })
+                        .await
+                    })
+                })
+            })
+            .await?;
+        Self::get_by_id(database, model_id).await
     }
 }
 

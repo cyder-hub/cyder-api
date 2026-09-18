@@ -8,26 +8,6 @@ use cyder_domain::cost::{
 use cyder_domain::credit::AccountCurrency;
 
 #[test]
-fn decimal_ratio_is_exactly_formatted_without_float() {
-    assert_eq!(decimal_ratio(1, 2), "0.5");
-    assert_eq!(decimal_ratio(-1, 4), "-0.25");
-    assert_eq!(decimal_ratio(2, 1), "2");
-}
-
-#[test]
-fn missing_local_fact_is_explicitly_incomparable() {
-    assert_eq!(
-        compare_costs(None, None),
-        CostComparison {
-            state: CostComparisonState::Incomparable,
-            difference_picos: None,
-            difference_ratio: None,
-            reason: Some(CostComparisonReason::LocalNotRated),
-        }
-    );
-}
-
-#[test]
 fn settlement_view_projects_the_terminal_account_conversion_evidence() {
     let view = CreditSettlementView::from_persisted(PersistedCreditSettlement {
         request_record_id: 8,

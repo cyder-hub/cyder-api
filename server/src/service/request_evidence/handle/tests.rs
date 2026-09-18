@@ -11,14 +11,16 @@ use {
         TestDatabase as DatabaseFixture, error::PersistenceError,
         request_record::RequestRecordRepository, runtime::DatabaseWorkload,
     },
-    cyder_domain::enums::{
-        ModelKind, ProxyErrorCode, RequestRecordStatus, UpstreamProfileType, UpstreamProtocol,
-    },
+    cyder_domain::enums::{ModelKind, ProxyErrorCode, RequestRecordStatus, UpstreamProtocol},
+    cyder_domain::request_patch::evaluate_request_patch_variants_for_channel,
     cyder_domain::{
-        request_evidence::{
-            AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV3, DiagnosticEventKindV3,
-            normalize_url,
+        channel::{
+            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
+            ChannelCredentialForm, ChannelType, FrozenChannelApiIdentity,
+            FrozenChannelApiIdentityInput,
         },
+        provider::ProviderCredentialSummary,
+        request_evidence::{AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV4, normalize_url},
         usage::{UsageBillability, UsageCompleteness},
     },
     cyder_transform::{TransformDiagnosticCollector, TransformDiagnosticFact, transform_failure},
@@ -125,51 +127,154 @@ fn metered_start(request_id: &str, operation: RequestOperation) -> RequestEviden
     start
 }
 
-fn metered_target(_id: i64, protocol: UpstreamProtocol, model_kind: ModelKind) -> TargetSnapshot {
+fn frozen_channel_api(
+    identity_ordinal: i64,
+    protocol: UpstreamProtocol,
+    operation: RequestOperation,
+) -> FrozenChannelApiIdentity {
+    let (channel_type, api_id, request_contract) = match (protocol, operation) {
+        (UpstreamProtocol::Openai, RequestOperation::Generation) => (
+            ChannelType::Openai,
+            ChannelApiId::ChatCompletions,
+            ApiRequestContractId::ChatCompletions,
+        ),
+        (UpstreamProtocol::Responses, RequestOperation::Generation) => (
+            ChannelType::Openai,
+            ChannelApiId::Responses,
+            ApiRequestContractId::Responses,
+        ),
+        (UpstreamProtocol::Anthropic, RequestOperation::Generation) => (
+            ChannelType::Anthropic,
+            ChannelApiId::Messages,
+            ApiRequestContractId::AnthropicMessages,
+        ),
+        (UpstreamProtocol::Gemini, RequestOperation::Generation) => (
+            ChannelType::Gemini,
+            ChannelApiId::GenerateContent,
+            ApiRequestContractId::GeminiGenerateContent,
+        ),
+        (UpstreamProtocol::Openai, RequestOperation::Embedding) => (
+            ChannelType::Openai,
+            ChannelApiId::Embeddings,
+            ApiRequestContractId::OpenaiEmbeddings,
+        ),
+        (UpstreamProtocol::Openai, RequestOperation::Rerank) => (
+            ChannelType::OpenaiCompatible,
+            ChannelApiId::Rerank,
+            ApiRequestContractId::CompatibleRerank,
+        ),
+        (UpstreamProtocol::Gemini, RequestOperation::CountTokens) => (
+            ChannelType::Gemini,
+            ChannelApiId::CountTokens,
+            ApiRequestContractId::GeminiCountTokens,
+        ),
+        pair => panic!("unsupported test Channel API pair: {pair:?}"),
+    };
+    let identity_offset = (identity_ordinal - 1) * 10;
+    FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+        provider_id: 201,
+        provider_version_id: 202 + identity_offset,
+        model_id: 301,
+        model_version_id: 302 + identity_offset,
+        api: ChannelApiIdentity {
+            channel_type,
+            api_id,
+        },
+        request_contract,
+        rules_version: CHANNEL_RULES_VERSION,
+    })
+    .expect("test Channel API identity should be valid")
+}
+
+fn metered_target(
+    id: i64,
+    protocol: UpstreamProtocol,
+    model_kind: ModelKind,
+    operation: RequestOperation,
+) -> TargetSnapshot {
+    let identity = frozen_channel_api(id, protocol, operation);
+    let credential = ProviderCredentialSummary {
+        id: 501,
+        provider_id: identity.provider_id(),
+        credential_form: ChannelCredentialForm::ApiKey,
+        description: None,
+        key_prefix: "sk-test".to_string(),
+        key_last4: "test".to_string(),
+        is_enabled: true,
+        created_at: 1,
+        updated_at: 1,
+    };
+    let request_patch = identity.request_contract().accepts_patch().then(|| {
+        FrozenRequestPatchSnapshot::capture(
+            identity,
+            &evaluate_request_patch_variants_for_channel(
+                &[],
+                identity.provider_id(),
+                identity.api().channel_type,
+                identity.request_contract(),
+                Some(identity.model_id()),
+                None,
+            ),
+        )
+        .expect("empty four-layer Patch evaluation should freeze")
+    });
     TargetSnapshot {
         provider: ProviderSnapshot {
-            id: 201,
-            version_id: 202,
+            id: identity.provider_id(),
+            version_id: identity.provider_version_id(),
             provider_key: "provider-key".to_string(),
             name: "deleted-later-provider".to_string(),
         },
         model: ModelSnapshot {
-            id: 301,
-            version_id: 302,
+            id: identity.model_id(),
+            version_id: identity.model_version_id(),
             name: "gateway-model".to_string(),
             real_model_name: "upstream-model".to_string(),
             model_kind,
         },
-        source: Some(SourceSnapshot {
-            id: 401,
-            version_id: 402,
-            profile_type: match protocol {
-                UpstreamProtocol::Openai => UpstreamProfileType::Openai,
-                UpstreamProtocol::Responses => UpstreamProfileType::Responses,
-                UpstreamProtocol::Anthropic => UpstreamProfileType::Anthropic,
-                UpstreamProtocol::Gemini => UpstreamProfileType::Gemini,
-            },
-            base_url: normalize_url("https://upstream.example/v1"),
-            upstream_protocol: protocol,
-            selection_reason: SourceSelectionReason::ProtocolMatch,
-            provider_credential: None,
-        }),
+        channel_api: Some(
+            SelectedChannelApiSnapshot::try_new(
+                identity,
+                ChannelApiSelectionReason::ProtocolMatch,
+                Some(&credential),
+                request_patch,
+            )
+            .expect("test Channel API selection should be valid"),
+        ),
     }
 }
 
 fn freeze_test_dispatch_cost(
     handle: &RequestEvidenceHandle,
     profile: UsageProducerProfile,
-    _target_id: i64,
+    target_id: i64,
 ) {
-    assert!(handle.begin_reported_cost_observation(ReportedCostProfile::None));
+    let (protocol, operation) = match profile {
+        UsageProducerProfile::OpenAiGeneration => {
+            (UpstreamProtocol::Openai, RequestOperation::Generation)
+        }
+        UsageProducerProfile::OpenAiEmbedding => {
+            (UpstreamProtocol::Openai, RequestOperation::Embedding)
+        }
+        UsageProducerProfile::OpenAiRerank => (UpstreamProtocol::Openai, RequestOperation::Rerank),
+        UsageProducerProfile::ResponsesGeneration => {
+            (UpstreamProtocol::Responses, RequestOperation::Generation)
+        }
+        UsageProducerProfile::AnthropicGeneration => {
+            (UpstreamProtocol::Anthropic, RequestOperation::Generation)
+        }
+        UsageProducerProfile::GeminiGeneration => {
+            (UpstreamProtocol::Gemini, RequestOperation::Generation)
+        }
+        UsageProducerProfile::GeminiCountTokens => {
+            (UpstreamProtocol::Gemini, RequestOperation::CountTokens)
+        }
+    };
     let context = if profile.billability() == UsageBillability::Billable {
         Some(
             RatingContextSnapshot::try_new(
                 1_700_000_000_001,
-                201,
-                301,
-                401,
+                frozen_channel_api(target_id, protocol, operation),
                 None,
                 None,
                 None,
@@ -211,6 +316,7 @@ fn prepared_metered_handle(
         target_id,
         UpstreamProtocol::Openai,
         ModelKind::Chat,
+        RequestOperation::Generation,
     )));
     assert!(handle.record_upstream_request(
         Some("POST".to_string()),
@@ -277,39 +383,6 @@ async fn wait_for_writer_snapshot(
 }
 
 #[tokio::test]
-async fn reported_cost_observation_is_profile_scoped_and_single_assignment() {
-    let database =
-        TestDatabase::new_sqlite_default("request-evidence-reported-cost-observation.sqlite").await;
-    let handle = RequestEvidenceHandle::try_new(
-        Arc::new(EvidenceWriter::new(database.runtime())),
-        start("8f1cc9e5-12f7-45eb-a020-71a0b742fef8"),
-    )
-    .expect("handle should construct");
-    assert!(handle.begin_reported_cost_observation(ReportedCostProfile::OpenrouterUsageCostUsd));
-    assert!(!handle.begin_reported_cost_observation(ReportedCostProfile::None));
-
-    let observation = cyder_transform::observe_non_stream_body(
-        ReportedCostProfile::OpenrouterUsageCostUsd,
-        br#"{"usage":{"cost":0.5}}"#,
-        1_700_000_000_010,
-    );
-    assert!(handle.apply_reported_cost_observation(&observation));
-    assert!(!handle.apply_reported_cost_observation(&observation));
-    let (profile, observed) = handle.reported_cost_observation_snapshot();
-    assert_eq!(profile, Some(ReportedCostProfile::OpenrouterUsageCostUsd));
-    assert_eq!(observed.unwrap(), observation);
-
-    let none_handle = RequestEvidenceHandle::try_new(
-        Arc::new(EvidenceWriter::new(database.runtime())),
-        start("7f1cc9e5-12f7-45eb-a020-71a0b742fef7"),
-    )
-    .expect("second handle should construct");
-    assert!(none_handle.begin_reported_cost_observation(ReportedCostProfile::None));
-    assert!(!none_handle.apply_reported_cost_observation(&observation));
-    assert!(none_handle.reported_cost_observation_snapshot().1.is_none());
-}
-
-#[tokio::test]
 async fn rating_context_is_frozen_once_and_not_billable_freezes_no_snapshot() {
     let database = TestDatabase::new_sqlite_default("request-evidence-rating-context.sqlite").await;
     let handle = RequestEvidenceHandle::try_new(
@@ -319,9 +392,7 @@ async fn rating_context_is_frozen_once_and_not_billable_freezes_no_snapshot() {
     .expect("handle should construct");
     let first = RatingContextSnapshot::try_new(
         1_700_000_000_010,
-        1,
-        2,
-        3,
+        frozen_channel_api(1, UpstreamProtocol::Openai, RequestOperation::Generation),
         None,
         None,
         None,
@@ -330,9 +401,7 @@ async fn rating_context_is_frozen_once_and_not_billable_freezes_no_snapshot() {
     .unwrap();
     let second = RatingContextSnapshot::try_new(
         1_700_000_000_011,
-        1,
-        2,
-        3,
+        frozen_channel_api(1, UpstreamProtocol::Openai, RequestOperation::Generation),
         None,
         None,
         None,
@@ -367,7 +436,12 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
     )
     .expect("rating-failed handle should construct");
     assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
-    assert!(handle.record_target(metered_target(1, UpstreamProtocol::Openai, ModelKind::Chat)));
+    assert!(handle.record_target(metered_target(
+        1,
+        UpstreamProtocol::Openai,
+        ModelKind::Chat,
+        RequestOperation::Generation,
+    )));
     assert!(handle.record_upstream_request(
         Some("POST".to_string()),
         normalize_url("https://upstream.example/v1/chat/completions"),
@@ -376,14 +450,11 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
         handle.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),
         Ok(true),
     );
-    assert!(handle.begin_reported_cost_observation(ReportedCostProfile::None));
     assert!(
         handle.freeze_rating_context(Some(
             RatingContextSnapshot::try_new(
                 1_700_000_000_001,
-                201,
-                301,
-                401,
+                frozen_channel_api(1, UpstreamProtocol::Openai, RequestOperation::Generation,),
                 None,
                 None,
                 None,
@@ -496,9 +567,7 @@ async fn rating_failure_with_known_subtotal_keeps_terminal_evidence_when_usd_is_
     .unwrap();
     let context = RatingContextSnapshot::try_new(
         pricing_at,
-        201,
-        301,
-        401,
+        frozen_channel_api(1, UpstreamProtocol::Openai, RequestOperation::Generation),
         Some(RateCardBindingSnapshot::try_new(301, 0, 72_001).unwrap()),
         Some(
             RateCardVersionSnapshot::try_new(
@@ -522,7 +591,12 @@ async fn rating_failure_with_known_subtotal_keeps_terminal_evidence_when_usd_is_
     )
     .expect("rating-overflow handle should construct");
     assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
-    assert!(handle.record_target(metered_target(1, UpstreamProtocol::Openai, ModelKind::Chat,)));
+    assert!(handle.record_target(metered_target(
+        1,
+        UpstreamProtocol::Openai,
+        ModelKind::Chat,
+        RequestOperation::Generation,
+    )));
     assert!(handle.record_upstream_request(
         Some("POST".to_string()),
         normalize_url("https://upstream.example/v1/chat/completions"),
@@ -539,7 +613,6 @@ async fn rating_failure_with_known_subtotal_keeps_terminal_evidence_when_usd_is_
         ),
         Ok(true),
     );
-    assert!(handle.begin_reported_cost_observation(ReportedCostProfile::None));
     assert!(handle.freeze_rating_context(Some(context)));
     assert!(handle.freeze_usd_dispatch_context(None, true));
     assert!(handle.record_timing(RequestEvidenceTimingFacts {
@@ -655,7 +728,7 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
         )
         .await
         .expect("production finalizer receipt should load"),
-        14
+        15
     );
     assert!(
         cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -835,15 +908,13 @@ async fn logical_pre_dispatch_failure_persists_v12_snapshot_without_physical_tar
         RequestRecordRepository::evidence_schema_version_for_test(&database, request_id)
             .await
             .unwrap(),
-        14
+        15
     );
     writer.close_and_drain().await;
 }
 
 #[tokio::test]
 async fn dispatch_boundary_creates_one_profiled_fact_and_preserves_explicit_outcome() {
-    let database = TestDatabase::new_sqlite_default("request-evidence-usage-dispatch.sqlite").await;
-    let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let cases = [
         (
             "1f1cc9e5-12f7-45eb-a020-71a0b742fef1",
@@ -882,13 +953,49 @@ async fn dispatch_boundary_creates_one_profiled_fact_and_preserves_explicit_outc
     for (index, (request_id, operation, protocol, model_kind, profile, image_count)) in
         cases.into_iter().enumerate()
     {
+        let database = TestDatabase::new_sqlite_default(&format!(
+            "request-evidence-usage-dispatch-{index}.sqlite"
+        ))
+        .await;
+        match (protocol, operation) {
+            (UpstreamProtocol::Openai, RequestOperation::Rerank) => {
+                database
+                    .replace_provider_version_channel_for_test(
+                        202,
+                        "OPENAI_COMPATIBLE",
+                        r#"{"base_url":"https://example.com/v1","use_proxy":false}"#,
+                    )
+                    .await;
+            }
+            (UpstreamProtocol::Gemini, RequestOperation::CountTokens) => {
+                database
+                    .replace_provider_version_channel_for_test(
+                        202,
+                        "GEMINI",
+                        r#"{"base_url_override":null,"use_proxy":false}"#,
+                    )
+                    .await;
+            }
+            _ => {}
+        }
+        let persisted_model_kind = match model_kind {
+            ModelKind::Chat => None,
+            ModelKind::Embedding => Some("EMBEDDING"),
+            ModelKind::Rerank => Some("RERANK"),
+        };
+        if let Some(persisted_model_kind) = persisted_model_kind {
+            database
+                .replace_model_kind_for_test(301, persisted_model_kind)
+                .await;
+        }
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
         let handle = RequestEvidenceHandle::try_new(
             Arc::clone(&writer),
             metered_start(request_id, operation),
         )
         .expect("metered handle should construct");
         assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
-        assert!(handle.record_target(metered_target(index as i64 + 1, protocol, model_kind)));
+        assert!(handle.record_target(metered_target(1, protocol, model_kind, operation)));
         assert!(handle.record_upstream_request(
             Some("POST".to_string()),
             normalize_url("https://upstream.example/v1/operation"),
@@ -902,7 +1009,7 @@ async fn dispatch_boundary_creates_one_profiled_fact_and_preserves_explicit_outc
             handle.begin_usage_observation(profile, image_count),
             Ok(true),
         );
-        freeze_test_dispatch_cost(&handle, profile, index as i64 + 1);
+        freeze_test_dispatch_cost(&handle, profile, 1);
         assert_eq!(
             handle.begin_usage_observation(profile, image_count),
             Ok(false),
@@ -930,13 +1037,15 @@ async fn dispatch_boundary_creates_one_profiled_fact_and_preserves_explicit_outc
                 .await,
             RequestEvidenceFinish::Submitted,
         );
-    }
-
-    writer.flush().await.expect("metered Evidence should flush");
-    for (request_id, operation, _, _, _, image_count) in cases {
+        writer.flush().await.expect("metered Evidence should flush");
         let row = RequestRecordRepository::get_by_request_id(&database, request_id)
             .await
-            .expect("metered RequestRecord should persist");
+            .unwrap_or_else(|error| {
+                panic!(
+                    "metered RequestRecord should persist: {error:?}; writer: {:?}",
+                    writer.snapshot()
+                )
+            });
         assert_eq!(row.upstream_outcome, UpstreamOutcome::Succeeded);
         let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &database.runtime(),
@@ -966,8 +1075,8 @@ async fn dispatch_boundary_creates_one_profiled_fact_and_preserves_explicit_outc
             assert_eq!(fact.completeness(), UsageCompleteness::Partial);
             assert_eq!(fact.finality(), UsageFinality::Final);
         }
+        writer.close_and_drain().await;
     }
-    writer.close_and_drain().await;
 }
 
 #[tokio::test]
@@ -982,7 +1091,12 @@ async fn selected_target_rejected_before_dispatch_has_no_usage_fact() {
     )
     .expect("pre-dispatch handle should construct");
     assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
-    assert!(handle.record_target(metered_target(1, UpstreamProtocol::Openai, ModelKind::Chat,)));
+    assert!(handle.record_target(metered_target(
+        1,
+        UpstreamProtocol::Openai,
+        ModelKind::Chat,
+        RequestOperation::Generation,
+    )));
     assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(500)));
     assert_eq!(
         handle
@@ -1026,7 +1140,12 @@ async fn dispatched_application_failure_preserves_failed_outcome_and_partial_fac
     )
     .expect("failed-dispatch handle should construct");
     assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
-    assert!(handle.record_target(metered_target(1, UpstreamProtocol::Openai, ModelKind::Chat,)));
+    assert!(handle.record_target(metered_target(
+        1,
+        UpstreamProtocol::Openai,
+        ModelKind::Chat,
+        RequestOperation::Generation,
+    )));
     assert!(handle.record_upstream_request(
         Some("POST".to_string()),
         normalize_url("https://upstream.example/v1/chat/completions"),
@@ -1631,7 +1750,7 @@ async fn request_fatal_is_persisted_once_and_terminal_or_duplicate_mutation_is_i
         .await
         .expect("fatal request diagnostics should reconstruct");
     assert_eq!(timeline.events.len(), 2);
-    let DiagnosticDetailV3::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
+    let DiagnosticDetailV4::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
         panic!("fatal request should persist an Issue first");
     };
     assert_eq!(issue.segment, TransformSegmentV3::Request);
@@ -1643,7 +1762,7 @@ async fn request_fatal_is_persisted_once_and_terminal_or_duplicate_mutation_is_i
     );
     assert!(matches!(
         timeline.events[1].detail,
-        DiagnosticDetailV3::TransformSegmentSummarized(_)
+        DiagnosticDetailV4::TransformSegmentSummarized(_)
     ));
     writer.close_and_drain().await;
 }
@@ -1727,7 +1846,7 @@ async fn non_stream_loss_segment_is_persisted_once_and_frozen_at_terminal() {
         .events
         .iter()
         .filter_map(|event| match &event.detail {
-            DiagnosticDetailV3::TransformIssueGrouped(issue) => Some(issue),
+            DiagnosticDetailV4::TransformIssueGrouped(issue) => Some(issue),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -1745,7 +1864,7 @@ async fn non_stream_loss_segment_is_persisted_once_and_frozen_at_terminal() {
             .iter()
             .any(|issue| issue.outcome == TransformOutcomeKind::ControlledLossMajor)
     );
-    let DiagnosticDetailV3::TransformSegmentSummarized(segment) = &timeline.events[2].detail else {
+    let DiagnosticDetailV4::TransformSegmentSummarized(segment) = &timeline.events[2].detail else {
         panic!("non-stream response segment must end with a Summary")
     };
     assert_eq!(segment.segment, TransformSegmentV3::NonStreamResponse);
@@ -1820,7 +1939,7 @@ async fn non_stream_typed_fatal_origins_reconstruct_without_payload() {
                 .await
                 .expect("typed response failure diagnostics should reconstruct");
         assert_eq!(timeline.events.len(), 2);
-        let DiagnosticDetailV3::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
+        let DiagnosticDetailV4::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
             panic!("typed response failure must persist an Issue")
         };
         assert_eq!(issue.segment, TransformSegmentV3::NonStreamResponse);
@@ -1902,7 +2021,7 @@ async fn diagnostic_mutation_is_bounded_by_the_shared_terminal_freeze() {
         handle
             .record_diagnostic(
                 ExecutionStage::Authentication,
-                DiagnosticDetailV3::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow,)),
+                DiagnosticDetailV4::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow,)),
             )
             .expect("typed diagnostic should be valid")
     );
@@ -1917,7 +2036,7 @@ async fn diagnostic_mutation_is_bounded_by_the_shared_terminal_freeze() {
         !handle
             .record_diagnostic(
                 ExecutionStage::Governance,
-                DiagnosticDetailV3::GovernanceAdmitted,
+                DiagnosticDetailV4::GovernanceAdmitted,
             )
             .expect("post-terminal mutation should be a no-op")
     );
@@ -1926,7 +2045,7 @@ async fn diagnostic_mutation_is_bounded_by_the_shared_terminal_freeze() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].sequence(), 1);
     assert!(events[0].occurred_after_ms() >= 0);
-    assert_eq!(events[0].kind(), DiagnosticEventKindV3::AclAllowed);
+    assert_eq!(events[0].kind(), DiagnosticEventKindV4::AclAllowed);
     writer.close_and_drain().await;
 }
 
@@ -1970,7 +2089,8 @@ async fn downstream_construction_failure_persists_structured_terminal_record() {
     assert_eq!(row.visibility, ResponseVisibility::NotVisible);
     assert_eq!(row.error_code.as_deref(), Some("downstream_send_error"));
     assert!(row.provider_id.is_none());
-    assert!(row.upstream_request_target.is_none());
+    assert!(row.target.is_none());
+    assert!(row.upstream_protocol.is_none());
     handle.inner.writer.close_and_drain().await;
 }
 
@@ -2050,7 +2170,7 @@ async fn invalid_diagnostic_envelope_becomes_a_typed_freeze_gap() {
         handle
             .record_diagnostic(
                 ExecutionStage::Authentication,
-                DiagnosticDetailV3::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow,)),
+                DiagnosticDetailV4::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow,)),
             )
             .expect("typed diagnostic should be valid")
     );

@@ -88,7 +88,7 @@ paths:
   /ai/manager/api/logical_model/public-name-registry:
     get:
       operationId: getLogicalPublicNameRegistry
-      description: Loads the authoritative DB-backed Registry report even while the runtime Models Catalog is stale. It performs no Source selection or upstream request.
+      description: Loads the authoritative DB-backed Registry report even while the runtime Models Catalog is stale. It performs no Channel API planning or upstream request.
       x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436]
       responses:
         "200": { $ref: "#/components/responses/LogicalPublicNameRegistry" }
@@ -357,7 +357,7 @@ components:
         operation: { $ref: "#/components/schemas/AvailabilityOperation" }
     AvailabilityStage:
       type: string
-      enum: [LOGICAL_MODEL_STATE, API_KEY_STATE, LOGICAL_ACL, TARGET_RESOLUTION, OPERATION_CAPABILITY, SOURCE_SELECTION, UPSTREAM_OPERATION, PROTOCOL_BRIDGE, REQUEST_PATCH]
+      enum: [LOGICAL_MODEL_STATE, API_KEY_STATE, LOGICAL_ACL, TARGET_RESOLUTION, OPERATION_CAPABILITY, CHANNEL_API_AVAILABILITY, REQUEST_PATCH]
     AvailabilityStageStatus:
       type: string
       enum: [PASSED, BLOCKED, NOT_EVALUATED, NOT_APPLICABLE]
@@ -384,14 +384,9 @@ components:
         - OPERATION_SUPPORTED
         - OPERATION_MODEL_KIND_MISMATCH
         - SUFFIX_OPERATION_NOT_APPLICABLE
-        - SOURCE_SELECTED
-        - SOURCE_SELECTION_UNAVAILABLE
-        - SOURCE_SELECTION_INVARIANT
-        - UPSTREAM_OPERATION_SUPPORTED
-        - UPSTREAM_OPERATION_UNSUPPORTED
-        - UPSTREAM_PROFILE_INVARIANT
-        - PROTOCOL_BRIDGE_SUPPORTED
-        - PROTOCOL_BRIDGE_UNSUPPORTED
+        - CHANNEL_CONFIG_INVALID
+        - CHANNEL_API_AVAILABLE
+        - CHANNEL_API_UNAVAILABLE
         - PATCH_PLAN_EXECUTABLE
         - PATCH_SUFFIX_UNAVAILABLE
         - PATCH_CONFIGURATION_CONFLICT
@@ -409,30 +404,42 @@ components:
     AvailabilityCellConclusion:
       type: string
       enum: [EXECUTABLE, BLOCKED, NOT_APPLICABLE]
-    AvailabilitySourceSelectionReason:
+    ChannelType:
       type: string
-      enum: [PROTOCOL_MATCH, PROVIDER_DEFAULT_TRANSFORM, MODEL_DEFAULT_TRANSFORM]
-    AvailabilitySelectedSource:
+      enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE]
+    ChannelApiId:
+      type: string
+      enum: [responses, chat_completions, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank]
+    ApiRequestContractId:
+      type: string
+      enum: [CHAT_COMPLETIONS, RESPONSES, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, GEMINI_COUNT_TOKENS, OPENAI_EMBEDDINGS, COMPATIBLE_RERANK]
+    AvailabilityChannelApi:
       type: object
       additionalProperties: false
-      description: Safe static source identity; credentials, URLs, health, and Patch values are excluded.
-      required: [id, profile_type, upstream_protocol, selection_reason]
+      description: Safe static Channel API identity and Patch applicability; credentials, URLs, health, and Patch values are excluded.
+      required: [identity, request_contract, patch_applicability, patch_executable]
       properties:
-        id: { type: integer, format: int64, minimum: 1 }
-        profile_type: { type: string, enum: [OPENAI, OPENAI_COMPATIBLE, GEMINI, VERTEX, ANTHROPIC, RESPONSES, GEMINI_OPENAI] }
-        upstream_protocol: { type: string, enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI] }
-        selection_reason: { $ref: "#/components/schemas/AvailabilitySourceSelectionReason" }
+        identity:
+          type: object
+          additionalProperties: false
+          required: [channel_type, api_id]
+          properties:
+            channel_type: { $ref: "#/components/schemas/ChannelType" }
+            api_id: { $ref: "#/components/schemas/ChannelApiId" }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
+        patch_applicability: { type: [string, "null"], enum: [Applicable, UnsupportedRequestContract, DuplicateScope, InvalidRules, null] }
+        patch_executable: { type: [boolean, "null"] }
     AvailabilityCell:
       type: object
       additionalProperties: false
-      required: [key, conclusion, trace, primary_blocker, plan_executable, directory_visible, request_usable, request_directory_visible, selected_source]
+      required: [key, conclusion, trace, primary_blocker, plan_executable, directory_visible, request_usable, request_directory_visible, candidate_apis]
       properties:
         key: { $ref: "#/components/schemas/AvailabilityCellKey" }
         conclusion: { $ref: "#/components/schemas/AvailabilityCellConclusion" }
         trace:
           type: array
-          minItems: 9
-          maxItems: 9
+          minItems: 7
+          maxItems: 7
           description: Always follows AvailabilityStage enum order; message text is not part of decision logic.
           items: { $ref: "#/components/schemas/AvailabilityStageDecision" }
         primary_blocker:
@@ -443,10 +450,9 @@ components:
         directory_visible: { type: boolean }
         request_usable: { type: [boolean, "null"] }
         request_directory_visible: { type: [boolean, "null"] }
-        selected_source:
-          oneOf:
-            - { $ref: "#/components/schemas/AvailabilitySelectedSource" }
-            - { type: "null" }
+        candidate_apis:
+          type: array
+          items: { $ref: "#/components/schemas/AvailabilityChannelApi" }
     AvailabilityLogicalModelSnapshot:
       type: object
       additionalProperties: false
@@ -461,12 +467,13 @@ components:
     AvailabilityTargetProvider:
       type: object
       additionalProperties: false
-      required: [id, provider_key, name, is_enabled]
+      required: [id, provider_key, name, is_enabled, channel_type]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
         provider_key: { type: string }
         name: { type: string }
         is_enabled: { type: boolean }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
     AvailabilityTargetModel:
       type: object
       additionalProperties: false
@@ -608,7 +615,7 @@ components:
       properties:
         name: { $ref: "#/components/schemas/LogicalModelName" }
         expected_revision: { type: integer, format: int64, minimum: 0 }
-        contract_version: { type: integer, const: 1 }
+        contract_version: { type: integer, const: 2 }
         state_fingerprint: { $ref: "#/components/schemas/LogicalPublicNameImpactFingerprint" }
     QuickPublishRequest:
       type: object
@@ -630,14 +637,14 @@ components:
       properties:
         target_model_id: { type: integer, format: int64, minimum: 1 }
         expected_revision: { type: integer, format: int64, minimum: 0 }
-        contract_version: { type: integer, const: 2 }
+        contract_version: { type: integer, const: 3 }
         state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
     LifecycleApplyRequest:
       type: object
       additionalProperties: false
       required: [contract_version, state_fingerprint]
       properties:
-        contract_version: { type: integer, const: 2 }
+        contract_version: { type: integer, const: 3 }
         state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
     LifecycleFingerprint:
       type: string
@@ -652,11 +659,12 @@ components:
     LogicalPublicNameProvenance:
       type: object
       additionalProperties: false
-      required: [source_id, variant_id, kind]
+      required: [provider_id, request_contract, variant_id, kind]
       properties:
-        source_id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
         variant_id: { type: integer, format: int64, minimum: 1 }
-        kind: { type: string, enum: [source_suffix, model_suffix] }
+        kind: { type: string, enum: [provider_suffix, model_suffix] }
     LogicalPublicNameEntry:
       type: object
       additionalProperties: false
@@ -672,22 +680,23 @@ components:
     LogicalPublicNameFamily:
       type: object
       additionalProperties: false
-      required: [logical_model_id, base_name, declared_source_ids, entries]
+      required: [logical_model_id, base_name, provider_id, declared_request_contracts, entries]
       properties:
         logical_model_id: { type: integer, format: int64, minimum: 1 }
         base_name: { type: string }
-        declared_source_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        provider_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        declared_request_contracts: { type: array, items: { $ref: "#/components/schemas/ApiRequestContractId" } }
         entries: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameEntry" } }
     LogicalPublicNameDiagnosticKey:
       type: object
       additionalProperties: false
-      required: [kind, public_name, logical_model_ids, suffixes, source_ids, variant_ids]
+      required: [kind, public_name, logical_model_ids, suffixes, provider_ids, variant_ids]
       properties:
-        kind: { type: string, enum: [invalid_base_name, invalid_source_selection_mode, invalid_suffix, invalid_public_name, public_name_conflict, missing_target_model, missing_declared_source, invalid_source_binding] }
+        kind: { type: string, enum: [invalid_base_name, invalid_suffix, invalid_public_name, public_name_conflict, missing_target_model, missing_provider, invalid_patch_scope, duplicate_patch_scope] }
         public_name: { type: [string, "null"] }
         logical_model_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
         suffixes: { type: array, items: { type: [string, "null"] } }
-        source_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        provider_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
         variant_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
     LogicalPublicNameDiagnostic:
       type: object
@@ -716,39 +725,39 @@ components:
     LogicalPublicNameImpactRoot:
       type: object
       additionalProperties: false
-      required: [kind, id, affected_logical_model_ids, affected_source_ids, affected_variant_ids]
+      required: [kind, id, affected_logical_model_ids, affected_provider_ids, affected_variant_ids]
       properties:
-        kind: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER, PATCH_VARIANT, SOURCE] }
+        kind: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER, PATCH_VARIANT] }
         id: { type: integer, format: int64, minimum: 1 }
         affected_logical_model_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
-        affected_source_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_provider_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
         affected_variant_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
     LogicalPublicNameImpactPrecondition:
       type: object
       additionalProperties: false
       required: [kind]
       properties:
-        kind: { type: string, enum: [LOGICAL_MODEL, TARGET_MODEL, PROVIDER, SOURCE, MODEL_SOURCE_BINDING, PATCH_VARIANT] }
+        kind: { type: string, enum: [LOGICAL_MODEL, TARGET_MODEL, PROVIDER, PATCH_VARIANT] }
         id: { type: integer, format: int64, minimum: 1 }
         model_id: { type: [integer, "null"], format: int64 }
-        source_id: { type: integer, format: int64, minimum: 1 }
         provider_id: { type: integer, format: int64, minimum: 1 }
+        current_version_id: { type: integer, format: int64, minimum: 1 }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
         name: { type: string }
         target_model_id: { type: integer, format: int64, minimum: 1 }
-        source_selection_mode: { type: string }
         suffix: { type: [string, "null"] }
         revision: { type: integer, format: int64, minimum: 0 }
         updated_at: { type: integer, format: int64, minimum: 0 }
         enabled: { type: boolean }
-        is_default: { type: boolean }
         deleted: { type: boolean }
-    LogicalPublicNameImpactV1:
+    LogicalPublicNameImpactV2:
       type: object
       additionalProperties: false
       required: [contract_version, operation, root, preconditions, before_families, after_families, added_entries, removed_entries, retained_entries, diagnostics_before, diagnostics_after]
       properties:
-        contract_version: { type: integer, const: 1 }
-        operation: { type: string, enum: [LOGICAL_RENAME, TARGET_SWITCH, LOGICAL_DELETE, MODEL_DELETE, PROVIDER_DELETE, MODEL_SOURCE_CONFIG_REPLACE, PATCH_VARIANT_UPDATE, PATCH_VARIANT_DELETE, SOURCE_DELETE] }
+        contract_version: { type: integer, const: 2 }
+        operation: { type: string, enum: [LOGICAL_RENAME, TARGET_SWITCH, LOGICAL_DELETE, MODEL_DELETE, PROVIDER_DELETE, PROVIDER_CHANNEL_UPDATE, PATCH_VARIANT_UPDATE, PATCH_VARIANT_DELETE] }
         root: { $ref: "#/components/schemas/LogicalPublicNameImpactRoot" }
         preconditions: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameImpactPrecondition" } }
         before_families: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameFamily" } }
@@ -763,7 +772,7 @@ components:
       additionalProperties: false
       required: [impact, state_fingerprint]
       properties:
-        impact: { $ref: "#/components/schemas/LogicalPublicNameImpactV1" }
+        impact: { $ref: "#/components/schemas/LogicalPublicNameImpactV2" }
         state_fingerprint: { $ref: "#/components/schemas/LogicalPublicNameImpactFingerprint" }
     LogicalModelRenamePreviewEnvelope:
       type: object
@@ -910,7 +919,7 @@ components:
       additionalProperties: false
       required: [kind, id, owner_id, related_id, revision, is_enabled, updated_at, deleted_at]
       properties:
-        kind: { type: string, enum: [PROVIDER_SOURCE, PROVIDER_CREDENTIAL, REQUEST_PATCH_VARIANT, REQUEST_PATCH_RULE, MODEL_RATE_CARD_REFERENCE] }
+        kind: { type: string, enum: [PROVIDER_CREDENTIAL, REQUEST_PATCH_VARIANT, REQUEST_PATCH_RULE, MODEL_RATE_CARD_REFERENCE] }
         id: { type: integer, format: int64, minimum: 1 }
         owner_id: { type: integer, format: int64, minimum: 1 }
         related_id: { type: [integer, "null"], format: int64 }
@@ -923,7 +932,7 @@ components:
       additionalProperties: false
       required: [contract_version, operation, root, target_transition, providers, physical_models, logical_models, api_keys, acl_rules, dependents, public_name_impact]
       properties:
-        contract_version: { type: integer, const: 2 }
+        contract_version: { type: integer, const: 3 }
         operation: { type: string, enum: [QUICK_PUBLISH, TARGET_SWITCH, DELETE_LOGICAL_MODEL, DELETE_MODEL, DELETE_PROVIDER] }
         root: { $ref: "#/components/schemas/LifecycleRoot" }
         target_transition:
@@ -936,7 +945,7 @@ components:
         api_keys: { type: array, items: { $ref: "#/components/schemas/LifecycleApiKeyState" } }
         acl_rules: { type: array, items: { $ref: "#/components/schemas/LifecycleAclRuleState" } }
         dependents: { type: array, items: { $ref: "#/components/schemas/LifecycleDependentState" } }
-        public_name_impact: { $ref: "#/components/schemas/LogicalPublicNameImpactV1" }
+        public_name_impact: { $ref: "#/components/schemas/LogicalPublicNameImpactV2" }
     LifecyclePreviewData:
       type: object
       additionalProperties: false
@@ -1100,7 +1109,7 @@ components:
           additionalProperties: false
           required: [type, id]
           properties:
-            type: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER, PATCH_VARIANT, SOURCE] }
+            type: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER, PATCH_VARIANT] }
             id: { type: integer, format: int64, minimum: 1 }
     PublicNamePreviewRequiredError:
       type: object
@@ -1110,13 +1119,13 @@ components:
         code: { type: integer, const: 1215 }
         symbol: { type: string, const: PUBLIC_NAME_PREVIEW_REQUIRED }
         msg: { type: string, const: public-name mutation requires Preview/Apply }
-        required_operation: { type: string, enum: [MODEL_SOURCE_CONFIG_REPLACE, PATCH_VARIANT_CREATE, PATCH_VARIANT_UPDATE, PATCH_VARIANT_DELETE, SOURCE_DELETE] }
+        required_operation: { type: string, enum: [PATCH_VARIANT_CREATE, PATCH_VARIANT_UPDATE, PATCH_VARIANT_DELETE] }
         root:
           type: object
           additionalProperties: false
           required: [type, id]
           properties:
-            type: { type: string, enum: [MODEL, PATCH_VARIANT, SOURCE] }
+            type: { type: string, const: PATCH_VARIANT }
             id: { type: integer, format: int64, minimum: 1 }
     LogicalModelRuntimeSyncResource:
       type: object
@@ -1131,7 +1140,7 @@ components:
       additionalProperties: false
       required: [resource_kind, resource_id, revision]
       properties:
-        resource_kind: { type: string, enum: [model, model_source_config] }
+        resource_kind: { type: string, const: model }
         resource_id: { type: integer, format: int64, minimum: 1 }
         revision: { type: [integer, "null"], format: int64, minimum: 0 }
     ModelRuntimeSyncResource:

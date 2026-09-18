@@ -7,7 +7,7 @@ use cyder_database::{
         TransformDiagnosticsGlobalSummary as DatabaseGlobalSummary, TransformDiagnosticsRepository,
         TransformIssueAggregate as DatabaseIssueAggregate,
         TransformOutcomeBucket as DatabaseOutcomeBucket,
-        TransformSourceDiagnosticsSignal as DatabaseSourceSignal,
+        TransformProviderApiDiagnosticsSignal as DatabaseProviderApiSignal,
     },
 };
 use cyder_domain::{
@@ -128,8 +128,9 @@ impl TransformDiagnosticsSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TransformSourceDiagnosticsSignal {
-    pub source_id: i64,
+pub struct TransformProviderApiDiagnosticsSignal {
+    pub provider_id: i64,
+    pub channel_api: cyder_domain::channel::ChannelApiIdentity,
     pub scope_request_count: i64,
     pub classified_request_count: i64,
     pub not_reached_request_count: i64,
@@ -138,10 +139,11 @@ pub struct TransformSourceDiagnosticsSignal {
     pub highest_attention_request_count: i64,
 }
 
-impl From<DatabaseSourceSignal> for TransformSourceDiagnosticsSignal {
-    fn from(value: DatabaseSourceSignal) -> Self {
+impl From<DatabaseProviderApiSignal> for TransformProviderApiDiagnosticsSignal {
+    fn from(value: DatabaseProviderApiSignal) -> Self {
         Self {
-            source_id: value.source_id,
+            provider_id: value.provider_id,
+            channel_api: value.channel_api,
             scope_request_count: value.scope_request_count,
             classified_request_count: value.classified_request_count,
             not_reached_request_count: value.not_reached_request_count,
@@ -152,10 +154,11 @@ impl From<DatabaseSourceSignal> for TransformSourceDiagnosticsSignal {
     }
 }
 
-impl TransformSourceDiagnosticsSignal {
-    pub fn empty(source_id: i64) -> Self {
+impl TransformProviderApiDiagnosticsSignal {
+    pub fn empty(provider_id: i64, channel_api: cyder_domain::channel::ChannelApiIdentity) -> Self {
         Self {
-            source_id,
+            provider_id,
+            channel_api,
             scope_request_count: 0,
             classified_request_count: 0,
             not_reached_request_count: 0,
@@ -167,10 +170,10 @@ impl TransformSourceDiagnosticsSignal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TransformSourceDiagnosticsSnapshot {
+pub struct TransformProviderApiDiagnosticsSnapshot {
     #[serde(flatten)]
     pub evaluated_window: TransformDiagnosticsWindow,
-    pub signals: Vec<TransformSourceDiagnosticsSignal>,
+    pub signals: Vec<TransformProviderApiDiagnosticsSignal>,
 }
 
 pub struct TransformDiagnosticsAdminService {
@@ -221,13 +224,13 @@ impl TransformDiagnosticsAdminService {
             .await
     }
 
-    pub async fn source_signals(
+    pub async fn provider_api_signals(
         &self,
         window: ProviderRuntimeWindow,
         window_end: i64,
-    ) -> Result<TransformSourceDiagnosticsSnapshot, TransformDiagnosticsAdminError> {
+    ) -> Result<TransformProviderApiDiagnosticsSnapshot, TransformDiagnosticsAdminError> {
         let evaluated_window = TransformDiagnosticsWindow::evaluate(window, window_end)?;
-        let signals = TransformDiagnosticsRepository::source_signals(
+        let signals = TransformDiagnosticsRepository::provider_api_signals(
             &self.database,
             evaluated_window.window_start,
             evaluated_window.window_end,
@@ -235,7 +238,7 @@ impl TransformDiagnosticsAdminService {
         .await
         .map_err(|error| {
             crate::error_event!(
-                "transform_diagnostics.source_signals_failed",
+                "transform_diagnostics.provider_api_signals_failed",
                 window_start = evaluated_window.window_start,
                 window_end = evaluated_window.window_end
             );
@@ -244,7 +247,7 @@ impl TransformDiagnosticsAdminService {
         .into_iter()
         .map(Into::into)
         .collect();
-        Ok(TransformSourceDiagnosticsSnapshot {
+        Ok(TransformProviderApiDiagnosticsSnapshot {
             evaluated_window,
             signals,
         })

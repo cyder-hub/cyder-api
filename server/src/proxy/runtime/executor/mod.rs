@@ -1,7 +1,5 @@
 use cyder_domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4, DiagnosticDetailV3,
-    ProviderCredentialSnapshot, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
-    ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, TransformSegmentV3,
+    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4, TransformSegmentV3,
     normalize_url,
 };
 use std::sync::Arc;
@@ -16,7 +14,7 @@ use {
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
         auth::admit_api_key_request_with_evidence,
         cancellation::ProxyCancellationContext,
-        logging::{log_transform_failure, log_transform_summary},
+        logging::log_transform_summary,
         request_context::ProxyRequestContext,
         response_materializer::{DownstreamArtifactApplicability, materialize_error_response},
         runtime::{
@@ -28,29 +26,22 @@ use {
             materializer::{
                 apply_gateway_request_identity, apply_provider_authentication,
                 materialize_generation_request, materialize_utility_request,
-                preflight_generation_request,
             },
-            request_patch::record_runtime_request_patch_diagnostics,
-            route_resolver::{ExecutionPlan, RequestedModelNamespace},
+            request_patch::{
+                record_runtime_request_patch_diagnostics, runtime_request_patch_trace_from_plan,
+            },
+            route_resolver::ExecutionPlan,
             transport::send_materialized_request,
         },
-        utility::{UtilityOperation, validate_utility_target},
+        utility::UtilityOperation,
     },
     crate::service::{
         app_state::AppState,
         artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore},
         cache::types::CacheApiKey,
-        provider_credential::{
-            ProviderCredentialError, ProviderCredentialSelectionOutcome,
-            materialize_selected_provider_credential, select_provider_credential,
-        },
-        provider_http::normalize_provider_base_url,
-        request_evidence::RequestEvidenceHandle,
-        runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
-        upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
+        provider_credential::{ProviderCredentialError, materialize_selected_provider_credential},
     },
-    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
-    cyder_transform::{TransformFailure, TransformOutcomeSummary, protocols_share_wire_format},
+    cyder_domain::enums::DownstreamProtocol,
 };
 
 async fn capture_upstream_request_artifact(
@@ -140,125 +131,6 @@ fn provider_credential_proxy_error(error: ProviderCredentialError) -> ProxyError
     )
 }
 
-fn provider_key_selection_strategy(
-    strategy: GroupItemSelectionStrategy,
-) -> ProviderKeySelectionStrategyV1 {
-    match strategy {
-        GroupItemSelectionStrategy::Queue => ProviderKeySelectionStrategyV1::Queue,
-        GroupItemSelectionStrategy::Random => ProviderKeySelectionStrategyV1::Random,
-    }
-}
-
-fn provider_key_selection_failure(
-    failure: ProviderKeySelectionFailure,
-) -> ProviderKeySelectionFailureV1 {
-    match failure {
-        ProviderKeySelectionFailure::NoEnabledKey => ProviderKeySelectionFailureV1::NoEnabledKey,
-        ProviderKeySelectionFailure::RuntimeStateUnavailable => {
-            ProviderKeySelectionFailureV1::RuntimeStateUnavailable
-        }
-    }
-}
-
-fn provider_key_selection_error(failure: ProviderKeySelectionFailure) -> ProviderCredentialError {
-    match failure {
-        ProviderKeySelectionFailure::NoEnabledKey => ProviderCredentialError::NoEnabledCredential,
-        ProviderKeySelectionFailure::RuntimeStateUnavailable => {
-            ProviderCredentialError::RuntimeStateUnavailable
-        }
-    }
-}
-
-fn record_provider_key_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV3) {
-    let kind = detail.kind().as_str();
-    match evidence.record_diagnostic(ExecutionStage::Materialize, detail) {
-        Ok(true) => {}
-        Ok(false) => crate::warn_event!(
-            "persistence.request_diagnostic_not_recorded",
-            event_kind = kind,
-            reason = "collector_rejected_or_full",
-        ),
-        Err(_error) => {
-            crate::error_event!("persistence.request_diagnostic_invalid", event_kind = kind,)
-        }
-    }
-}
-
-fn record_request_transform_diagnostics(
-    context: &crate::proxy::logging::RequestEvidenceContext,
-    summary: &TransformOutcomeSummary,
-    failure: Option<&TransformFailure>,
-) -> bool {
-    match context.evidence.record_transform_diagnostics(
-        TransformSegmentV3::Request,
-        protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
-        summary,
-        failure,
-    ) {
-        Ok(true) => true,
-        Ok(false) => {
-            crate::warn_event!(
-                "persistence.request_transform_diagnostic_not_recorded",
-                segment = "REQUEST",
-                reason = "duplicate_or_terminal",
-            );
-            false
-        }
-        Err(_error) => {
-            crate::error_event!(
-                "persistence.request_transform_diagnostic_invalid",
-                segment = "REQUEST",
-            );
-            false
-        }
-    }
-}
-
-fn source_operation_proxy_error(
-    operation: UpstreamOperation,
-    error: SourceOperationError,
-) -> ProxyError {
-    let (code, stage) = match error {
-        SourceOperationError::UnsupportedProfile
-        | SourceOperationError::SourceDisabled
-        | SourceOperationError::OperationDisabled => (
-            ProxyErrorCode::UnsupportedCapabilityError,
-            ExecutionStage::Capability,
-        ),
-        SourceOperationError::MissingOperationConfiguration
-        | SourceOperationError::InvalidTargetUrl(_) => (
-            ProxyErrorCode::ProviderConfigurationError,
-            ExecutionStage::Materialize,
-        ),
-    };
-    let message = format!(
-        "Source operation '{}' is unavailable: {error}",
-        operation.as_key()
-    );
-    ProxyError::gateway(
-        code,
-        stage,
-        ResponseVisibility::NotVisible,
-        Some(message.clone()),
-        message,
-    )
-}
-
-fn request_source_operation(
-    kind: &RequestExecutionKind,
-    upstream_protocol: UpstreamProtocol,
-) -> Option<UpstreamOperation> {
-    match kind {
-        RequestExecutionKind::Generation { .. }
-            if upstream_protocol == UpstreamProtocol::Openai =>
-        {
-            Some(UpstreamOperation::ChatCompletions)
-        }
-        RequestExecutionKind::Utility { operation, .. } => operation.upstream_operation(),
-        _ => None,
-    }
-}
-
 pub(in crate::proxy) async fn execute_request(
     app_state: Arc<AppState>,
     input: RequestExecutionInput,
@@ -269,10 +141,24 @@ pub(in crate::proxy) async fn execute_request(
         execution_plan,
         original_headers,
         request_context,
-        mut kind,
+        kind,
     } = input;
+    let ExecutionPlan {
+        requested_name,
+        base_requested_name,
+        resolved_patch_suffix,
+        logical_model,
+        public_model_identity,
+        target,
+        ..
+    } = execution_plan;
+    let _ = request_context.observation().attach_execution_target(
+        logical_model.as_ref().map(|logical| logical.id),
+        target.frozen_channel_api.provider_id(),
+        target.frozen_channel_api.model_id(),
+        target.frozen_channel_api.api(),
+    );
     cancellation.set_stage(ExecutionStage::Governance);
-    let mut target = execution_plan.target.clone();
     let downstream_protocol = match &kind {
         RequestExecutionKind::Generation {
             downstream_protocol,
@@ -289,200 +175,48 @@ pub(in crate::proxy) async fn execute_request(
     let mut evidence_context = new_request_evidence_context(RequestEvidenceContextInput {
         api_key: &api_key,
         target: &target,
-        requested_model_name: &execution_plan.requested_name,
-        base_requested_model_name: &execution_plan.base_requested_name,
-        resolved_patch_suffix: execution_plan.resolved_patch_suffix.as_deref(),
+        requested_model_name: &requested_name,
+        base_requested_model_name: &base_requested_name,
+        resolved_patch_suffix: resolved_patch_suffix.as_deref(),
         request_context: &request_context,
         downstream_protocol,
-        selection_reason: target.selection_reason,
     });
 
-    cancellation.set_stage(ExecutionStage::Capability);
-    if let RequestExecutionKind::Utility { operation, .. } = &kind {
-        if execution_plan.resolved_patch_suffix.is_some() {
-            let message = format!(
-                "Patch suffixes are only supported for generation requests; '{}' is a utility operation.",
-                operation.name
-            );
-            return fail_before_send(
-                &app_state,
-                evidence_context,
-                ProxyError::gateway(
-                    ProxyErrorCode::UnsupportedCapabilityError,
-                    ExecutionStage::Capability,
-                    ResponseVisibility::NotVisible,
-                    Some(message.clone()),
-                    message,
-                ),
-            )
-            .await;
-        }
-        if execution_plan.resolution_namespace == RequestedModelNamespace::Direct {
-            if let Err(error) = validate_utility_target(operation, &target.upstream_source) {
-                return fail_before_send(&app_state, evidence_context, error).await;
-            }
-        }
-    }
-
-    cancellation.set_stage(ExecutionStage::Materialize);
-    let mut normalized_source = (*target.upstream_source).clone();
-    normalized_source.base_url = match normalize_provider_base_url(&target.upstream_source.base_url)
-    {
-        Ok(base_url) => base_url,
-        Err(error) => {
-            return fail_before_send(
-                &app_state,
-                evidence_context,
-                ProxyError::gateway(
-                    ProxyErrorCode::ProviderConfigurationError,
-                    ExecutionStage::Materialize,
-                    ResponseVisibility::NotVisible,
-                    None,
-                    format!(
-                        "Upstream Source base URL is invalid and must be repaired before use: {error}"
-                    ),
-                ),
-            )
-            .await;
-        }
-    };
-    target.upstream_source = Arc::new(normalized_source);
-    evidence_context.set_source_base_url_snapshot(&target.upstream_source.base_url);
-
-    let operation_url =
-        if let Some(operation) = request_source_operation(&kind, target.upstream_protocol) {
-            match resolve_source_operation_url(&target.upstream_source, operation) {
-                Ok(url) => Some(url),
-                Err(error) => {
-                    return fail_before_send(
-                        &app_state,
-                        evidence_context,
-                        source_operation_proxy_error(operation, error),
-                    )
-                    .await;
-                }
-            }
-        } else {
-            None
-        };
-
-    if let RequestExecutionKind::Generation {
-        downstream_protocol,
-        is_stream,
-        data,
-    } = &mut kind
-    {
+    if matches!(&kind, RequestExecutionKind::Generation { .. }) {
         cancellation.set_stage(ExecutionStage::Transform);
-        match preflight_generation_request(
-            app_state.transform_context(),
-            &target,
-            std::mem::take(data),
-            *downstream_protocol,
-            *is_stream,
-        ) {
-            Ok(transformed) => {
-                record_request_transform_diagnostics(&evidence_context, &transformed.summary, None);
-                log_transform_summary(
-                    TransformSegmentV3::Request,
-                    &evidence_context,
-                    &transformed.summary,
-                );
-                *data = transformed.value;
-            }
-            Err(failure) => {
-                record_request_transform_diagnostics(
-                    &evidence_context,
-                    &failure.transform_failure.summary,
-                    Some(&failure.transform_failure),
-                );
-                log_transform_failure(
-                    TransformSegmentV3::Request,
-                    &evidence_context,
-                    &failure.transform_failure,
-                );
-                return fail_before_send(&app_state, evidence_context, failure.proxy_error).await;
-            }
-        }
+        let summary = target
+            .channel_api
+            .generation_summary()
+            .expect("generation plan must freeze one Transform summary");
+        log_transform_summary(TransformSegmentV3::Request, &evidence_context, summary);
     }
 
     cancellation.set_stage(ExecutionStage::Patch);
-    let request_patches = if matches!(&kind, RequestExecutionKind::Generation { .. }) {
-        let request_patch_trace = execution_plan
-            .request_patch_trace
-            .clone()
-            .expect("generation ExecutionPlan must freeze a Request Patch trace");
-        debug_assert_eq!(request_patch_trace.source_id, target.upstream_source.id);
-        debug_assert_eq!(request_patch_trace.model_id, Some(target.model.id));
-        debug_assert_eq!(
-            request_patch_trace.profile_type,
-            target.upstream_source.profile_type
-        );
-        debug_assert_eq!(
-            request_patch_trace.suffix.as_deref(),
-            target.requested_patch_suffix.as_deref()
-        );
-        debug_assert_eq!(
-            request_patch_trace.layers.len(),
-            if target.requested_patch_suffix.is_some() {
-                4
-            } else {
-                2
-            }
-        );
-        debug_assert!(
-            request_patch_trace.explain.len() >= request_patch_trace.applied_rules.len(),
-            "frozen Request Patch explain snapshot must cover applied Rules"
-        );
+    if let Some(evaluation) = target.channel_api.request_patch() {
+        let request_patch_trace = runtime_request_patch_trace_from_plan(evaluation);
         if let Err(_error) = record_runtime_request_patch_diagnostics(
             &request_patch_trace,
             &evidence_context.evidence,
         ) {
             crate::error_event!("persistence.request_patch_diagnostics_invalid",);
         }
-        if let Some(error) = request_patch_trace
-            .execution_error(&target.provider.provider_key, &target.model.model_name)
-        {
-            return fail_before_send(&app_state, evidence_context, error).await;
-        }
-        request_patch_trace.applied_rules
-    } else {
-        debug_assert!(
-            execution_plan.request_patch_trace.is_none(),
-            "Utility plans must not carry a Request Patch trace"
-        );
-        Vec::new()
-    };
+        debug_assert!(request_patch_trace.executable);
+    }
 
     cancellation.set_stage(ExecutionStage::Materialize);
     let mut materialized = match kind {
-        RequestExecutionKind::Generation {
-            is_stream, data, ..
-        } => match materialize_generation_request(
-            &target,
-            data,
-            target.downstream_protocol,
-            is_stream,
-            &original_headers,
-            &request_patches,
-            operation_url.as_deref(),
-        )
-        .await
-        {
-            Ok(request) => request,
-            Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
-        },
-        RequestExecutionKind::Utility { operation, data } => match materialize_utility_request(
-            &target,
-            &operation,
-            data,
-            &original_headers,
-            operation_url.as_deref(),
-        )
-        .await
-        {
-            Ok(request) => request,
-            Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
-        },
+        RequestExecutionKind::Generation { is_stream, .. } => {
+            match materialize_generation_request(&target, is_stream, &original_headers).await {
+                Ok(request) => request,
+                Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
+            }
+        }
+        RequestExecutionKind::Utility { operation, data } => {
+            match materialize_utility_request(&target, &operation, data, &original_headers).await {
+                Ok(request) => request,
+                Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
+            }
+        }
     };
     let upstream_request_url = normalize_url(&materialized.final_url);
     if upstream_request_url.is_none() {
@@ -492,9 +226,10 @@ pub(in crate::proxy) async fn execute_request(
             reason = "invalid_or_unsafe",
         );
     }
-    let upstream_request_recorded = evidence_context
-        .evidence
-        .record_upstream_request(Some("POST".to_string()), upstream_request_url);
+    let upstream_request_recorded = evidence_context.evidence.record_upstream_request(
+        Some(materialized.channel_target.method().as_str().to_string()),
+        upstream_request_url,
+    );
     debug_assert!(
         upstream_request_recorded,
         "materialized upstream request facts must be recorded exactly once"
@@ -517,7 +252,7 @@ pub(in crate::proxy) async fn execute_request(
 
     if let Err(error) = app_state
         .infra()
-        .provider_client(target.upstream_source.use_proxy)
+        .provider_client(materialized.channel_target.use_proxy())
         .await
     {
         return fail_before_send(
@@ -545,73 +280,14 @@ pub(in crate::proxy) async fn execute_request(
     let mut request_lease =
         ApiKeyRequestLeaseFinalizer::new(&app_state, request_lease, request_context.observation());
 
-    let selected_provider_credential =
-        match select_provider_credential(&target.provider, &target.upstream_source, &app_state)
-            .await
-        {
-            Ok(ProviderCredentialSelectionOutcome::Selected(credential)) => {
-                let _ = request_context
-                    .observation()
-                    .attach_provider_credential(credential.key_id());
-                record_provider_key_diagnostic(
-                    &evidence_context.evidence,
-                    DiagnosticDetailV3::ProviderKeySelected(ProviderKeySelectedDetailV1 {
-                        strategy: provider_key_selection_strategy(credential.selection_strategy()),
-                        eligible_count: credential.eligible_count(),
-                        provider_key_id: credential.key_id(),
-                    }),
-                );
-                credential
-            }
-            Ok(ProviderCredentialSelectionOutcome::Failed {
-                strategy,
-                eligible_count,
-                failure,
-            }) => {
-                record_provider_key_diagnostic(
-                    &evidence_context.evidence,
-                    DiagnosticDetailV3::ProviderKeySelectionFailed(
-                        ProviderKeySelectionFailedDetailV1 {
-                            strategy: provider_key_selection_strategy(strategy),
-                            eligible_count,
-                            failure: provider_key_selection_failure(failure),
-                        },
-                    ),
-                );
-                request_lease.release().await;
-                return fail_before_send(
-                    &app_state,
-                    evidence_context,
-                    provider_credential_proxy_error(provider_key_selection_error(failure)),
-                )
-                .await;
-            }
-            Err(error) => {
-                request_lease.release().await;
-                return fail_before_send(
-                    &app_state,
-                    evidence_context,
-                    provider_credential_proxy_error(error),
-                )
-                .await;
-            }
-        };
+    let selected_provider_credential = target.selected_credential;
+    let _ = request_context
+        .observation()
+        .attach_provider_credential(selected_provider_credential.key_id());
     let selected_provider_key_id = selected_provider_credential.key_id();
-    let provider_key_recorded =
-        evidence_context
-            .evidence
-            .record_provider_credential(ProviderCredentialSnapshot {
-                id: selected_provider_key_id,
-                key_prefix: selected_provider_credential.key_prefix().to_string(),
-                key_last4: selected_provider_credential.key_last4().to_string(),
-            });
-    debug_assert!(
-        provider_key_recorded,
-        "selected provider key identity must be recorded exactly once"
-    );
     let provider_credential = match materialize_selected_provider_credential(
         selected_provider_credential,
-        &target.upstream_source,
+        materialized.channel_target.auth(),
         &app_state,
     )
     .await
@@ -630,8 +306,7 @@ pub(in crate::proxy) async fn execute_request(
     evidence_context.provider_api_key_id = Some(selected_provider_key_id);
     if let Err(error) = apply_provider_authentication(
         &mut materialized.final_headers,
-        &target.upstream_source,
-        target.upstream_protocol,
+        &materialized.channel_target,
         &provider_credential,
     ) {
         request_lease.release().await;
@@ -648,8 +323,8 @@ pub(in crate::proxy) async fn execute_request(
         materialized.final_url,
         materialized.final_body,
         materialized.final_headers,
-        execution_plan.public_model_identity.clone(),
-        target.upstream_source.use_proxy,
+        public_model_identity,
+        materialized.channel_target.use_proxy(),
         request_lease,
         materialized.response_mode,
         materialized.usage_profile,
@@ -657,14 +332,11 @@ pub(in crate::proxy) async fn execute_request(
             api_key_id: api_key.id,
             billing_mode: target.model.billing_mode,
             rating: crate::service::rating_context::RatingDispatchTarget {
-                provider_id: target.provider.id,
-                model_id: target.model.id,
+                channel_api: target.frozen_channel_api,
                 model_kind: target.model.model_kind,
-                upstream_source_id: target.upstream_source.id,
                 rate_card_binding: target.model.rate_card_binding,
             },
         },
-        target.upstream_source.reported_cost_profile,
         materialized.input_image_count,
         request_context.response_visibility.clone(),
     )

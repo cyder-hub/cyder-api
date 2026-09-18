@@ -13,12 +13,13 @@ use crate::{
     utils::acl::AclDecisionOrigin,
 };
 use cyder_domain::{
-    enums::{Action, ModelKind, RuleScope, UpstreamProfileType, UpstreamProtocol},
+    channel::{ApiRequestContractId, ChannelApiIdentity, ChannelType},
+    enums::{Action, ModelKind, RuleScope},
     logical_model::{
         AvailabilityCellConclusion, AvailabilityCellKey, AvailabilityStageDecision,
         LogicalPublicNameEntry, availability_cell_specs,
     },
-    request_evidence::SourceSelectionReason,
+    request_patch::RequestPatchApplicability,
 };
 
 use super::LogicalModelAdminService;
@@ -69,6 +70,7 @@ struct AvailabilityProviderSnapshot {
     provider_key: String,
     name: String,
     is_enabled: bool,
+    channel_type: ChannelType,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,33 +140,15 @@ struct AvailabilityCellView {
     directory_visible: bool,
     request_usable: Option<bool>,
     request_directory_visible: Option<bool>,
-    selected_source: Option<AvailabilitySourceSnapshot>,
+    candidate_apis: Vec<AvailabilityChannelApiSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct AvailabilitySourceSnapshot {
-    id: i64,
-    profile_type: UpstreamProfileType,
-    upstream_protocol: UpstreamProtocol,
-    selection_reason: AvailabilitySourceSelectionReason,
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum AvailabilitySourceSelectionReason {
-    ProtocolMatch,
-    ProviderDefaultTransform,
-    ModelDefaultTransform,
-}
-
-impl From<SourceSelectionReason> for AvailabilitySourceSelectionReason {
-    fn from(reason: SourceSelectionReason) -> Self {
-        match reason {
-            SourceSelectionReason::ProtocolMatch => Self::ProtocolMatch,
-            SourceSelectionReason::ProviderDefaultTransform => Self::ProviderDefaultTransform,
-            SourceSelectionReason::ModelDefaultTransform => Self::ModelDefaultTransform,
-        }
-    }
+struct AvailabilityChannelApiSnapshot {
+    identity: ChannelApiIdentity,
+    request_contract: ApiRequestContractId,
+    patch_applicability: Option<RequestPatchApplicability>,
+    patch_executable: Option<bool>,
 }
 
 impl LogicalModelAdminService {
@@ -258,20 +242,28 @@ fn build_availability_view(
                     .zip(api_key)
                     .map(|(evaluation, source)| api_key_response(evaluation, source));
             }
-            let selected_source = evaluation.target.as_ref().and_then(|target| {
-                target
-                    .source_selection
-                    .as_ref()
-                    .zip(target.upstream_protocol)
-                    .map(
-                        |(selection, upstream_protocol)| AvailabilitySourceSnapshot {
-                            id: selection.source.id,
-                            profile_type: selection.source.profile_type,
-                            upstream_protocol,
-                            selection_reason: selection.reason.into(),
-                        },
-                    )
-            });
+            let candidate_apis = evaluation
+                .target
+                .as_ref()
+                .map(|target| {
+                    target
+                        .candidate_apis
+                        .iter()
+                        .map(|candidate| AvailabilityChannelApiSnapshot {
+                            identity: candidate.identity,
+                            request_contract: candidate.request_contract,
+                            patch_applicability: candidate
+                                .request_patch
+                                .as_ref()
+                                .map(|patch| patch.applicability),
+                            patch_executable: candidate
+                                .request_patch
+                                .as_ref()
+                                .map(|patch| patch.executable),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let result = evaluation.cell;
             cells.push(AvailabilityCellView {
                 key: result.key,
@@ -282,7 +274,7 @@ fn build_availability_view(
                 directory_visible: result.directory_visible,
                 request_usable: result.request_usable,
                 request_directory_visible: result.request_directory_visible,
-                selected_source,
+                candidate_apis,
             });
         }
         public_name_views.push(public_name_response(public_name, cells));
@@ -315,6 +307,7 @@ fn build_availability_view(
                 provider_key: provider.provider_key.clone(),
                 name: provider.name.clone(),
                 is_enabled: provider.is_enabled,
+                channel_type: provider.channel_type,
             }),
             model: target_model.map(|model| AvailabilityPhysicalModelSnapshot {
                 id: model.id,

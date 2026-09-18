@@ -1,16 +1,12 @@
 use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
-    ArtifactInitialManifestV4, ArtifactKindV4, FailedArtifactManifestInputV4,
-    ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, RequestRecordId,
+    ArtifactInitialManifestV4, ArtifactKindV4, FailedArtifactManifestInputV4, RequestRecordId,
 };
 use std::sync::Mutex;
 
 use bytes::Bytes;
 
-use super::{
-    capture_upstream_request_artifact, provider_credential_proxy_error,
-    provider_key_selection_error, provider_key_selection_failure, provider_key_selection_strategy,
-};
+use super::{capture_upstream_request_artifact, provider_credential_proxy_error};
 use crate::{
     proxy::{ExecutionStage, ProxyErrorCode},
     service::{
@@ -19,7 +15,6 @@ use crate::{
             ArtifactStore,
         },
         provider_credential::ProviderCredentialError,
-        runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
     },
 };
 
@@ -106,37 +101,10 @@ fn unusable_provider_credentials_remain_configuration_errors() {
         ProviderCredentialError::ProxyRequiredButNotConfigured,
         ProviderCredentialError::UnsupportedProtocol,
         ProviderCredentialError::InvalidAuthHeader,
+        ProviderCredentialError::DeadlineExceeded,
     ] {
         let error = provider_credential_proxy_error(credential_error);
         assert_eq!(error.code(), ProxyErrorCode::ProviderConfigurationError);
         assert_eq!(error.stage(), ExecutionStage::Governance);
     }
-}
-
-#[test]
-fn provider_key_selection_facts_map_exhaustively_without_message_parsing() {
-    assert_eq!(
-        provider_key_selection_strategy(GroupItemSelectionStrategy::Queue),
-        ProviderKeySelectionStrategyV1::Queue
-    );
-    assert_eq!(
-        provider_key_selection_strategy(GroupItemSelectionStrategy::Random),
-        ProviderKeySelectionStrategyV1::Random
-    );
-    assert_eq!(
-        provider_key_selection_failure(ProviderKeySelectionFailure::NoEnabledKey),
-        ProviderKeySelectionFailureV1::NoEnabledKey
-    );
-    assert_eq!(
-        provider_key_selection_error(ProviderKeySelectionFailure::NoEnabledKey),
-        ProviderCredentialError::NoEnabledCredential
-    );
-    assert_eq!(
-        provider_key_selection_failure(ProviderKeySelectionFailure::RuntimeStateUnavailable),
-        ProviderKeySelectionFailureV1::RuntimeStateUnavailable
-    );
-    assert_eq!(
-        provider_key_selection_error(ProviderKeySelectionFailure::RuntimeStateUnavailable),
-        ProviderCredentialError::RuntimeStateUnavailable
-    );
 }

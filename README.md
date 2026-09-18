@@ -36,7 +36,7 @@ Current code already provides:
 
 - four public downstream protocol families: OpenAI, Responses, Anthropic, and Gemini
 - four upstream wire families: OpenAI, Responses, Anthropic, and Gemini
-- Ollama deployments connect through the ordinary `OPENAI_COMPATIBLE` Source recipe; native Ollama endpoints are not a Cyder gateway contract
+- Ollama deployments connect through an ordinary `OPENAI_COMPATIBLE` Provider Channel whose API root points at Ollama's OpenAI-compatible `/v1`; native Ollama endpoints are not a Cyder gateway contract
 - deep request/response transformation, including streaming, tool calls, reasoning, and multimodal content
 - provider, model, and downstream API key management
 - single-target Logical Model management with renameable base names, dynamically inherited suffix families, strict public-name uniqueness, independent API key ACL, four-protocol directory/execution, and one frozen physical target per request
@@ -246,35 +246,28 @@ Portable behavior, and migration rollback boundary.
 
 ### Logical Models
 
-R5.1—R5.4 provide a single-target Logical Model namespace for stable downstream
-names. Names containing `/` remain direct `provider/model` requests; valid names
+Logical Models provide a single-target namespace for stable downstream names.
+Names containing `/` remain direct `provider/model` requests; valid names
 without `/` resolve only through the exact Logical public-name Registry and
 never fall back to a physical Model. Each Logical Model has one physical target,
 its own `LOGICAL_MODEL` API-key ACL scope, and a monotonic revision. Its public
-family contains the base name plus every configured suffix inherited from the
-target Model's declared Sources. The family is computed from existing
-configuration—there is no suffix/Registry table, variant binding, or extra ACL.
-Disabled or temporarily unavailable Sources still reserve names;
-`expose_in_models` controls directory visibility, not exact executability or
-ownership.
+family is derived from Provider/Model Request Patch suffixes grouped by the
+code-owned request contract. Disabled or temporarily inapplicable Patch roots
+still reserve names; exposure controls directory visibility, not exact
+executability or ownership.
 
 The four public protocols resolve the same Registry. A derived request freezes
-the full requested name, base Logical identity, suffix, physical Model, Selected
-Source, and evaluated Patch plan before dispatch. The Logical ACL covers both
-base and derived names without adding Provider/Model ACL checks. Only entries
-that are exposed and executable for the protocol-selected Source enter its
-Models directory. Responses retain the full requested Logical name, while
-upstream requests, UsageFact, CostFact, credit settlement, upstream Artifacts,
-and Evidence V12 keep the physical execution facts. R5.3 does not introduce an
-Evidence V13 or a second execution path.
+the full requested name, Logical identity, physical Provider and Model,
+Channel API identity, request contract, selection reason, credential identity,
+and evaluated Patch plan before dispatch. Only names with a legal Channel API
+candidate enter a Models directory. Responses retain the requested Logical
+name, while immutable Evidence V15 records the actual physical execution.
 
-R5.4 adds a read-only Availability Explain for every base/derived public name
-and applicable protocol/operation cell. It evaluates the same trusted Catalog
-snapshot, Logical ACL, Source selection, Patch plan, upstream operation, and
-protocol bridge used by the real resolver and Models directories. The optional
-API-key overlay is also read-only. Explain never selects or decrypts a Provider
-credential, consumes governance capacity, probes runtime health, sends a
-network request, or persists a trace; stale Catalog or API-key snapshots fail
+Availability Explain evaluates the same Catalog snapshot, Logical ACL, Channel
+API candidates, Patch applicability, operation, and protocol bridge used by the
+real resolver. The optional API-key overlay is read-only. Explain never selects
+or decrypts a Provider credential, consumes governance capacity, probes runtime
+health, sends a network request, or persists a trace; stale snapshots fail
 closed.
 
 Every physical Model also has `is_direct_access_enabled`, defaulting to true and
@@ -293,24 +286,26 @@ returns `1213 / LIFECYCLE_STATE_CONFLICT` without writes. A `1202` response mean
 the database committed but runtime publication is fail-closed, so clients must
 refresh and must not replay the mutation. Ordinary unconfirmed Model/Provider
 deletion still returns `1212 / LOGICAL_MODEL_TARGET_IN_USE` when a live Logical
-reference exists. Lifecycle V2 embeds the public-name impact. Logical rename,
-Model Source Config replacement, destructive Source/Model Request Patch changes,
-and Source deletion use strict public-name Preview/Apply contracts; Apply
-recomputes the same canonical projection in the database transaction and rejects
-a stale fingerprint with `1214` without writes. A destructive legacy mutation
-entry returns `1215` instead of bypassing Preview/Apply.
+reference exists. Lifecycle V3 embeds Public Name Impact V2. Logical rename and
+destructive Provider/Model Request Patch changes use strict public-name
+Preview/Apply contracts; Apply recomputes the canonical projection in the
+database transaction and rejects a stale fingerprint with `1214` without
+writes. A destructive legacy mutation entry returns `1215` instead of bypassing
+Preview/Apply. Patch changes are scoped by Provider, request contract, optional
+Model, and optional suffix; Channel type changes preserve stored Patch versions
+and derive applicability from the current Channel.
 
 The Manager UI route is `/ai/manager/ui/logical-model`. It exposes the DB-backed
 Registry report, safe diagnostics, family provenance, and explicit rename.
 Base CRUD, quick publish, rename/target-switch preview/apply, and Logical
 deletion are documented in
 [`docs/openapi/manager-logical-model.openapi.yaml`](docs/openapi/manager-logical-model.openapi.yaml);
-Model Source Config, Source/Model Patch governance, Provider Source deletion,
-direct fields, and deletion lifecycles are in
+Provider/Model Patch governance, Channel configuration, direct fields, and
+deletion lifecycles are in
 [`docs/openapi/manager-provider.openapi.yaml`](docs/openapi/manager-provider.openapi.yaml).
 The Logical OpenAPI also defines
 `GET /ai/manager/api/logical_model/{id}/availability` at version
-`1.0.0-pre.8`. RequestRecord list/detail now expose immutable requested Logical
+`1.0.0-pre.9`. RequestRecord list/detail expose immutable requested Logical
 identity independently from physical execution, with the three bounded URL
 triplets stored in an immutable one-to-one child. Cost Analysis supports
 current Logical ID, exact historical Logical name, namespace, and tagged
@@ -346,7 +341,7 @@ canonical ID only where the downstream contract requires it: Anthropic at
 `request_id`, and Gemini in `google.rpc.ErrorInfo.metadata.request_id`.
 
 Structured request events enrich that identity monotonically with stable API
-Key, Logical Model, Provider, physical Model, Upstream Source, and Provider API
+Key, Logical Model, Provider, physical Model, Channel type/API, and Provider API
 Key IDs as those facts form. `proxy.request_completed` is the only terminal log
 event; `proxy.http_response_ready` is non-terminal for streaming responses.
 Missing identities are omitted, never filled with placeholders. The exact 11
@@ -372,17 +367,35 @@ R4.8 is a seventh deliberate pre-1.0 evidence boundary. Artifact schema v3, Enve
 
 R7.1 is the destructive legacy-cost boundary. Its SQLite/PostgreSQL migration permanently removes every old pricing, monetary-budget, request-cost, and derived-cost table or column. RequestRecords and their non-cost Usage, Diagnostic Events, and Artifacts remain. Its cost-free transitional receipt was not retained as the current write contract. There is no legacy read model, archive, compatibility route, or automatic migration into the active R7 cost domain.
 
-Every authenticated registered operation now freezes at most one terminal `EvidenceEnvelopeV12`: one immutable RequestRecord, including the optional Logical Model ID/name/revision snapshot; optional UsageFact, billing/rating context, CostFact, reported-cost, and credit-settlement facts when applicable; its complete ordered Diagnostic Event V3 set; and zero to four immutable initial Artifact manifests in `DownstreamRequest → UpstreamRequest → UpstreamResponse → DownstreamResponse` order. Generation, Embedding, Rerank, and CountTokens attempt request capture at the authenticated downstream and final upstream materialization points. Finite responses retain the R4.6 complete-body path. Actual SSE incrementally captures the exact accepted upstream raw SSE records and the exact serialized downstream events produced by the gateway into two independent, single-member gzip objects. Normal protocol completion is `COMPLETE`; an atomic readable prefix can be `PARTIAL` with a typed reason. Models List has no Artifact or fake upstream execution, but its actual finite response mode and status are recorded. Request intent remains separate from `actual_response_mode` and `downstream_http_status`. The independent V11 canonical/hash contract remains fixed for historical verification.
+Every authenticated registered operation freezes at most one terminal
+`EvidenceEnvelopeV15`: one immutable RequestRecord with the optional Logical
+identity and frozen Provider, Model, Channel API, request-contract, credential,
+selection, and Patch snapshots; optional Usage, billing/rating, local CostFact,
+USD valuation, and credit settlement facts; its ordered Diagnostic Event V4
+set; and zero to four immutable initial Artifact manifests in
+`DownstreamRequest → UpstreamRequest → UpstreamResponse → DownstreamResponse`
+order. Generation, Embedding, Rerank, and CountTokens capture at their actual
+authenticated and materialized boundaries. Models List has no fake upstream
+execution or financial facts.
 
-The core Diagnostic Timeline is sparse decision and Transform evidence, not a stage log. Its sealed Diagnostic Event V3 union covers final Source selection, one API Key ACL decision, governance admission/rejection/failure, Provider Key selection, Request Patch evaluation/layers/rules/conflicts, Transform segment summaries/grouped issues, Usage observation degradation, billing decisions, and explicit collection truncation. `sequence` is the only ordering authority. Each request is bounded to 128 events: 4 core decisions, 1 Patch evaluation, 4 Patch layers, 44 Patch-detail events, up to 68 Transform events, up to 6 Usage events, and 1 truncation slot. A request can observe `REQUEST` plus one response segment (`NON_STREAM_RESPONSE` or `STREAM_RESPONSE`); response projection follows the actual response mode, not request intent. Each observed Transform segment retains one typed summary and at most 33 grouped Issues. Events and their sealed typed details are stored relationally in the same transaction as the RequestRecord, Usage/Cost/Credit facts, Artifact metadata, and receipt v12—there is no diagnostic JSON/JSONB container or generic key/value table.
+The core Diagnostic Timeline V2 is sparse decision and Transform evidence, not
+a stage log. Its sealed Diagnostic Event V4 union covers Channel API selection
+or planning failure, one API Key ACL decision, governance, Provider credential
+selection, Request Patch evaluation/layers/rules/conflicts, Transform summaries
+and grouped issues, Usage observation degradation, billing decisions, and
+explicit collection truncation. `sequence` is the only ordering authority.
+Events and typed details are stored relationally in the same transaction as the
+RequestRecord, Usage/Cost/USD/Credit facts, and Artifact metadata—there is no
+diagnostic JSON/JSONB container or generic key/value table. Historical V11—V14
+codecs remain isolated readers and are not accepted by the current writer.
 
-Neither RequestRecord nor Diagnostic Events store request/response bodies, headers, cookies, API keys, Provider credentials, tool/media payloads, Transform safe summaries, Artifact bytes, raw upstream errors, Patch values, complete Patch documents, body diffs, or candidate ID lists. Captured application bytes and readable atomic prefixes live only in the startup-selected Local or S3 object backend; the relational `request_artifact` row stores a closed set of typed capture/lifecycle metadata, logical object identity, sizes, integrity hashes, `LOCAL | S3`, and—only for `PARTIAL`—one of seven typed reasons. It never stores a Local absolute path or physical S3 endpoint, bucket, prefix, credential, upload ID, or joined key. Envelope V12 authenticates only the immutable initial manifests; PRESENT/MISSING/CORRUPT lifecycle state is updated separately. Transform detail remains bounded and payload-free, and ordinary logs never contain Body bytes, request or response Body hashes, Artifact hashes, or object locators. If freeze, admission, retry, or persistence cannot produce a valid terminal envelope, the writer records a typed in-memory gap instead of fabricating an UNKNOWN, PENDING, or Timeline event.
+Neither RequestRecord nor Diagnostic Events store request/response bodies, headers, cookies, API keys, Provider credentials, tool/media payloads, Transform safe summaries, Artifact bytes, raw upstream errors, Patch values, complete Patch documents, body diffs, or candidate ID lists. Captured application bytes and readable atomic prefixes live only in the startup-selected Local or S3 object backend; the relational `request_artifact` row stores a closed set of typed capture/lifecycle metadata, logical object identity, sizes, integrity hashes, `LOCAL | S3`, and—only for `PARTIAL`—one of seven typed reasons. It never stores a Local absolute path or physical S3 endpoint, bucket, prefix, credential, upload ID, or joined key. Envelope V15 authenticates only the immutable initial manifests; PRESENT/MISSING/CORRUPT lifecycle state is updated separately. Transform detail remains bounded and payload-free, and ordinary logs never contain Body bytes, request or response Body hashes, Artifact hashes, or object locators. If freeze, admission, retry, or persistence cannot produce a valid terminal envelope, the writer records a typed in-memory gap instead of fabricating an UNKNOWN, PENDING, or Timeline event.
 
 Manager endpoints are `GET /ai/manager/api/request-records`, `GET /ai/manager/api/request-records/{request_id}`, lazy `GET /ai/manager/api/request-records/{request_id}/diagnostics`, lazy `GET /ai/manager/api/request-records/{request_id}/artifacts`, fixed-kind `GET /ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content`, and authenticated `GET /ai/manager/api/request-artifacts/runtime`. Artifact metadata is schema v4 and reports `LOCAL`, `S3`, or null without exposing a locator. Content accepts only `downstream-request`, `upstream-request`, `upstream-response`, or `downstream-response`, exposes no object key or path, and rejects Range and query parameters. Every successful content response sends the stored gzip object with `Content-Encoding: gzip`; browsers and gzip-aware clients expose the original application bytes. Absence of `Accept-Encoding` is accepted, while explicit gzip rejection or identity-only negotiation returns typed 1307/406. A missing response Artifact that contradicts the actual response facts returns typed 1311. Runtime status exposes only backend, lifecycle/admission, 14 low-cardinality error counters, and last error/recovery times. The complete living contract is documented in `docs/openapi/manager-request-record.openapi.yaml`.
 
 `/ai/manager/ui/record` is a five-tab operator workbench: Overview, Timeline, Patch, Transform, and Payload. It remains a right drawer on desktop and a near-full-height bottom drawer on mobile, with deep links and browser Back preserving list filters, cursor position, items, and scroll. Overview stays lightweight. Timeline, Patch, and Transform share one lazy diagnostics request. Payload separately loads only metadata when opened and presents four independent stages in request/response comparison pairs. `COMPLETE` and `PARTIAL` are both readable; the latter is explicitly labelled as a saved atomic prefix with its typed reason. Hash equal/different badges still require two COMPLETE manifests. Identity JSON/text whose database `original_size_bytes` is no larger than 2 MiB can be viewed on explicit action; each stage has its own view/download, error, retry, and cancellation lifecycle. Larger, binary, encoded, or non-UTF-8 content is not rendered inline. Browser HTTP decoding supplies application bytes, and the UI never manually decompresses gzip or uses wire `Content-Length` to decide preview eligibility.
 
-R4.2's single AppState-owned, bounded in-process Evidence Writer remains the only database persistence path. Ordinary terminal paths do not wait for Artifact I/O or database persistence; a bounded supervised finalizer resolves up to four owning capture handles in canonical stage order before it submits one frozen Envelope V12. Accepted envelopes use one canonical digest over the RequestRecord, optional Logical Model snapshot, optional Usage/Billing/Rating/Cost/Credit facts, ordered Event V3 set, and initial Artifact manifests, including `partial_reason` and `storage_backend`; receipt v12 includes both event and Artifact counts. RequestRecord, typed facts and event details, Artifact metadata, and receipt commit atomically with first-writer-wins conflict handling and finite transient retry.
+R4.2's single AppState-owned, bounded in-process Evidence Writer remains the only database persistence path. Ordinary terminal paths do not wait for Artifact I/O or database persistence; a bounded supervised finalizer resolves up to four owning capture handles in canonical stage order before it submits one frozen Envelope V15. Accepted envelopes use one canonical digest over the RequestRecord, optional Logical Model snapshot, frozen Channel API execution, optional Usage/Billing/Rating/Cost/USD/Credit facts, ordered Event V4 set, and initial Artifact manifests, including `partial_reason` and `storage_backend`. RequestRecord, typed facts and event details, Artifact metadata, and evidence detail commit atomically with first-writer-wins conflict handling and finite transient retry.
 
 All `evidence_writer` fields and the whole block are optional startup configuration:
 

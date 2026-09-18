@@ -1,5 +1,5 @@
 {
-  "profile_type": "RESPONSES",
+  "channel_type": "RESPONSES_COMPATIBLE",
   "base_url": "/v1",
   "upstream_headers": {
     "authorization": "Bearer provider-baseline-secret",
@@ -25,8 +25,7 @@
       "non_stream": {
         "model": "$UPSTREAM_MODEL",
         "input": [{"role": "user", "content": [{"type": "input_text", "text": "baseline ping"}]}],
-        "store": false,
-        "stream": false
+        "store": false
       },
       "stream": {
         "model": "$UPSTREAM_MODEL",

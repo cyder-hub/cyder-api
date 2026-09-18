@@ -79,16 +79,9 @@
       "limitModel": "限制模型",
       "models": "模型",
       "apiKeys": "API密钥",
-      "sources": "Sources",
+      "channel": "渠道类型",
       "balance": "余额",
       "status": "状态"
-    },
-    "sources": {
-      "count": "{count} 个 Source",
-      "enabled": "{count} 个已启用",
-      "default": "默认",
-      "noDefault": "没有默认 Source",
-      "manage": "管理 Sources"
     },
     "confirmDelete": "您确定要删除渠道\"{name}\"吗？",
     "deleteFailed": "删除渠道失败: {error}"
@@ -169,7 +162,7 @@
     },
     "deleteProvider": {
       "title": "删除 Provider {name}？",
-      "description": "该 Provider 及其 Model、Source、凭据、Logical Model、ACL、Patch 和绑定会按下方影响原子处理；历史证据继续保留。",
+      "description": "该 Provider 及其 Model、凭据、Logical Model、ACL 和 Request Patch 会按下方影响原子处理；历史证据继续保留。",
       "confirm": "删除 Provider"
     }
   },
@@ -204,13 +197,10 @@
     },
     "diagnostic": {
       "invalid_base_name": "Logical base 名称无效",
-      "invalid_source_selection_mode": "Source 选择模式无效",
       "invalid_suffix": "Request Patch 后缀无效",
       "invalid_public_name": "派生公开名称无效",
       "public_name_conflict": "公开名称存在多个 Logical 所有者",
-      "missing_target_model": "Logical 目标 Model 缺失",
-      "missing_declared_source": "声明的 Source 缺失",
-      "invalid_source_binding": "Model Source binding 无效"
+      "missing_target_model": "Logical 目标 Model 缺失"
     }
   },
   "dashboard": {
@@ -259,7 +249,7 @@
       "loadFailed": "周期数据暂时不可用"
     },
     "latestFx": { "title": "最新汇率" },
-    "activeRuntime": { "title": "最近一小时活跃渠道", "provider": "渠道 / Source", "requests": "请求", "successRate": "成功率", "latency": "总耗时", "lastRequest": "最近请求" },
+    "activeRuntime": { "title": "最近一小时活跃渠道", "provider": "渠道 / 通道 API", "requests": "请求", "successRate": "成功率", "latency": "总耗时", "lastRequest": "最近请求" },
     "sections": {
       "resources": {
         "title": "系统资源"
@@ -317,8 +307,8 @@
     },
     "runtime": {
       "providers": "Runtime 渠道",
-      "sources": "Runtime Source",
-      "enabledSources": "已启用 Source",
+      "channelApis": "Runtime 通道 API",
+      "enabledChannelApis": "已启用通道 API",
       "windowDetail": "窗口：{window}",
       "degradedHint": "存在错误率或延迟劣化",
       "noTrafficHint": "当前窗口内无请求流量",
@@ -527,236 +517,10 @@
     }
   },
   "portableConfigPage": {
-    "title": "Portable Config",
-    "description": "使用加密且可审阅的软件包，在干净实例之间迁移网关可移植配置。",
-    "notBackup": "这不是备份。它不包含运行事实、请求证据、Artifact、Manager 凭据、ACL、余额、限额或流水历史。",
-    "scope": {
-      "title": "迁移范围",
-      "included": "包含",
-      "includedDescription": "Provider 连接配置、物理和 Logical Model、Request Patch Variant、当前及预约 Rate Card Version、价格调整时间区间，以及符合条件的下游 API Key 认证材料。",
-      "excluded": "始终排除",
-      "excludedDescription": "数据库身份、revision、运行历史、Manager 认证、ACL 规则、限额、余额、Credit 事实、流水和外部连接检查。",
-      "keyRule": "下游 API Key 规则",
-      "keyRuleDescription": "只导出启用、未删除、未过期且认证材料有效的 key。导入后继续使用相同呈现字符串即可认证；verifier-only key 不可 reveal。",
-      "resetRule": "导入的新 key 固定启用、默认 ALLOW 且没有限额。ACL 和 Credit 状态按策略重建；新的 METERED key 从零余额开始，可能需要管理员充值。"
-    },
-    "status": {
-      "title": "Portable Config 状态",
-      "loading": "正在加载 Portable Config 状态...",
-      "unavailable": "Portable Config 状态暂时不可用。",
-      "lastImportAt": "提交时间：{date}",
-      "activation": {
-        "NO_IMPORT": "尚无导入记录",
-        "ACTIVE": "导入配置已生效",
-        "RESTART_REQUIRED": "需要重启"
-      },
-      "eligibility": {
-        "CLEAN": "配置目标为空",
-        "NON_EMPTY": "配置目标非空"
-      },
-      "lastImport": "最近一次已提交导入",
-      "noImport": "尚无已提交的导入收据"
-    },
-    "export": {
-      "title": "导出软件包",
-      "description": "创建一个加密的 Container V1 / Resource V2 软件包。passphrase 不应复用 Manager 密码，并且只应保存在密码管理器中。",
-      "passphrase": "软件包 passphrase",
-      "passphrasePlaceholder": "15–128 个字符",
-      "confirm": "确认软件包 passphrase",
-      "confirmPlaceholder": "再次输入相同 passphrase",
-      "mismatch": "两次软件包 passphrase 不一致。",
-      "passphraseLength": "请输入 15–128 个 Unicode 字符，不要自动去除首尾空格。",
-      "submit": "创建加密软件包",
-      "working": "正在创建软件包...",
-      "success": "软件包已创建并下载。",
-      "keys": "导出 key：{count}",
-      "skippedDisabled": "跳过的 disabled key：{count}",
-      "skippedDeleted": "跳过的 deleted key：{count}",
-      "skippedExpired": "跳过的过期 key：{count}",
-      "skippedInvalidCredential": "跳过的无效认证材料：{count}"
-    },
-    "import": {
-      "title": "导入软件包",
-      "description": "先检查外层 metadata，再审阅服务端 Resource V2 Preview，最后确认完整 Apply。目标配置领域必须为空。",
-      "chooseFile": "选择 .cyderpc 软件包",
-      "chooseFileHint": "文件只保留在当前标签页内存中；文件变更、取消或 Apply 后都会清除。",
-      "noFile": "尚未选择软件包",
-      "selectedFile": "已选择的软件包",
-      "passphrase": "软件包 passphrase",
-      "passphrasePlaceholder": "输入软件包 passphrase",
-      "confirmPassphrase": "确认软件包 passphrase",
-      "confirmPassphrasePlaceholder": "再次输入相同 passphrase",
-      "mismatch": "两次软件包 passphrase 不一致。",
-      "passphraseLength": "请输入 15–128 个 Unicode 字符，不要自动去除首尾空格。",
-      "stepsLabel": "Portable Config 导入步骤",
-      "inspect": "检查 metadata",
-      "inspecting": "检查中...",
-      "preview": "加载服务端 Preview",
-      "previewing": "正在加载 Preview...",
-      "apply": "审阅重启要求后 Apply",
-      "applying": "Apply 中...",
-      "cancel": "清除导入",
-      "confirmation": "我了解这次导入会创建新的目标身份、重置治理状态，并且需要进程重启后配置才会生效。",
-      "confirmationDescription": "只有存在有效 Preview 且勾选此确认后，Apply 才会启用。",
-      "restartRequired": "软件包已提交。请先通过运维流程重启进程，再使用导入后的运行配置。"
-    },
-    "inspect": {
-      "warningTitle": "不可信 metadata",
-      "warningDescription": "Inspect 只验证有界的外层 metadata 和传输完整性，不会解密软件包，也不会证明其中的业务内容。",
-      "verified": "外层结构和传输 digest 有效。",
-      "fileSize": "文件大小",
-      "ciphertext": "密文长度",
-      "modules": "模块条目",
-      "schema": "资源 schema",
-      "exportedAt": "软件包时间：{date}"
-    },
-    "preview": {
-      "title": "服务端 Preview",
-      "ready": "READY_TO_APPLY",
-      "target": "目标资格",
-      "modulesTitle": "将要导入的资源",
-      "detailsTitle": "安全资源详情",
-      "detailsDescription": "这里展示名称、状态、依赖和受限 credential 提示；URL、Patch 内容、ID、Secret 与 verifier digest 始终隐藏。",
-      "providersTitle": "Provider",
-      "sourcesTitle": "Source",
-      "credentialsTitle": "Provider credential",
-      "enabled": "启用",
-      "disabled": "禁用",
-      "default": "默认",
-      "sourceDependencies": "Model 依赖：{physical}；Patch 依赖：{patches}",
-      "modelsTitle": "物理 Model",
-      "modelDependencies": "Source 绑定：{selections}；默认：{defaults}",
-      "logicalModelsTitle": "Logical Model",
-      "targetModel": "目标：{target}",
-      "patchTitle": "Patch Variant",
-      "ruleCount": "{count} 条规则",
-      "costTitle": "Rate Card 与版本",
-      "versionCount": "{count} 个版本",
-      "rateParts": "Band：{bands}；Item：{items}；窗口：{windows}",
-      "bindingsTitle": "Model Rate Card 绑定",
-      "pricingAdjustmentsTitle": "价格调整",
-      "downstreamKeysTitle": "下游 API Key",
-      "keysTitle": "下游 API Key 计划",
-      "dependencies": "服务端会在 Apply 前验证资源关系和兼容性；这里不会展示软件包身份或敏感值。",
-      "willImportLabel": "将导入",
-      "skippedExistingLabel": "跳过已有 verifier",
-      "skippedExpiredLabel": "Preview 时已过期",
-      "plaintextLabel": "明文认证材料",
-      "verifierOnlyLabel": "仅 verifier 认证材料",
-      "willImport": "将导入：{count}",
-      "skippedExisting": "跳过已有 verifier：{count}",
-      "skippedExpired": "Preview 时已过期：{count}",
-      "plaintext": "明文认证材料：{count}",
-      "verifierOnly": "仅 verifier 认证材料：{count}",
-      "resetTitle": "治理重置提示",
-      "resetGovernance": "新 key 使用启用、ALLOW 和无限额。",
-      "zeroCredit": "新的 Credit Account 从零开始；METERED 使用可能需要充值。",
-      "noReveal": "verifier-only key 保留认证能力，但不可 reveal。",
-      "dispositionsTitle": "兼容性处理",
-      "none": "没有其他兼容性提示。"
-    },
-    "steps": {
-      "inspect": "Inspect",
-      "preview": "Preview",
-      "apply": "Apply",
-      "restart": "重启"
-    },
-    "modules": {
-      "PROVIDER_CONNECTIVITY": "Provider 连接配置",
-      "PHYSICAL_MODEL": "物理 Model",
-      "LOGICAL_MODEL": "Logical Model",
-      "REQUEST_PATCH": "Request Patch",
-      "COST_CONFIGURATION": "成本配置",
-      "DOWNSTREAM_API_KEY": "下游 API Key"
-    },
-    "compatibility": {
-      "provider_connectivity": "Provider 连接配置",
-      "physical_model": "物理 Model",
-      "logical_model": "Logical Model",
-      "request_patch": "Request Patch",
-      "cost_configuration": "成本配置",
-      "downstream_api_key.credential": "下游 key 认证",
-      "downstream_api_key.governance": "下游 key 治理",
-      "provider_connectivity.source_credential_ref": "Source credential 绑定",
-      "database_identity": "目标身份",
-      "unknown": "兼容性字段",
-      "PRESERVED": "保留",
-      "MAPPED": "映射",
-      "RESET_WITH_WARNING": "重置并提示",
-      "BLOCKED": "阻断",
-      "dispositionDescription": "服务端已审阅这一兼容性边界。"
-    },
-    "counts": {
-      "providers": "Provider",
-      "sources": "Source",
-      "provider_credentials": "Provider credential",
-      "physical_models": "物理 Model",
-      "source_bindings": "Source 绑定",
-      "logical_models": "Logical Model",
-      "patch_variants": "Patch Variant",
-      "patch_rules": "Patch Rule",
-      "rate_cards": "Rate Card",
-      "rate_versions": "Rate Card Version",
-      "price_bands": "价格 Band",
-      "price_items": "价格 Item",
-      "time_windows": "时间窗口",
-      "model_rate_card_bindings": "Model Rate Card 绑定",
-      "pricing_adjustments": "价格调整",
-      "api_keys": "API Key"
-    },
-    "target": {
-      "providerConnectivity": "Provider 连接配置",
-      "physicalModel": "物理 Model",
-      "logicalModel": "Logical Model",
-      "requestPatch": "Request Patch",
-      "costConfiguration": "成本配置"
-    },
-    "receipt": {
-      "title": "已提交收据",
-      "outcome": "结果：{outcome}",
-      "appliedAt": "提交时间：{date}",
-      "resourcesTitle": "已提交资源摘要",
-      "inserted": "插入 API Key：{count}",
-      "skippedExisting": "跳过已有 key：{count}",
-      "skippedExpired": "跳过过期 key：{count}"
-    },
-    "restart": {
-      "title": "生效前需要重启",
-      "description": "导入已提交；当前进程会有意阻止任何操作观察新配置。Health 仍可用，但 readiness、代理流量和其他 Manager 操作会保持 fail-closed。",
-      "nextStep": "请通过部署运维流程重启 Cyder 进程。本页面不会代替你执行重启。",
-      "noAction": "不提供自动重启。"
-    },
-    "errors": {
-      "unknown": "Portable Config 操作未能完成。",
-      "packageTooLarge": "软件包超过允许大小。",
-      "invalidMagic": "所选文件不是 Portable Config 软件包。",
-      "invalidMetadata": "软件包 metadata 无效。",
-      "unsupportedVersion": "不支持该软件包版本；只能导入 Container V1 / Resource V2 软件包。",
-      "unsupportedCrypto": "不支持该软件包密码学参数。",
-      "invalidLength": "软件包长度无效。",
-      "digestMismatch": "软件包传输 digest 不匹配。",
-      "cryptoBusy": "Portable Config 密码学执行器繁忙，请稍后重试。",
-      "nothingToExport": "没有可导出的资源。",
-      "authenticationFailed": "软件包 passphrase 或认证数据无效。",
-      "manifestInvalid": "软件包 Manifest 无效。",
-      "dependencyInvalid": "软件包依赖图无效。",
-      "domainInvalid": "软件包包含无效领域值。",
-      "targetNotEmpty": "目标配置领域非空。",
-      "previewMismatch": "Preview 已不再匹配此软件包，请重新加载 Preview。",
-      "targetChanged": "Preview 后目标已变化，请重新加载 Preview。",
-      "applyConflict": "另一个导入或目标变更赢得了 Apply 竞态，请重新加载 Preview。",
-      "operationUnavailable": "Portable Config 暂时不可用。",
-      "restartRequired": "再次 Apply 软件包前必须先重启进程。",
-      "secretUnavailable": "所需的 Provider credential 不可用。",
-      "invalidRequest": "Portable Config 请求无效。",
-      "semanticUnsupported": "当前版本无法安全映射某项软件包语义。请保留文件，解决兼容性问题后再重试。",
-      "passphraseTooShort": "passphrase 至少需要 15 个 Unicode 字符。",
-      "passphraseTooLong": "passphrase 最多允许 128 个 Unicode 字符。",
-      "inspectFirst": "请先 Inspect 所选软件包，再执行 Preview。",
-      "previewFirst": "请先加载新的 Preview，再执行 Apply。",
-      "confirmationRequired": "请勾选确认后再执行 Apply。",
-      "browserSaveFailed": "浏览器无法保存软件包。"
-    }
+    "title": "可移植配置",
+    "unavailable": "渠道开发期间暂不提供导入与导出。可移植配置将在 R10.10 重建，旧配置包当前不可导入。",
+    "export": "导出",
+    "import": "导入"
   },
   "fxRatePage": {
     "title": "汇率",
@@ -961,7 +725,8 @@
       "apiKey": "API Key",
       "provider": "Provider",
       "model": "模型",
-      "source": "Source",
+      "channelType": "通道类型",
+      "channelApi": "通道 API",
       "logicalModel": "Logical Model",
       "requestedNamespace": "请求命名空间",
       "requestedVariant": "请求变体",
@@ -1033,29 +798,6 @@
       "billable": "可计费",
       "notBillable": "不可计费"
     },
-    "reportedProfile": {
-      "none": "未配置",
-      "openRouterUsd": "OpenRouter Usage 成本（USD）"
-    },
-    "reportedState": {
-      "absent": "缺失",
-      "reported": "已报告",
-      "invalid": "无效"
-    },
-    "comparisonState": {
-      "notConfigured": "未配置",
-      "notComparable": "不可比较",
-      "comparable": "可比较"
-    },
-    "comparisonReason": {
-      "producerNotConfigured": "未配置上游成本 producer",
-      "reportedCostMissing": "缺少上游报告成本",
-      "reportedCostInvalid": "上游报告成本无效",
-      "localCostNotRated": "本地成本未完全计价",
-      "localCurrencyUnavailable": "本地币种不可用",
-      "currencyMismatch": "币种不匹配",
-      "comparable": "可比较"
-    },
     "projection": {
       "title": "投影新鲜度",
       "description": "分析数据来自终态请求证据派生的当前不可变投影。",
@@ -1115,7 +857,7 @@
       "confirm": "确认并下载",
       "browserSaveFailed": "浏览器无法保存已生成的 CSV，请重试下载。",
       "identityTitle": "身份列与当前范围",
-      "identityDescription": "每个导出行都包含请求时 requested identity、不可变 Logical 快照及当前存在性，以及实际物理 Provider/Model/Source 列。",
+      "identityDescription": "每个导出行都包含请求时 requested identity、不可变 Logical 快照及当前存在性，以及实际物理 Provider/Model/通道 API 列。",
       "requestedIdentity": "请求身份",
       "logicalIdentity": "Logical 身份",
       "physicalIdentity": "物理身份"
@@ -1182,7 +924,7 @@
       "provider": "Provider 排名",
       "model": "模型排名",
       "apiKey": "API Key 排名",
-      "source": "Source 排名",
+      "channelApi": "通道 API 排名",
       "logicalModel": "请求 Logical 身份排名",
       "empty": "当前范围没有排名数据。"
     },
@@ -1207,23 +949,7 @@
       "OVERFLOW": "金额溢出",
       "CONTEXT_RESOLUTION_FAILED": "计价上下文解析失败",
       "INTERNAL_RATING_FAILURE": "内部计价失败",
-      "REPORTED_COST_MISSING": "缺失上游报告成本",
-      "REPORTED_COST_INVALID": "上游报告成本无效",
-      "REPORTED_CURRENCY_MISMATCH": "上游报告币种不匹配",
       "PROJECTION_INTEGRITY": "投影完整性异常"
-    },
-    "reported": {
-      "title": "上游报告成本比较",
-      "configured": "已配置 producer",
-      "valid": "有效报告",
-      "missing": "报告缺失",
-      "invalid": "报告无效",
-      "comparable": "可比较",
-      "mismatch": "存在差异",
-      "local": "本地成本",
-      "upstream": "上游报告成本",
-      "difference": "差额",
-      "relative": "相对差异"
     },
     "requests": {
       "title": "请求证据",
@@ -1263,10 +989,6 @@
       "contextState": "计价上下文",
       "rateCard": "Rate Card / 版本",
       "pricingAdjustment": "价格调整",
-      "reportedProfile": "报告 producer",
-      "reportedState": "报告状态",
-      "reportedAmount": "报告金额",
-      "comparison": "比较状态 / 原因",
       "snapshotEvidence": "这是历史快照证据，不会用当前资源数据替换。",
       "contextUnavailable": "历史上下文不可用",
       "openRecord": "打开请求记录",
@@ -1291,13 +1013,13 @@
     "editProvider": "编辑渠道",
     "viewRecords": "查看请求记录",
     "activeOnly": "仅看启用渠道",
-    "searchPlaceholder": "搜索 Provider、Source Profile、ID 或 Endpoint",
+    "searchPlaceholder": "搜索 Provider、通道 API 或 API Root",
     "empty": "当前筛选条件下没有可展示的渠道。",
     "noData": "当前没有可用的渠道运行数据。",
     "summary": {
       "total": "渠道总数",
-      "totalSources": "Source 总数",
-      "enabledSources": "已启用 Source",
+      "totalChannelApis": "通道 API 总数",
+      "enabledChannelApis": "已启用通道 API",
       "healthy": "健康",
       "degraded": "降级",
       "noTraffic": "无流量"
@@ -1352,7 +1074,7 @@
     "table": {
       "provider": "渠道",
       "health": "健康",
-      "source": "Source",
+      "channelApi": "通道 API",
       "runtime": "Runtime",
       "transform": "转换诊断"
     },
@@ -1368,7 +1090,7 @@
       "viewRecords": "查看 {count} 个结果为{outcome}的请求"
     },
     "source": {
-      "title": "Source"
+      "title": "通道 API"
     },
     "detail": {
       "statusCode": "状态码",
@@ -1465,7 +1187,8 @@
       "modelIdLabel": "模型",
       "allModels": "全部渠道和模型",
       "allProviderModels": "{provider} 的全部模型",
-      "sourceIdLabel": "Source",
+      "channelTypeLabel": "通道类型",
+      "apiIdLabel": "通道 API",
       "providerCredentialIdLabel": "渠道凭据",
       "logicalModelIdLabel": "逻辑模型",
       "requestedNamespaceLabel": "请求命名空间",
@@ -1685,33 +1408,6 @@
           "UNSETTLED": "未结算"
         }
       },
-      "reported": {
-        "title": "上游报告成本",
-        "description": "报告成本证据与本地计价相互独立，绝不会用于替代或重算本地 CostFact。",
-        "details": "有界的报告成本证据详情"
-      },
-      "comparison": {
-        "title": "服务端比较",
-        "state": {
-          "COMPARABLE": "可比较",
-          "DIFFERENCE_ONLY": "仅有差额",
-          "INCOMPARABLE": "不可比较"
-        },
-        "reason": {
-          "LOCAL_ZERO": "本地计价金额为零，因此比率无定义",
-          "LOCAL_NOT_RATED": "本地 CostFact 未完整计价",
-          "REPORTED_EVIDENCE_MISSING": "未持久化报告成本证据",
-          "REPORTED_ABSENT": "已配置生产者未观测到报告金额",
-          "REPORTED_INVALID": "已配置生产者观测到无效报告金额",
-          "CURRENCY_MISMATCH": "本地与报告成本币种不同"
-        }
-      },
-      "reportedState": {
-        "MISSING": "没有证据",
-        "ABSENT": "缺失",
-        "REPORTED": "已报告",
-        "INVALID": "无效"
-      },
       "status": {
         "RATED": "已计价",
         "PARTIALLY_RATED": "部分计价",
@@ -1786,7 +1482,6 @@
         "pricingAt": "计价时间",
         "providerId": "Provider ID",
         "modelId": "模型 ID",
-        "sourceId": "Source ID",
         "rateCardId": "Rate Card ID",
         "versionId": "Version ID",
         "versionNumber": "Version 编号",
@@ -1815,12 +1510,6 @@
         "chargeTrigger": "计费触发",
         "triggerMatched": "触发已满足",
         "meter": "计量项",
-        "profile": "报告成本生产者",
-        "reportedAmount": "报告金额",
-        "comparisonState": "比较状态",
-        "difference": "报告金额减本地金额",
-        "differenceRatio": "服务端差异比率",
-        "comparisonReason": "不可比较原因",
         "rawScalar": "原始标量",
         "jsonPath": "JSON 路径",
         "errorCode": "证据错误码",
@@ -1862,8 +1551,8 @@
         "no": "否"
       },
       "kinds": {
-        "SOURCE_SELECTED": "已选择 Source",
-        "SOURCE_SELECTION_FAILED": "Source 选择失败",
+        "CHANNEL_API_SELECTED": "已选择通道 API",
+        "CHANNEL_API_PLANNING_FAILED": "通道 API 规划失败",
         "ACL_ALLOWED": "API Key ACL 允许",
         "ACL_DENIED": "API Key ACL 拒绝",
         "GOVERNANCE_ADMITTED": "治理准入通过",
@@ -1883,10 +1572,15 @@
         "COLLECTION_TRUNCATED": "证据收集被截断"
       },
       "fields": {
-        "mode": "选择模式",
         "downstreamProtocol": "下游协议",
         "reason": "选择原因",
-        "sourceId": "Source ID",
+        "providerId": "Provider ID",
+        "modelId": "模型 ID",
+        "channelType": "通道类型",
+        "apiId": "通道 API",
+        "operation": "操作",
+        "requestContract": "请求契约",
+        "applicability": "Patch 适用性",
         "totalCount": "候选总数",
         "eligibleCount": "可用候选数",
         "protocolMatchCount": "协议匹配数",
@@ -1974,7 +1668,7 @@
         "affectedFields": "受影响的用量字段"
       },
       "enum": {
-        "SOURCE": "Source",
+        "CHANNEL_API": "通道 API",
         "API_KEY_ACL": "API Key ACL",
         "API_KEY_GOVERNANCE": "API Key 治理",
         "PROVIDER_KEY": "Provider Key",
@@ -2008,23 +1702,24 @@
         "RESPONSES": "Responses",
         "ANTHROPIC": "Anthropic",
         "GEMINI": "Gemini",
-        "INHERIT_ALL": "继承全部",
-        "EXPLICIT": "显式选择",
+        "GENERATION": "生成",
+        "responses": "Responses API",
+        "chat_completions": "Chat Completions API",
+        "openai_chat": "OpenAI 兼容 Chat API",
+        "ONLY_LEGAL_API": "唯一合法 API",
+        "LOWEST_LOSS": "语义损失最低",
+        "CHANNEL_DEFAULT": "通道默认 API",
         "PROTOCOL_MATCH": "协议匹配",
         "PROVIDER_DEFAULT_TRANSFORM": "Provider 默认转换",
         "MODEL_DEFAULT_TRANSFORM": "模型默认转换",
-        "INVALID_MODE_BINDING_STATE": "模式或绑定状态无效",
-        "BINDING_PROVIDER_MISMATCH": "绑定的 Provider 不匹配",
-        "BINDING_SOURCE_MISSING": "绑定的 Source 不存在",
-        "DUPLICATE_SOURCE": "Source 重复",
-        "DUPLICATE_DEFAULT": "默认 Source 重复",
-        "EXPLICIT_EMPTY": "显式选择为空",
-        "NO_ENABLED_SOURCE": "没有启用的 Source",
-        "NO_PROTOCOL_MATCH": "没有匹配协议",
-        "PROVIDER_DEFAULT_MISSING": "缺少 Provider 默认 Source",
-        "PROVIDER_DEFAULT_UNAVAILABLE": "Provider 默认 Source 不可用",
-        "MODEL_DEFAULT_MISSING": "缺少模型默认 Source",
-        "MODEL_DEFAULT_UNAVAILABLE": "模型默认 Source 不可用",
+        "INSTANCE_UNAVAILABLE": "通道实例不可用",
+        "UNSUPPORTED_OPERATION": "不支持的操作",
+        "NO_LEGAL_API": "没有合法通道 API",
+        "AMBIGUOUS_API": "通道 API 不明确",
+        "UNSUPPORTED_REQUEST_CONTRACT": "不支持的请求契约",
+        "INVALID_PATCH": "Request Patch 无效",
+        "UNSUPPORTED_CONTROL_FIELD": "不支持的控制字段",
+        "CRITICAL_SEMANTIC_MISMATCH": "关键语义不匹配",
         "RULE": "规则",
         "DEFAULT": "默认",
         "ALLOW": "允许",
@@ -2040,9 +1735,11 @@
         "QUEUE": "队列",
         "RANDOM": "随机",
         "NO_ENABLED_KEY": "没有启用的 Provider Key",
-        "SOURCE_BASE": "Source 基础层",
+        "SUPPORTED": "支持",
+        "RESERVED_NOT_EXPOSED": "保留但未开放",
+        "PROVIDER_BASE": "Provider 基础层",
         "MODEL_BASE": "模型基础层",
-        "SOURCE_SUFFIX": "Source 后缀层",
+        "PROVIDER_SUFFIX": "Provider 后缀层",
         "MODEL_SUFFIX": "模型后缀层",
         "EFFECTIVE": "生效",
         "OVERRIDDEN": "被覆盖",
@@ -2575,13 +2272,17 @@
         "providerKey": "渠道身份键",
         "model": "模型",
         "realModel": "真实模型",
+        "channelApi": "冻结通道 API",
+        "requestContract": "请求契约",
+        "providerCredential": "冻结 Provider 凭据",
+        "requestPatch": "Request Patch 可执行",
+        "hasConflicts": "存在冲突",
+        "noConflicts": "无冲突",
         "modelKind": "模型类型",
-        "source": "Source",
         "upstreamProtocol": "上游协议",
         "selectionReason": "选择原因",
         "tokenFlow": "输入 → 输出 Token",
         "tokenDetails": "查看 Token 明细",
-        "sourceUrl": "Source 基础 URL",
         "providerCredentialId": "Provider Credential ID",
         "providerCredentialMask": "Provider Credential 掩码",
         "httpStatus": "HTTP 状态",
@@ -2911,7 +2612,6 @@
     "noMappedModel": "未映射模型",
     "testSuccess": "模型 {name} 测试成功",
     "testFailed": "模型 {name} 测试失败",
-    "testUnavailable": "当前模型没有可测试的 Source",
     "searchPlaceholder": "按渠道、渠道 Key、模型名或真实模型名搜索",
     "summary": {
       "total": "模型总数",
@@ -2925,7 +2625,7 @@
       "kind": "类型",
       "realModel": "真实模型",
       "billing": "计费",
-      "sourceConfig": "Source 配置",
+      "channel": "渠道类型",
       "rateCard": "Rate Card",
       "enabled": "启用"
     },
@@ -2933,16 +2633,14 @@
       "provider": "渠道",
       "kind": "类型",
       "billing": "计费方式",
-      "source": "上游 Source 类型",
+      "channel": "渠道类型",
       "enabled": "启用状态"
     },
     "billingStatus": {
       "noRateCard": "计费 · 未配置费率卡",
       "tiers": "另有 {count} 个阶梯价"
     },
-    "logicalNames": "逻辑模型",
-    "allSources": "全部 Source",
-    "sourceWarnings": "{count} 个警告"
+    "logicalNames": "逻辑模型"
   },
   "logicalModelPage": {
     "title": "逻辑模型",
@@ -2991,7 +2689,7 @@
       "empty": "服务端未返回公开名称单元。",
       "primaryBlocker": "主要阻断原因",
       "noBlocker": "无阻断",
-      "selectedSource": "已选 Source",
+      "candidateApis": "候选渠道 API",
       "trace": "决策轨迹",
       "unknownReason": "未知服务端原因",
       "flags": {
@@ -3022,9 +2720,7 @@
         "LOGICAL_ACL": "Logical ACL",
         "TARGET_RESOLUTION": "目标解析",
         "OPERATION_CAPABILITY": "操作能力",
-        "SOURCE_SELECTION": "Source 选择",
-        "UPSTREAM_OPERATION": "上游操作",
-        "PROTOCOL_BRIDGE": "协议桥接",
+        "CHANNEL_API_AVAILABILITY": "渠道 API 可用性",
         "REQUEST_PATCH": "Request Patch"
       },
       "reasons": {
@@ -3048,14 +2744,9 @@
         "OPERATION_SUPPORTED": "此 Model 类型支持该操作",
         "OPERATION_MODEL_KIND_MISMATCH": "该操作不适用于此 Model 类型",
         "SUFFIX_OPERATION_NOT_APPLICABLE": "此后缀不适用于该操作",
-        "SOURCE_SELECTED": "已选择 Source",
-        "SOURCE_SELECTION_UNAVAILABLE": "没有符合条件的 Source",
-        "SOURCE_SELECTION_INVARIANT": "Source 选择配置不一致",
-        "UPSTREAM_OPERATION_SUPPORTED": "所选 Source 支持上游操作",
-        "UPSTREAM_OPERATION_UNSUPPORTED": "所选 Source 不支持上游操作",
-        "UPSTREAM_PROFILE_INVARIANT": "所选 Source profile 不一致",
-        "PROTOCOL_BRIDGE_SUPPORTED": "支持协议桥接",
-        "PROTOCOL_BRIDGE_UNSUPPORTED": "不支持协议桥接",
+        "CHANNEL_CONFIG_INVALID": "Provider 渠道配置无效",
+        "CHANNEL_API_AVAILABLE": "存在可执行此操作的渠道 API",
+        "CHANNEL_API_UNAVAILABLE": "没有可执行此操作的渠道 API",
         "PATCH_PLAN_EXECUTABLE": "Request Patch 计划可执行",
         "PATCH_SUFFIX_UNAVAILABLE": "Request Patch 后缀不可用",
         "PATCH_CONFIGURATION_CONFLICT": "Request Patch 配置冲突",
@@ -3070,7 +2761,7 @@
       "loading": "正在加载 Registry 报告…",
       "loadFailed": "加载公开名称 Registry 报告失败。",
       "untrusted": "Registry 含有诊断；修复所属根资源前，代理模型解析会保持 fail closed。",
-      "sourceCount": "{count} 个声明 Source",
+      "contractCount": "{count} 个请求契约",
       "nameCount": "{count} 个公开名称",
       "counts": {
         "families": "Family",
@@ -3226,85 +2917,15 @@
     "EMBEDDING": "向量嵌入",
     "RERANK": "重排"
   },
-  "modelSourceConfig": {
-    "title": "Source 配置",
-    "helpLabel": "Source 配置说明",
-    "description": "选择模型是动态继承所有可见 Source，还是使用封闭的显式 Source 集合。Source 选择是确定性的，执行开始后不会切换到另一条 Source 重试。",
-    "modeLabel": "选择模式",
-    "modePlaceholder": "选择 Source 选择模式",
-    "modes": {
-      "inheritAll": {
-        "label": "继承全部 Source"
-      },
-      "explicit": {
-        "label": "显式 Source 集合"
-      }
-    },
-    "modeHint": {
-      "inheritAll": "新的可见 Source 会自动进入可用范围；精确协议匹配失败后只允许使用 Provider 默认 Source。",
-      "explicit": "只有勾选的 Source 可用；精确匹配失败后只允许使用模型默认 Source；空集合也是明确的 fail-closed 状态。"
-    },
-    "inheritAllFutureSources": "INHERIT_ALL 会持续包含未来未删除的 Source。停用 Source 仍会显示用于治理，但重新启用前不会参与运行时选择。",
-    "explicitSourcesTitle": "声明的 Source",
-    "explicitSourcesDescription": "选择 Source，并可将一个已选 Source 标记为模型默认。停用 Source 可以继续保留在声明集合中，重新启用后即可恢复使用。",
-    "sourceCount": "已声明 {count} 个",
-    "selectSource": "选择 Source {id}",
-    "enabled": "已启用",
-    "disabled": "已停用",
-    "selected": "已声明给此模型",
-    "notSelected": "未声明",
-    "default": "模型默认",
-    "makeDefault": "设为默认",
-    "clearDefault": "清除默认",
-    "noSources": "当前 Provider 没有可见 Source。",
-    "actions": {
-      "explain": "解释选择"
-    },
-    "warnings": {
-      "invalid_mode_binding_state": "配置异常",
-      "invalid_mode_binding_stateDescription": "保存的模式与 binding 状态不一致。请检查并完整保存 Source 配置。",
-      "explicit_empty": "显式空集合",
-      "explicit_emptyDescription": "当前没有声明任何 Source。该模型请求会在凭据和网络访问前 fail closed。",
-      "no_visible_source": "没有可见 Source",
-      "no_visible_sourceDescription": "Provider 当前没有未删除且对该模型可见的 Source。",
-      "no_enabled_source": "没有启用 Source",
-      "no_enabled_sourceDescription": "声明的 Source 存在，但当前没有任何一条启用，可用于运行时选择。",
-      "model_default_unavailable": "默认不可用",
-      "model_default_unavailableDescription": "模型默认 Source 已声明但当前停用；重新启用后即可恢复使用。"
-    },
-    "explain": {
-      "title": "选择解释",
-      "selected": "已在运行时校验前选定",
-      "unselectable": "没有可选择的 Source",
-      "transformRequired": "需要转换",
-      "executionStatus": "执行诊断状态",
-      "executionReason": "执行诊断说明",
-      "yes": "是",
-      "no": "否"
-    },
-    "modeConfirm": {
-      "title": "更改 Source 选择模式？",
-      "toExplicit": "当前可见 Source 会复制到显式草稿中；未来新增 Source 不会自动加入。",
-      "toInheritAll": "显式 binding 会从草稿中清除；保存后未来所有可见 Source 都会自动加入。",
-      "confirm": "应用模式变更"
-    },
-    "impact": {
-      "title": "替换 Source 配置？",
-      "description": "本次 Source 选择变更会移除一个或多个公开名称。应用前请核对完整的服务端 family 影响。",
-      "confirm": "替换 Source 配置"
-    },
-    "alert": {
-      "saveSuccess": "Source 配置已保存。",
-      "saveFailed": "保存 Source 配置失败：{error}",
-      "explainFailed": "解释 Source 选择失败：{error}"
-    }
-  },
   "requestPatchVariant": {
     "title": "请求改写",
-    "description": "查看 Source 绑定的 Base/后缀 Variant、四层评估和模型覆盖。",
+    "description": "按 API 请求契约查看 Provider/Model 的 Base 与后缀 Variant、适用性及冲突。",
+    "providerTitle": "Provider Request Patch",
+    "modelTitle": "模型 Request Patch",
     "actions": {
       "addRule": "新增规则",
       "addVariant": "新增 Variant",
+      "addSuffix": "新增后缀",
       "addModelRule": "新增模型规则",
       "addModelSuffix": "新增模型后缀",
       "allowModel": "允许此模型",
@@ -3329,21 +2950,15 @@
       "title": "删除请求改写 Variant？",
       "description": "删除 Variant {variant}？它的规则和暴露元数据将不再生效。"
     },
-    "restore": {
-      "title": "恢复请求改写继承？",
-      "description": "移除 Variant {variant} 的停用无规则覆盖，让 Source 后缀重新可以被继承。",
-      "confirm": "恢复继承"
-    },
     "impact": {
       "title": "应用 Request Patch 身份变更？",
-      "description": "本次 Variant 修改会移除公开名称。应用前请核对所属 base、后缀、Source 和 Variant。",
+      "description": "应用基于 fingerprint 的变更前，请核对受影响的公开名称、Provider、请求契约、后缀和 Variant。",
       "confirm": "应用 Variant 变更"
     },
     "editor": {
       "addTitle": "新增请求改写 Variant",
       "editTitle": "编辑请求改写 Variant",
       "description": "Variant 与其中全部规则一次保存。保存前会预览冲突和敏感目标。",
-      "readOnlyDescription": "Source 规则只作为只读证据展示；模型规则仍可独立编辑。",
       "suffixPlaceholder": "例如：reasoning",
       "suffixHelp": "留空表示 Base Variant。后缀只允许小写字母、数字和单个连字符。",
       "enabledHelp": "停用的后缀 Variant 可以作为模型 tombstone。",
@@ -3385,29 +3000,20 @@
       "target": "目标",
       "value": "值",
       "variant": "Variant"
+      ,"requestContract": "API 请求契约"
     },
     "manager": {
-      "eyebrow": "Source 绑定的请求改写",
-      "description": "管理这个 Source 的 Base 和后缀 Variant；规则、暴露状态和运行时证据保持在同一作用域。",
       "loading": "正在加载请求改写 Variant……",
       "empty": "尚未配置 Variant。",
-      "emptyDescription": "新增 Base 或后缀 Variant，开始记录这个 Source 的请求变换。",
       "totalVariants": "Variant 数",
       "totalRules": "规则数",
       "suffixVariants": "后缀 Variant",
       "ruleCount": "{count} 条规则"
     },
-    "model": {
-      "noSources": "当前模型没有可用的 Provider Source。",
-      "sourceSummary": "这个 Source 作用域有 {variants} 个 Variant",
-      "baseDescription": "Base 层解析 Source Base 和 Model Base 配置。",
-      "suffixDescription": "后缀层解析 Source Suffix 和 Model Suffix 配置。",
-      "sourceRulesReadOnly": "Source 规则（只读）"
-    },
     "origins": {
-      "SourceBase": "Source Base",
+      "ProviderBase": "Provider Base",
       "ModelBase": "Model Base",
-      "SourceSuffix": "Source Suffix",
+      "ProviderSuffix": "Provider Suffix",
       "ModelSuffix": "Model Suffix"
     },
     "operations": {
@@ -3437,20 +3043,24 @@
       "layers": "四层评估",
       "effective": "最终规则",
       "conflictTitle": "发现请求改写冲突",
-      "conflictDescription": "Source/模型评估存在 {count} 个冲突。解决前运行时会 fail closed。"
+      "conflictDescription": "Provider/模型评估存在 {count} 个冲突。解决前运行时会 fail closed。"
     },
     "states": {
       "base": "Base",
       "enabled": "已启用",
       "disabled": "已停用",
-      "sourceVariant": "Source",
       "modelOverride": "模型覆盖",
       "metadataOverride": "元数据覆盖",
       "metadataOverrideDescription": "已启用但没有模型规则；当前继承的最终集合包含 {count} 条规则。",
       "tombstone": "停用 tombstone",
       "tombstoneDescription": "这个停用且无规则的 Variant 会遮蔽继承的后缀；恢复操作会删除 tombstone。",
-      "sourceDisabled": "Source 已停用",
-      "unboundDormant": "未绑定 / dormant"
+      "unboundDormant": "未绑定 / dormant",
+      "contractSupported": "当前渠道支持",
+      "contractDormant": "当前渠道不适用",
+      "contractDormantDescription": "Variant 会原样保留；切换回支持该契约的渠道后可重新适用。",
+      "executable": "可执行",
+      "notExecutable": "不可执行",
+      "reservedNotExposed": "该后缀仍占用公开名称身份，但当前不会暴露到模型目录。"
     },
     "status": {
       "Effective": "生效",
@@ -3458,6 +3068,31 @@
       "Conflicted": "冲突",
       "Masked": "已遮蔽",
       "Dormant": "休眠"
+    },
+    "contracts": {
+      "CHAT_COMPLETIONS": "Chat Completions",
+      "RESPONSES": "Responses",
+      "ANTHROPIC_MESSAGES": "Anthropic Messages",
+      "GEMINI_GENERATE_CONTENT": "Gemini GenerateContent",
+      "GEMINI_COUNT_TOKENS": "Gemini CountTokens",
+      "OPENAI_EMBEDDINGS": "OpenAI Embeddings",
+      "COMPATIBLE_RERANK": "兼容 Rerank"
+    },
+    "applicability": {
+      "APPLICABLE": "适用",
+      "UNSUPPORTED_REQUEST_CONTRACT": "渠道不支持",
+      "DUPLICATE_SCOPE": "作用域重复",
+      "INVALID_RULES": "规则不适用于渠道"
+    },
+    "violations": {
+      "TemperatureRange": "{target}：temperature 超出允许范围",
+      "ProbabilityRange": "{target}：概率超出允许范围",
+      "PositiveInteger": "{target}：必须为正整数",
+      "NonNegativeInteger": "{target}：必须为非负整数",
+      "GeminiOpenaiTokenBiasUnsupported": "{target}：Gemini OpenAI token bias 不受支持",
+      "InvalidRuleJson": "{target}：保存的 JSON 无效",
+      "RuleBudget": "{target}：规则数量超过上限",
+      "KnownParameterShape": "{target}：已知参数形状无效"
     }
   },
   "apiKeyPage": {
@@ -3851,9 +3486,9 @@
   "providerEditPage": {
     "tabs": {
       "base": "基础",
-      "sources": "Sources",
       "models": "模型",
       "credentials": "凭证",
+      "patch": "Request Patch",
       "advanced": "高级"
     },
     "title": "新建提供商",
@@ -3866,12 +3501,13 @@
     "alert": {
       "fetchDetailFailed": "获取渠道详情失败，ID {providerId}",
       "loadDataFailed": "加载渠道数据失败。",
+      "channelDefinitionsFailed": "加载服务端渠道定义失败。",
+      "channelDefinitionsEmpty": "服务端未返回任何渠道定义。",
       "providerTypeRequired": "渠道类型不能为空。",
-      "profileTypeRequired": "初始 Source Profile 不能为空。",
       "nameRequired": "名称 不能为空。",
       "providerKeyRequired": "渠道标识 不能为空。",
-      "baseUrlRequired": "当前 Profile 的 Base URL 不能为空。",
       "apiKeyRequired": "API Key 不能为空。",
+      "credentialRequired": "渠道凭证不能为空。",
       "modelNameRequired": "模型名称 不能为空。",
       "baseInfoUpdateSuccess": "渠道基本信息更新成功。",
       "createSuccess": "渠道创建成功。现在您可以添加模型和 API Keys。",
@@ -3900,8 +3536,8 @@
       "providerNotSavedForCheck": "必须先保存渠道，然后才能执行检查。",
       "noApiKeyForCheck": "必须至少保存一个API密钥才能执行模型检查。",
       "noModelForCheck": "至少需要一个已启用的 CHAT 模型或草稿才能执行检查。",
-      "noSourceForCheck": "必须至少保存一个 Source 才能执行检查。",
-      "sourceCheckChatOnly": "Source Check 当前仅支持 CHAT 模型。",
+      "checkChatOnly": "简单默认检测仅支持已启用的 CHAT 模型。",
+      "credentialIncompatible": "该凭证的形态与当前渠道不兼容。",
       "checkSuccess": "检查成功。连接有效。",
       "checkFailed": "检查失败: {error}",
       "apiKeyNameFallback": "以...{lastKeyChars}结尾的密钥"
@@ -3915,13 +3551,9 @@
         "identityTitle": "渠道身份",
         "identityDescription": "bootstrap 之后，渠道名称和 Key 仍然可以继续调整。"
       },
-      "logicalProvider": {
-        "title": "逻辑 Provider",
-        "description": "负责身份、模型、凭据以及 Source 绑定的配置。"
-      },
-      "initialSource": {
-        "title": "初始 Source",
-        "description": "创建渠道时会一并创建第一个 Source；更多 Source 请在 Sources 标签页管理。"
+      "provider": {
+        "title": "渠道配置",
+        "description": "编辑渠道身份、由代码定义的连接参数和独立余额查询。"
       },
       "advanced": {
         "title": "高级",
@@ -3929,11 +3561,21 @@
       },
       "modelsDescription": "列表用于快速查看和测试；配置变更统一在模型编辑面板中完成。"
     },
-    "modelSourceConfig": {
-      "title": "Source 配置",
-      "warningCount": "{count} 个告警",
-      "explicit": "指定 Source",
-      "selectedCount": "已选 {count} 个"
+    "modelChannel": {
+      "title": "渠道执行状态",
+      "executable": "可执行",
+      "unavailable": "不可执行",
+      "failures": {
+        "instance_unavailable": "渠道或模型已停用",
+        "unsupported_operation": "当前渠道不支持该模型操作",
+        "credential_unavailable": "没有适用的已启用凭证",
+        "no_legal_api": "没有合法渠道 API",
+        "ambiguous_api": "渠道 API 选择不唯一",
+        "unsupported_request_contract": "不支持该请求契约",
+        "invalid_patch": "适用 Patch 无效",
+        "unsupported_control_field": "请求控制字段不受支持",
+        "critical_semantic_mismatch": "关键语义无法保留"
+      }
     },
     "linkedLogical": {
       "title": "关联 Logical Model",
@@ -3950,6 +3592,70 @@
       "providerName": "渠道名称",
       "providerKey": "渠道 Key"
     },
+    "channel": {
+      "title": "渠道连接",
+      "type": "渠道类型",
+      "typePlaceholder": "选择渠道类型",
+      "apiRoot": "API 根地址",
+      "apiRootPlaceholder": "https://gateway.example/v1",
+      "knownRootHelp": "留空使用服务端定义的官方根地址；覆盖值只替换该根地址。",
+      "compatibleRootHelp": "填写完整兼容根地址，并包含 /v1 等 API 前缀。",
+      "project": "Google Cloud 项目",
+      "location": "Vertex 区域",
+      "proxyHelp": "该渠道的上游请求使用已配置的全局代理。",
+      "credentialForm": "凭证形态",
+      "defaultCheckApi": "简单检测默认 API",
+      "availableApis": "代码定义 API",
+      "secretLocalOnly": "明文仅保留在本输入框中，提交后立即清空。",
+      "switchTitle": "渠道切换影响",
+      "switchPreserves": "模型、凭证和 Patch 版本都会保留；预览会列出在目标渠道不可执行的项目。",
+      "previewSwitch": "预览切换",
+      "previewRequired": "保存前必须预览当前渠道类型切换。",
+      "previewFailed": "渠道切换预览失败：{error}",
+      "modelsPreserved": "保留 {count} 个模型",
+      "credentialsPreserved": "保留 {count} 个凭证",
+      "credentialsIncompatible": "{count} 个凭证需改用目标形态",
+      "clearedFields": "不会沿用的连接字段：{fields}",
+      "notExecutable": "在目标渠道不可执行",
+      "fields": {
+        "BASE_URL": "API 根地址",
+        "PROJECT": "项目",
+        "LOCATION": "区域"
+      },
+      "credentials": {
+        "API_KEY": "API Key",
+        "VERTEX_SERVICE_ACCOUNT": "Vertex 服务账号 JSON"
+      },
+      "types": {
+        "OPENAI": "OpenAI",
+        "ANTHROPIC": "Anthropic",
+        "GEMINI": "Gemini",
+        "VERTEX_AI": "Vertex AI",
+        "OPENAI_COMPATIBLE": "OpenAI 兼容",
+        "RESPONSES_COMPATIBLE": "Responses 兼容",
+        "ANTHROPIC_COMPATIBLE": "Anthropic 兼容",
+        "GEMINI_COMPATIBLE": "Gemini 兼容"
+      },
+      "apis": {
+        "responses": "Responses",
+        "chat_completions": "Chat Completions",
+        "embeddings": "Embeddings",
+        "messages": "Messages",
+        "generate_content": "Generate Content",
+        "count_tokens": "Count Tokens",
+        "openai_chat": "OpenAI Chat",
+        "openai_embeddings": "OpenAI Embeddings",
+        "rerank": "Rerank"
+      },
+      "validation": {
+        "BASE_URL_REQUIRED": "兼容 API 根地址为必填项。",
+        "BASE_URL_INVALID": "API 根地址必须是完整 HTTP(S) URL，且不能包含凭据、查询或片段。",
+        "PROJECT_REQUIRED": "Google Cloud 项目为必填项。",
+        "PROJECT_INVALID": "项目只能使用小写字母、数字和连字符，并以字母或数字开头结尾。",
+        "LOCATION_REQUIRED": "Vertex 区域为必填项。",
+        "LOCATION_INVALID": "区域必须是最长 63 字符的小写资源段。"
+      }
+    },
     "quickStart": {
       "labelApiKey": "API Key",
       "labelModelName": "模型名称",
@@ -3960,19 +3666,19 @@
     },
     "balanceQuery": {
       "title": "余额查询",
-      "description": "配置这个 Provider 自身的余额读取方式；它不依赖 Source，也不会保存查询结果。",
+      "description": "配置这个 Provider 自身的余额读取方式；它不依赖通道 API 根地址，也不会保存查询结果。",
       "optionsLoading": "正在加载鉴权与币种选项…",
       "optionsFailed": "无法加载完整的鉴权与币种选项，当前配置不能保存。",
       "saveOnlyHelp": "保存配置不会请求上游；余额仅在渠道列表中手动查询。",
       "url": "查询 URL",
       "urlPlaceholder": "https://api.example.com/account/balance",
-      "urlHelp": "填写完整 HTTP(S) GET 地址；不会与 Source Base URL 拼接。",
+      "urlHelp": "填写完整 HTTP(S) GET 地址；不会与通道 API 根地址拼接。",
       "authType": "鉴权方式",
       "authTypePlaceholder": "选择鉴权方式",
       "currency": "币种",
       "currencyPlaceholder": "选择币种",
       "useProxy": "使用全局代理",
-      "useProxyHelp": "仅影响余额查询，不继承任何 Source 的代理设置。",
+      "useProxyHelp": "仅影响余额查询，与渠道连接的代理设置相互独立。",
       "expression": "金额表达式",
       "expressionPlaceholder": "num(\"/balance\")",
       "expressionHelp": "仅支持 num(JSON Pointer)、十进制常量、四则运算、括号和一元正负号。",
@@ -4016,7 +3722,7 @@
       "revealTitle": "Provider 凭据明文",
       "revealConfirm": "请确认查看凭据明文。启用认证器验证后，解密前需要提交一枚新的验证码。",
       "secretLocalOnly": "明文只保留在当前对话框内，关闭时会立即清除。",
-      "providerOwnership": "凭据归属逻辑 Provider。该 Provider 的所有 Source 都使用同一个凭据池；pre-1.0 不支持 Source 级凭据。",
+      "providerOwnership": "凭据归属 Provider，其渠道从同一凭据池选择；不支持按 API 配置凭据。",
       "mutationSuccess": "Provider 凭据已更新。",
       "mutationFailed": "凭据操作失败：{error}。由于持久化后可能发生运行时激活失败，页面已重新拉取保存状态。",
       "revealFailed": "查看 Provider 凭据失败：{error}"
@@ -4024,14 +3730,12 @@
     "labelName": "名称",
     "labelProviderKey": "渠道标识",
     "labelProviderType": "渠道类型",
-    "labelProfileType": "上游 Profile",
     "labelBaseUrl": "Base URL",
     "labelUseProxy": "使用代理",
     "labelEnabled": "启用",
     "labelApiKeyMode": "API Key 模式",
     "labelLimitModel": "限制模型",
     "placeholderProviderType": "选择渠道类型",
-    "placeholderProfileType": "选择上游 Profile",
     "placeholderApiKeyMode": "选择 API Key 模式",
     "apiKeyModes": {
       "QUEUE": "队列",
@@ -4054,89 +3758,9 @@
     "buttonSaveThisKey": "保存此Key",
     "buttonAddApiKey": "添加API Key",
     "buttonBackToList": "返回列表",
-    "sources": {
-      "title": "Provider Sources",
-      "description": "管理这个 Provider 所有上游 Source 的 Base URL、操作能力、报告成本生产者和持久启用/默认状态。",
-      "add": "添加 Source",
-      "addTitle": "添加 Source",
-      "editTitle": "编辑 Source",
-      "drawerDescription": "Source 创建后 Profile 固定；这里只更新报告成本生产者、Base URL、操作能力、代理和运行标记。",
-      "createHint": "请先在基础标签页保存渠道。初始 Source 会随 bootstrap 表单一起提交。",
-      "zeroWarning": "这个 Provider 没有 Source。",
-      "zeroDescription": "没有启用的 Source 时请求无法执行。现在可以添加 Source；删除最后一个 Source 也是允许的。",
-      "profile": "上游 Profile",
-      "profilePlaceholder": "选择上游 Profile",
-      "baseUrl": "Base URL",
-      "officialDefault": "官方默认值",
-      "officialDefaultPlaceholder": "留空使用官方 Base URL",
-      "officialDefaultHelp": "留空时使用并持久化该 Profile 的官方 Base URL；如需代理或透明中转，可填写自定义地址。",
-      "reportedCost": {
-        "label": "报告成本生产者",
-        "help": "OpenRouter 会读取上游终帧的 usage.cost，作为 USD 报告成本证据。该设置不会改变下游响应，也不会影响本地 Rate Card 定价。",
-        "compatibleOnly": "只有 OpenAI 兼容 Source 可以选择 OpenRouter 生产者；其他 Profile 固定为“无”。",
-        "options": {
-          "NONE": "无",
-          "OPENROUTER_USAGE_COST_USD": "OpenRouter usage.cost（USD）"
-        }
-      },
-      "operationPathOverride": "路径覆盖",
-      "operationPathPlaceholder": "可选，例如 /v1/embeddings",
-      "operations": {
-        "chatCompletions": {
-          "label": "Chat Completions",
-          "help": "允许该 Source 承载 OpenAI 兼容的对话补全操作。"
-        },
-        "embeddings": {
-          "label": "Embeddings",
-          "help": "允许该 Source 承载向量嵌入模型。"
-        },
-        "rerank": {
-          "label": "Rerank",
-          "help": "允许该 Source 通过配置的路径承载重排模型。"
-        }
-      },
-      "enabled": "已启用",
-      "disabled": "已停用",
-      "default": "默认",
-      "defaultHint": "每个 Provider 最多只有一个启用的默认 Source。",
-      "table": {
-        "profile": "Profile",
-        "baseUrl": "Base URL",
-        "reportedCost": "报告成本",
-        "state": "状态"
-      },
-      "editAction": "编辑 Source",
-      "requestPatchAction": "请求改写",
-      "checkAction": "检查 Source",
-      "enableAction": "启用 Source",
-      "disableAction": "停用 Source",
-      "setDefaultAction": "设为默认 Source",
-      "unsetDefaultAction": "取消默认 Source",
-      "deleteAction": "删除 Source",
-      "confirmDelete": "删除 Source {target}？最后一个 Source 也可以删除。",
-      "baseUrlRequired": "当前 Profile 的 Base URL 不能为空。",
-      "createSuccess": "Source 创建成功。",
-      "updateSuccess": "Source 更新成功。",
-      "deleteSuccess": "Source 删除成功。",
-      "saveFailed": "保存 Source 失败：{error}",
-      "deleteFailed": "删除 Source 失败：{error}",
-      "impactUnavailable": "Source 影响预检失败：{error}。",
-      "impactDescription": "{changed} 个协议选择会变化；{unselectable} 个会变为不可选择。INHERIT_ALL 模型：{inheritAll}；显式 binding 模型：{explicit}；显式默认模型：{defaults}。各协议变化/不可选择：{protocols}",
-      "deleteImpactDescription": "删除必须使用新的服务端 fingerprint。请核对移除的公开名称及其 Logical、Source 和 Variant 所有者；预览失败时不会降级为无治理删除。",
-      "deletePreviewInvalid": "Source 删除预览缺少必需的公开名称影响和 fingerprint。",
-      "confirmDisable": "停用 Source {target}？",
-      "confirmDisableFallback": "停用该 Source 可能使部分模型不可用。",
-      "confirmSetDefault": "将 Source {target} 设为 Provider 默认？",
-      "confirmSetDefaultFallback": "这会改变 INHERIT_ALL 模型使用的 Provider 默认。",
-      "confirmUnsetDefault": "取消 Source {target} 的 Provider 默认？",
-      "confirmUnsetDefaultFallback": "没有可满足请求的默认时，INHERIT_ALL 模型可能不可用。",
-      "confirmDeleteFallback": "删除该 Source 后它会从运行时选择中隐藏，并可能影响模型可用性。"
-    },
     "checkDialog": {
       "title": "选择检查目标",
-      "description": "自动选择只使用启用的 Source、模型和凭据。你从某一行发起检查时，该行仍是固定目标，即使它已停用。",
-      "sourceLabel": "Source",
-      "sourcePlaceholder": "选择启用的 Source",
+      "description": "已保存或草稿渠道使用代码定义的默认生成 API；请选择一个启用模型和适用凭据。",
       "modelLabel": "模型",
       "modelPlaceholder": "选择已保存且启用的模型",
       "apiKeyLabel": "Provider Key",
@@ -4404,55 +4028,11 @@
       "deleted": "未来价格 Adjustment 已删除。"
     }
   },
-  "costFact": {
-    "title": "CostFact",
-    "knownSubtotal": "已知小计",
-    "reported": "上游报告成本",
-    "status": {
-      "RATED": "已计价",
-      "PARTIALLY_RATED": "部分计价",
-      "UNRATED": "未计价",
-      "RATING_FAILED": "计价失败",
-      "NOT_BILLABLE": "不可计费"
-    },
-    "reportedState": {
-      "ABSENT": "不存在",
-      "REPORTED": "已报告",
-      "INVALID": "无效"
-    },
-    "comparisonState": {
-      "COMPARABLE": "可比较",
-      "DIFFERENCE_ONLY": "仅有差额",
-      "INCOMPARABLE": "不可比较"
-    },
-    "comparisonReason": {
-      "LOCAL_ZERO": "本地金额为零",
-      "LOCAL_NOT_RATED": "本地 CostFact 未完整计价",
-      "REPORTED_EVIDENCE_MISSING": "缺少上游报告成本证据",
-      "REPORTED_ABSENT": "上游未报告成本",
-      "REPORTED_INVALID": "上游报告成本无效",
-      "CURRENCY_MISMATCH": "币种不一致"
-    },
-    "issue": {
-      "MISSING_BINDING": "缺少 Rate Card 绑定",
-      "MISSING_EFFECTIVE_VERSION": "缺少生效的 Rate Card Version",
-      "MISSING_USAGE": "缺少 Usage",
-      "MISSING_PRICE": "缺少价格",
-      "TIER_BASIS_UNAVAILABLE": "Tier basis 不可用",
-      "OVERFLOW": "计价溢出",
-      "CONTEXT_RESOLUTION_FAILED": "计价上下文解析失败",
-      "INTERNAL_RATING_FAILURE": "内部计价失败"
-    },
-    "profile": {
-      "NONE": "无",
-      "OPENROUTER_USAGE_COST_USD": "OpenRouter usage.cost（USD）"
-    }
-  },
   "modelEditPage": {
     "title": "编辑模型",
     "buttonViewPricingAdjustments": "添加价格调整",
     "createTitle": "新建模型",
-    "createDescription": "同时创建模型和 Source 配置；之后仍可分别独立调整两部分内容。",
+    "createDescription": "在所选 Provider 下创建 Model；它通过该 Provider 的渠道和代码定义 API 执行。",
     "loading": "正在加载模型数据...",
     "buttonBackToModels": "返回模型库",
     "buttonBackToProviders": "查看渠道",
@@ -4461,7 +4041,7 @@
       "unknown": "未知渠道",
       "enabled": "启用",
       "disabled": "停用",
-      "description": "此模型属于上方渠道，可在此管理基础字段、Source Config 与绑定 Source 的请求改写。"
+      "description": "此 Model 属于上方 Provider；可在此管理基础字段和按请求契约划分的 Patch，渠道配置仍由 Provider 持有。"
     },
     "labelModelName": "模型名称",
     "labelRealModelName": "真实模型名称",

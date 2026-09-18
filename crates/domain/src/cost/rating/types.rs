@@ -1,8 +1,6 @@
-use std::{fmt, str::FromStr};
-
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use chrono_tz::Tz;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
@@ -10,7 +8,7 @@ use crate::{
     usage::{UsageEvidenceSource, UsageMeter},
 };
 
-pub use crate::enums::ReportedCostProfile;
+use crate::channel::FrozenChannelApiIdentity;
 
 use super::RatingFingerprint;
 use crate::cost::rate_card::{
@@ -18,33 +16,12 @@ use crate::cost::rate_card::{
     PricingPayloadV1, ValidatedPricingPayloadV1,
 };
 
-pub const COST_FACT_SCHEMA_VERSION: u16 = 2;
-pub const RATING_ENGINE_VERSION: u16 = 2;
+pub const COST_FACT_SCHEMA_VERSION: u16 = 3;
+pub const RATING_CONTEXT_SCHEMA_VERSION: u16 = 2;
+pub const RATING_ENGINE_VERSION: u16 = 3;
 pub(super) const MAX_RATING_ISSUE_MESSAGE_CHARS: usize = 512;
-pub const MAX_REPORTED_COST_RAW_SCALAR_CHARS: usize = 128;
-pub const MAX_REPORTED_COST_ERROR_CODE_CHARS: usize = 64;
-pub const MAX_REPORTED_COST_DETAILS_BYTES: usize = 16_384;
-pub const OPENROUTER_REPORTED_COST_JSON_PATH: &str = "$.usage.cost";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RatingStatus {
-    Rated,
-    PartiallyRated,
-    Unrated,
-    RatingFailed,
-    NotBillable,
-}
-
-impl RatingStatus {
-    pub const ALL: [Self; 5] = [
-        Self::Rated,
-        Self::PartiallyRated,
-        Self::Unrated,
-        Self::RatingFailed,
-        Self::NotBillable,
-    ];
-}
+pub use super::common::RatingStatus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -66,281 +43,6 @@ pub enum RatingIssueCode {
     Overflow,
     ContextResolutionFailed,
     InternalRatingFailure,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ReportedCostState {
-    Absent,
-    Reported,
-    Invalid,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ReportedUsdAmount(i64);
-
-impl ReportedUsdAmount {
-    pub fn from_picos(amount_picos: i64) -> Result<Self, ReportedUsdAmountParseError> {
-        if amount_picos < 0 {
-            return Err(ReportedUsdAmountParseError);
-        }
-        Ok(Self(amount_picos))
-    }
-
-    pub const fn amount_picos(self) -> i64 {
-        self.0
-    }
-
-    pub fn as_decimal_string(self) -> String {
-        let whole = self.0 / 1_000_000_000_000;
-        let remainder = self.0 % 1_000_000_000_000;
-        if remainder == 0 {
-            return whole.to_string();
-        }
-        let fractional = format!("{remainder:012}");
-        format!("{whole}.{}", fractional.trim_end_matches('0'))
-    }
-}
-
-impl FromStr for ReportedUsdAmount {
-    type Err = ReportedUsdAmountParseError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let (whole, fractional) = match value.split_once('.') {
-            Some((whole, fractional)) => (whole, fractional),
-            None => (value, ""),
-        };
-        if whole.is_empty()
-            || !whole.bytes().all(|byte| byte.is_ascii_digit())
-            || fractional.len() > 12
-            || (value.contains('.') && fractional.is_empty())
-            || !fractional.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return Err(ReportedUsdAmountParseError);
-        }
-        let whole: i128 = whole.parse().map_err(|_| ReportedUsdAmountParseError)?;
-        let mut padded = fractional.to_string();
-        padded.extend(std::iter::repeat_n('0', 12 - fractional.len()));
-        let fractional: i128 = if padded.is_empty() {
-            0
-        } else {
-            padded.parse().map_err(|_| ReportedUsdAmountParseError)?
-        };
-        let picos = whole
-            .checked_mul(1_000_000_000_000)
-            .and_then(|value| value.checked_add(fractional))
-            .and_then(|value| i64::try_from(value).ok())
-            .ok_or(ReportedUsdAmountParseError)?;
-        Self::from_picos(picos)
-    }
-}
-
-impl fmt::Display for ReportedUsdAmount {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.as_decimal_string())
-    }
-}
-
-impl Serialize for ReportedUsdAmount {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_i64(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for ReportedUsdAmount {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Self::from_picos(i64::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-#[error(
-    "reported USD amount must be non-negative, fit i64 picos, and have at most 12 decimal places"
-)]
-pub struct ReportedUsdAmountParseError;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReportedCostDetails {
-    json: String,
-    original_size_bytes: i64,
-    sha256: RatingFingerprint,
-    truncated: bool,
-}
-
-impl ReportedCostDetails {
-    pub fn try_new(
-        json: impl Into<String>,
-        original_size_bytes: i64,
-        sha256: RatingFingerprint,
-    ) -> Result<Self, ReportedCostValidationError> {
-        let json = json.into();
-        serde_json::from_str::<serde_json::Value>(&json)
-            .map_err(|_| ReportedCostValidationError::InvalidDetailsJson)?;
-        let stored_size = i64::try_from(json.len())
-            .map_err(|_| ReportedCostValidationError::InvalidDetailsSize)?;
-        if json.len() > MAX_REPORTED_COST_DETAILS_BYTES || original_size_bytes < stored_size {
-            return Err(ReportedCostValidationError::InvalidDetailsSize);
-        }
-        Ok(Self {
-            json,
-            original_size_bytes,
-            sha256,
-            truncated: original_size_bytes > stored_size,
-        })
-    }
-
-    pub fn json(&self) -> &str {
-        &self.json
-    }
-
-    pub const fn original_size_bytes(&self) -> i64 {
-        self.original_size_bytes
-    }
-
-    pub const fn sha256(&self) -> RatingFingerprint {
-        self.sha256
-    }
-
-    pub const fn truncated(&self) -> bool {
-        self.truncated
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReportedCostEvidence {
-    profile: ReportedCostProfile,
-    state: ReportedCostState,
-    amount: Option<ReportedUsdAmount>,
-    raw_scalar: Option<String>,
-    json_path: Option<String>,
-    details: Option<ReportedCostDetails>,
-    error_code: Option<String>,
-    observed_at: i64,
-}
-
-impl ReportedCostEvidence {
-    #[allow(clippy::too_many_arguments)]
-    pub fn try_new(
-        profile: ReportedCostProfile,
-        state: ReportedCostState,
-        amount: Option<ReportedUsdAmount>,
-        raw_scalar: Option<String>,
-        json_path: Option<String>,
-        details: Option<ReportedCostDetails>,
-        error_code: Option<String>,
-        observed_at: i64,
-    ) -> Result<Self, ReportedCostValidationError> {
-        validate_timestamp(observed_at)
-            .map_err(|_| ReportedCostValidationError::InvalidObservedAt)?;
-        if raw_scalar.as_ref().is_some_and(|value| {
-            value.is_empty() || value.chars().count() > MAX_REPORTED_COST_RAW_SCALAR_CHARS
-        }) {
-            return Err(ReportedCostValidationError::InvalidRawScalar);
-        }
-        if error_code.as_ref().is_some_and(|value| {
-            value.is_empty()
-                || value.chars().count() > MAX_REPORTED_COST_ERROR_CODE_CHARS
-                || value.chars().any(char::is_control)
-        }) {
-            return Err(ReportedCostValidationError::InvalidErrorCode);
-        }
-        let valid_shape = match (profile, state) {
-            (ReportedCostProfile::None, ReportedCostState::Absent) => {
-                amount.is_none()
-                    && raw_scalar.is_none()
-                    && json_path.is_none()
-                    && details.is_none()
-                    && error_code.is_none()
-            }
-            (ReportedCostProfile::OpenrouterUsageCostUsd, ReportedCostState::Absent) => {
-                amount.is_none()
-                    && raw_scalar.is_none()
-                    && json_path.as_deref() == Some(OPENROUTER_REPORTED_COST_JSON_PATH)
-                    && error_code.is_none()
-            }
-            (ReportedCostProfile::OpenrouterUsageCostUsd, ReportedCostState::Reported) => {
-                amount.is_some()
-                    && raw_scalar.is_some()
-                    && raw_scalar.as_deref()
-                        == amount.map(|value| value.as_decimal_string()).as_deref()
-                    && json_path.as_deref() == Some(OPENROUTER_REPORTED_COST_JSON_PATH)
-                    && error_code.is_none()
-            }
-            (ReportedCostProfile::OpenrouterUsageCostUsd, ReportedCostState::Invalid) => {
-                amount.is_none()
-                    && json_path.as_deref() == Some(OPENROUTER_REPORTED_COST_JSON_PATH)
-                    && error_code.is_some()
-            }
-            _ => false,
-        };
-        if !valid_shape {
-            return Err(ReportedCostValidationError::InvalidStateShape);
-        }
-        Ok(Self {
-            profile,
-            state,
-            amount,
-            raw_scalar,
-            json_path,
-            details,
-            error_code,
-            observed_at,
-        })
-    }
-
-    pub const fn profile(&self) -> ReportedCostProfile {
-        self.profile
-    }
-
-    pub const fn state(&self) -> ReportedCostState {
-        self.state
-    }
-
-    pub const fn amount(&self) -> Option<ReportedUsdAmount> {
-        self.amount
-    }
-
-    pub fn raw_scalar(&self) -> Option<&str> {
-        self.raw_scalar.as_deref()
-    }
-
-    pub fn json_path(&self) -> Option<&str> {
-        self.json_path.as_deref()
-    }
-
-    pub fn details(&self) -> Option<&ReportedCostDetails> {
-        self.details.as_ref()
-    }
-
-    pub fn error_code(&self) -> Option<&str> {
-        self.error_code.as_deref()
-    }
-
-    pub const fn observed_at(&self) -> i64 {
-        self.observed_at
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-pub enum ReportedCostValidationError {
-    #[error("reported cost state and captured fields are inconsistent")]
-    InvalidStateShape,
-    #[error("reported cost raw scalar must contain 1 to 128 characters")]
-    InvalidRawScalar,
-    #[error("reported cost error code must contain 1 to 64 non-control characters")]
-    InvalidErrorCode,
-    #[error("reported cost details must be valid JSON")]
-    InvalidDetailsJson,
-    #[error("reported cost details size metadata is invalid")]
-    InvalidDetailsSize,
-    #[error("reported cost observation timestamp is invalid")]
-    InvalidObservedAt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -552,10 +254,9 @@ impl PricingAdjustmentSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RatingContextSnapshot {
+    schema_version: u16,
     pricing_at: i64,
-    provider_id: i64,
-    model_id: i64,
-    upstream_source_id: i64,
+    channel_api: FrozenChannelApiIdentity,
     binding: Option<RateCardBindingSnapshot>,
     version: Option<RateCardVersionSnapshot>,
     adjustment: Option<PricingAdjustmentSnapshot>,
@@ -567,18 +268,25 @@ impl RatingContextSnapshot {
     #[allow(clippy::too_many_arguments)]
     pub fn try_new(
         pricing_at: i64,
-        provider_id: i64,
-        model_id: i64,
-        upstream_source_id: i64,
+        channel_api: FrozenChannelApiIdentity,
         binding: Option<RateCardBindingSnapshot>,
         version: Option<RateCardVersionSnapshot>,
         adjustment: Option<PricingAdjustmentSnapshot>,
         state: RatingContextState,
     ) -> Result<Self, CostFactValidationError> {
         validate_timestamp(pricing_at)?;
-        validate_positive_id(provider_id, "provider_id")?;
-        validate_positive_id(model_id, "model_id")?;
-        validate_positive_id(upstream_source_id, "upstream_source_id")?;
+        let model_id = channel_api.model_id();
+        if binding.is_some_and(|binding| binding.model_id() != model_id)
+            || version.as_ref().is_some_and(|version| {
+                crate::model::validate_model_operation(
+                    version.model_kind(),
+                    channel_api.request_contract().operation(),
+                )
+                .is_err()
+            })
+        {
+            return Err(CostFactValidationError::InvalidContextSnapshot);
+        }
 
         match state {
             RatingContextState::Resolved => {
@@ -618,10 +326,9 @@ impl RatingContextSnapshot {
             .map(|version| select_price_profile(version.pricing(), pricing_at))
             .transpose()?;
         Ok(Self {
+            schema_version: RATING_CONTEXT_SCHEMA_VERSION,
             pricing_at,
-            provider_id,
-            model_id,
-            upstream_source_id,
+            channel_api,
             binding,
             version,
             adjustment,
@@ -635,15 +342,19 @@ impl RatingContextSnapshot {
     }
 
     pub const fn provider_id(&self) -> i64 {
-        self.provider_id
+        self.channel_api.provider_id()
     }
 
     pub const fn model_id(&self) -> i64 {
-        self.model_id
+        self.channel_api.model_id()
     }
 
-    pub const fn upstream_source_id(&self) -> i64 {
-        self.upstream_source_id
+    pub const fn channel_api(&self) -> FrozenChannelApiIdentity {
+        self.channel_api
+    }
+
+    pub const fn schema_version(&self) -> u16 {
+        self.schema_version
     }
 
     pub const fn binding(&self) -> Option<RateCardBindingSnapshot> {
@@ -1140,7 +851,15 @@ mod tests {
                 (Some(binding), None)
             }
         };
-        RatingContextSnapshot::try_new(2_000, 1, 2, 3, binding, version, None, state).unwrap()
+        RatingContextSnapshot::try_new(
+            2_000,
+            super::super::test_support::channel_identity(ModelKind::Chat),
+            binding,
+            version,
+            None,
+            state,
+        )
+        .unwrap()
     }
 
     fn fingerprint(context: Option<&RatingContextSnapshot>) -> RatingFingerprint {
@@ -1170,152 +889,11 @@ mod tests {
     }
 
     #[test]
-    fn rating_and_reported_state_wire_values_are_closed() {
+    fn rating_state_wire_values_are_closed() {
         assert_eq!(RatingStatus::ALL.len(), 5);
         assert_eq!(
             serde_json::to_string(&RatingStatus::PartiallyRated).unwrap(),
             "\"PARTIALLY_RATED\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ReportedCostState::Absent).unwrap(),
-            "\"ABSENT\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ReportedCostState::Reported).unwrap(),
-            "\"REPORTED\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ReportedCostState::Invalid).unwrap(),
-            "\"INVALID\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ReportedCostProfile::None).unwrap(),
-            "\"NONE\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ReportedCostProfile::OpenrouterUsageCostUsd).unwrap(),
-            "\"OPENROUTER_USAGE_COST_USD\""
-        );
-    }
-
-    #[test]
-    fn reported_usd_decimal_is_exact_without_rounding() {
-        for (input, picos, canonical) in [
-            ("0", 0, "0"),
-            ("0.000000000001", 1, "0.000000000001"),
-            ("1.23", 1_230_000_000_000, "1.23"),
-            ("9223372.036854775807", i64::MAX, "9223372.036854775807"),
-        ] {
-            let amount: ReportedUsdAmount = input.parse().unwrap();
-            assert_eq!(amount.amount_picos(), picos);
-            assert_eq!(amount.to_string(), canonical);
-        }
-        for input in [
-            "",
-            ".1",
-            "-1",
-            "+1",
-            "1.",
-            "1e-3",
-            "0.0000000000001",
-            "9223372.036854775808",
-            " 1 ",
-        ] {
-            assert_eq!(
-                input.parse::<ReportedUsdAmount>(),
-                Err(ReportedUsdAmountParseError)
-            );
-        }
-    }
-
-    #[test]
-    fn reported_evidence_preserves_closed_profile_state_and_bounded_details() {
-        let absent = ReportedCostEvidence::try_new(
-            ReportedCostProfile::None,
-            ReportedCostState::Absent,
-            None,
-            None,
-            None,
-            None,
-            None,
-            1_000,
-        )
-        .unwrap();
-        assert_eq!(absent.profile(), ReportedCostProfile::None);
-        assert_eq!(absent.state(), ReportedCostState::Absent);
-
-        let details = ReportedCostDetails::try_new(
-            r#"{"usage":{"cost":"1.25"}}"#,
-            30,
-            RatingFingerprint::from_bytes([9; 32]),
-        )
-        .unwrap();
-        assert!(details.truncated());
-        let reported = ReportedCostEvidence::try_new(
-            ReportedCostProfile::OpenrouterUsageCostUsd,
-            ReportedCostState::Reported,
-            Some(ReportedUsdAmount::from_picos(1_250_000_000_000).unwrap()),
-            Some("1.25".to_string()),
-            Some(OPENROUTER_REPORTED_COST_JSON_PATH.to_string()),
-            Some(details.clone()),
-            None,
-            1_001,
-        )
-        .unwrap();
-        assert_eq!(reported.raw_scalar(), Some("1.25"));
-        assert_eq!(reported.details(), Some(&details));
-
-        let invalid = ReportedCostEvidence::try_new(
-            ReportedCostProfile::OpenrouterUsageCostUsd,
-            ReportedCostState::Invalid,
-            None,
-            Some("NaN".to_string()),
-            Some(OPENROUTER_REPORTED_COST_JSON_PATH.to_string()),
-            None,
-            Some("INVALID_DECIMAL".to_string()),
-            1_002,
-        )
-        .unwrap();
-        assert_eq!(invalid.raw_scalar(), Some("NaN"));
-        assert_eq!(invalid.error_code(), Some("INVALID_DECIMAL"));
-
-        assert!(
-            ReportedCostEvidence::try_new(
-                ReportedCostProfile::None,
-                ReportedCostState::Reported,
-                Some(ReportedUsdAmount::from_picos(1).unwrap()),
-                Some("1".to_string()),
-                None,
-                None,
-                None,
-                1_003,
-            )
-            .is_err()
-        );
-        assert!(
-            ReportedCostDetails::try_new("not-json", 8, RatingFingerprint::from_bytes([1; 32]),)
-                .is_err()
-        );
-        assert!(
-            ReportedCostEvidence::try_new(
-                ReportedCostProfile::OpenrouterUsageCostUsd,
-                ReportedCostState::Reported,
-                Some(ReportedUsdAmount::from_picos(1_000_000_000_000).unwrap()),
-                Some("1.0".to_string()),
-                Some(OPENROUTER_REPORTED_COST_JSON_PATH.to_string()),
-                None,
-                None,
-                1_003,
-            )
-            .is_err()
-        );
-        assert!(
-            ReportedCostDetails::try_new(
-                format!("\"{}\"", "x".repeat(MAX_REPORTED_COST_DETAILS_BYTES)),
-                i64::try_from(MAX_REPORTED_COST_DETAILS_BYTES + 2).unwrap(),
-                RatingFingerprint::from_bytes([1; 32]),
-            )
-            .is_err()
         );
     }
 
@@ -1340,9 +918,7 @@ mod tests {
         assert!(
             RatingContextSnapshot::try_new(
                 2_000,
-                1,
-                2,
-                3,
+                super::super::test_support::channel_identity(ModelKind::Chat),
                 None,
                 None,
                 None,
@@ -1350,6 +926,36 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn channel_context_binds_every_state_to_the_frozen_target_model() {
+        let identity = super::super::test_support::channel_identity(ModelKind::Chat);
+        for state in [
+            RatingContextState::MissingEffectiveVersion,
+            RatingContextState::ResolutionFailed,
+        ] {
+            assert_eq!(
+                RatingContextSnapshot::try_new(
+                    2_000,
+                    identity,
+                    Some(RateCardBindingSnapshot::try_new(3, 0, 9).unwrap()),
+                    None,
+                    None,
+                    state
+                ),
+                Err(CostFactValidationError::InvalidContextSnapshot)
+            );
+        }
+        let frozen = context(RatingContextState::Resolved);
+        assert_eq!(frozen.schema_version(), 2);
+        assert_eq!(frozen.channel_api().provider_version_id(), 11);
+        assert_eq!(frozen.channel_api().model_version_id(), 22);
+        let json = serde_json::to_string(&frozen).unwrap();
+        assert!(json.contains("\"channel_api\""));
+        assert!(!json.contains("source_id"));
+        assert_eq!(COST_FACT_SCHEMA_VERSION, 3);
+        assert_eq!(RATING_ENGINE_VERSION, 3);
     }
 
     #[test]

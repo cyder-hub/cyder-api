@@ -1,6 +1,6 @@
 import type { ModelKind } from "./models";
 import type { SelectedPriceProfile } from "./costFacts";
-import type { ReportedCostProfile } from "./providers";
+import type { ChannelApiId, ChannelType } from "./providers";
 import type {
   DownstreamProtocol,
   HistoricalLogicalModel,
@@ -21,11 +21,9 @@ import type {
 /** Aggregate monetary values are rounded once to 10^-6 currency units. */
 export type CostAnalysisAmountMicros = number;
 /** Signed aggregate difference in 10^-6 currency units. */
-export type CostAnalysisSignedAmountMicros = number;
 /** Request-level monetary evidence is expressed in exact 10^-12 currency units. */
 export type CostAnalysisAmountPicos = number | null;
 /** Signed request-level monetary difference in 10^-12 currency units. */
-export type CostAnalysisSignedAmountPicos = number | null;
 
 export type CostAnalysisProjectionMode =
   | "READY"
@@ -73,9 +71,6 @@ export type CostAnalysisGapCode =
   | "OVERFLOW"
   | "CONTEXT_RESOLUTION_FAILED"
   | "INTERNAL_RATING_FAILURE"
-  | "REPORTED_COST_MISSING"
-  | "REPORTED_COST_INVALID"
-  | "REPORTED_CURRENCY_MISMATCH"
   | "PROJECTION_INTEGRITY";
 export type CostAnalysisUsageDetail =
   | "reasoning_output_tokens"
@@ -85,24 +80,8 @@ export type CostAnalysisTopDimension =
   | "PROVIDER"
   | "MODEL"
   | "API_KEY"
-  | "SOURCE"
+  | "CHANNEL_API"
   | "LOGICAL_MODEL";
-export type CostAnalysisReportedCostState =
-  | "ABSENT"
-  | "REPORTED"
-  | "INVALID";
-export type CostAnalysisReportedComparisonState =
-  | "NOT_CONFIGURED"
-  | "NOT_COMPARABLE"
-  | "COMPARABLE";
-export type CostAnalysisReportedComparisonReason =
-  | "PRODUCER_NOT_CONFIGURED"
-  | "REPORTED_COST_MISSING"
-  | "REPORTED_COST_INVALID"
-  | "LOCAL_COST_NOT_RATED"
-  | "LOCAL_CURRENCY_UNAVAILABLE"
-  | "CURRENCY_MISMATCH"
-  | "COMPARABLE";
 export type CostAnalysisRebuildStartOutcome = "STARTED";
 
 export const COST_ANALYSIS_ERROR_CODES = {
@@ -141,7 +120,8 @@ export interface CostAnalysisFilter {
   api_key_id?: number | null;
   provider_id?: number | null;
   model_id?: number | null;
-  source_id?: number | null;
+  channel_type?: ChannelType | null;
+  api_id?: ChannelApiId | null;
   logical_model_id?: number | null;
   requested_model_namespace?: RequestedModelNamespace | null;
   requested_model_variant?: RequestedModelVariant | null;
@@ -273,13 +253,21 @@ export interface CostAnalysisFacets {
   api_keys: CostAnalysisFacetOption[];
   providers: CostAnalysisFacetOption[];
   models: CostAnalysisFacetOption[];
-  sources: CostAnalysisFacetOption[];
+  channel_apis: CostAnalysisChannelApiFacetOption[];
   logical_models: CostAnalysisLogicalFacetOption[];
   direct_request_count: number;
   unresolved_logical_request_count: number;
   unknown_namespace_request_count: number;
   currencies: CostAnalysisCurrencyFacetOption[];
   unassigned_currency_request_count: number;
+}
+
+export interface CostAnalysisChannelApiFacetOption {
+  provider_id: number;
+  channel_type: ChannelType;
+  api_id: ChannelApiId;
+  snapshot_label: string;
+  request_count: number;
 }
 
 export interface CostAnalysisFacetsResponse {
@@ -306,13 +294,6 @@ export interface CostAnalysisRatingCoverageSummary {
   rating_evidence_missing_request_count: number;
 }
 
-export interface CostAnalysisReportedCoverageSummary {
-  configured_request_count: number;
-  valid_reported_request_count: number;
-  missing_reported_request_count: number;
-  invalid_reported_request_count: number;
-  comparable_request_count: number;
-}
 
 export interface CostAnalysisKnownContribution {
   kind: CostAnalysisKnownContributionKind;
@@ -378,8 +359,19 @@ export type CostAnalysisPhysicalTopDimension = Exclude<
 >;
 
 export interface CostAnalysisPhysicalTopRow {
-  dimension: CostAnalysisPhysicalTopDimension;
+  dimension: Exclude<CostAnalysisPhysicalTopDimension, "CHANNEL_API">;
   id: number;
+  snapshot_label: string;
+  request_count: number;
+  rated_request_count: number;
+  known_cost_micros: CostAnalysisAmountMicros;
+}
+
+export interface CostAnalysisChannelApiTopRow {
+  dimension: "CHANNEL_API";
+  provider_id: number;
+  channel_type: ChannelType;
+  api_id: ChannelApiId;
   snapshot_label: string;
   request_count: number;
   rated_request_count: number;
@@ -407,6 +399,7 @@ export interface CostAnalysisLogicalTopRow {
 
 export type CostAnalysisTopRow =
   | CostAnalysisPhysicalTopRow
+  | CostAnalysisChannelApiTopRow
   | CostAnalysisLogicalTopRow;
 
 export interface CostAnalysisGapDistributionRow {
@@ -415,22 +408,12 @@ export interface CostAnalysisGapDistributionRow {
   request_count: number;
 }
 
-export interface CostAnalysisReportedComparisonSummary {
-  comparable_request_count: number;
-  local_cost_micros: CostAnalysisAmountMicros;
-  reported_cost_micros: CostAnalysisAmountMicros;
-  difference_micros: CostAnalysisSignedAmountMicros;
-  absolute_difference_micros: CostAnalysisAmountMicros;
-  relative_difference_ppm: number | null;
-}
-
 export interface CostAnalysisQueryResponse {
   scope: NormalizedCostAnalysisScope;
   scan_count: number;
   freshness: CostAnalysisProjectionFreshness;
   request_coverage: CostAnalysisRequestCoverageSummary;
   rating_coverage: CostAnalysisRatingCoverageSummary;
-  reported_coverage: CostAnalysisReportedCoverageSummary;
   by_currency: CostAnalysisCurrencyPartitionSummary[];
   money: CostAnalysisMoneySummary | null;
   usage_meters: CostAnalysisUsageMeterAggregate[];
@@ -438,7 +421,6 @@ export interface CostAnalysisQueryResponse {
   trend: CostAnalysisTrendPoint[];
   top: CostAnalysisTopRow[];
   gaps: CostAnalysisGapDistributionRow[];
-  reported_comparison: CostAnalysisReportedComparisonSummary | null;
 }
 
 export interface CostAnalysisPeriodMoney {
@@ -542,19 +524,6 @@ export interface CostAnalysisRequestUsdCost {
   capture_source: CostAnalysisUsdCaptureSource | null;
 }
 
-export interface CostAnalysisRequestReportedCost {
-  profile: ReportedCostProfile;
-  state: CostAnalysisReportedCostState;
-  currency_code: string | null;
-  reported_amount_picos: CostAnalysisAmountPicos;
-}
-
-export interface CostAnalysisRequestReportedComparison {
-  state: CostAnalysisReportedComparisonState;
-  reason: CostAnalysisReportedComparisonReason;
-  difference_amount_picos: CostAnalysisSignedAmountPicos;
-}
-
 export interface CostAnalysisRequestDetail {
   request_record_id: number;
   request_id: string;
@@ -573,9 +542,8 @@ export interface CostAnalysisRequestDetail {
   model_id: number | null;
   model_public_name: string | null;
   model_exists: boolean;
-  source_id: number | null;
-  source_name: string | null;
-  source_exists: boolean;
+  channel_type: ChannelType | null;
+  api_id: ChannelApiId | null;
   downstream_protocol: DownstreamProtocol;
   upstream_protocol: UpstreamProtocol | null;
   model_kind: ModelKind | null;
@@ -587,8 +555,6 @@ export interface CostAnalysisRequestDetail {
   usage_details: CostAnalysisRequestUsageDetailValue[];
   local_cost: CostAnalysisRequestLocalCost;
   usd_cost: CostAnalysisRequestUsdCost;
-  reported_cost: CostAnalysisRequestReportedCost;
-  reported_comparison: CostAnalysisRequestReportedComparison;
   gaps: CostAnalysisGapDetail[];
 }
 

@@ -34,7 +34,7 @@ export const diagnosticKindIsProblem = (
   billingReason: BillingDiagnosticReason | null = null,
 ) => {
   switch (kind) {
-    case "SOURCE_SELECTION_FAILED":
+    case "CHANNEL_API_PLANNING_FAILED":
     case "ACL_DENIED":
     case "GOVERNANCE_REJECTED":
     case "GOVERNANCE_FAILED":
@@ -46,7 +46,7 @@ export const diagnosticKindIsProblem = (
       return true;
     case "BILLING_DECISION":
       return billingReason !== "MODEL_FREE";
-    case "SOURCE_SELECTED":
+    case "CHANNEL_API_SELECTED":
     case "ACL_ALLOWED":
     case "GOVERNANCE_ADMITTED":
     case "PROVIDER_KEY_SELECTED":
@@ -67,19 +67,24 @@ export const diagnosticFields = (
   event: RequestDiagnosticEvent,
 ): DiagnosticFieldPresentation[] => {
   switch (event.kind) {
-    case "SOURCE_SELECTED":
+    case "CHANNEL_API_SELECTED":
       return [
-        enumField("mode", event.detail.mode),
+        idField("providerId", event.detail.identity.provider_id),
+        idField("modelId", event.detail.identity.model_id),
+        enumField("channelType", event.detail.identity.api.channel_type),
+        enumField("apiId", event.detail.identity.api.api_id),
+        enumField("requestContract", event.detail.identity.request_contract),
         enumField("downstreamProtocol", event.detail.downstream_protocol),
         enumField("reason", event.detail.reason),
-        idField("sourceId", event.detail.source_id),
         field("totalCount", event.detail.total_count),
         field("eligibleCount", event.detail.eligible_count),
         field("protocolMatchCount", event.detail.protocol_match_count),
       ];
-    case "SOURCE_SELECTION_FAILED":
+    case "CHANNEL_API_PLANNING_FAILED":
       return [
-        enumField("mode", event.detail.mode),
+        idField("providerId", event.detail.provider_id),
+        enumField("channelType", event.detail.channel_type),
+        enumField("operation", event.detail.operation),
         enumField("downstreamProtocol", event.detail.downstream_protocol),
         enumField("failure", event.detail.failure),
         field("totalCount", event.detail.total_count),
@@ -119,7 +124,9 @@ export const diagnosticFields = (
       ];
     case "PATCH_EVALUATED":
       return [
-        idField("sourceId", event.detail.source_id),
+        idField("providerId", event.detail.provider_id),
+        enumField("requestContract", event.detail.request_contract),
+        enumField("applicability", event.detail.applicability),
         idField("modelId", event.detail.model_id),
         field("suffix", event.detail.suffix, { mono: true }),
         field("suffixTruncated", event.detail.suffix_truncated),
@@ -133,6 +140,7 @@ export const diagnosticFields = (
       ];
     case "PATCH_LAYER":
       return [
+        enumField("applicability", event.detail.applicability),
         idField("variantId", event.detail.variant_id),
         idField("versionId", event.detail.version_id),
         enumField("origin", event.detail.origin),

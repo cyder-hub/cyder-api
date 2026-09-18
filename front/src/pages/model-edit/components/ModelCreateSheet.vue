@@ -9,7 +9,6 @@ import type {
   BillingMode,
   ModelDetailResponse,
   ModelKind,
-  UpstreamSource,
 } from "@/services/types";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -23,19 +22,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourceConfigEditor.vue";
-import {
-  createSourceConfigDraft,
-  toSourceConfigPayload,
-  type SourceConfigDraft,
-} from "@/components/model-source-config/sourceConfigViewModel";
 import type { EditingModelData } from "../types";
 import { MODEL_BILLING_MODES } from "@/pages/model/composables/modelBillingViewModel";
 
 const props = defineProps<{
   open: boolean;
   providerId: number | null;
-  sources: UpstreamSource[];
 }>();
 
 const emit = defineEmits<{
@@ -53,7 +45,6 @@ const realModelName = ref("");
 const modelKind = ref<ModelKind>("CHAT");
 const billingMode = ref<BillingMode>("FREE");
 const isEnabled = ref(true);
-const sourceConfigDraft = ref<SourceConfigDraft>(createSourceConfigDraft());
 const isSaving = ref(false);
 const error = ref<string | null>(null);
 
@@ -63,7 +54,6 @@ const resetDraft = () => {
   modelKind.value = "CHAT";
   billingMode.value = "FREE";
   isEnabled.value = true;
-  sourceConfigDraft.value = createSourceConfigDraft(null, props.sources);
   error.value = null;
 };
 
@@ -96,7 +86,6 @@ const handleSave = async () => {
       model_kind: modelKind.value,
       billing_mode: billingMode.value,
       is_enabled: isEnabled.value,
-      source_config: toSourceConfigPayload(sourceConfigDraft.value),
     });
     let detail: ModelDetailResponse;
     try {
@@ -110,14 +99,14 @@ const handleSave = async () => {
         revision: saved.revision,
         provider_id: props.providerId,
         public_name: saved.public_name,
-        upstream_model_name: saved.upstream_model_name,
+        upstream_model_name: saved.upstream_model_name ?? "",
         model_kind: saved.model_kind,
         billing_mode: saved.billing_mode,
         billing_readiness: saved.billing_readiness,
         rate_card: saved.rate_card,
         is_enabled: saved.is_enabled,
         direct_access_enabled: saved.direct_access_enabled,
-        source_config: saved.source_config,
+        channel: saved.channel,
       });
       isOpen.value = false;
       return;
@@ -128,14 +117,14 @@ const handleSave = async () => {
       revision: detail.model.revision,
       provider_id: props.providerId,
       public_name: detail.model.public_name,
-      upstream_model_name: detail.model.upstream_model_name,
+      upstream_model_name: detail.model.upstream_model_name ?? "",
       model_kind: detail.model.model_kind,
       billing_mode: detail.model.billing_mode,
       billing_readiness: detail.billing_readiness,
       rate_card: detail.rate_card,
       is_enabled: detail.model.is_enabled,
       direct_access_enabled: detail.model.direct_access_enabled,
-      source_config: detail.source_config,
+      channel: detail.channel,
     });
     isOpen.value = false;
   } catch (caught: unknown) {
@@ -226,13 +215,6 @@ const handleSave = async () => {
             <Switch id="create-model-enabled" v-model="isEnabled" />
           </div>
         </section>
-
-        <ModelSourceConfigEditor
-          v-model="sourceConfigDraft"
-          :sources="sources"
-          :show-save="false"
-          :show-explain="false"
-        />
 
         <div
           v-if="error"

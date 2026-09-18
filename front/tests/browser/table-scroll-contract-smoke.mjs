@@ -83,7 +83,18 @@ const records = Array.from({ length: 52 }, (_, index) => ({
   target: {
     provider,
     model,
-    source: null,
+    channel_api: {
+      identity: {
+        provider_id: provider.id,
+        provider_version_id: provider.version_id,
+        model_id: model.id,
+        model_version_id: model.version_id,
+        api: { channel_type: "OPENAI_COMPATIBLE", api_id: "chat_completions" },
+        request_contract: "CHAT_COMPLETIONS",
+        rules_version: 1,
+      },
+      selection_reason: "ONLY_LEGAL_API",
+    },
   },
   outcome: {
     status: "SUCCESS",
@@ -143,7 +154,7 @@ const recordDetail = {
     first_token_after_ms: 200,
     max_upstream_response_idle_ms: 30,
   },
-  evidence: { schema_version: 14 },
+  evidence: { schema_version: 15 },
   usage_fact: {
     schema_version: 1,
     billability: "BILLABLE",
@@ -209,8 +220,6 @@ const recordCostView = {
       input_fingerprint: "a".repeat(64),
     },
   },
-  reported: null,
-  comparison: { state: "INCOMPARABLE", difference_picos: null, difference_ratio: null, reason: "REPORTED_EVIDENCE_MISSING" },
   settlement: {
     request_record_id: 1,
     schema_version: 1,
@@ -243,7 +252,7 @@ const requestTransformSummary = {
   scope: "TRANSFORM",
   stage: "transform",
   kind: "TRANSFORM_SEGMENT_SUMMARIZED",
-  event_schema_version: 3,
+  event_schema_version: 4,
   occurred_after_ms: 220,
   summary: "request transform summary",
   summary_truncated: false,
@@ -271,7 +280,7 @@ const requestTransformSummary = {
 };
 
 const recordDiagnostics = {
-  diagnostics_schema_version: 3,
+  diagnostics_schema_version: 4,
   request_id: "request-1",
   event_count: 7,
   has_truncation: true,
@@ -287,13 +296,15 @@ const recordDiagnostics = {
       scope: "REQUEST_PATCH",
       stage: "patch",
       kind: "PATCH_EVALUATED",
-      event_schema_version: 3,
+      event_schema_version: 4,
       occurred_after_ms: 180,
       summary: "request patch evaluated",
       summary_truncated: false,
       summary_original_bytes: 24,
       detail: {
-        source_id: 20_000,
+        provider_id: provider.id,
+        request_contract: "CHAT_COMPLETIONS",
+        applicability: "APPLICABLE",
         model_id: 11,
         suffix: "ops",
         suffix_truncated: false,
@@ -308,19 +319,18 @@ const recordDiagnostics = {
     },
     {
       sequence: 1,
-      scope: "SOURCE",
+      scope: "CHANNEL_API",
       stage: "connect",
-      kind: "SOURCE_SELECTED",
-      event_schema_version: 3,
+      kind: "CHANNEL_API_SELECTED",
+      event_schema_version: 4,
       occurred_after_ms: 180,
-      summary: "source selected",
+      summary: "channel API selected",
       summary_truncated: false,
       summary_original_bytes: 15,
       detail: {
-        mode: "EXPLICIT",
+        identity: records[0].target.channel_api.identity,
         downstream_protocol: "OPENAI",
-        reason: "PROTOCOL_MATCH",
-        source_id: 20_000,
+        reason: "ONLY_LEGAL_API",
         total_count: 1,
         eligible_count: 1,
         protocol_match_count: 1,
@@ -333,7 +343,7 @@ const recordDiagnostics = {
       scope: "TRANSFORM",
       stage: "transform",
       kind: "TRANSFORM_ISSUE_GROUPED",
-      event_schema_version: 3,
+      event_schema_version: 4,
       occurred_after_ms: 220,
       summary: "request transform issue",
       summary_truncated: false,
@@ -355,7 +365,7 @@ const recordDiagnostics = {
       scope: "TRANSFORM",
       stage: "upstream_response",
       kind: "TRANSFORM_SEGMENT_SUMMARIZED",
-      event_schema_version: 3,
+      event_schema_version: 4,
       occurred_after_ms: 300,
       summary: "response transform summary",
       summary_truncated: false,
@@ -370,7 +380,7 @@ const recordDiagnostics = {
       scope: "EVIDENCE",
       stage: "downstream_send",
       kind: "COLLECTION_TRUNCATED",
-      event_schema_version: 3,
+      event_schema_version: 4,
       occurred_after_ms: 320,
       summary: "evidence collection truncated",
       summary_truncated: false,
@@ -475,78 +485,64 @@ const rateCards = Array.from({ length: 48 }, (_, index) => ({
   warnings: [],
 }));
 
-function sourceFor(providerId, id) {
-  return {
-    id,
-    revision: 1,
-    provider_id: providerId,
-    base_url: "https://provider.example.test/v1",
-    base_url_is_default: false,
-    use_proxy: false,
-    is_enabled: true,
-    is_default: true,
-    deleted_at: null,
-    created_at: now,
-    updated_at: now,
-    profile_type: "OPENAI_COMPATIBLE",
-    reported_cost_profile: "NONE",
-    chat_completions_enabled: true,
-    chat_completions_path_override: null,
-    embeddings_enabled: true,
-    embeddings_path_override: null,
-    rerank_enabled: true,
-    rerank_path_override: null,
-  };
-}
-
 const providers = Array.from({ length: 44 }, (_, index) => ({
   id: index + 1,
   provider_key: `provider-${index + 1}`,
   name: `Provider ${index + 1}`,
   is_enabled: true,
-  source_count: 1,
-  enabled_source_count: 1,
-  default_source_id: 20_000 + index,
-  default_source_profile_type: "OPENAI_COMPATIBLE",
+  channel_type: "OPENAI_COMPATIBLE",
+  balance_query_available: false,
 }));
-const providerSources = providers.map((provider, index) => sourceFor(provider.id, 20_000 + index));
 const providerDetails = providers.map((provider, index) => ({
   provider: {
     ...provider,
+    current_version_id: 30_000 + index,
     revision: 1,
+    balance_query_config: null,
     deleted_at: null,
     created_at: now,
     updated_at: now,
     credential_selection_mode: "QUEUE",
-    upstream_sources: [providerSources[index]],
+    config_structure_version: 1,
+    channel_config: {
+      channel_type: "OPENAI_COMPATIBLE",
+      config: { base_url: "https://provider.example.test/v1", use_proxy: false },
+    },
   },
   models: [],
   provider_credentials: [],
   request_patch_variants: [],
 }));
 
-const sourceConfig = (index) => ({
-  source_selection_mode: "EXPLICIT",
-  bindings: [{ source_id: 20_000 + index, profile_type: "OPENAI_COMPATIBLE", is_enabled: true, is_default: true }],
-  declared_source_count: 1,
-  enabled_source_count: 1,
-  model_default_source_id: 20_000 + index,
-  warnings: [],
+const channelSummary = (providerId) => ({
+  provider_id: providerId,
+  channel_type: "OPENAI_COMPATIBLE",
+  provider_enabled: true,
+  model_enabled: true,
+  direct_access_enabled: true,
+  model_kind: "CHAT",
+  operation: "GENERATION",
+  executable: true,
+  failure: null,
+  candidate_apis: [{
+    api_id: "chat_completions",
+    request_contract: "CHAT_COMPLETIONS",
+    supports_streaming: true,
+  }],
 });
 const models = Array.from({ length: 44 }, (_, index) => ({
   id: 10_000 + index,
   provider_id: providers[index % providers.length].id,
   provider_key: providers[index % providers.length].provider_key,
   provider_name: providers[index % providers.length].name,
-  revision: 1,
   current_version_id: 11_000 + index,
+  revision: 1,
   public_name: `Model ${index + 1}`,
   upstream_model_name: `upstream-model-${index + 1}`,
   model_kind: "CHAT",
   billing_mode: "FREE",
   billing_readiness: "FREE",
-  source_selection_mode: "EXPLICIT",
-  source_config: sourceConfig(index % providers.length),
+  channel: channelSummary(providers[index % providers.length].id),
   rate_card: null,
   is_enabled: true,
   direct_access_enabled: true,
@@ -555,26 +551,31 @@ const models = Array.from({ length: 44 }, (_, index) => ({
 const providerEditModels = models.map((item, index) => ({
   model: {
     id: item.id,
+    provider_id: item.provider_id,
+    current_version_id: item.current_version_id,
     revision: 1,
     public_name: item.public_name,
     upstream_model_name: item.upstream_model_name,
     model_kind: item.model_kind,
     billing_mode: item.billing_mode,
+    deleted_at: null,
     is_enabled: true,
     direct_access_enabled: true,
+    created_at: now,
+    updated_at: now,
   },
   billing_readiness: "FREE",
-  source_config: item.source_config,
+  channel: item.channel,
+  rate_card: null,
+  request_patch_variants: [],
   index,
 }));
 
-providerDetails[0].provider.upstream_sources = Array.from({ length: 44 }, (_, index) =>
-  sourceFor(1, 20_000 + index),
-);
 providerDetails[0].models = providerEditModels;
 providerDetails[0].provider_credentials = Array.from({ length: 3 }, (_, index) => ({
   id: 70_000 + index,
   provider_id: 1,
+  credential_form: "API_KEY",
   description: index === 0 ? "Primary production credential" : `Credential ${index + 1}`,
   key_prefix: "sk-browser",
   key_last4: String(1200 + index),
@@ -588,12 +589,9 @@ const runtimeItems = Array.from({ length: 44 }, (_, index) => ({
   provider_key: providers[index].provider_key,
   provider_name: providers[index].name,
   provider_is_enabled: true,
-  source_id: 20_000 + index,
-  source_profile_type: "OPENAI_COMPATIBLE",
-  source_base_url: "https://provider.example.test/v1",
-  source_use_proxy: false,
-  source_is_enabled: true,
-  source_is_default: true,
+  channel_api: { channel_type: "OPENAI_COMPATIBLE", api_id: "chat_completions" },
+  channel_api_root: "https://provider.example.test/v1",
+  channel_use_proxy: false,
   enabled_model_count: 3,
   enabled_provider_credential_count: 1,
   runtime_level: index % 9 === 0 ? "degraded" : "healthy",
@@ -616,7 +614,8 @@ const runtimeItems = Array.from({ length: 44 }, (_, index) => ({
   last_error_summary: index % 9 === 0 ? "fixture upstream timeout" : null,
   status_code_breakdown: [{ status_code: 200, count: 90 + index }],
   transform_diagnostics: {
-    source_id: 20_000 + index,
+    provider_id: providers[index].id,
+    channel_api: { channel_type: "OPENAI_COMPATIBLE", api_id: "chat_completions" },
     scope_request_count: 100 + index,
     classified_request_count: 100 + index,
     not_reached_request_count: 0,
@@ -809,8 +808,8 @@ const dashboardResponse = {
     generated_at: now,
     total_provider_count: providers.length,
     enabled_provider_count: providers.length,
-    total_source_count: providers.length,
-    enabled_source_count: providers.length,
+    total_channel_api_count: providers.length,
+    enabled_channel_api_count: providers.length,
     healthy_count: providers.length - 5,
     degraded_count: 5,
     no_traffic_count: 0,
@@ -875,22 +874,6 @@ const periodSummaryResponse = {
   },
 };
 
-const patchVariants = Array.from({ length: 44 }, (_, index) => ({
-  variant: {
-    id: 80_000 + index,
-    source_id: 20_000,
-    model_id: null,
-    current_version_id: 81_000 + index,
-    current_suffix: `ops-${index + 1}`,
-    revision: 1,
-    is_enabled: true,
-    expose_in_models: index % 2 === 0,
-    deleted_at: null,
-    created_at: now,
-    updated_at: now,
-  },
-  rules: [],
-}));
 const logicalModels = Array.from({ length: 44 }, (_, index) => {
   const target = models[index];
   const provider = providers[index % providers.length];
@@ -1128,6 +1111,28 @@ const server = createServer((req, res) => {
   if (path === "/ai/manager/api/rate-card/2") return json(res, 200, rateCardDetailWithLifecycle);
   if (path === "/ai/manager/api/rate-card/3") return json(res, 200, rateCardDetailWithoutVersion);
   if (path === "/ai/manager/api/provider/summary/list") return json(res, 200, providers);
+  if (path === "/ai/manager/api/provider/channel-definitions") {
+    return json(res, 200, [{
+      config_structure_version: 1,
+      channel_type: "OPENAI_COMPATIBLE",
+      rules_version: 1,
+      credential_form: "API_KEY",
+      config_shape: "COMPATIBLE_API_ROOT",
+      default_base_url: null,
+      allows_base_url_override: true,
+      apis: [{
+        id: "chat_completions",
+        request_contract: "CHAT_COMPLETIONS",
+        operation: "GENERATION",
+        supports_streaming: true,
+        is_default_generation: true,
+        auth: "BEARER",
+        endpoint: "/chat/completions",
+        constraint_policy: "OPENAI_COMPATIBLE",
+        response_adapter: "OPENAI_CHAT",
+      }],
+    }]);
+  }
   if (path === "/ai/manager/api/provider/detail/list") return json(res, 200, providerDetails);
   if (path === "/ai/manager/api/provider/1/detail") return json(res, 200, providerDetails[0]);
   if (path === "/ai/manager/api/provider/1/credentials/70000/reveal") {
@@ -1144,22 +1149,13 @@ const server = createServer((req, res) => {
         generated_at: now,
         total_provider_count: providers.length,
         enabled_provider_count: providers.length,
-        total_source_count: providers.length,
-        enabled_source_count: providers.length,
+        total_channel_api_count: providers.length,
+        enabled_channel_api_count: providers.length,
         healthy_count: providers.length - 5,
         degraded_count: 5,
         no_traffic_count: 0,
         runtime_state_backend: runtimeBackendStatus,
       },
-    });
-  }
-  if (path === "/ai/manager/api/provider/1/sources/20000/request_patch") {
-    return json(res, 200, {
-      source_id: 20_000,
-      model_id: null,
-      variants: patchVariants,
-      variant_count: patchVariants.length,
-      rule_count: 0,
     });
   }
   if (path === "/ai/manager/api/model/summary/list") return json(res, 200, models);
@@ -2658,7 +2654,28 @@ try {
       assert.equal(mobile.current, true, "FX mobile dialog should retain current rates");
       return { table: fxTable, current, details, afterStart, mobile };
     })(),
-    providerSources: await assertEmbeddedTables("provider/edit/1?tab=sources", "Provider Source", { minimumRows: 44 }),
+    providerChannel: await (async () => {
+      const inspect = async (width, height, mobile) => {
+        await navigate("provider/edit/1?tab=basic", width, height, mobile);
+        await waitFor(
+          "document.body?.innerText.includes('Channel connection') && document.body?.innerText.includes('Chat Completions')",
+          `Provider Channel ${mobile ? "mobile" : "desktop"} content`,
+        );
+        return evaluate(`({
+          documentWidth: document.documentElement.scrollWidth,
+          viewportWidth: innerWidth,
+          channel: document.body?.innerText.includes('OpenAI-compatible') ?? false,
+          api: document.body?.innerText.includes('Chat Completions') ?? false,
+          legacyTab: [...document.querySelectorAll('[role="tab"]')].some((node) => node.textContent?.trim() === 'Sources'),
+        })`);
+      };
+      const desktop = await inspect(1440, 900, false);
+      const mobile = await inspect(390, 844, true);
+      assert.equal(desktop.channel && desktop.api && mobile.channel && mobile.api, true, `Provider Channel configuration should be visible: ${JSON.stringify({ desktop, mobile })}`);
+      assert.equal(desktop.legacyTab || mobile.legacyTab, false, "Provider edit must not expose the retired Sources tab");
+      assert.ok(mobile.documentWidth <= mobile.viewportWidth + 1, `Provider Channel mobile form must fit: ${JSON.stringify(mobile)}`);
+      return { desktop, mobile };
+    })(),
     providerModels: await assertEmbeddedTables("provider/edit/1?tab=models", "Provider Model", { minimumRows: 44 }),
     providerCredentials: await assertProviderCredentials(),
     rateCard: await assertRateCardEmbeddedTables(),

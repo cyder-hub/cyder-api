@@ -1,98 +1,141 @@
 <template>
-  <div class="flex h-full min-h-0 flex-col">
-    <div class="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 sm:px-6">
-      <h2 class="truncate text-sm font-semibold text-gray-900">{{ props.title }}</h2>
-      <div class="flex shrink-0 gap-2">
-        <Button size="sm" :disabled="isLoading" @click="openCreate">
-          <Plus class="mr-1.5 h-4 w-4" />
-          {{ t("requestPatchVariant.actions.addVariant") }}
-        </Button>
+  <section class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div class="min-w-0">
+        <h2 class="text-base font-semibold text-gray-900">{{ title }}</h2>
+        <p class="mt-1 text-sm leading-5 text-gray-500">
+          {{ t("requestPatchVariant.description") }}
+        </p>
       </div>
+      <Button variant="outline" size="sm" class="w-full sm:w-auto" :disabled="isLoading" @click="refresh">
+        <Loader2 v-if="isLoading" class="mr-1.5 h-4 w-4 animate-spin" />
+        {{ t("common.refresh") }}
+      </Button>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-      <div v-if="isLoading" class="flex items-center justify-center py-16 text-sm text-gray-500">
-        <Loader2 class="mr-2 h-5 w-5 animate-spin text-gray-400" />
-        {{ t("requestPatchVariant.manager.loading") }}
-      </div>
-
-      <div v-else-if="loadError" class="rounded-lg border border-red-200 bg-red-50 px-4 py-5">
-        <p class="text-sm leading-5 text-red-700">{{ loadError }}</p>
-        <Button class="mt-3" variant="outline" size="sm" @click="refresh">{{ t("common.retry") }}</Button>
-      </div>
-
-      <div v-else class="space-y-5">
-        <div v-if="variants.length === 0" class="px-4 py-10 text-center">
-          <p class="text-sm font-medium text-gray-600">{{ t("requestPatchVariant.manager.empty") }}</p>
-          <Button class="mt-4" variant="outline" size="sm" @click="openCreate">
+    <div v-if="isLoading && contractGroups.length === 0" class="flex items-center justify-center py-12 text-sm text-gray-500">
+      <Loader2 class="mr-2 h-5 w-5 animate-spin" />
+      {{ t("requestPatchVariant.manager.loading") }}
+    </div>
+    <div v-else-if="loadError" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-4 py-4 text-sm text-red-700">
+      {{ loadError }}
+    </div>
+    <div v-else class="space-y-5">
+      <article v-for="group in contractGroups" :key="group.contract" class="overflow-hidden rounded-lg border border-gray-200">
+        <header class="flex flex-col gap-3 border-b border-gray-100 bg-gray-50/70 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Badge variant="outline" class="font-mono text-[10px]">
+                {{ t(`requestPatchVariant.contracts.${group.contract}`) }}
+              </Badge>
+              <Badge :variant="group.supported ? 'secondary' : 'outline'" class="font-mono text-[10px]">
+                {{ t(group.supported ? "requestPatchVariant.states.contractSupported" : "requestPatchVariant.states.contractDormant") }}
+              </Badge>
+            </div>
+            <p v-if="!group.supported" class="mt-1 text-xs leading-5 text-amber-700">
+              {{ t("requestPatchVariant.states.contractDormantDescription") }}
+            </p>
+          </div>
+          <Button size="sm" class="w-full sm:w-auto" @click="openCreate(group.contract, group.hasBase)">
             <Plus class="mr-1.5 h-4 w-4" />
-            {{ t("requestPatchVariant.actions.addVariant") }}
+            {{ t(group.hasBase ? "requestPatchVariant.actions.addSuffix" : "requestPatchVariant.actions.addVariant") }}
           </Button>
-        </div>
+        </header>
 
-        <template v-else>
-          <div class="hidden overflow-hidden rounded-lg border border-gray-200 md:block">
-            <Table>
-              <TableHeader>
-                <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
-                  <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">{{ t("requestPatchVariant.fields.variant") }}</TableHead>
-                  <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">{{ t("requestPatchVariant.fields.status") }}</TableHead>
-                  <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">{{ t("requestPatchVariant.fields.rules") }}</TableHead>
-                  <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">{{ t("requestPatchVariant.fields.expose") }}</TableHead>
-                  <TableHead class="text-right text-xs font-medium uppercase tracking-wider text-gray-500">{{ t("common.actions") }}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                <TableRow v-for="item in variants" :key="item.variant.id">
-                  <TableCell>
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="outline" class="font-mono text-[10px]">{{ variantLabel(item) }}</Badge>
-                    </div>
-                    <p v-if="isDisabledTombstone(item)" class="mt-1 text-xs text-gray-500">{{ t("requestPatchVariant.states.tombstone") }}</p>
-                    <p v-else-if="isMetadataOnly(item)" class="mt-1 text-xs text-gray-500">{{ t("requestPatchVariant.states.metadataOverride") }}</p>
-                  </TableCell>
-                  <TableCell><Badge :variant="item.variant.is_enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ item.variant.is_enabled ? t("requestPatchVariant.states.enabled") : t("requestPatchVariant.states.disabled") }}</Badge></TableCell>
-                  <TableCell class="font-mono text-xs text-gray-700">{{ item.rules.length }}</TableCell>
-                  <TableCell><Badge variant="outline" class="font-mono text-[10px]">{{ item.variant.expose_in_models ? t("common.yes") : t("common.no") }}</Badge></TableCell>
-                  <TableCell class="text-right">
-                    <div class="flex items-center justify-end gap-1">
-                      <Button v-if="isDisabledTombstone(item)" variant="outline" size="sm" :disabled="isBusy(item.variant.id)" @click="restoreVariant(item)">{{ t("requestPatchVariant.actions.restore") }}</Button>
-                      <Button v-else variant="ghost" size="sm" @click="openEdit(item)">{{ t("common.edit") }}</Button>
-                      <Button v-if="!isDisabledTombstone(item)" variant="ghost" size="sm" class="text-red-600" :disabled="isBusy(item.variant.id)" @click="askDelete(item)">{{ t("common.delete") }}</Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              </TableBody>
-            </Table>
-          </div>
-
-          <div class="space-y-3 md:hidden">
-            <MobileCrudCard v-for="item in variants" :key="item.variant.id" :title="variantLabel(item)">
-              <div class="flex flex-wrap gap-1.5">
-                <Badge :variant="item.variant.is_enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ item.variant.is_enabled ? t("requestPatchVariant.states.enabled") : t("requestPatchVariant.states.disabled") }}</Badge>
-                <Badge variant="outline" class="font-mono text-[10px]">{{ t("requestPatchVariant.manager.ruleCount", { count: item.rules.length }) }}</Badge>
+        <div class="space-y-3 p-3 sm:p-4">
+          <div
+            v-for="scope in group.scopes"
+            :key="`${group.contract}:${scope.suffix ?? 'base'}`"
+            class="rounded-lg border border-gray-200 p-3.5 sm:p-4"
+          >
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline" class="font-mono text-[10px]">
+                    {{ scope.suffix ?? t("requestPatchVariant.states.base") }}
+                  </Badge>
+                  <Badge v-if="scope.ownVariant" :variant="scope.ownVariant.variant.is_enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">
+                    {{ t(scope.ownVariant.variant.is_enabled ? "requestPatchVariant.states.enabled" : "requestPatchVariant.states.tombstone") }}
+                  </Badge>
+                  <Badge v-if="scope.evaluation" :variant="scope.evaluation.executable ? 'secondary' : 'outline'" class="font-mono text-[10px]">
+                    {{ t(scope.evaluation.executable ? "requestPatchVariant.states.executable" : "requestPatchVariant.states.notExecutable") }}
+                  </Badge>
+                </div>
+                <p v-if="scope.evaluation?.failure_reason" class="mt-1 text-xs leading-5 text-red-700">
+                  {{ scope.evaluation.failure_reason }}
+                </p>
+                <p v-else-if="scope.suffix && scope.evaluation && !scope.evaluation.exposed_in_models" class="mt-1 text-xs leading-5 text-amber-700">
+                  {{ t("requestPatchVariant.states.reservedNotExposed") }}
+                </p>
               </div>
-              <p v-if="isDisabledTombstone(item)" class="mt-2 text-xs leading-5 text-gray-500">{{ t("requestPatchVariant.states.tombstoneDescription") }}</p>
-              <p v-else-if="isMetadataOnly(item)" class="mt-2 text-xs leading-5 text-gray-500">{{ t("requestPatchVariant.states.metadataOverrideDescription") }}</p>
-              <template #actions>
-                <Button v-if="isDisabledTombstone(item)" variant="outline" size="sm" class="w-full justify-center" :disabled="isBusy(item.variant.id)" @click="restoreVariant(item)">{{ t("requestPatchVariant.actions.restore") }}</Button>
-                <Button v-else variant="ghost" size="sm" class="w-full justify-center" @click="openEdit(item)"><Pencil class="mr-1.5 h-3.5 w-3.5" />{{ t("common.edit") }}</Button>
-                <Button v-if="!isDisabledTombstone(item)" variant="ghost" size="sm" class="w-full justify-center text-gray-400 hover:text-red-600" :disabled="isBusy(item.variant.id)" @click="askDelete(item)"><Trash2 class="mr-1.5 h-3.5 w-3.5" />{{ t("common.delete") }}</Button>
-              </template>
-            </MobileCrudCard>
+              <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:justify-end">
+                <Button variant="outline" size="sm" @click="openEditor(group.contract, scope.suffix, scope.ownVariant)">
+                  {{ scope.ownVariant ? t("common.edit") : t("requestPatchVariant.actions.addModelRule") }}
+                </Button>
+                <Button
+                  v-if="scope.ownVariant"
+                  variant="ghost"
+                  size="sm"
+                  class="text-red-600"
+                  :disabled="busyIds.has(scope.ownVariant.variant.id)"
+                  @click="deleteVariant(scope.ownVariant)"
+                >
+                  {{ scope.ownVariant.variant.is_enabled ? t("common.delete") : t("requestPatchVariant.actions.restore") }}
+                </Button>
+              </div>
+            </div>
+
+            <div v-if="scope.evaluation" class="mt-4 grid gap-3 lg:grid-cols-2">
+              <div class="space-y-2 rounded-md border border-gray-100 bg-gray-50/60 p-3">
+                <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">
+                  {{ t("requestPatchVariant.explain.layers") }}
+                </p>
+                <div v-for="layer in scope.evaluation.layers" :key="`${layer.origin}:${layer.variant_id ?? 0}`" class="rounded-md border border-gray-200 bg-white px-2.5 py-2">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="outline" class="font-mono text-[10px]">{{ t(`requestPatchVariant.origins.${layer.origin}`) }}</Badge>
+                    <Badge :variant="layer.enabled ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ t(layer.enabled ? "requestPatchVariant.states.enabled" : "requestPatchVariant.states.disabled") }}</Badge>
+                    <Badge :variant="layer.applicability === 'APPLICABLE' ? 'secondary' : 'outline'" class="font-mono text-[10px]">{{ t(`requestPatchVariant.applicability.${layer.applicability}`) }}</Badge>
+                    <Badge variant="outline" class="font-mono text-[10px]">{{ t(`requestPatchVariant.status.${layer.status}`) }}</Badge>
+                  </div>
+                  <p v-if="layer.reason" class="mt-1 text-xs leading-5 text-gray-600">{{ layer.reason }}</p>
+                  <p v-for="violation in layer.applicability_violations" :key="`${violation.rule_id}:${violation.target}`" class="mt-1 break-all font-mono text-[11px] text-red-700">
+                    {{ t(`requestPatchVariant.violations.${violation.rule_id}`, { target: violation.target }) }}
+                  </p>
+                </div>
+              </div>
+
+              <div class="space-y-2 rounded-md border border-gray-100 bg-gray-50/60 p-3">
+                <div class="flex items-center justify-between gap-2">
+                  <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.explain.effective") }}</p>
+                  <Badge :variant="scope.evaluation.has_conflicts ? 'destructive' : 'outline'" class="font-mono text-[10px]">
+                    {{ scope.evaluation.effective_rules.length }}
+                  </Badge>
+                </div>
+                <p v-if="scope.evaluation.has_conflicts" class="text-xs leading-5 text-red-700">
+                  {{ t("requestPatchVariant.explain.conflictDescription", { count: scope.evaluation.conflicts.length }) }}
+                </p>
+                <div v-for="rule in scope.evaluation.effective_rules" :key="`${rule.source_version_id}:${rule.source_rule_ordinal}`" class="rounded-md border border-gray-200 bg-white px-2.5 py-2">
+                  <p class="break-all font-mono text-xs text-gray-900">{{ rule.placement }} · {{ rule.operation }} · {{ rule.target }}</p>
+                  <p class="mt-1 break-all font-mono text-[11px] text-gray-500">{{ formatRequestPatchValueForDisplay(rule.value_json) }}</p>
+                </div>
+              </div>
+            </div>
           </div>
-        </template>
-      </div>
+        </div>
+      </article>
     </div>
-  </div>
+  </section>
 
   <RequestPatchVariantEditor
     v-model:open="isEditorOpen"
-    :source-id="props.sourceId"
-    :model-id="props.modelId"
+    :provider-id="providerId"
+    :request-contract="editingContract"
+    :model-id="modelId"
+    :initial-suffix="editingSuffix"
     :variant="editingVariant"
-    :on-preview="previewVariant"
-    :on-save="saveVariant"
+    :require-suffix="editingRequiresSuffix"
+    :on-preview="previewEditingVariant"
+    :on-save="saveEditingVariant"
   />
 
   <PublicNameImpactDialog
@@ -113,269 +156,301 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { Loader2, Plus } from "lucide-vue-next";
+
+import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
-import MobileCrudCard from "@/components/MobileCrudCard.vue";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { normalizeError } from "@/utils/error";
-import { toastController } from "@/services/uiFeedback";
-import { normalizeLifecycleError } from "@/composables/lifecycleErrors";
 import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
+import { normalizeLifecycleError } from "@/composables/lifecycleErrors";
 import * as requestPatchService from "@/services/requestPatch";
+import { toastController } from "@/services/uiFeedback";
 import type {
+  ApiRequestContractId,
+  ChannelType,
+  RequestPatchEvaluation,
   RequestPatchMutationApplyPayload,
   RequestPatchMutationPreview,
   RequestPatchMutationPreviewPayload,
   RequestPatchVariantAggregate,
   RequestPatchVariantInput,
 } from "@/services/types";
+import { useChannelDefinitionStore } from "@/store/channelDefinitionStore";
+import { normalizeError } from "@/utils/error";
+import { formatRequestPatchValueForDisplay } from "@/utils/requestPatch";
 import RequestPatchVariantEditor from "./RequestPatchVariantEditor.vue";
-import { Loader2, Pencil, Plus, Trash2 } from "lucide-vue-next";
 
 const props = defineProps<{
-  open: boolean;
-  providerId?: number | null;
+  providerId: number;
   modelId?: number | null;
-  sourceId: number;
+  channelType: ChannelType;
   title: string;
-  mode: "source" | "model";
 }>();
 
+interface PatchScopeView {
+  suffix: string | null;
+  providerVariant: RequestPatchVariantAggregate | null;
+  modelVariant: RequestPatchVariantAggregate | null;
+  ownVariant: RequestPatchVariantAggregate | null;
+  evaluation: RequestPatchEvaluation | null;
+}
+
 const { t } = useI18n();
-const variants = ref<RequestPatchVariantAggregate[]>([]);
+const definitionStore = useChannelDefinitionStore();
+const providerVariants = ref<RequestPatchVariantAggregate[]>([]);
+const modelVariants = ref<RequestPatchVariantAggregate[]>([]);
+const evaluations = ref(new Map<string, RequestPatchEvaluation>());
 const isLoading = ref(false);
 const loadError = ref<string | null>(null);
 const isEditorOpen = ref(false);
+const editingContract = ref<ApiRequestContractId>("RESPONSES");
+const editingSuffix = ref<string | null>(null);
 const editingVariant = ref<RequestPatchVariantAggregate | null>(null);
+const editingRequiresSuffix = ref(false);
 const busyIds = ref(new Set<number>());
 
-function isBusy(id: number) {
-  return busyIds.value.has(id);
+const definition = computed(() => definitionStore.byType.get(props.channelType));
+const supportedContracts = computed(
+  () => new Set(
+    (definition.value?.apis ?? [])
+      .filter((api) => api.operation === "GENERATION")
+      .map((api) => api.request_contract),
+  ),
+);
+
+function evaluationKey(contract: ApiRequestContractId, suffix: string | null) {
+  return `${contract}:${suffix ?? ""}`;
 }
 
-function isDisabledTombstone(item: RequestPatchVariantAggregate) {
-  return !item.variant.is_enabled && item.rules.length === 0;
+function findVariant(
+  variants: RequestPatchVariantAggregate[],
+  contract: ApiRequestContractId,
+  suffix: string | null,
+) {
+  return variants.find(
+    (item) => item.variant.request_contract === contract && item.variant.current_suffix === suffix,
+  ) ?? null;
 }
 
-function isMetadataOnly(item: RequestPatchVariantAggregate) {
-  return item.variant.is_enabled && item.rules.length === 0;
-}
+const contractGroups = computed(() => {
+  const contracts = new Set<ApiRequestContractId>(supportedContracts.value);
+  for (const item of [...providerVariants.value, ...modelVariants.value]) {
+    contracts.add(item.variant.request_contract);
+  }
+  return [...contracts].sort().map((contract) => {
+    const suffixes = new Set<string | null>([null]);
+    for (const item of [...providerVariants.value, ...modelVariants.value]) {
+      if (item.variant.request_contract === contract) suffixes.add(item.variant.current_suffix);
+    }
+    const scopes: PatchScopeView[] = [...suffixes]
+      .sort((left, right) => (left ?? "").localeCompare(right ?? ""))
+      .map((suffix) => {
+        const providerVariant = findVariant(providerVariants.value, contract, suffix);
+        const modelVariant = findVariant(modelVariants.value, contract, suffix);
+        return {
+          suffix,
+          providerVariant,
+          modelVariant,
+          ownVariant: props.modelId ? modelVariant : providerVariant,
+          evaluation: evaluations.value.get(evaluationKey(contract, suffix)) ?? null,
+        };
+      });
+    return {
+      contract,
+      supported: supportedContracts.value.has(contract),
+      hasBase: scopes.some((scope) => scope.suffix === null && scope.ownVariant),
+      scopes,
+    };
+  });
+});
 
-function variantLabel(item: RequestPatchVariantAggregate) {
-  return item.variant.current_suffix ?? t("requestPatchVariant.states.base");
+async function explain(contract: ApiRequestContractId, suffix: string | null) {
+  return props.modelId
+    ? requestPatchService.explainModelRequestPatchVariants(props.providerId, props.modelId, contract, suffix)
+    : requestPatchService.explainProviderRequestPatchVariants(props.providerId, contract, suffix);
 }
 
 async function refresh() {
-  const sourceId = props.sourceId;
-  if (!sourceId || (props.mode === "source" && !props.providerId) || (props.mode === "model" && !props.modelId)) return;
-  loadError.value = null;
   isLoading.value = true;
+  loadError.value = null;
   try {
-    const response = props.mode === "source"
-      ? await requestPatchService.listSourceRequestPatchVariants(props.providerId!, sourceId)
-      : await requestPatchService.listModelSourceRequestPatchVariants(props.modelId!, sourceId);
-    variants.value = response.variants;
-  } catch (error: unknown) {
-    loadError.value = normalizeError(error, t("common.unknownError")).message;
+    await definitionStore.fetchDefinitions();
+    const [providerList, modelList] = await Promise.all([
+      requestPatchService.listProviderRequestPatchVariants(props.providerId),
+      props.modelId
+        ? requestPatchService.listModelRequestPatchVariants(props.providerId, props.modelId)
+        : Promise.resolve(null),
+    ]);
+    providerVariants.value = providerList.variants;
+    modelVariants.value = modelList?.variants ?? [];
+
+    const scopes = new Map<string, { contract: ApiRequestContractId; suffix: string | null }>();
+    for (const contract of supportedContracts.value) {
+      scopes.set(evaluationKey(contract, null), { contract, suffix: null });
+    }
+    for (const item of [...providerVariants.value, ...modelVariants.value]) {
+      const contract = item.variant.request_contract;
+      const suffix = item.variant.current_suffix;
+      scopes.set(evaluationKey(contract, suffix), { contract, suffix });
+    }
+    const results = await Promise.all(
+      [...scopes.values()].map(async (scope) => [
+        evaluationKey(scope.contract, scope.suffix),
+        (await explain(scope.contract, scope.suffix)).evaluation,
+      ] as const),
+    );
+    evaluations.value = new Map(results);
+  } catch (caught) {
+    loadError.value = normalizeError(caught, t("common.unknownError")).message;
   } finally {
     isLoading.value = false;
   }
 }
 
-watch(() => [props.open, props.sourceId, props.providerId, props.modelId, props.mode], ([open]) => {
-  if (open) void refresh();
-}, { immediate: true });
-
-function openCreate() {
+function openCreate(contract: ApiRequestContractId, requireSuffix: boolean) {
+  editingContract.value = contract;
+  editingSuffix.value = null;
   editingVariant.value = null;
+  editingRequiresSuffix.value = requireSuffix;
   isEditorOpen.value = true;
 }
 
-function openEdit(item: RequestPatchVariantAggregate) {
-  editingVariant.value = item;
+function openEditor(
+  contract: ApiRequestContractId,
+  suffix: string | null,
+  variant: RequestPatchVariantAggregate | null,
+) {
+  editingContract.value = contract;
+  editingSuffix.value = suffix;
+  editingVariant.value = variant;
+  editingRequiresSuffix.value = false;
   isEditorOpen.value = true;
 }
 
-function mutationIntent(
-  payload: RequestPatchVariantInput,
-): RequestPatchMutationPreviewPayload {
+function mutationIntent(payload: RequestPatchVariantInput): RequestPatchMutationPreviewPayload {
   return editingVariant.value
-    ? {
-        operation: "REPLACE",
-        variant_id: editingVariant.value.variant.id,
-        expected_revision: editingVariant.value.variant.revision,
-        input: payload,
-      }
+    ? { operation: "REPLACE", variant_id: editingVariant.value.variant.id, input: payload }
     : { operation: "CREATE", input: payload };
 }
 
-function previewMutation(
-  payload: RequestPatchMutationPreviewPayload,
-): Promise<RequestPatchMutationPreview> {
-  return props.mode === "source"
-    ? requestPatchService.previewSourceRequestPatchMutation(
-        props.providerId!,
-        props.sourceId,
-        payload,
-      )
-    : requestPatchService.previewModelSourceRequestPatchMutation(
-        props.modelId!,
-        props.sourceId,
-        payload,
-      );
+function previewMutation(payload: RequestPatchMutationPreviewPayload) {
+  return props.modelId
+    ? requestPatchService.previewModelRequestPatchMutation(props.providerId, props.modelId, payload)
+    : requestPatchService.previewProviderRequestPatchMutation(props.providerId, payload);
 }
 
-function applyMutation(
-  payload: RequestPatchMutationApplyPayload,
-) {
-  return props.mode === "source"
-    ? requestPatchService.applySourceRequestPatchMutation(
-        props.providerId!,
-        props.sourceId,
-        payload,
-      )
-    : requestPatchService.applyModelSourceRequestPatchMutation(
-        props.modelId!,
-        props.sourceId,
-        payload,
-      );
-}
-
-function applyPayload(
+function toApplyPayload(
   intent: RequestPatchMutationPreviewPayload,
   preview: RequestPatchMutationPreview,
-  expectedRevision?: number,
 ): RequestPatchMutationApplyPayload {
   const common = {
     contract_version: preview.impact.contract_version,
     state_fingerprint: preview.state_fingerprint,
   } as const;
-  if (intent.operation === "DELETE") {
-    if (expectedRevision === undefined) throw new Error("DELETE apply requires expected_revision");
-    return { ...intent, expected_revision: expectedRevision, ...common };
-  }
+  if (intent.operation === "DELETE") return { ...intent, ...common };
   return {
     ...intent,
-    variant_id:
-      intent.operation === "CREATE" ? preview.impact.root.id : intent.variant_id,
+    variant_id: intent.operation === "CREATE" ? preview.impact.root.id : intent.variant_id,
     ...common,
   };
 }
 
+async function applyMutation(payload: RequestPatchMutationApplyPayload) {
+  return props.modelId
+    ? requestPatchService.applyModelRequestPatchMutation(props.providerId, props.modelId, payload)
+    : requestPatchService.applyProviderRequestPatchMutation(props.providerId, payload);
+}
+
 const publicNameMutation = usePublicNameDialog(refresh);
 
-async function showMutationImpact(
+async function showImpact(
   intent: RequestPatchMutationPreviewPayload,
-  title: string,
-  description: string,
-  confirmLabel: string,
-  classification?: RequestPatchMutationPreview["classification"],
-  successKey = "requestPatchVariant.alert.updated",
-  expectedRevision?: number,
-): Promise<void> {
+  preview: RequestPatchMutationPreview,
+  successKey: string,
+) {
   await publicNameMutation.show({
-    title,
-    description,
-    confirmLabel,
-    classification,
+    title: t("requestPatchVariant.impact.title"),
+    description: t("requestPatchVariant.impact.description"),
+    confirmLabel: t(intent.operation === "DELETE" ? "common.delete" : "requestPatchVariant.impact.confirm"),
+    classification: preview.classification,
     preview: () => previewMutation(intent),
-    apply: (accepted) =>
-      applyMutation(
-        applyPayload(intent, {
-          operation: intent.operation,
-          classification: classification ?? "DESTRUCTIVE",
-          impact: accepted.impact,
-          state_fingerprint: accepted.state_fingerprint,
-        }, expectedRevision),
-      ),
+    apply: (accepted) => applyMutation(toApplyPayload(intent, {
+      operation: intent.operation,
+      classification: preview.classification,
+      impact: accepted.impact,
+      state_fingerprint: accepted.state_fingerprint,
+    })),
     onApplied: () => {
       isEditorOpen.value = false;
       toastController.success(t(successKey));
     },
     onCommitted: () => {
       isEditorOpen.value = false;
-      toastController.warn(
-        t("publicNameImpact.committedTitle"),
-        t("publicNameImpact.committedDescription"),
-      );
+      toastController.warn(t("publicNameImpact.committedTitle"), t("publicNameImpact.committedDescription"));
     },
   });
 }
 
-async function askDelete(item: RequestPatchVariantAggregate) {
-  const restoring = isDisabledTombstone(item);
-  const intent: RequestPatchMutationPreviewPayload = {
-    operation: "DELETE",
-    variant_id: item.variant.id,
-  };
-  await showMutationImpact(
-    intent,
-    t(restoring ? "requestPatchVariant.restore.title" : "requestPatchVariant.delete.title"),
-    t(restoring ? "requestPatchVariant.restore.description" : "requestPatchVariant.delete.description", {
-      variant: variantLabel(item),
-    }),
-    t(restoring ? "requestPatchVariant.restore.confirm" : "common.delete"),
-    undefined,
-    restoring ? "requestPatchVariant.alert.restored" : "requestPatchVariant.alert.deleted",
-    item.variant.revision,
-  );
-}
-
-async function restoreVariant(item: RequestPatchVariantAggregate) {
-  await askDelete(item);
-}
-
-function previewVariant(payload: RequestPatchVariantInput): Promise<RequestPatchMutationPreview> {
+function previewEditingVariant(payload: RequestPatchVariantInput) {
   return previewMutation(mutationIntent(payload));
 }
 
-async function saveVariant(
+async function saveEditingVariant(
   payload: RequestPatchVariantInput,
   preview: RequestPatchMutationPreview,
-): Promise<boolean> {
+) {
   const intent = mutationIntent(payload);
   if (preview.classification === "DESTRUCTIVE") {
-    await showMutationImpact(
-      intent,
-      t("requestPatchVariant.impact.title"),
-      t("requestPatchVariant.impact.description"),
-      t("requestPatchVariant.impact.confirm"),
-      preview.classification,
-      editingVariant.value
-        ? "requestPatchVariant.alert.updated"
-        : "requestPatchVariant.alert.created",
-    );
+    await showImpact(intent, preview, editingVariant.value ? "requestPatchVariant.alert.updated" : "requestPatchVariant.alert.created");
     return false;
   }
   try {
-    await applyMutation(applyPayload(intent, preview));
-    toastController.success(
-      t(editingVariant.value ? "requestPatchVariant.alert.updated" : "requestPatchVariant.alert.created"),
-    );
+    await applyMutation(toApplyPayload(intent, preview));
+    toastController.success(t(editingVariant.value ? "requestPatchVariant.alert.updated" : "requestPatchVariant.alert.created"));
     await refresh();
     return true;
-  } catch (error: unknown) {
-    const mutationError = normalizeLifecycleError(error);
-    if (mutationError.committedRuntimeFailure) {
+  } catch (caught) {
+    const error = normalizeLifecycleError(caught);
+    if (error.committedRuntimeFailure) {
       await refresh();
-      toastController.warn(
-        t("publicNameImpact.committedTitle"),
-        t("publicNameImpact.committedDescription"),
-      );
+      toastController.warn(t("publicNameImpact.committedTitle"), t("publicNameImpact.committedDescription"));
       return true;
     }
-    toastController.error(t("requestPatchVariant.alert.saveFailed", { error: normalizeError(error, t("common.unknownError")).message }));
+    toastController.error(t("requestPatchVariant.alert.saveFailed", {
+      error: normalizeError(caught, t("common.unknownError")).message,
+    }));
     return false;
   }
 }
+
+async function deleteVariant(variant: RequestPatchVariantAggregate) {
+  const id = variant.variant.id;
+  if (busyIds.value.has(id)) return;
+  busyIds.value = new Set(busyIds.value).add(id);
+  try {
+    const intent: RequestPatchMutationPreviewPayload = { operation: "DELETE", variant_id: id };
+    const preview = await previewMutation(intent);
+    await showImpact(
+      intent,
+      preview,
+      variant.variant.is_enabled ? "requestPatchVariant.alert.deleted" : "requestPatchVariant.alert.restored",
+    );
+  } catch (caught) {
+    toastController.error(t("requestPatchVariant.alert.saveFailed", {
+      error: normalizeError(caught, t("common.unknownError")).message,
+    }));
+  } finally {
+    const next = new Set(busyIds.value);
+    next.delete(id);
+    busyIds.value = next;
+  }
+}
+
+watch(
+  () => [props.providerId, props.modelId, props.channelType],
+  () => void refresh(),
+);
+onMounted(() => void refresh());
 </script>

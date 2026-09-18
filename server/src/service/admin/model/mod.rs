@@ -6,31 +6,27 @@ use std::{
 use serde::Serialize;
 
 use crate::service::cache::types::{CacheModel, CacheProvider};
-use crate::service::source_selector::{
-    SourceSelectionTraceEntry, select_source, upstream_wire_family,
+use cyder_database::{
+    error::PersistenceError, model::UpdateModelData, rate_card::RateCardV1Repository,
+    request_patch::RequestPatchVariantRepository,
 };
-use cyder_database::error::PersistenceError;
-use cyder_database::model::UpdateModelData;
-use cyder_database::model_source_binding::{
-    ModelSourceBindingRepository, ModelSourceConfigMutationError, ModelSourceConfigMutationPreview,
+use cyder_domain::{
+    enums::{BillingMode, ModelKind},
+    model::{Model, ModelSummaryItem},
+    provider::Provider,
 };
-use cyder_database::provider::ProviderVersionedRepository;
-use cyder_database::rate_card::RateCardV1Repository;
-use cyder_database::request_patch::RequestPatchVariantRepository;
-use cyder_database::runtime::DatabaseRuntime;
-use cyder_domain::enums::{
-    BillingMode, DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol,
-};
-use cyder_domain::logical_model::LogicalPublicNameImpactFingerprint;
-use cyder_domain::model::{Model, ModelSourceConfig, ModelSummaryItem};
-use cyder_domain::provider::Provider;
 
-use super::event::{AdminMutationEvent, AdminMutationEventField};
-use super::mutation::{
-    AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelCacheName,
-    AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
+use super::{
+    event::{AdminMutationEvent, AdminMutationEventField},
+    mutation::{
+        AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelCacheName,
+        AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
+    },
+    rate_card::project_summary,
 };
-use super::rate_card::project_summary;
+
+mod query;
+pub use query::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelAdminCommitReceipt {
@@ -43,8 +39,6 @@ pub struct ModelAdminCommitReceipt {
 pub enum ModelAdminError {
     #[error("Model persistence operation failed")]
     Persistence(#[from] PersistenceError),
-    #[error(transparent)]
-    SourceConfigMutation(#[from] ModelSourceConfigMutationError),
     #[error("Model {model_id} is still referenced by active Logical Models")]
     LogicalModelReferences {
         model_id: i64,
@@ -74,45 +68,70 @@ pub struct CreateModelInput {
     pub is_enabled: bool,
 }
 
-mod query;
-pub use query::*;
+#[derive(Debug, Clone)]
+pub struct UpdateModelInput {
+    pub expected_revision: i64,
+    pub public_name: String,
+    pub upstream_model_name: String,
+    pub billing_mode: BillingMode,
+    pub is_enabled: bool,
+    pub direct_access_enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ModelRateCardWarning {
+    NoEffectiveVersion,
+    ArchivedBinding,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelRateCardMutationResult {
+    pub model_id: i64,
+    pub revision: i64,
+    pub current_rate_card_id: Option<i64>,
+    pub warnings: Vec<ModelRateCardWarning>,
+    pub rate_card: Option<crate::service::admin::rate_card::RateCardSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelRateCardSummary {
+    pub rate_card_id: i64,
+    pub model_revision: i64,
+    pub name: String,
+    pub currency_code: String,
+    pub state: crate::service::admin::rate_card::CardState,
+    pub current_version: Option<crate::service::admin::rate_card::RateCardVersionSummary>,
+    pub next_future_version: Option<crate::service::admin::rate_card::RateCardVersionSummary>,
+    pub warnings: Vec<crate::service::admin::rate_card::RateCardWarning>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ModelBillingReadiness {
+    Free,
+    MeteredReady,
+    RateCardNotReady,
+    FxNotReady,
+}
+
+pub const fn project_model_billing_readiness(
+    billing_mode: BillingMode,
+    rate_card_ready: bool,
+    global_fx_ready: bool,
+) -> ModelBillingReadiness {
+    match (billing_mode, rate_card_ready, global_fx_ready) {
+        (BillingMode::Free, _, _) => ModelBillingReadiness::Free,
+        (BillingMode::Metered, false, _) => ModelBillingReadiness::RateCardNotReady,
+        (BillingMode::Metered, true, false) => ModelBillingReadiness::FxNotReady,
+        (BillingMode::Metered, true, true) => ModelBillingReadiness::MeteredReady,
+    }
+}
+
+pub const MODEL_RATE_CARD_SUMMARY_QUERY_COUNT: usize = 7;
 
 pub struct ModelAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
-}
-
-async fn validate_model_source_config_reactivation(
-    database: &DatabaseRuntime,
-    model_id: i64,
-    source_config: &ModelSourceConfig,
-) -> Result<(), ModelAdminError> {
-    let model = cyder_database::model::ModelRepository::get_by_id(database, model_id).await?;
-    let source_ids = if source_config.source_selection_mode == "EXPLICIT" {
-        source_config
-            .bindings
-            .iter()
-            .map(|binding| binding.source_id)
-            .collect::<Vec<_>>()
-    } else if source_config.source_selection_mode == "INHERIT_ALL" {
-        cyder_database::provider::UpstreamSourceRepository::list_active_by_provider_id(
-            database,
-            model.provider_id,
-        )
-        .await?
-        .into_iter()
-        .filter(|source| source.is_enabled)
-        .map(|source| source.id)
-        .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    RequestPatchVariantRepository::validate_model_source_reactivation(
-        database,
-        model_id,
-        &source_ids,
-    )
-    .await?;
-    Ok(())
 }
 
 impl ModelAdminService {
@@ -126,7 +145,48 @@ impl ModelAdminService {
     }
 
     pub async fn create_model(&self, input: CreateModelInput) -> Result<Model, ModelAdminError> {
-        self.create_model_with_source_config(input, None).await
+        let database = self.mutation_runner.database();
+        let provider_id = input.provider_id;
+        let created = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::ModelCreate { provider_id },
+                async move {
+                    Ok(cyder_database::model::ModelRepository::create(
+                        &database,
+                        provider_id,
+                        &input.public_name,
+                        input.upstream_model_name.as_deref(),
+                        input.model_kind,
+                        input.billing_mode,
+                        input.is_enabled,
+                    )
+                    .await?)
+                },
+                |_| true,
+                move |model| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model",
+                        model.id,
+                        Some(model.revision),
+                    )
+                },
+            )
+            .await?;
+        let provider = cyder_database::provider::ProviderRepository::get_by_id(
+            &self.mutation_runner.database(),
+            provider_id,
+        )
+        .await?;
+        self.run_post_commit_effects(vec![
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
+                id: created.id,
+                name: Some(model_cache_name(&provider.provider, &created.model_name)),
+                previous_name: None,
+            }),
+            AdminMutationEffect::event(model_mutation_event("create", &created)),
+        ])
+        .await;
+        Ok(created)
     }
 
     pub async fn list_models(&self) -> Result<Vec<Model>, ModelAdminError> {
@@ -166,88 +226,31 @@ impl ModelAdminService {
         .await?)
     }
 
-    pub async fn load_source_config_summaries(
-        &self,
-        owners: &[ModelSourceSnapshotOwner],
-    ) -> Result<HashMap<i64, ModelSourceConfigSummary>, ModelAdminError> {
-        load_model_source_config_summaries(&self.mutation_runner.database(), owners).await
-    }
-
-    pub async fn create_model_with_source_config(
-        &self,
-        input: CreateModelInput,
-        source_config: Option<ModelSourceConfig>,
-    ) -> Result<Model, ModelAdminError> {
-        let provider_id = input.provider_id;
-        let upstream_model_name = cyder_domain::model::normalize_initial_upstream_name(
-            &input.public_name,
-            input.upstream_model_name.as_deref(),
-        )
-        .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-        let database = self.mutation_runner.database();
-        let committed_source_config = source_config
-            .clone()
-            .unwrap_or_else(ModelSourceConfig::inherit_all);
-        let (provider, created) = self
-            .run_catalog_write(
-                AdminModelsCatalogWriter::ModelCreate { provider_id },
-                async move {
-                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
-                        &database,
-                        provider_id,
-                    )
-                    .await?;
-                    let created =
-                        cyder_database::model::ModelRepository::create_with_source_config(
-                            &database,
-                            provider_id,
-                            &input.public_name,
-                            Some(&upstream_model_name),
-                            input.model_kind,
-                            input.billing_mode,
-                            input.is_enabled,
-                            source_config.as_ref(),
-                        )
-                        .await?;
-                    Ok((provider, created))
-                },
-                |_| true,
-                |(_, created)| {
-                    crate::service::catalog::ModelsCatalogCommittedResource::new(
-                        "model", created.id, None,
-                    )
-                },
-            )
-            .await?;
-
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
-                id: created.id,
-                name: Some(model_cache_name(&provider, &created.model_name)),
-                previous_name: None,
-            }),
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                id: provider.id,
-                key: Some(provider.provider_key.clone()),
-            }),
-            AdminMutationEffect::event(model_mutation_event("create", &created)),
-            AdminMutationEffect::event(model_source_config_mutation_event(
-                "create",
-                &created,
-                &committed_source_config,
-            )),
-        ])
-        .await;
-
-        Ok(created)
-    }
-
-    pub async fn get_model_source_config(
+    pub async fn explain_model_channel(
         &self,
         model_id: i64,
-    ) -> Result<ModelSourceConfig, ModelAdminError> {
+    ) -> Result<ModelChannelSummary, ModelAdminError> {
         let database = self.mutation_runner.database();
-        Ok(ModelSourceBindingRepository::get_config(&database, model_id).await?)
+        let model = cyder_database::model::ModelVersionedRepository::get(&database, model_id)
+            .await
+            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
+        let provider = cyder_database::provider::ProviderVersionedRepository::get(
+            &database,
+            model.root.provider_id,
+        )
+        .await
+        .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
+        let variants =
+            RequestPatchVariantRepository::list_by_provider(&database, model.root.provider_id)
+                .await?
+                .into_iter()
+                .map(crate::service::cache::types::catalog_request_patch_variant)
+                .collect::<Vec<_>>();
+        Ok(build_model_channel_summary(
+            &CacheProvider::from(&provider),
+            &CacheModel::from_versioned(&model),
+            &variants,
+        ))
     }
 
     pub async fn load_rate_card_summaries(
@@ -303,210 +306,6 @@ impl ModelAdminService {
             .collect()
     }
 
-    pub async fn get_model_source_config_summary(
-        &self,
-        model_id: i64,
-    ) -> Result<ModelSourceConfigSummary, ModelAdminError> {
-        let database = self.mutation_runner.database();
-        let model = cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
-        let summary = load_model_source_config_summaries(
-            &database,
-            &[ModelSourceSnapshotOwner {
-                model_id: model.id,
-                provider_id: model.provider_id,
-                model_kind: model.model_kind,
-                source_selection_mode: model.source_selection_mode,
-            }],
-        )
-        .await?;
-        summary.get(&model.id).cloned().ok_or_else(|| {
-            ModelAdminError::Invariant(Some(format!(
-                "source config summary for model {} was not loaded",
-                model.id
-            )))
-        })
-    }
-
-    pub async fn explain_model_source_config(
-        &self,
-        model_id: i64,
-    ) -> Result<ModelSourceExplain, ModelAdminError> {
-        let database = self.mutation_runner.database();
-        let model = cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
-        let provider = ProviderVersionedRepository::get(&database, model.provider_id)
-            .await
-            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-        let cache_provider = CacheProvider::from(&provider);
-        let cache_model = load_cache_model_snapshots(&database, std::slice::from_ref(&model))
-            .await?
-            .remove(&model.id)
-            .ok_or_else(|| {
-                ModelAdminError::Invariant(Some(format!(
-                    "model {} source snapshot was not loaded",
-                    model.id
-                )))
-            })?;
-        Ok(build_model_source_explain(&cache_provider, &cache_model))
-    }
-
-    pub async fn replace_model_source_config(
-        &self,
-        model_id: i64,
-        source_config: ModelSourceConfig,
-    ) -> Result<ModelSourceConfig, ModelAdminError> {
-        let database = self.mutation_runner.database();
-        let (model, provider, replaced) = self
-            .run_catalog_write(
-                AdminModelsCatalogWriter::ModelSourceConfig { model_id },
-                async move {
-                    let model =
-                        cyder_database::model::ModelRepository::get_by_id(&database, model_id)
-                            .await?;
-                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
-                        &database,
-                        model.provider_id,
-                    )
-                    .await?;
-                    let reactivated_source_ids =
-                        if source_config.source_selection_mode == "EXPLICIT" {
-                            source_config
-                                .bindings
-                                .iter()
-                                .map(|binding| binding.source_id)
-                                .collect::<Vec<_>>()
-                        } else if source_config.source_selection_mode == "INHERIT_ALL" {
-                            cyder_database::provider::UpstreamSourceRepository::list_active_by_provider_id(
-                                &database,
-                                provider.id,
-                            )
-                            .await?
-                            .into_iter()
-                            .filter(|source| source.is_enabled)
-                            .map(|source| source.id)
-                            .collect::<Vec<_>>()
-                        } else {
-                            Vec::new()
-                        };
-                    RequestPatchVariantRepository::validate_model_source_reactivation(
-                        &database,
-                        model_id,
-                        &reactivated_source_ids,
-                    )
-                    .await?;
-                    let replaced = ModelSourceBindingRepository::replace_for_model(
-                        &database,
-                        model_id,
-                        &source_config,
-                    )
-                    .await?;
-                    Ok((model, provider, replaced))
-                },
-                |_| true,
-                move |_| {
-                    crate::service::catalog::ModelsCatalogCommittedResource::new(
-                        "model_source_config",
-                        model_id,
-                        None,
-                    )
-                },
-            )
-            .await?;
-
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
-                id: model.id,
-                name: Some(model_cache_name(&provider, &model.model_name)),
-                previous_name: None,
-            }),
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                id: provider.id,
-                key: Some(provider.provider_key.clone()),
-            }),
-            AdminMutationEffect::event(model_source_config_mutation_event(
-                "replace", &model, &replaced,
-            )),
-        ])
-        .await;
-
-        Ok(replaced)
-    }
-
-    pub async fn preview_model_source_config_replacement(
-        &self,
-        model_id: i64,
-        source_config: ModelSourceConfig,
-    ) -> Result<ModelSourceConfigMutationPreview, ModelAdminError> {
-        let database = self.mutation_runner.database();
-        validate_model_source_config_reactivation(&database, model_id, &source_config).await?;
-        Ok(ModelSourceBindingRepository::preview_replace_for_model(
-            &database,
-            model_id,
-            &source_config,
-        )
-        .await?)
-    }
-
-    pub async fn apply_model_source_config_replacement(
-        &self,
-        model_id: i64,
-        source_config: ModelSourceConfig,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<ModelSourceConfig, ModelAdminError> {
-        let database = self.mutation_runner.database();
-        let (model, provider, replaced) = self
-            .run_catalog_write(
-                AdminModelsCatalogWriter::ModelSourceConfig { model_id },
-                async move {
-                    let model =
-                        cyder_database::model::ModelRepository::get_by_id(&database, model_id)
-                            .await?;
-                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
-                        &database,
-                        model.provider_id,
-                    )
-                    .await?;
-                    validate_model_source_config_reactivation(&database, model_id, &source_config)
-                        .await?;
-                    let replaced = ModelSourceBindingRepository::apply_replace_for_model(
-                        &database,
-                        model_id,
-                        &source_config,
-                        contract_version,
-                        state_fingerprint,
-                    )
-                    .await?;
-                    Ok((model, provider, replaced))
-                },
-                |_| true,
-                move |_| {
-                    crate::service::catalog::ModelsCatalogCommittedResource::new(
-                        "model_source_config",
-                        model_id,
-                        None,
-                    )
-                },
-            )
-            .await?;
-
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
-                id: model.id,
-                name: Some(model_cache_name(&provider, &model.model_name)),
-                previous_name: None,
-            }),
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                id: provider.id,
-                key: Some(provider.provider_key.clone()),
-            }),
-            AdminMutationEffect::event(model_source_config_mutation_event(
-                "replace", &model, &replaced,
-            )),
-        ])
-        .await;
-        Ok(replaced)
-    }
-
     pub async fn update_model(
         &self,
         id: i64,
@@ -519,11 +318,7 @@ impl ModelAdminService {
                 async move {
                     let existing =
                         cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
-                    let versioned =
-                        cyder_database::model::ModelVersionedRepository::get(&database, id)
-                            .await
-                            .map_err(|error| ModelAdminError::Invariant(Some(error.to_string())))?;
-                    if versioned.root.revision != input.expected_revision {
+                    if existing.revision != input.expected_revision {
                         return Err(ModelAdminError::Invariant(Some(
                             "Model revision conflict".to_string(),
                         )));
@@ -548,28 +343,26 @@ impl ModelAdminService {
                     Ok((existing, provider, updated))
                 },
                 |_| true,
-                move |_| {
-                    crate::service::catalog::ModelsCatalogCommittedResource::new("model", id, None)
+                move |(_, _, model)| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model",
+                        id,
+                        Some(model.revision),
+                    )
                 },
             )
             .await?;
-
-        let previous_name = if existing.model_name != updated.model_name {
-            Some(model_cache_name(&provider, &existing.model_name))
-        } else {
-            None
-        };
-
+        let previous_name = (existing.model_name != updated.model_name)
+            .then(|| model_cache_name(&provider.provider, &existing.model_name));
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
                 id: updated.id,
-                name: Some(model_cache_name(&provider, &updated.model_name)),
+                name: Some(model_cache_name(&provider.provider, &updated.model_name)),
                 previous_name,
             }),
             AdminMutationEffect::event(model_mutation_event("update", &updated)),
         ])
         .await;
-
         Ok(updated)
     }
 
@@ -654,7 +447,7 @@ impl ModelAdminService {
 
     pub async fn delete_model(&self, id: i64) -> Result<(), ModelAdminError> {
         let database = self.mutation_runner.database();
-        let (model, provider, delete_result) = self
+        let (model, provider, result) = self
             .run_catalog_write(
                 AdminModelsCatalogWriter::Model { model_id: id },
                 async move {
@@ -665,24 +458,23 @@ impl ModelAdminService {
                         model.provider_id,
                     )
                     .await?;
-                    let delete_result =
-                        cyder_database::model::ModelRepository::delete_with_dependents(
-                            &database, id,
-                        )
-                        .await
-                        .map_err(|error| match error {
-                            cyder_database::model::ModelDeleteError::LogicalModelReferences {
-                                model_id,
-                                logical_model_ids,
-                            } => ModelAdminError::LogicalModelReferences {
-                                model_id,
-                                logical_model_ids,
-                            },
-                            cyder_database::model::ModelDeleteError::Persistence(error) => {
-                                ModelAdminError::Persistence(error)
-                            }
-                        })?;
-                    Ok((model, provider, delete_result))
+                    let result = cyder_database::model::ModelRepository::delete_with_dependents(
+                        &database, id,
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        cyder_database::model::ModelDeleteError::LogicalModelReferences {
+                            model_id,
+                            logical_model_ids,
+                        } => ModelAdminError::LogicalModelReferences {
+                            model_id,
+                            logical_model_ids,
+                        },
+                        cyder_database::model::ModelDeleteError::Persistence(error) => {
+                            ModelAdminError::Persistence(error)
+                        }
+                    })?;
+                    Ok((model, provider, result))
                 },
                 |(_, _, result)| result.updated != 0,
                 move |_| {
@@ -690,20 +482,19 @@ impl ModelAdminService {
                 },
             )
             .await?;
-
-        if delete_result.updated == 0 {
+        if result.updated == 0 {
             return Ok(());
         }
-
-        let mut effects = vec![AdminMutationEffect::catalog_invalidation(
-            AdminCatalogInvalidation::Model {
+        let mut effects = vec![
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
                 id,
-                name: Some(model_cache_name(&provider, &model.model_name)),
+                name: Some(model_cache_name(&provider.provider, &model.model_name)),
                 previous_name: None,
-            },
-        )];
+            }),
+            AdminMutationEffect::event(model_mutation_event("delete", &model)),
+        ];
         effects.extend(
-            delete_result
+            result
                 .affected_rate_card_ids
                 .into_iter()
                 .map(|rate_card_id| {
@@ -712,12 +503,7 @@ impl ModelAdminService {
                     )
                 }),
         );
-        effects.push(AdminMutationEffect::event(model_mutation_event(
-            "delete", &model,
-        )));
-
         self.run_post_commit_effects(effects).await;
-
         Ok(())
     }
 
@@ -768,42 +554,15 @@ fn model_mutation_event(action: &'static str, model: &Model) -> AdminMutationEve
         "delete" => "manager.model_deleted",
         _ => unreachable!("unsupported model event action: {action}"),
     };
-
-    let fields = vec![
-        AdminMutationEventField::new("action", action),
-        AdminMutationEventField::new("model_id", model.id),
-        AdminMutationEventField::new("provider_id", model.provider_id),
-        AdminMutationEventField::new("is_enabled", model.is_enabled),
-    ];
-    AdminMutationEvent::with_fields(event_name, fields)
-}
-
-fn model_source_config_mutation_event(
-    action: &'static str,
-    model: &Model,
-    config: &ModelSourceConfig,
-) -> AdminMutationEvent {
-    let event_name = match action {
-        "create" => "manager.model_source_config_created",
-        "replace" => "manager.model_source_config_replaced",
-        _ => unreachable!("unsupported model source config event action: {action}"),
-    };
-    let mut fields = vec![
-        AdminMutationEventField::new("action", action),
-        AdminMutationEventField::new("model_id", model.id),
-        AdminMutationEventField::new("provider_id", model.provider_id),
-        AdminMutationEventField::new("source_selection_mode", &config.source_selection_mode),
-        AdminMutationEventField::new("binding_count", config.bindings.len()),
-    ];
-    fields.extend(AdminMutationEventField::optional(
-        "default_upstream_source_id",
-        config
-            .bindings
-            .iter()
-            .find(|binding| binding.is_default)
-            .map(|binding| binding.source_id),
-    ));
-    AdminMutationEvent::with_fields(event_name, fields)
+    AdminMutationEvent::with_fields(
+        event_name,
+        [
+            AdminMutationEventField::new("action", action),
+            AdminMutationEventField::new("model_id", model.id),
+            AdminMutationEventField::new("provider_id", model.provider_id),
+            AdminMutationEventField::new("is_enabled", model.is_enabled),
+        ],
+    )
 }
 
 #[cfg(test)]

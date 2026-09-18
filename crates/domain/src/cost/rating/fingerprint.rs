@@ -1,78 +1,13 @@
-use std::fmt;
-
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
-use thiserror::Error;
 
 use crate::usage::UsageFact;
 
 use super::{RATING_ENGINE_VERSION, RatingContextSnapshot, RatingRequestOutcome};
 
-pub const RATING_FINGERPRINT_SCHEMA_VERSION: u16 = 1;
+pub const RATING_FINGERPRINT_SCHEMA_VERSION: u16 = 2;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RatingFingerprint([u8; 32]);
-
-impl RatingFingerprint {
-    pub const fn from_bytes(value: [u8; 32]) -> Self {
-        Self(value)
-    }
-
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    pub fn as_hex(&self) -> String {
-        format!("{:x}", self)
-    }
-
-    pub fn parse_hex(value: &str) -> Result<Self, RatingFingerprintError> {
-        if value.len() != 64 {
-            return Err(RatingFingerprintError::InvalidHex);
-        }
-        let mut bytes = [0_u8; 32];
-        for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
-            bytes[index] = (decode_nibble(pair[0])? << 4) | decode_nibble(pair[1])?;
-        }
-        Ok(Self(bytes))
-    }
-}
-
-impl fmt::Debug for RatingFingerprint {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("RatingFingerprint")
-            .field(&self.as_hex())
-            .finish()
-    }
-}
-
-impl fmt::LowerHex for RatingFingerprint {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(formatter, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-impl Serialize for RatingFingerprint {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.as_hex())
-    }
-}
-
-impl<'de> Deserialize<'de> for RatingFingerprint {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Self::parse_hex(&String::deserialize(deserializer)?).map_err(de::Error::custom)
-    }
-}
+pub use super::common::{RatingFingerprint, RatingFingerprintError};
 
 #[derive(Clone, Copy)]
 pub struct RatingFingerprintInput<'a> {
@@ -136,25 +71,9 @@ pub fn rating_input_fingerprint(
         context: input.context,
     };
     let encoded = serde_json::to_vec(&canonical).map_err(RatingFingerprintError::Serialize)?;
-    Ok(RatingFingerprint(Sha256::digest(encoded).into()))
-}
-
-#[derive(Debug, Error)]
-pub enum RatingFingerprintError {
-    #[error("rating engine version must be positive")]
-    InvalidEngineVersion,
-    #[error("rating fingerprint must be 64 lowercase hexadecimal characters")]
-    InvalidHex,
-    #[error("rating fingerprint canonical serialization failed")]
-    Serialize(#[source] serde_json::Error),
-}
-
-fn decode_nibble(value: u8) -> Result<u8, RatingFingerprintError> {
-    match value {
-        b'0'..=b'9' => Ok(value - b'0'),
-        b'a'..=b'f' => Ok(value - b'a' + 10),
-        _ => Err(RatingFingerprintError::InvalidHex),
-    }
+    Ok(RatingFingerprint::from_bytes(
+        Sha256::digest(encoded).into(),
+    ))
 }
 
 #[cfg(test)]
@@ -256,9 +175,7 @@ mod tests {
         let adjustment = PricingAdjustmentSnapshot::try_new(&adjustment, 2, 1_500).unwrap();
         RatingContextSnapshot::try_new(
             1_500,
-            1,
-            2,
-            3,
+            super::super::test_support::channel_identity(ModelKind::Chat),
             Some(RateCardBindingSnapshot::try_new(2, 9, 10).unwrap()),
             Some(version),
             Some(adjustment),
@@ -281,7 +198,19 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(
             first.as_hex(),
-            "d0509724d2cce59478e0f784e55d31c458e2ae60835043a955f5b90f4d85bbee"
+            "27edbcea554c10d7793ca5b391d6f63ec84db6fce384c16232047a41c80b9694"
+        );
+        let canonical = CanonicalRatingInput {
+            fingerprint_schema_version: RATING_FINGERPRINT_SCHEMA_VERSION,
+            cost_fact_schema_version: super::super::COST_FACT_SCHEMA_VERSION,
+            engine_version: RATING_ENGINE_VERSION,
+            usage: Some(&usage),
+            request_outcome: RatingRequestOutcome::Succeeded,
+            context: Some(&context),
+        };
+        assert_eq!(
+            serde_json::to_string(&canonical).unwrap(),
+            include_str!("fixtures/channel_rating_input_v2.json").trim_end()
         );
         assert_eq!(first.as_hex().len(), 64);
         assert_eq!(
@@ -289,6 +218,62 @@ mod tests {
             first
         );
         assert!(RatingFingerprint::parse_hex(&first.as_hex().to_uppercase()).is_err());
+    }
+
+    #[test]
+    fn fingerprint_changes_with_frozen_instance_model_versions_and_api_identity() {
+        use crate::channel::{
+            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
+            ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+        };
+        let baseline = FrozenChannelApiIdentityInput {
+            provider_id: 1,
+            provider_version_id: 11,
+            model_id: 2,
+            model_version_id: 22,
+            api: ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+            },
+            request_contract: ApiRequestContractId::Responses,
+            rules_version: CHANNEL_RULES_VERSION,
+        };
+        let fingerprint = |input| {
+            let context = RatingContextSnapshot::try_new(
+                1_500,
+                FrozenChannelApiIdentity::try_from(input).unwrap(),
+                None,
+                None,
+                None,
+                RatingContextState::MissingBinding,
+            )
+            .unwrap();
+            rating_input_fingerprint(RatingFingerprintInput::for_current_engine(
+                None,
+                RatingRequestOutcome::Succeeded,
+                Some(&context),
+            ))
+            .unwrap()
+        };
+        let frozen = fingerprint(baseline);
+        for field in 0..5 {
+            let mut changed = baseline;
+            match field {
+                0 => changed.provider_id = 3,
+                1 => changed.provider_version_id = 12,
+                2 => changed.model_id = 3,
+                3 => changed.model_version_id = 23,
+                _ => {
+                    changed.api.channel_type = ChannelType::ResponsesCompatible;
+                }
+            }
+            assert_ne!(fingerprint(changed), frozen);
+        }
+        let mut changed = baseline;
+        changed.api.api_id = ChannelApiId::ChatCompletions;
+        changed.request_contract = ApiRequestContractId::ChatCompletions;
+        assert_ne!(fingerprint(changed), frozen);
+        assert_eq!(fingerprint(baseline), frozen);
     }
 
     #[test]

@@ -22,7 +22,7 @@ TASK5_TESTS = (
     (
         "cyder-database",
         "runtime::tests::postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved",
-        "CYDER_R322_POSTGRES_SMOKE_URL",
+        "CYDER_TEST_POSTGRES_URL",
         "runtime",
     ),
     (
@@ -75,17 +75,14 @@ def _mapped_port(container: str) -> int:
     return int(port)
 
 
-def _prepare_databases(container: str, password: str) -> None:
+def _prepare_databases(container: str) -> None:
     sql = b"""
 CREATE DATABASE cyder_schema_test OWNER postgres;
-CREATE ROLE cyder_r322 LOGIN PASSWORD :'cyder_password';
-CREATE DATABASE cyder_r322_async_boundary OWNER cyder_r322;
 """
     run_command(
-        ["docker", "exec", "-i", container, "psql", "-v", "ON_ERROR_STOP=1", "--set", f"cyder_password={password}", "-U", "postgres", "-d", "postgres"],
+        ["docker", "exec", "-i", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres"],
         input_bytes=sql,
         timeout=30,
-        sensitive=(password,),
     )
 
 
@@ -134,7 +131,6 @@ def run_postgres_tests(parent: pathlib.Path = pathlib.Path("/tmp")) -> pathlib.P
         "image": POSTGRES_IMAGE,
         "targets": [
             {"database": "cyder_schema_test", "user": "postgres"},
-            {"database": "cyder_r322_async_boundary", "user": "cyder_r322"},
         ],
         "executions": [],
     }
@@ -151,11 +147,10 @@ def run_postgres_tests(parent: pathlib.Path = pathlib.Path("/tmp")) -> pathlib.P
         manifest["containers"][0]["active"] = True
         write_private_json(run_dir / "resource-manifest.json", manifest)
         _wait_ready(container)
-        _prepare_databases(container, password)
+        _prepare_databases(container)
         port = _mapped_port(container)
         encoded = urllib.parse.quote(password, safe="")
         schema_url = f"postgresql://postgres:{encoded}@127.0.0.1:{port}/cyder_schema_test"
-        runtime_url = f"postgresql://cyder_r322:{encoded}@127.0.0.1:{port}/cyder_r322_async_boundary"
         output = run_command(
             ["cargo", "test", "--locked", "-p", "cyder-database", "--test", "r99_postgres", BASELINE_TEST, "--", "--ignored", "--exact", "--nocapture"],
             cwd=ROOT,
@@ -197,7 +192,7 @@ def run_postgres_tests(parent: pathlib.Path = pathlib.Path("/tmp")) -> pathlib.P
                     package=package,
                     test=test,
                     env_name=env_name,
-                    database_url=runtime_url if env_name == "CYDER_R322_POSTGRES_SMOKE_URL" else schema_url,
+                    database_url=schema_url,
                     log_name=log_name,
                     run_dir=run_dir,
                     password=password,

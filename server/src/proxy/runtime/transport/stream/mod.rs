@@ -57,7 +57,7 @@ use {
     crate::utils::sse::{
         SseBodyLimitCounter, SseFrame, SseNormalFinishItem, SseParser, SseRawRecord,
     },
-    cyder_domain::enums::{DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
     cyder_domain::usage::{UsageEvidenceSource, UsageMeter},
     cyder_transform::SseEvent,
     cyder_transform::{
@@ -88,7 +88,6 @@ pub(super) async fn handle_streaming_response_guarded(
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
-    reported_cost_profile: ReportedCostProfile,
     proxy_timeouts: ProxyTimeoutConfig,
     sse_response_limits: SseResponseConfig,
     response_visibility: ResponseVisibilityTracker,
@@ -154,7 +153,6 @@ pub(super) async fn handle_streaming_response_guarded(
                     api_key_request_lease.with_coordinator(coordinator.clone()),
                     downstream_protocol,
                     upstream_protocol,
-                    reported_cost_profile,
                     proxy_timeouts,
                     sse_response_limits,
                     response_visibility.clone(),

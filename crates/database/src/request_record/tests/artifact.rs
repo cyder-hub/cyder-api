@@ -197,12 +197,12 @@ async fn sqlite_artifact_backend_guard_rejects_only_a_different_selected_backend
 }
 
 #[tokio::test]
-#[ignore = "requires the dedicated R4.6 PostgreSQL 17 database"]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_artifact_lifecycle_repository_matches_sqlite_contract() {
-    const DATABASE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-    const DATABASE_NAME: &str = "cyder_r1_migration_smoke";
+    const DATABASE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const DATABASE_NAME: &str = "cyder_schema_test";
     let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{DATABASE_URL_ENV} must point to the dedicated R4.6 PostgreSQL 17 database")
+        panic!("{DATABASE_URL_ENV} must point to the dedicated PostgreSQL 17 database")
     });
     TestDatabase::reset_dedicated_postgres17_schema(&database_url, DATABASE_NAME, "postgres");
     let database = TestDatabase::new_postgres(&database_url).await;

@@ -141,7 +141,7 @@ const effectiveClassification = computed(
                   <template v-if="entry.suffix"> · {{ $t("publicNameImpact.suffix", { suffix: entry.suffix }) }}</template>
                 </p>
                 <p v-if="entry.provenance.length" class="mt-1 break-words font-mono text-[11px] text-gray-500">
-                  {{ entry.provenance.map((item) => `Source #${item.source_id} / Variant #${item.variant_id}`).join(" · ") }}
+                  {{ entry.provenance.map((item) => `Provider #${item.provider_id} / ${item.request_contract} / Variant #${item.variant_id}`).join(" · ") }}
                 </p>
               </div>
             </div>
@@ -155,7 +155,7 @@ const effectiveClassification = computed(
                 <p v-if="diagnostic.key.public_name" class="mt-1 break-all font-mono text-xs text-red-700">{{ diagnostic.key.public_name }}</p>
                 <p class="mt-1 break-words font-mono text-[11px] text-red-700">
                   Logical {{ diagnostic.key.logical_model_ids.map((id) => `#${id}`).join(", ") || "-" }} ·
-                  Source {{ diagnostic.key.source_ids.map((id) => `#${id}`).join(", ") || "-" }} ·
+                  Provider {{ diagnostic.key.provider_ids.map((id) => `#${id}`).join(", ") || "-" }} ·
                   Variant {{ diagnostic.key.variant_ids.map((id) => `#${id}`).join(", ") || "-" }}
                 </p>
               </div>

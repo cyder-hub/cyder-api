@@ -7,9 +7,9 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
         .into_iter()
         .find(|(name, _)| *name == "gemini")
         .expect("Gemini fixture");
-    for profile_type in [UpstreamProfileType::Gemini, UpstreamProfileType::Vertex] {
+    for channel_type in [ChannelType::Gemini, ChannelType::VertexAi] {
         let fixture = fixture.clone();
-        let case_name = format!("r3-19-gemini-invalid-model-{profile_type:?}");
+        let case_name = format!("r3-19-gemini-invalid-model-{channel_type:?}");
         run_case(&case_name, move |context| async move {
             let upstream = TestUpstream::spawn_json(
                 StatusCode::OK,
@@ -17,9 +17,9 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
             )
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if profile_type == UpstreamProfileType::Vertex {
+            if channel_type == ChannelType::VertexAi {
                 router
-                    .replace_default_gemini_profile_in_place(&upstream.base_url, profile_type)
+                    .replace_channel_type(&upstream.base_url, channel_type)
                     .await;
             }
             router
@@ -97,9 +97,9 @@ fn r3_19_gemini_post_patch_target_validation_precedes_credentials_and_network() 
         .into_iter()
         .find(|(name, _)| *name == "gemini")
         .expect("Gemini fixture");
-    for profile_type in [UpstreamProfileType::Gemini, UpstreamProfileType::Vertex] {
+    for channel_type in [ChannelType::Gemini, ChannelType::VertexAi] {
         let fixture = fixture.clone();
-        let case_name = format!("r3-19-gemini-post-patch-final-validation-{profile_type:?}");
+        let case_name = format!("r3-19-gemini-post-patch-final-validation-{channel_type:?}");
         run_case(&case_name.clone(), move |context| async move {
             let upstream = TestUpstream::spawn_json(
                 StatusCode::OK,
@@ -107,19 +107,21 @@ fn r3_19_gemini_post_patch_target_validation_precedes_credentials_and_network() 
             )
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if profile_type == UpstreamProfileType::Vertex {
+            if channel_type == ChannelType::VertexAi {
                 router
-                    .replace_default_gemini_profile_in_place(&upstream.base_url, profile_type)
+                    .replace_channel_type(&upstream.base_url, channel_type)
                     .await;
             }
             router
                 .app_state
                 .admin()
                 .request_patch
-                .create_source_variant(
-                    router.current_default_source_id().await,
+                .create_variant(
+                    router.provider_id,
+                    None,
                     RequestPatchVariantInput {
-                        source_id: router.current_default_source_id().await,
+                        provider_id: router.provider_id,
+                        request_contract: router.request_contract,
                         model_id: None,
                         suffix: None,
                         enabled: true,
@@ -158,7 +160,7 @@ fn r3_19_gemini_post_patch_target_validation_precedes_credentials_and_network() 
             assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
             assert!(
-                profile_type != UpstreamProfileType::Vertex
+                channel_type != ChannelType::VertexAi
                     || !vertex_token_is_cached_for_test(router.provider_key_id),
                 "{case_name}: Vertex OAuth must not begin"
             );
@@ -242,10 +244,10 @@ fn r3_19_gemini_and_vertex_unsafe_collection_query_is_rejected_by_terminal_catal
         .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Gemini)
         .expect("native Gemini unsafe-profile fixture");
 
-    for profile_type in [UpstreamProfileType::Gemini, UpstreamProfileType::Vertex] {
+    for channel_type in [ChannelType::Gemini, ChannelType::VertexAi] {
         let mut fixture = native_fixture.clone();
-        fixture.profile_type = profile_type.clone();
-        let case_name = format!("r3-19-unsafe-profile-query-{profile_type:?}");
+        fixture.channel_type = channel_type.clone();
+        let case_name = format!("r3-19-unsafe-profile-query-{channel_type:?}");
         let runtime_name = case_name.clone();
         run_case(&runtime_name, move |context| async move {
             let upstream = TestUpstream::spawn_json(
@@ -254,31 +256,22 @@ fn r3_19_gemini_and_vertex_unsafe_collection_query_is_rejected_by_terminal_catal
             )
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            if profile_type == UpstreamProfileType::Vertex {
+            if channel_type == ChannelType::VertexAi {
                 router
-                    .replace_default_gemini_profile_in_place(
-                        &upstream.base_url,
-                        UpstreamProfileType::Vertex,
-                    )
+                    .replace_channel_type(&upstream.base_url, ChannelType::VertexAi)
                     .await;
             }
-            let unsafe_base = match profile_type {
-                UpstreamProfileType::Gemini => {
+            let unsafe_base = match channel_type {
+                ChannelType::Gemini => {
                     format!("{}/v1beta/models?key={SENTINEL}", upstream.base_url)
                 }
-                UpstreamProfileType::Vertex => format!(
+                ChannelType::VertexAi => format!(
                     "{}/v1/projects/project-fixture/locations/us-central1/publishers/google/models?trace={SENTINEL}",
                     upstream.base_url
                 ),
                 _ => unreachable!(),
             };
-            router
-                .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
-                    base_url: Some(unsafe_base),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
-                .await;
+            router.corrupt_channel_base_url_for_test(unsafe_base).await;
             router
                 .app_state
                 .secret_encryption()
@@ -296,7 +289,7 @@ fn r3_19_gemini_and_vertex_unsafe_collection_query_is_rejected_by_terminal_catal
             assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
             assert!(
-                profile_type != UpstreamProfileType::Vertex
+                channel_type != ChannelType::VertexAi
                     || !vertex_token_is_cached_for_test(router.provider_key_id),
                 "{case_name}: zero Vertex OAuth"
             );
@@ -351,10 +344,7 @@ fn gemini_openai_profile_rejects_unknown_and_conflicting_chat_fields_before_cred
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
             let source_id = router
-                .replace_default_openai_profile_in_place(
-                    &upstream.base_url,
-                    UpstreamProfileType::GeminiOpenai,
-                )
+                .replace_channel_type(&upstream.base_url, ChannelType::Gemini)
                 .await;
             let mut request = fixture.request.downstream.clone();
             request
@@ -388,7 +378,7 @@ fn gemini_openai_profile_rejects_unknown_and_conflicting_chat_fields_before_cred
             );
             assert!(upstream.requests().await.is_empty(), "{case}");
             router
-                .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
+                .wait_for_record_for_provider(source_id, RequestRecordStatus::Error)
                 .await;
             upstream.shutdown().await;
         });
@@ -409,19 +399,18 @@ fn gemini_openai_profile_revalidates_patch_output_before_credentials() {
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let source_id = router
-            .replace_default_openai_profile_in_place(
-                &upstream.base_url,
-                UpstreamProfileType::GeminiOpenai,
-            )
+            .replace_channel_type(&upstream.base_url, ChannelType::Gemini)
             .await;
         router
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
+            .create_variant(
                 source_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id,
+                    provider_id: source_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: None,
                     enabled: true,

@@ -223,6 +223,20 @@ pub(super) fn validate_anthropic_messages(messages: &[Value]) -> Result<(), Sour
                     }
                 }
                 Some("tool_result") if role == "user" => {
+                    // Nested blocks were raw-validated before decode. Their
+                    // registered cache hint omission needs the same provenance
+                    // as ordinary content blocks, not an untracked JSON drop.
+                    for part in object_array(block, "content") {
+                        if part
+                            .get("cache_control")
+                            .is_some_and(|hint| !hint.is_null())
+                        {
+                            record_minor_drop(
+                                TransformPhase::RequestDecode,
+                                TransformSemanticUnit::Metadata,
+                            );
+                        }
+                    }
                     require_non_empty_string(
                         block,
                         "tool_use_id",

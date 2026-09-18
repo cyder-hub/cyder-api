@@ -23,10 +23,12 @@ fn acl_rejection_precedes_masked_request_patch_suffix_validation() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: Some("fast".to_string()),
                     enabled: true,
@@ -46,11 +48,12 @@ fn acl_rejection_precedes_masked_request_patch_suffix_validation() {
             .app_state
             .admin()
             .request_patch
-            .create_model_source_variant(
-                router.model_id,
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                Some(router.model_id),
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: Some(router.model_id),
                     suffix: Some("fast".to_string()),
                     enabled: false,
@@ -105,10 +108,12 @@ fn request_patch_model_suffix_tombstone_records_masked_layers_before_failure() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: Some("fast".to_string()),
                     enabled: true,
@@ -128,11 +133,12 @@ fn request_patch_model_suffix_tombstone_records_masked_layers_before_failure() {
             .app_state
             .admin()
             .request_patch
-            .create_model_source_variant(
-                router.model_id,
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                Some(router.model_id),
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: Some(router.model_id),
                     suffix: Some("fast".to_string()),
                     enabled: false,
@@ -166,7 +172,7 @@ fn request_patch_model_suffix_tombstone_records_masked_layers_before_failure() {
             .expect("masked suffix failure response should be readable");
         assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        router.app_state.flush_request_records().await;
+        let _record = router.wait_for_record(RequestRecordStatus::Error).await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database(),
             &request_id,
@@ -189,8 +195,8 @@ fn request_patch_model_suffix_tombstone_records_masked_layers_before_failure() {
         let source_layer = diagnostics
             .patch_layers
             .iter()
-            .find(|layer| layer.origin == "SOURCE_SUFFIX")
-            .expect("Source suffix layer should persist");
+            .find(|layer| layer.origin == "PROVIDER_SUFFIX")
+            .expect("Provider suffix layer should persist");
         assert_eq!(source_layer.variant_id, source_variant.variant.id);
         assert_eq!(source_layer.status, "MASKED");
         assert_eq!(source_layer.rule_count, 1);
@@ -242,10 +248,12 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: None,
                     enabled: true,
@@ -307,13 +315,13 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
         assert_eq!(diagnostics.truncations.len(), 1);
         let truncation = &diagnostics.truncations[0];
         assert_eq!(truncation.event_limit, 128);
-        assert_eq!(truncation.observed, 136);
-        assert_eq!(truncation.recorded, 52);
+        assert_eq!(truncation.observed, 135);
+        assert_eq!(truncation.recorded, 51);
         assert_eq!(truncation.omitted, 84);
         assert_eq!(truncation.omitted_applied, 84);
         assert_eq!(truncation.omitted_overridden, 0);
         assert_eq!(truncation.omitted_conflict, 0);
-        assert_eq!(diagnostics.events.len(), 53);
+        assert_eq!(diagnostics.events.len(), 52);
         assert_eq!(
             diagnostics.events.last().map(|event| event.kind.as_str()),
             Some("COLLECTION_TRUNCATED")
@@ -342,7 +350,8 @@ fn request_patch_conflict_rejection_does_not_decrypt_provider_credential() {
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let patch = |model_id: Option<i64>, target: &str| RequestPatchVariantInput {
-            source_id: router.source_id,
+            provider_id: router.provider_id,
+            request_contract: router.request_contract,
             model_id,
             suffix: None,
             enabled: true,
@@ -359,7 +368,7 @@ fn request_patch_conflict_rejection_does_not_decrypt_provider_credential() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(router.source_id, patch(None, "/generation_config"))
+            .create_variant(router.provider_id, None, patch(None, "/generation_config"))
             .await
             .expect("source patch should create");
         router
@@ -370,9 +379,9 @@ fn request_patch_conflict_rejection_does_not_decrypt_provider_credential() {
             .app_state
             .admin()
             .request_patch
-            .create_model_source_variant(
-                router.model_id,
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                Some(router.model_id),
                 patch(Some(router.model_id), "/generation_config/temperature"),
             )
             .await
@@ -420,10 +429,12 @@ fn utility_execution_does_not_resolve_or_apply_request_patch() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: None,
                     enabled: true,

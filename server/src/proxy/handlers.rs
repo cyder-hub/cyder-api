@@ -5,7 +5,7 @@ use axum::{body::Body, extract::Request, response::Response};
 use super::{
     ProxyError,
     pipeline::{AuthenticationStrategy, OperationAdapter},
-    utility::{UtilityOperation, UtilityProtocol},
+    utility::UtilityOperation,
 };
 use {
     crate::service::app_state::AppState,
@@ -25,7 +25,6 @@ pub(super) async fn openai_utility_handler(
             name: downstream_path.to_string(),
             request_operation,
             downstream_protocol: DownstreamProtocol::Openai,
-            protocol: UtilityProtocol::OpenaiCompatible,
             downstream_path: downstream_path.to_string(),
         },
     )

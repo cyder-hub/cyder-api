@@ -8,7 +8,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { ModelSummaryItem } from "@/services/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import ModelBillingCell from "./ModelBillingCell.vue";
-import { sourceProfileLabel } from "@/pages/provider-edit/composables/sourceProfileContract";
 
 defineProps<{
   models: ModelSummaryItem[];
@@ -17,15 +16,10 @@ defineProps<{
 
 defineEmits<{
   open: [id: number];
-  test: [model: ModelSummaryItem];
 }>();
 
 const { t } = useI18n();
 
-function sourceTypes(model: ModelSummaryItem) {
-  if (model.source_config.source_selection_mode === "INHERIT_ALL") return [];
-  return Array.from(new Set(model.source_config.bindings.map((source) => source.profile_type)));
-}
 </script>
 
 <template>
@@ -36,7 +30,7 @@ function sourceTypes(model: ModelSummaryItem) {
           <TableHead>{{ t("modelPage.table.model") }}</TableHead>
           <TableHead>{{ t("modelPage.table.realModel") }}</TableHead>
           <TableHead>{{ t("modelPage.table.billing") }}</TableHead>
-          <TableHead>{{ t("modelPage.table.sourceConfig") }}</TableHead>
+          <TableHead>{{ t("modelPage.table.channel") }}</TableHead>
           <TableHead>{{ t("modelPage.logicalNames") }}</TableHead>
           <TableHead class="text-right">{{ t("common.actions") }}</TableHead>
         </TableRow>
@@ -49,11 +43,13 @@ function sourceTypes(model: ModelSummaryItem) {
           </TableCell>
           <TableCell><TooltipProvider :delay-duration="180"><ModelBillingCell :model="model" /></TooltipProvider></TableCell>
           <TableCell>
-            <Badge v-if="model.source_config.source_selection_mode === 'INHERIT_ALL'" variant="secondary">
-              {{ t("modelPage.allSources") }}
-            </Badge>
-            <div v-else class="flex flex-wrap gap-1">
-              <Badge v-for="source in sourceTypes(model)" :key="source" variant="outline">{{ sourceProfileLabel(source) }}</Badge>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Badge :variant="model.channel.executable ? 'secondary' : 'outline'">
+                {{ t(`providerEditPage.channel.types.${model.channel.channel_type}`) }}
+              </Badge>
+              <span v-if="model.channel.failure" class="text-xs text-muted-foreground">
+                {{ t(`providerEditPage.modelChannel.failures.${model.channel.failure}`) }}
+              </span>
             </div>
           </TableCell>
           <TableCell>
@@ -77,7 +73,6 @@ function sourceTypes(model: ModelSummaryItem) {
           </TableCell>
           <TableCell>
             <div class="flex items-center justify-end gap-1">
-              <Button variant="ghost" size="sm" @click="$emit('test', model)">{{ t("modelPage.actions.test") }}</Button>
               <Button variant="ghost" size="sm" @click="$emit('open', model.id)">{{ t("common.edit") }}</Button>
             </div>
           </TableCell>

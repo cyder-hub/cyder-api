@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
 use cyder_database::TestDatabase;
-use cyder_database::provider::{NewProvider, NewUpstreamSource, ProviderRepository};
+use cyder_database::provider::{NewProvider, ProviderRepository};
+use cyder_domain::channel::{
+    CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig,
+};
 use cyder_domain::cost::rate_card::{
     PRICING_SCHEMA_VERSION, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
 };
-use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode};
 use cyder_domain::usage::UsageMeter;
 
 use super::*;
@@ -48,19 +51,13 @@ async fn services() -> (TestDatabase, ModelAdminService, RateCardAdminService) {
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id: 8_102,
-            provider_id: 8_101,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://admin.example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://admin.example.com/v1".to_string()),
+                use_proxy: false,
+            }),
         },
     )
     .await

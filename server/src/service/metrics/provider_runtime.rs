@@ -15,9 +15,12 @@ use cyder_database::provider_runtime::{
     ProviderRuntimeAggregate, ProviderRuntimeStatusCodeCount,
     get_provider_runtime_aggregates_in_range,
 };
-use cyder_domain::enums::UpstreamProfileType;
+use cyder_domain::channel::ChannelApiIdentity;
 
-use super::{service::MetricsService, types::MetricsScopeType};
+use super::{
+    service::MetricsService,
+    types::{MetricsScopeType, provider_api_scope_id},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProviderRuntimeWindow {
@@ -146,12 +149,9 @@ pub struct ProviderRuntimeItem {
     pub provider_key: String,
     pub provider_name: String,
     pub provider_is_enabled: bool,
-    pub source_id: i64,
-    pub source_profile_type: UpstreamProfileType,
-    pub source_base_url: String,
-    pub source_use_proxy: bool,
-    pub source_is_enabled: bool,
-    pub source_is_default: bool,
+    pub channel_api: ChannelApiIdentity,
+    pub channel_api_root: String,
+    pub channel_use_proxy: bool,
     pub enabled_model_count: i64,
     pub enabled_provider_credential_count: i64,
     pub runtime_level: ProviderRuntimeLevel,
@@ -179,8 +179,8 @@ pub struct ProviderRuntimeItem {
 pub struct ProviderRuntimeSummary {
     pub total_provider_count: i64,
     pub enabled_provider_count: i64,
-    pub total_source_count: i64,
-    pub enabled_source_count: i64,
+    pub total_channel_api_count: i64,
+    pub enabled_channel_api_count: i64,
     pub healthy_count: i64,
     pub degraded_count: i64,
     pub no_traffic_count: i64,
@@ -256,16 +256,27 @@ impl MetricsService {
     ) -> Result<Vec<ProviderRuntimeAggregate>, MetricsError> {
         let providers =
             cyder_database::provider::ProviderRepository::list_all(self.database()).await?;
-        let source_to_provider = providers
+        let scope_to_provider_api = providers
             .into_iter()
             .flat_map(|provider| {
                 let provider_id = provider.id;
                 provider
-                    .upstream_sources
-                    .into_iter()
-                    .map(move |source| (source.id, provider_id))
+                    .channel_type
+                    .definition()
+                    .apis
+                    .iter()
+                    .map(move |api| {
+                        let channel_api = ChannelApiIdentity {
+                            channel_type: provider.channel_type,
+                            api_id: api.id,
+                        };
+                        (
+                            provider_api_scope_id(provider_id, channel_api),
+                            (provider_id, channel_api),
+                        )
+                    })
             })
-            .filter(|(_, provider_id)| {
+            .filter(|(_, (provider_id, _))| {
                 provider_id_filter.is_none_or(|filter| *provider_id == filter)
             })
             .collect::<HashMap<_, _>>();
@@ -273,18 +284,13 @@ impl MetricsService {
             .query_request_window_metrics(
                 start_time_ms,
                 end_time_ms,
-                Some(MetricsScopeType::Source.as_str()),
+                Some(MetricsScopeType::ProviderApi.as_str()),
                 None,
             )
             .await?;
         let request_by_scope = request_aggregates
             .into_iter()
-            .filter(|item| {
-                item.scope_id
-                    .parse::<i64>()
-                    .ok()
-                    .is_some_and(|source_id| source_to_provider.contains_key(&source_id))
-            })
+            .filter(|item| scope_to_provider_api.contains_key(&item.scope_id))
             .map(|item| (item.scope_id.clone(), item))
             .collect::<HashMap<_, _>>();
         let mut status_by_scope = HashMap::<String, HashMap<i32, i64>>::new();
@@ -292,17 +298,12 @@ impl MetricsService {
             self.database(),
             start_time_ms,
             end_time_ms,
-            MetricsScopeType::Source.as_str(),
+            MetricsScopeType::ProviderApi.as_str(),
             None,
         )
         .await?
         {
-            if row
-                .scope_id
-                .parse::<i64>()
-                .ok()
-                .is_none_or(|source_id| !source_to_provider.contains_key(&source_id))
-            {
+            if !scope_to_provider_api.contains_key(&row.scope_id) {
                 continue;
             }
             *status_by_scope
@@ -316,17 +317,8 @@ impl MetricsService {
         let mut result = Vec::with_capacity(scope_ids.len());
 
         for scope_id in scope_ids {
-            let source_id = match scope_id.parse::<i64>() {
-                Ok(source_id) => source_id,
-                Err(_error) => {
-                    crate::warn_event!(
-                        "metrics.provider_runtime_invalid_scope_id",
-                        scope_id = &scope_id,
-                    );
-                    continue;
-                }
-            };
-            let Some(provider_id) = source_to_provider.get(&source_id).copied() else {
+            let Some((provider_id, channel_api)) = scope_to_provider_api.get(&scope_id).copied()
+            else {
                 continue;
             };
             let request = request_by_scope.get(&scope_id);
@@ -346,7 +338,7 @@ impl MetricsService {
 
             result.push(ProviderRuntimeAggregate {
                 provider_id,
-                source_id,
+                channel_api,
                 request_count: request.map_or(0, |item| item.request_count),
                 success_count: request.map_or(0, |item| item.success_count),
                 error_count: request.map_or(0, |item| item.error_count + item.cancelled_count),
@@ -370,7 +362,7 @@ impl MetricsService {
             });
         }
 
-        result.sort_by_key(|item| (item.provider_id, item.source_id));
+        result.sort_by_key(|item| (item.provider_id, item.channel_api));
         Ok(result)
     }
 
@@ -429,7 +421,7 @@ impl MetricsService {
             .await?;
         let aggregate_map = runtime_aggregates
             .into_iter()
-            .map(|item| (item.source_id, item))
+            .map(|item| ((item.provider_id, item.channel_api), item))
             .collect::<HashMap<_, _>>();
 
         let mut enabled_model_count_by_provider: HashMap<i64, i64> = HashMap::new();
@@ -458,32 +450,41 @@ impl MetricsService {
             let provider_key = provider.provider_key.clone();
             let provider_name = provider.name.clone();
             let provider_is_enabled = provider.is_enabled;
-            for source in provider.upstream_sources {
-                if only_enabled && !source.is_enabled {
-                    continue;
-                }
-                let runtime_aggregate =
-                    aggregate_map
-                        .get(&source.id)
-                        .cloned()
-                        .unwrap_or(ProviderRuntimeAggregate {
-                            provider_id,
-                            source_id: source.id,
-                            request_count: 0,
-                            success_count: 0,
-                            error_count: 0,
-                            usage: MetricUsageAggregate::default(),
-                            avg_time_to_first_response_body_ms: None,
-                            time_to_first_response_body_sample_count: 0,
-                            avg_ttft_ms: None,
-                            ttft_sample_count: 0,
-                            avg_total_latency_ms: None,
-                            total_latency_sample_count: 0,
-                            last_request_at: None,
-                            last_success_at: None,
-                            last_error_at: None,
-                            status_code_breakdown: Vec::new(),
-                        });
+            let channel_api_root = provider
+                .channel_config
+                .resolved_api_root()
+                .map_err(|_| {
+                    MetricsError::InvalidInput(Some(
+                        "persisted Provider channel configuration is invalid".to_string(),
+                    ))
+                })?
+                .to_string();
+            for api in provider.channel_type.definition().apis {
+                let channel_api = ChannelApiIdentity {
+                    channel_type: provider.channel_type,
+                    api_id: api.id,
+                };
+                let runtime_aggregate = aggregate_map
+                    .get(&(provider_id, channel_api))
+                    .cloned()
+                    .unwrap_or(ProviderRuntimeAggregate {
+                        provider_id,
+                        channel_api,
+                        request_count: 0,
+                        success_count: 0,
+                        error_count: 0,
+                        usage: MetricUsageAggregate::default(),
+                        avg_time_to_first_response_body_ms: None,
+                        time_to_first_response_body_sample_count: 0,
+                        avg_ttft_ms: None,
+                        ttft_sample_count: 0,
+                        avg_total_latency_ms: None,
+                        total_latency_sample_count: 0,
+                        last_request_at: None,
+                        last_success_at: None,
+                        last_error_at: None,
+                        status_code_breakdown: Vec::new(),
+                    });
 
                 let runtime_level = compute_runtime_level(
                     runtime_aggregate.request_count,
@@ -496,12 +497,9 @@ impl MetricsService {
                     provider_key: provider_key.clone(),
                     provider_name: provider_name.clone(),
                     provider_is_enabled,
-                    source_id: source.id,
-                    source_profile_type: source.profile_type.clone(),
-                    source_base_url: source.base_url.clone(),
-                    source_use_proxy: source.use_proxy,
-                    source_is_enabled: source.is_enabled,
-                    source_is_default: source.is_default,
+                    channel_api,
+                    channel_api_root: channel_api_root.clone(),
+                    channel_use_proxy: provider.channel_config.use_proxy(),
                     enabled_model_count: enabled_model_count_by_provider
                         .get(&provider_id)
                         .copied()
@@ -572,8 +570,9 @@ impl MetricsService {
                 .iter()
                 .filter(|provider| provider.is_enabled)
                 .count() as i64,
-            total_source_count: items.len() as i64,
-            enabled_source_count: items.iter().filter(|item| item.source_is_enabled).count() as i64,
+            total_channel_api_count: items.len() as i64,
+            enabled_channel_api_count: items.iter().filter(|item| item.provider_is_enabled).count()
+                as i64,
             healthy_count: 0,
             degraded_count: 0,
             no_traffic_count: 0,
@@ -713,12 +712,13 @@ pub(crate) fn search_matches(item: &ProviderRuntimeItem, search: &str) -> bool {
     [
         item.provider_name.as_str(),
         item.provider_key.as_str(),
-        item.source_base_url.as_str(),
+        item.channel_api_root.as_str(),
+        item.channel_api.channel_type.as_str(),
+        item.channel_api.api_id.as_str(),
     ]
     .into_iter()
     .any(|value| normalize(value).contains(&needle))
-        || normalize(&format!("{:?}", item.source_profile_type)).contains(&needle)
-        || item.source_id.to_string().contains(&needle)
+        || item.provider_id.to_string().contains(&needle)
 }
 
 pub(crate) fn sort_provider_runtime_items(
@@ -767,7 +767,7 @@ pub(crate) fn sort_provider_runtime_items(
         let with_tiebreaker = ordering
             .then_with(|| left.provider_name.cmp(&right.provider_name))
             .then_with(|| left.provider_id.cmp(&right.provider_id))
-            .then_with(|| left.source_id.cmp(&right.source_id));
+            .then_with(|| left.channel_api.cmp(&right.channel_api));
 
         match direction {
             SortDirection::Asc => with_tiebreaker,

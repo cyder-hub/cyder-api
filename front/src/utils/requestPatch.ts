@@ -1,5 +1,6 @@
 import type {
   JsonValue,
+  ApiRequestContractId,
   RequestPatchOperation,
   RequestPatchRule,
   RequestPatchRuleInput,
@@ -16,7 +17,8 @@ export interface RequestPatchRuleEditorState {
 }
 
 export interface RequestPatchVariantEditorState {
-  source_id: number;
+  provider_id: number;
+  request_contract: ApiRequestContractId;
   model_id: number | null;
   suffix: string | null;
   enabled: boolean;
@@ -82,7 +84,8 @@ export function buildRequestPatchVariantPayload(
 
   return {
     payload: {
-      source_id: state.source_id,
+      provider_id: state.provider_id,
+      request_contract: state.request_contract,
       model_id: state.model_id,
       suffix: state.suffix,
       enabled: state.enabled,
@@ -130,7 +133,8 @@ export function formatRequestPatchValueForDisplay(
 export function variantEditorStateFromAggregate(
   aggregate: {
     variant: {
-      source_id: number;
+      provider_id: number;
+      request_contract: ApiRequestContractId;
       model_id: number | null;
       current_suffix: string | null;
       is_enabled: boolean;
@@ -140,7 +144,8 @@ export function variantEditorStateFromAggregate(
   },
 ): RequestPatchVariantEditorState {
   return {
-    source_id: aggregate.variant.source_id,
+    provider_id: aggregate.variant.provider_id,
+    request_contract: aggregate.variant.request_contract,
     model_id: aggregate.variant.model_id,
     suffix: aggregate.variant.current_suffix,
     enabled: aggregate.variant.is_enabled,

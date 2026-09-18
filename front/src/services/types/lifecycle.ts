@@ -82,7 +82,6 @@ export interface LifecycleAclRuleState {
 }
 
 export type LifecycleDependentKind =
-  | "PROVIDER_SOURCE"
   | "PROVIDER_CREDENTIAL"
   | "REQUEST_PATCH_VARIANT"
   | "REQUEST_PATCH_RULE"

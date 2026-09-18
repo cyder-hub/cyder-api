@@ -8,9 +8,7 @@ async fn http_cost_fact_view_is_single_read_only_and_safe() {
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "00000000-0000-0000-0000-000000000041";
     let record = success_record_fixture(request_id, 1_700_000_001_000);
-    let envelope =
-        EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-            .unwrap();
+    let envelope = current_envelope(record, Vec::new(), Vec::new(), None);
     RequestRecordRepository::persist_envelope(&database, &envelope)
         .await
         .unwrap();
@@ -23,20 +21,18 @@ async fn http_cost_fact_view_is_single_read_only_and_safe() {
     let body = json_body(response).await;
     assert_eq!(body["code"], 0);
     assert_eq!(body["data"]["request_id"], request_id);
-    assert_eq!(body["data"]["reported"], Value::Null);
     assert_eq!(body["data"]["settlement"], Value::Null);
-    assert_eq!(body["data"]["comparison"]["state"], "INCOMPARABLE");
-    assert_eq!(body["data"]["comparison"]["reason"], "LOCAL_NOT_RATED");
+    assert_eq!(body["data"]["usd"]["status"], "MISSING");
     let data = body["data"].as_object().unwrap();
     assert!(!data.contains_key("latest"));
     assert!(!data.contains_key("history"));
     let local = data["local"].as_object().unwrap();
     assert!(!local.contains_key("revision"));
-    assert_eq!(local["fact"]["schema_version"], 2);
-    assert_eq!(local["fact"]["billing_mode"], "METERED");
-    assert_eq!(local["fact"]["status"], "UNRATED");
-    assert_eq!(local["fact"]["context"]["state"], "MISSING_BINDING");
-    assert_eq!(local["fact"]["issues"][0]["code"], "MISSING_BINDING");
+    assert_eq!(local["fact"]["schema_version"], 3);
+    assert_eq!(local["fact"]["billing_mode"], "FREE");
+    assert_eq!(local["fact"]["status"], "NOT_BILLABLE");
+    assert_eq!(local["fact"]["non_billable_reason"], "MODEL_FREE");
+    assert_eq!(local["fact"]["context"], Value::Null);
     assert!(local["fact"].get("trigger").is_none());
     assert!(local["fact"].get("reason").is_none());
 

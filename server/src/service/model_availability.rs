@@ -5,19 +5,16 @@ use crate::{
         cache::types::{
             CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider,
         },
-        provider_http::normalize_provider_base_url,
-        request_patch::resolve_request_patch_plan,
-        source_selector::{
-            SourceSelection, SourceSelectionError, SourceSelectionFailure, select_source,
-            upstream_wire_family,
+        channel_planner::{
+            ChannelPlanningFailure, StaticChannelApiCandidate, StaticChannelApiInput,
+            evaluate_static_channel_apis,
         },
-        upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
     },
     utils::acl::{ACL_EVALUATOR, AclDecision, AclDecisionOrigin},
 };
 use cyder_domain::{
     api_key::{ApiKeyAuthenticationState, classify_api_key_authentication_snapshot},
-    enums::{Action, RequestOperation, UpstreamProtocol},
+    enums::{Action, DownstreamProtocol, ModelKind, RequestOperation},
     logical_model::{
         AvailabilityCellConclusion, AvailabilityCellKey, AvailabilityCellResult,
         AvailabilityReasonCode, AvailabilityStage, AvailabilityStageDecision,
@@ -43,12 +40,13 @@ pub struct ModelAvailabilityApiKeyEvaluation {
     pub acl_decision: AclDecision,
 }
 
+/// Static directory result. `candidate_apis` is intentionally plural and is
+/// never a request execution choice; only the body-aware planner can select one.
 #[derive(Debug, Clone)]
 pub struct ModelAvailabilityTarget {
     pub provider: CacheProvider,
     pub model: CacheModel,
-    pub source_selection: Option<SourceSelection>,
-    pub upstream_protocol: Option<UpstreamProtocol>,
+    pub candidate_apis: Vec<StaticChannelApiCandidate>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,8 +56,8 @@ pub struct ModelAvailabilityEvaluation {
     pub cell: AvailabilityCellResult,
     pub api_key: Option<ModelAvailabilityApiKeyEvaluation>,
     pub target: Option<ModelAvailabilityTarget>,
-    pub source_selection_error: Option<SourceSelectionError>,
-    pub request_patch: Option<RequestPatchEvaluation>,
+    pub static_channel_error: Option<ChannelPlanningFailure>,
+    pub request_patch_failure: Option<RequestPatchEvaluation>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,17 +69,47 @@ pub struct ModelAvailabilityInput<'a> {
     pub now_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SelectedSourceCapabilityEvaluation {
-    pub upstream_operation: AvailabilityStageDecision,
-    pub protocol_bridge: AvailabilityStageDecision,
+#[derive(Debug, Clone, Copy)]
+pub struct DirectModelDirectoryInput<'a> {
+    pub catalog: &'a CacheModelsCatalog,
+    pub provider: &'a CacheProvider,
+    pub model: &'a CacheModel,
+    pub downstream_protocol: DownstreamProtocol,
+    pub requested_patch_suffix: Option<&'a str>,
 }
 
-impl SelectedSourceCapabilityEvaluation {
-    pub fn executable(self) -> bool {
-        self.upstream_operation.status == AvailabilityStageStatus::Passed
-            && self.protocol_bridge.status == AvailabilityStageStatus::Passed
+/// Evaluates direct-name directory visibility without selecting a request API.
+/// The same static Channel API proof is shared with Logical Model availability;
+/// request-body-aware API selection remains exclusively in the runtime planner.
+pub fn is_direct_model_directory_visible(input: DirectModelDirectoryInput<'_>) -> bool {
+    if !input.model.is_direct_access_enabled {
+        return false;
     }
+    let operation = match input.model.model_kind {
+        ModelKind::Chat => RequestOperation::Generation,
+        ModelKind::Embedding => RequestOperation::Embedding,
+        ModelKind::Rerank => RequestOperation::Rerank,
+    };
+    if AvailabilityCellKey::try_new(input.downstream_protocol, operation).is_err() {
+        return false;
+    }
+    evaluate_static_channel_apis(StaticChannelApiInput {
+        provider: input.provider,
+        model: input.model,
+        request_patch_variants: &input.catalog.request_patch_variants,
+        requested_patch_suffix: input.requested_patch_suffix,
+        operation,
+        is_stream: false,
+    })
+    .is_ok_and(|set| {
+        input.requested_patch_suffix.is_none()
+            || set.candidates.iter().any(|candidate| {
+                candidate
+                    .request_patch
+                    .as_ref()
+                    .is_some_and(|patch| patch.exposed_in_models)
+            })
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -128,7 +156,6 @@ pub fn evaluate_model_availability(
     };
     let cell_spec = availability_cell_spec(input.cell);
     let cell_applicable = cell_spec.is_applicable(variant);
-
     let logical_state = decision(
         AvailabilityStage::LogicalModelState,
         if logical_model.is_enabled {
@@ -142,10 +169,8 @@ pub fn evaluate_model_availability(
             AvailabilityReasonCode::LogicalModelDisabled
         },
     );
-
     let (api_key_stage, api_key_evaluation, api_key_active, acl_stage, acl_allowed) =
         evaluate_api_key(input.api_key, logical_model.id, input.now_ms)?;
-
     let (target_stage, resolved_target) = resolve_physical_target(input.catalog, logical_model);
 
     let operation_stage = if !cell_applicable {
@@ -157,79 +182,98 @@ pub fn evaluate_model_availability(
             AvailabilityReasonCode::OperationSupported,
         )
     } else {
-        decision(
+        blocked(
             AvailabilityStage::OperationCapability,
-            AvailabilityStageStatus::Blocked,
             AvailabilityReasonCode::OperationModelKindMismatch,
         )
     };
 
-    let (source_stage, source_selection, source_selection_error) = if !cell_applicable {
-        (
-            not_applicable(AvailabilityStage::SourceSelection),
-            None,
-            None,
-        )
-    } else if let Some(target) = &resolved_target {
-        match select_source(
-            &target.provider,
-            &target.model,
-            input.cell.downstream_protocol(),
-        ) {
-            Ok(selection) => (
-                decision(
-                    AvailabilityStage::SourceSelection,
-                    AvailabilityStageStatus::Passed,
-                    AvailabilityReasonCode::SourceSelected,
-                ),
-                Some(selection),
+    let static_result = if cell_applicable && stage_passed(operation_stage) {
+        resolved_target.as_ref().map(|target| {
+            evaluate_static_channel_apis(StaticChannelApiInput {
+                provider: &target.provider,
+                model: &target.model,
+                request_patch_variants: &input.catalog.request_patch_variants,
+                requested_patch_suffix: input.public_name.suffix.as_deref(),
+                operation: input.cell.operation(),
+                is_stream: false,
+            })
+        })
+    } else {
+        None
+    };
+    let (channel_stage, candidates, static_channel_error, request_patch_failure) =
+        match static_result {
+            None if !cell_applicable => (
+                not_applicable(AvailabilityStage::ChannelApiAvailability),
+                Vec::new(),
+                None,
                 None,
             ),
-            Err(error) => {
-                let reason = source_selection_reason(error.failure);
+            None => (
+                prerequisite(AvailabilityStage::ChannelApiAvailability),
+                Vec::new(),
+                None,
+                None,
+            ),
+            Some(Ok(set)) => (
+                decision(
+                    AvailabilityStage::ChannelApiAvailability,
+                    AvailabilityStageStatus::Passed,
+                    AvailabilityReasonCode::ChannelApiAvailable,
+                ),
+                set.candidates,
+                None,
+                None,
+            ),
+            Some(Err(error)) => {
+                let reason = if error.failure == ChannelPlanningFailure::InstanceUnavailable {
+                    AvailabilityReasonCode::ChannelConfigInvalid
+                } else {
+                    AvailabilityReasonCode::ChannelApiUnavailable
+                };
                 (
-                    decision(
-                        AvailabilityStage::SourceSelection,
-                        AvailabilityStageStatus::Blocked,
-                        reason,
-                    ),
-                    None,
-                    Some(error),
+                    blocked(AvailabilityStage::ChannelApiAvailability, reason),
+                    Vec::new(),
+                    Some(error.failure),
+                    error.request_patch_failure,
                 )
             }
-        }
-    } else {
-        (prerequisite(AvailabilityStage::SourceSelection), None, None)
-    };
+        };
 
-    let selected_source_capability = source_selection
-        .as_ref()
-        .map(|selection| evaluate_selected_source_capability(input.cell, &selection.source));
-    let upstream_stage = if !cell_applicable {
-        not_applicable(AvailabilityStage::UpstreamOperation)
-    } else if let Some(capability) = selected_source_capability {
-        capability.upstream_operation
+    let patch_stage = if !cell_applicable {
+        not_applicable(AvailabilityStage::RequestPatch)
+    } else if !stage_passed(target_stage) || !stage_passed(operation_stage) {
+        prerequisite(AvailabilityStage::RequestPatch)
+    } else if static_channel_error == Some(ChannelPlanningFailure::InvalidPatch) {
+        blocked(
+            AvailabilityStage::RequestPatch,
+            if input.public_name.suffix.is_some() {
+                AvailabilityReasonCode::PatchSuffixUnavailable
+            } else {
+                AvailabilityReasonCode::PatchConfigurationInvalid
+            },
+        )
+    } else if !stage_passed(channel_stage) {
+        prerequisite(AvailabilityStage::RequestPatch)
+    } else if candidates.iter().any(|candidate| {
+        candidate
+            .request_patch
+            .as_ref()
+            .is_some_and(|patch| !patch.effective_rules.is_empty())
+    }) {
+        decision(
+            AvailabilityStage::RequestPatch,
+            AvailabilityStageStatus::NotEvaluated,
+            AvailabilityReasonCode::RequestInputRequired,
+        )
     } else {
-        prerequisite(AvailabilityStage::UpstreamOperation)
+        decision(
+            AvailabilityStage::RequestPatch,
+            AvailabilityStageStatus::Passed,
+            AvailabilityReasonCode::PatchPlanExecutable,
+        )
     };
-
-    let protocol_stage = if !cell_applicable {
-        not_applicable(AvailabilityStage::ProtocolBridge)
-    } else if let Some(capability) = selected_source_capability {
-        capability.protocol_bridge
-    } else {
-        prerequisite(AvailabilityStage::ProtocolBridge)
-    };
-
-    let (patch_stage, request_patch, patch_plan_executable, suffix_exposed) =
-        evaluate_request_patch(
-            input.catalog,
-            resolved_target.as_ref(),
-            source_selection.as_ref(),
-            input.public_name.suffix.as_deref(),
-            input.cell.operation(),
-            cell_applicable,
-        );
 
     let trace = vec![
         logical_state,
@@ -237,27 +281,27 @@ pub fn evaluate_model_availability(
         acl_stage,
         target_stage,
         operation_stage,
-        source_stage,
-        upstream_stage,
-        protocol_stage,
+        channel_stage,
         patch_stage,
     ];
     debug_assert_eq!(
         trace.iter().map(|item| item.stage).collect::<Vec<_>>(),
         AvailabilityStage::ALL
     );
-
     let plan_executable = cell_applicable
         && stage_passed(logical_state)
         && stage_passed(target_stage)
         && stage_passed(operation_stage)
-        && stage_passed(source_stage)
-        && stage_passed(upstream_stage)
-        && stage_passed(protocol_stage)
-        && patch_plan_executable;
-    let directory_visible = plan_executable
-        && cell_spec.directory_bearing
-        && (input.public_name.suffix.is_none() || suffix_exposed);
+        && stage_passed(channel_stage)
+        && !candidates.is_empty();
+    let suffix_exposed = input.public_name.suffix.is_none()
+        || candidates.iter().any(|candidate| {
+            candidate
+                .request_patch
+                .as_ref()
+                .is_some_and(|patch| patch.exposed_in_models)
+        });
+    let directory_visible = plan_executable && cell_spec.directory_bearing && suffix_exposed;
     let request_usable = input
         .api_key
         .map(|_| plan_executable && api_key_active && acl_allowed);
@@ -275,14 +319,10 @@ pub fn evaluate_model_availability(
         .iter()
         .find(|item| item.status == AvailabilityStageStatus::Blocked)
         .copied();
-
     let target = resolved_target.map(|target| ModelAvailabilityTarget {
-        upstream_protocol: source_selection
-            .as_ref()
-            .map(|selection| upstream_wire_family(&selection.source)),
         provider: target.provider,
         model: target.model,
-        source_selection,
+        candidate_apis: candidates,
     });
 
     Ok(ModelAvailabilityEvaluation {
@@ -300,8 +340,8 @@ pub fn evaluate_model_availability(
         },
         api_key: api_key_evaluation,
         target,
-        source_selection_error,
-        request_patch,
+        static_channel_error,
+        request_patch_failure,
     })
 }
 
@@ -354,7 +394,6 @@ fn evaluate_api_key(
             true,
         ));
     };
-
     let (state, key_stage, active) = match classify_api_key_authentication_snapshot(
         &api_key.name,
         api_key.is_enabled,
@@ -373,18 +412,16 @@ fn evaluate_api_key(
         ),
         ApiKeyAuthenticationState::Disabled { .. } => (
             ModelAvailabilityApiKeyState::Disabled,
-            decision(
+            blocked(
                 AvailabilityStage::ApiKeyState,
-                AvailabilityStageStatus::Blocked,
                 AvailabilityReasonCode::ApiKeyDisabled,
             ),
             false,
         ),
         ApiKeyAuthenticationState::Expired { .. } => (
             ModelAvailabilityApiKeyState::Expired,
-            decision(
+            blocked(
                 AvailabilityStage::ApiKeyState,
-                AvailabilityStageStatus::Blocked,
                 AvailabilityReasonCode::ApiKeyExpired,
             ),
             false,
@@ -393,7 +430,6 @@ fn evaluate_api_key(
             return Err(ModelAvailabilityInvariantError::InvalidApiKeySnapshot);
         }
     };
-
     let acl_decision = ACL_EVALUATOR.evaluate_logical(
         &api_key.name,
         &api_key.default_action,
@@ -511,207 +547,6 @@ fn resolve_physical_target(
     )
 }
 
-fn source_selection_reason(failure: SourceSelectionFailure) -> AvailabilityReasonCode {
-    match failure {
-        SourceSelectionFailure::InvalidModeBindingState
-        | SourceSelectionFailure::BindingProviderMismatch
-        | SourceSelectionFailure::BindingSourceMissing
-        | SourceSelectionFailure::DuplicateSource
-        | SourceSelectionFailure::DuplicateDefault => {
-            AvailabilityReasonCode::SourceSelectionInvariant
-        }
-        SourceSelectionFailure::ExplicitEmpty
-        | SourceSelectionFailure::NoEnabledSource
-        | SourceSelectionFailure::NoProtocolMatch
-        | SourceSelectionFailure::ProviderDefaultMissing
-        | SourceSelectionFailure::ProviderDefaultUnavailable
-        | SourceSelectionFailure::ModelDefaultMissing
-        | SourceSelectionFailure::ModelDefaultUnavailable => {
-            AvailabilityReasonCode::SourceSelectionUnavailable
-        }
-    }
-}
-
-pub fn evaluate_selected_source_capability(
-    cell: AvailabilityCellKey,
-    source: &crate::service::cache::types::CacheUpstreamSource,
-) -> SelectedSourceCapabilityEvaluation {
-    let upstream_operation = evaluate_upstream_operation(cell.operation(), source);
-    let upstream_protocol = upstream_wire_family(source);
-    let protocol_bridge = if protocol_bridge_supported(
-        cell.operation(),
-        cell.downstream_protocol(),
-        upstream_protocol,
-    ) {
-        decision(
-            AvailabilityStage::ProtocolBridge,
-            AvailabilityStageStatus::Passed,
-            AvailabilityReasonCode::ProtocolBridgeSupported,
-        )
-    } else {
-        decision(
-            AvailabilityStage::ProtocolBridge,
-            AvailabilityStageStatus::Blocked,
-            AvailabilityReasonCode::ProtocolBridgeUnsupported,
-        )
-    };
-    SelectedSourceCapabilityEvaluation {
-        upstream_operation,
-        protocol_bridge,
-    }
-}
-
-fn evaluate_upstream_operation(
-    operation: RequestOperation,
-    source: &crate::service::cache::types::CacheUpstreamSource,
-) -> AvailabilityStageDecision {
-    let upstream_protocol = upstream_wire_family(source);
-    let result = match operation {
-        RequestOperation::Generation if upstream_protocol == UpstreamProtocol::Openai => {
-            resolve_source_operation_url(source, UpstreamOperation::ChatCompletions).map(drop)
-        }
-        RequestOperation::Generation => normalize_provider_base_url(&source.base_url)
-            .map(drop)
-            .map_err(SourceOperationError::InvalidTargetUrl),
-        RequestOperation::Embedding => {
-            resolve_source_operation_url(source, UpstreamOperation::Embeddings).map(drop)
-        }
-        RequestOperation::Rerank => {
-            resolve_source_operation_url(source, UpstreamOperation::Rerank).map(drop)
-        }
-        RequestOperation::CountTokens if upstream_protocol == UpstreamProtocol::Gemini => {
-            normalize_provider_base_url(&source.base_url)
-                .map(drop)
-                .map_err(SourceOperationError::InvalidTargetUrl)
-        }
-        RequestOperation::CountTokens | RequestOperation::ModelsList => {
-            Err(SourceOperationError::UnsupportedProfile)
-        }
-    };
-    match result {
-        Ok(()) => decision(
-            AvailabilityStage::UpstreamOperation,
-            AvailabilityStageStatus::Passed,
-            AvailabilityReasonCode::UpstreamOperationSupported,
-        ),
-        Err(SourceOperationError::UnsupportedProfile | SourceOperationError::OperationDisabled) => {
-            blocked(
-                AvailabilityStage::UpstreamOperation,
-                AvailabilityReasonCode::UpstreamOperationUnsupported,
-            )
-        }
-        Err(
-            SourceOperationError::SourceDisabled
-            | SourceOperationError::MissingOperationConfiguration
-            | SourceOperationError::InvalidTargetUrl(_),
-        ) => blocked(
-            AvailabilityStage::UpstreamOperation,
-            AvailabilityReasonCode::UpstreamProfileInvariant,
-        ),
-    }
-}
-
-pub const fn protocol_bridge_supported(
-    operation: RequestOperation,
-    downstream_protocol: cyder_domain::enums::DownstreamProtocol,
-    upstream_protocol: UpstreamProtocol,
-) -> bool {
-    use cyder_domain::enums::DownstreamProtocol;
-
-    match operation {
-        RequestOperation::Generation => true,
-        RequestOperation::Embedding | RequestOperation::Rerank => {
-            matches!(downstream_protocol, DownstreamProtocol::Openai)
-                && matches!(upstream_protocol, UpstreamProtocol::Openai)
-        }
-        RequestOperation::CountTokens => {
-            matches!(downstream_protocol, DownstreamProtocol::Gemini)
-                && matches!(upstream_protocol, UpstreamProtocol::Gemini)
-        }
-        RequestOperation::ModelsList => false,
-    }
-}
-
-fn evaluate_request_patch(
-    catalog: &CacheModelsCatalog,
-    target: Option<&ResolvedPhysicalTarget>,
-    source_selection: Option<&SourceSelection>,
-    suffix: Option<&str>,
-    operation: RequestOperation,
-    cell_applicable: bool,
-) -> (
-    AvailabilityStageDecision,
-    Option<RequestPatchEvaluation>,
-    bool,
-    bool,
-) {
-    if !cell_applicable {
-        return (
-            not_applicable(AvailabilityStage::RequestPatch),
-            None,
-            false,
-            false,
-        );
-    }
-    if operation != RequestOperation::Generation {
-        return (
-            decision(
-                AvailabilityStage::RequestPatch,
-                AvailabilityStageStatus::Passed,
-                AvailabilityReasonCode::PatchPlanExecutable,
-            ),
-            None,
-            true,
-            false,
-        );
-    }
-    let (Some(target), Some(selection)) = (target, source_selection) else {
-        return (
-            prerequisite(AvailabilityStage::RequestPatch),
-            None,
-            false,
-            false,
-        );
-    };
-    let evaluation = resolve_request_patch_plan(
-        &catalog.request_patch_variants,
-        selection.source.id,
-        Some(target.model.id),
-        suffix,
-    );
-    let suffix_exposed = evaluation.exposed_in_models;
-    let executable = evaluation.executable;
-    let stage = if executable && evaluation.effective_rules.is_empty() {
-        decision(
-            AvailabilityStage::RequestPatch,
-            AvailabilityStageStatus::Passed,
-            AvailabilityReasonCode::PatchPlanExecutable,
-        )
-    } else if executable {
-        decision(
-            AvailabilityStage::RequestPatch,
-            AvailabilityStageStatus::NotEvaluated,
-            AvailabilityReasonCode::RequestInputRequired,
-        )
-    } else if evaluation.has_conflicts {
-        blocked(
-            AvailabilityStage::RequestPatch,
-            AvailabilityReasonCode::PatchConfigurationConflict,
-        )
-    } else if suffix.is_some() {
-        blocked(
-            AvailabilityStage::RequestPatch,
-            AvailabilityReasonCode::PatchSuffixUnavailable,
-        )
-    } else {
-        blocked(
-            AvailabilityStage::RequestPatch,
-            AvailabilityReasonCode::PatchConfigurationInvalid,
-        )
-    };
-    (stage, Some(evaluation), executable, suffix_exposed)
-}
-
 fn decision(
     stage: AvailabilityStage,
     status: AvailabilityStageStatus,
@@ -752,4 +587,5 @@ fn stage_passed(decision: AvailabilityStageDecision) -> bool {
 }
 
 #[cfg(test)]
+#[path = "model_availability/tests.rs"]
 mod tests;

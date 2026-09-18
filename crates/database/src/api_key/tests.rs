@@ -338,18 +338,19 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
              ) VALUES (101, 1101, 'r51-acl-provider', 'R5.1 ACL Provider', 0, NULL, 1, 1);
              INSERT INTO provider_version (
                 id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
-             ) VALUES (1101, 101, 1, 'R5.1 ACL Provider', TRUE, 'QUEUE', NULL, 1);
+                credential_selection_mode, channel_type, config_structure_version, config_json, created_at
+             ) VALUES (1101, 101, 1, 'R5.1 ACL Provider', TRUE, 'QUEUE', 'OPENAI', 1,
+                '{\"base_url_override\":null,\"use_proxy\":false}', 1);
              INSERT INTO model (
                 id, provider_id, current_version_id, current_public_name, model_kind,
                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
              ) VALUES (201, 101, 1201, 'r51-acl-model', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1);
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
+                is_enabled, direct_access_enabled, created_at
              ) VALUES (
                 1201, 201, 101, 1, 'r51-acl-model', 'r51-acl-model',
-                'INHERIT_ALL', TRUE, TRUE, 1
+                TRUE, TRUE, 1
              );
              INSERT INTO logical_model (
                 id, current_version_id, current_public_name, model_kind, description,

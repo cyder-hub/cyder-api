@@ -3,33 +3,94 @@ use super::*;
 /// Validates the invariant-bearing core of the already materialized request.
 ///
 /// This intentionally borrows the existing JSON tree instead of cloning and
-/// deserializing the whole payload again. Profile-specific extension policy is
+/// deserializing the whole payload again. Channel/API extension policy is
 /// layered onto this boundary without turning unknown vendor fields into a
 /// global rejection policy.
 pub(in crate::transform) fn validate_final_generation_request(
     data: &Value,
     upstream_protocol: UpstreamProtocol,
-    profile_type: &UpstreamProfileType,
+    channel_api: &ChannelApiIdentity,
 ) -> Result<(), FinalRequestValidationError> {
-    validate_final_generation_request_for_downstream(data, None, upstream_protocol, profile_type)
+    validate_final_generation_request_for_downstream(data, None, upstream_protocol, channel_api)
 }
 
 pub(in crate::transform) fn validate_final_generation_request_for_downstream(
     data: &Value,
     downstream_protocol: Option<DownstreamProtocol>,
     upstream_protocol: UpstreamProtocol,
-    profile_type: &UpstreamProfileType,
+    channel_api: &ChannelApiIdentity,
 ) -> Result<(), FinalRequestValidationError> {
+    let api = channel_api
+        .definition()
+        .map_err(|_| FinalRequestValidationError {
+            path: "$",
+            reason: "API is not defined for this channel",
+        })?;
+    if api.operation != cyder_domain::enums::RequestOperation::Generation
+        || api.request_contract.wire_protocol() != upstream_protocol
+    {
+        return Err(FinalRequestValidationError {
+            path: "$",
+            reason: "API does not match the target generation contract",
+        });
+    }
     if !data.is_object() {
         return Err(FinalRequestValidationError {
             path: "$",
             reason: "must be a JSON object",
         });
     }
+    let target_protocol = match upstream_protocol {
+        UpstreamProtocol::Openai => DownstreamProtocol::Openai,
+        UpstreamProtocol::Responses => DownstreamProtocol::Responses,
+        UpstreamProtocol::Anthropic => DownstreamProtocol::Anthropic,
+        UpstreamProtocol::Gemini => DownstreamProtocol::Gemini,
+    };
+    controls::validate_known_message_shapes(target_protocol, data)?;
+
+    // Only code-owned protocol control positions are inspected. Tool arguments,
+    // JSON Schema properties and user JSON are never recursively filtered.
+    let controls: &[&str] = match api.request_contract {
+        cyder_domain::channel::ApiRequestContractId::ChatCompletions => &[
+            "/temperature",
+            "/top_p",
+            "/n",
+            "/max_tokens",
+            "/max_completion_tokens",
+            "/logit_bias",
+        ],
+        cyder_domain::channel::ApiRequestContractId::Responses => {
+            &["/temperature", "/top_p", "/max_output_tokens"]
+        }
+        cyder_domain::channel::ApiRequestContractId::AnthropicMessages => {
+            &["/temperature", "/top_p", "/top_k", "/max_tokens"]
+        }
+        cyder_domain::channel::ApiRequestContractId::GeminiGenerateContent => &[
+            "/generationConfig/temperature",
+            "/generationConfig/topP",
+            "/generationConfig/topK",
+            "/generationConfig/maxOutputTokens",
+        ],
+        _ => unreachable!("generation operation was validated above"),
+    };
+    for control in controls {
+        if let Some(value) = data.pointer(control).filter(|value| !value.is_null()) {
+            cyder_domain::channel::validate_channel_parameter_value(
+                channel_api.channel_type,
+                api.request_contract,
+                control,
+                value,
+            )
+            .map_err(|violation| FinalRequestValidationError {
+                path: violation.target,
+                reason: "violates a known channel parameter constraint",
+            })?;
+        }
+    }
 
     match upstream_protocol {
         UpstreamProtocol::Openai => {
-            crate::transform::providers::openai::validate_openai_target_request(data, profile_type)
+            crate::transform::providers::openai::validate_openai_target_request(data, channel_api)
                 .map_err(|error| FinalRequestValidationError {
                     path: error.path,
                     reason: error.reason,

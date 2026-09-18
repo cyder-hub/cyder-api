@@ -56,7 +56,8 @@ interface FilterDraft {
   apiKeyId: string;
   providerId: string;
   modelId: string;
-  sourceId: string;
+  channelType: string;
+  apiId: string;
   logicalModelId: string;
   requestedNamespace: string;
   requestedVariant: string;
@@ -79,7 +80,8 @@ const draft = reactive<FilterDraft>({
   apiKeyId: "ALL",
   providerId: "ALL",
   modelId: "ALL",
-  sourceId: "ALL",
+  channelType: "ALL",
+  apiId: "ALL",
   logicalModelId: "ALL",
   requestedNamespace: "ALL",
   requestedVariant: "ALL",
@@ -103,7 +105,8 @@ function hydrate(state: CostRouteState): void {
   draft.apiKeyId = state.filters.api_key_id ? String(state.filters.api_key_id) : "ALL";
   draft.providerId = state.filters.provider_id ? String(state.filters.provider_id) : "ALL";
   draft.modelId = state.filters.model_id ? String(state.filters.model_id) : "ALL";
-  draft.sourceId = state.filters.source_id ? String(state.filters.source_id) : "ALL";
+  draft.channelType = state.filters.channel_type ?? "ALL";
+  draft.apiId = state.filters.api_id ?? "ALL";
   draft.logicalModelId = state.filters.logical_model_id
     ? String(state.filters.logical_model_id)
     : "ALL";
@@ -150,9 +153,18 @@ const providerOptions = computed(() =>
 const modelOptions = computed(() =>
   facetOptions(props.facets?.facets.models ?? [], props.state.filters.model_id),
 );
-const sourceOptions = computed(() =>
-  facetOptions(props.facets?.facets.sources ?? [], props.state.filters.source_id),
-);
+const channelTypeOptions = computed(() => [
+  allOption.value,
+  ...Array.from(new Set((props.facets?.facets.channel_apis ?? []).map((item) => item.channel_type)))
+    .map((value) => ({ value, label: value })),
+]);
+const channelApiOptions = computed(() => [
+  allOption.value,
+  ...Array.from(new Set((props.facets?.facets.channel_apis ?? [])
+    .filter((item) => draft.channelType === "ALL" || item.channel_type === draft.channelType)
+    .map((item) => item.api_id)))
+    .map((value) => ({ value, label: value })),
+]);
 const logicalModelOptions = computed(() => {
   const values = props.facets?.facets.logical_models ?? [];
   const current = props.state.filters.logical_model_id;
@@ -299,7 +311,8 @@ function apply(): void {
     api_key_id: optionalId(draft.apiKeyId),
     provider_id: optionalId(draft.providerId),
     model_id: optionalId(draft.modelId),
-    source_id: optionalId(draft.sourceId),
+    channel_type: optionalClosed(draft.channelType),
+    api_id: optionalClosed(draft.apiId),
     logical_model_id: optionalId(draft.logicalModelId),
     requested_model_namespace: optionalClosed(draft.requestedNamespace),
     requested_model_variant: optionalClosed(draft.requestedVariant),
@@ -330,7 +343,8 @@ function reset(): void {
       api_key_id: undefined,
       provider_id: undefined,
       model_id: undefined,
-      source_id: undefined,
+      channel_type: undefined,
+      api_id: undefined,
       logical_model_id: undefined,
       requested_model_namespace: undefined,
       requested_model_variant: undefined,
@@ -409,7 +423,8 @@ function applyPreset(days: number): void {
       <CostFilterSelect id="cost-api-key" v-model="draft.apiKeyId" :label="t('costPage.filter.apiKey')" :options="apiKeyOptions" :disabled="disabled || loading" />
       <CostFilterSelect id="cost-provider" v-model="draft.providerId" :label="t('costPage.filter.provider')" :options="providerOptions" :disabled="disabled || loading" />
       <CostFilterSelect id="cost-model" v-model="draft.modelId" :label="t('costPage.filter.model')" :options="modelOptions" :disabled="disabled || loading" />
-      <CostFilterSelect id="cost-source" v-model="draft.sourceId" :label="t('costPage.filter.source')" :options="sourceOptions" :disabled="disabled || loading" />
+      <CostFilterSelect id="cost-channel-type" v-model="draft.channelType" :label="t('costPage.filter.channelType')" :options="channelTypeOptions" :disabled="disabled || loading" />
+      <CostFilterSelect id="cost-channel-api" v-model="draft.apiId" :label="t('costPage.filter.channelApi')" :options="channelApiOptions" :disabled="disabled || loading" />
       <CostFilterSelect id="cost-logical-model" v-model="draft.logicalModelId" :label="t('costPage.filter.logicalModel')" :options="logicalModelOptions" :disabled="disabled || loading" />
     </div>
 

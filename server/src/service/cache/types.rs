@@ -4,10 +4,8 @@ use bincode::{Decode, Encode};
 // reducing memory footprint and improving cache performance.
 
 use cyder_database::request_patch::RequestPatchVariantAggregate;
-use cyder_domain::enums::{
-    Action, BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RuleScope,
-    UpstreamProfileType,
-};
+use cyder_domain::channel::{ChannelConfig, ChannelCredentialForm, ChannelType};
+use cyder_domain::enums::{Action, BillingMode, ModelKind, ProviderApiKeyMode, RuleScope};
 use cyder_domain::logical_model::LogicalPublicNameEntry;
 use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 use serde::{Deserialize, Serialize, de};
@@ -46,13 +44,6 @@ pub struct CacheApiKey {
     pub acl_rules: Vec<CacheApiKeyAclRule>,
 }
 
-/// Source binding frozen into the model cache snapshot.
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheModelSourceBinding {
-    pub source_id: i64,
-    pub is_default: bool,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheModelRateCardBinding {
     pub rate_card_id: i64,
@@ -69,8 +60,6 @@ pub struct CacheModel {
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
     pub billing_mode: BillingMode,
-    pub source_selection_mode: String,
-    pub source_bindings: Vec<CacheModelSourceBinding>,
     pub rate_card_binding: Option<CacheModelRateCardBinding>,
     pub is_enabled: bool,
     pub is_direct_access_enabled: bool,
@@ -268,55 +257,17 @@ impl CachePublishedVersionSnapshot {
 }
 
 /// Cached provider with only essential fields
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheProvider {
     pub id: i64,
     pub version_id: i64,
     pub provider_key: String,
     pub name: String,
     pub provider_api_key_mode: ProviderApiKeyMode,
+    pub channel_type: ChannelType,
+    pub config_structure_version: u32,
+    pub channel_config: ChannelConfig,
     pub is_enabled: bool,
-    pub upstream_sources: Vec<CacheUpstreamSource>,
-}
-
-/// Immutable execution entry nested under a cached logical provider.
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheUpstreamSource {
-    pub id: i64,
-    pub version_id: i64,
-    pub profile_type: UpstreamProfileType,
-    pub reported_cost_profile: ReportedCostProfile,
-    pub base_url: String,
-    pub use_proxy: bool,
-    pub chat_completions_enabled: Option<bool>,
-    pub chat_completions_path_override: Option<String>,
-    pub embeddings_enabled: Option<bool>,
-    pub embeddings_path_override: Option<String>,
-    pub rerank_enabled: Option<bool>,
-    pub rerank_path_override: Option<String>,
-    pub is_enabled: bool,
-    pub is_default: bool,
-}
-
-impl From<&cyder_domain::provider::SourceAggregate> for CacheUpstreamSource {
-    fn from(source: &cyder_domain::provider::SourceAggregate) -> Self {
-        Self {
-            id: source.root.id,
-            version_id: source.current.id,
-            profile_type: source.root.profile_type,
-            reported_cost_profile: source.current.reported_cost_profile,
-            base_url: source.current.base_url.clone(),
-            use_proxy: source.current.use_proxy,
-            chat_completions_enabled: source.current.chat_completions_enabled,
-            chat_completions_path_override: source.current.chat_completions_path_override.clone(),
-            embeddings_enabled: source.current.embeddings_enabled,
-            embeddings_path_override: source.current.embeddings_path_override.clone(),
-            rerank_enabled: source.current.rerank_enabled,
-            rerank_path_override: source.current.rerank_path_override.clone(),
-            is_enabled: source.current.is_enabled,
-            is_default: false,
-        }
-    }
 }
 
 /// Cached aggregate catalog used by `/models` style listing endpoints
@@ -336,6 +287,7 @@ pub struct CacheModelsCatalog {
 pub struct CacheProviderKey {
     pub id: i64,
     pub provider_id: i64,
+    pub credential_form: ChannelCredentialForm,
     pub key_prefix: String,
     pub key_last4: String,
     pub secret_ciphertext: Vec<u8>,
@@ -390,7 +342,8 @@ pub(crate) fn catalog_request_patch_variant(
     CatalogRequestPatchVariant {
         id: aggregate.variant.id,
         version_id: aggregate.variant.current_version_id,
-        source_id: aggregate.variant.source_id,
+        provider_id: aggregate.variant.provider_id,
+        request_contract: aggregate.variant.request_contract,
         model_id: aggregate.variant.model_id,
         suffix: aggregate.variant.current_suffix,
         enabled: aggregate.variant.is_enabled,
@@ -516,15 +469,6 @@ impl CacheModel {
             model_name: db.current.public_name.clone(),
             model_kind: db.root.model_kind,
             billing_mode: db.root.billing_mode,
-            source_selection_mode: db.current.source_selection_mode.clone(),
-            source_bindings: db
-                .bindings
-                .iter()
-                .map(|binding| CacheModelSourceBinding {
-                    source_id: binding.source_id,
-                    is_default: binding.is_default,
-                })
-                .collect(),
             rate_card_binding: db.root.current_rate_card_id.map(|rate_card_id| {
                 CacheModelRateCardBinding {
                     rate_card_id,
@@ -554,13 +498,17 @@ impl From<&cyder_domain::logical_model::VersionedLogicalModelAggregate> for Cach
 #[cfg(test)]
 mod tests {
     use super::{
-        CacheModel, CacheModelRateCardBinding, CacheModelSourceBinding,
-        CachePricingAdjustmentEntry, CachePricingAdjustmentTimeline, CachePublishedVersionRef,
+        CacheModel, CacheModelRateCardBinding, CachePricingAdjustmentEntry,
+        CachePricingAdjustmentTimeline, CacheProvider, CachePublishedVersionRef,
         CachePublishedVersionSnapshot, CacheRateCardTimeline,
+    };
+    use cyder_domain::channel::{
+        CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig,
     };
     use cyder_domain::cost::rate_card::{
         PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1, ValidatedPricingPayloadV1,
     };
+    use cyder_domain::enums::ProviderApiKeyMode;
     use cyder_domain::usage::UsageMeter;
 
     #[test]
@@ -609,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_model_roundtrip_preserves_source_selection_snapshot() {
+    fn cache_model_roundtrip_preserves_channel_owned_execution_snapshot() {
         let model = CacheModel {
             id: 1,
             version_id: 11,
@@ -618,11 +566,6 @@ mod tests {
             real_model_name: Some("real-model".to_string()),
             model_kind: cyder_domain::enums::ModelKind::Chat,
             billing_mode: cyder_domain::enums::BillingMode::Metered,
-            source_selection_mode: "EXPLICIT".to_string(),
-            source_bindings: vec![CacheModelSourceBinding {
-                source_id: 3,
-                is_default: true,
-            }],
             rate_card_binding: Some(CacheModelRateCardBinding {
                 rate_card_id: 4,
                 revision: 5,
@@ -637,6 +580,30 @@ mod tests {
                 .expect("cache model should decode");
 
         assert_eq!(decoded, model);
+        assert_eq!(consumed, encoded.len());
+    }
+
+    #[test]
+    fn cache_provider_roundtrip_contains_channel_config_and_no_source_graph() {
+        let provider = CacheProvider {
+            id: 2,
+            version_id: 12,
+            provider_key: "openai".to_string(),
+            name: "OpenAI".to_string(),
+            provider_api_key_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://example.test/v1".to_string()),
+                use_proxy: true,
+            }),
+            is_enabled: true,
+        };
+        let encoded = bincode::encode_to_vec(&provider, bincode::config::standard()).unwrap();
+        let (decoded, consumed) =
+            bincode::decode_from_slice::<CacheProvider, _>(&encoded, bincode::config::standard())
+                .unwrap();
+        assert_eq!(decoded, provider);
         assert_eq!(consumed, encoded.len());
     }
 
@@ -727,6 +694,7 @@ impl From<cyder_database::provider::ProviderApiKeySelection> for CacheProviderKe
         Self {
             id: db.id,
             provider_id: db.provider_id,
+            credential_form: db.credential_form,
             key_prefix: db.key_prefix,
             key_last4: db.key_last4,
             secret_ciphertext,
@@ -745,16 +713,10 @@ impl From<&cyder_domain::provider::ProviderCatalogAggregate> for CacheProvider {
             provider_key: db.root.provider_key.clone(),
             name: db.current.name.clone(),
             provider_api_key_mode: db.current.credential_selection_mode.clone(),
+            channel_type: db.current.channel_type,
+            config_structure_version: db.current.config_structure_version,
+            channel_config: db.current.channel_config.clone(),
             is_enabled: db.current.is_enabled,
-            upstream_sources: db
-                .sources
-                .iter()
-                .map(CacheUpstreamSource::from)
-                .map(|mut source| {
-                    source.is_default = db.current.default_source_id == Some(source.id);
-                    source
-                })
-                .collect(),
         }
     }
 }

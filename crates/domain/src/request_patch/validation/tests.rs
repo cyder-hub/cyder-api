@@ -1,4 +1,26 @@
 use super::*;
+
+#[test]
+fn utility_contract_and_retired_source_dtos_are_rejected() {
+    let utility = RequestPatchVariantInput {
+        provider_id: 10,
+        request_contract: ApiRequestContractId::OpenaiEmbeddings,
+        model_id: None,
+        suffix: Some("fast".into()),
+        enabled: false,
+        expose_in_models: false,
+        rules: vec![],
+    };
+    assert!(normalize_variant_input(&utility).is_err());
+    assert!(
+        serde_json::from_value::<RequestPatchVariantInput>(serde_json::json!({
+            "source_id": 10, "model_id": null, "suffix": "fast", "enabled": false,
+            "expose_in_models": false, "rules": []
+        }))
+        .is_err()
+    );
+}
+use crate::channel::ApiRequestContractId;
 use serde_json::{Value, json};
 
 fn rule(
@@ -281,7 +303,8 @@ fn rule_input_deserialization_preserves_explicit_json_null_for_set() {
 #[test]
 fn variant_shape_requires_rules_for_base_and_source_suffix() {
     let base = RequestPatchVariantInput {
-        source_id: 1,
+        provider_id: 1,
+        request_contract: ApiRequestContractId::ChatCompletions,
         model_id: None,
         suffix: None,
         enabled: true,

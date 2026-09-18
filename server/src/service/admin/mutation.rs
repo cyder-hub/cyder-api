@@ -43,8 +43,8 @@ pub enum AdminCatalogInvalidation {
     ProviderApiKeys {
         provider_id: i64,
     },
-    RequestPatchSource {
-        source_id: i64,
+    RequestPatchProvider {
+        provider_id: i64,
     },
     Model {
         id: i64,
@@ -77,7 +77,7 @@ impl AdminCatalogInvalidation {
             Self::ModelsCatalog => "models_catalog",
             Self::Provider { .. } => "provider",
             Self::ProviderApiKeys { .. } => "provider_api_keys",
-            Self::RequestPatchSource { .. } => "request_patch_source",
+            Self::RequestPatchProvider { .. } => "request_patch_provider",
             Self::Model { .. } => "model",
             Self::ApiKeyId { .. } => "api_key_id",
             Self::ApiKeyHash { .. } => "api_key_hash",
@@ -92,7 +92,7 @@ impl AdminCatalogInvalidation {
         match self {
             Self::ModelsCatalog
             | Self::Provider { .. }
-            | Self::RequestPatchSource { .. }
+            | Self::RequestPatchProvider { .. }
             | Self::Model { .. }
             | Self::RequestPatchModel { .. } => true,
             Self::ProviderApiKeys { .. }
@@ -110,9 +110,7 @@ pub(crate) enum AdminModelsCatalogWriter {
     Provider { provider_id: i64 },
     ModelCreate { provider_id: i64 },
     Model { model_id: i64 },
-    Source { provider_id: i64 },
-    ModelSourceConfig { model_id: i64 },
-    RequestPatchSource { source_id: i64 },
+    RequestPatchProvider { provider_id: i64 },
     RequestPatchModel { model_id: i64 },
     ModelRateCardGovernance { model_id: i64 },
     LogicalModelCreate,
@@ -124,9 +122,7 @@ impl AdminModelsCatalogWriter {
         match self {
             Self::Provider { .. } => "provider",
             Self::ModelCreate { .. } | Self::Model { .. } => "model",
-            Self::Source { .. } => "source",
-            Self::ModelSourceConfig { .. } => "model_source_config",
-            Self::RequestPatchSource { .. } => "request_patch_source",
+            Self::RequestPatchProvider { .. } => "request_patch_provider",
             Self::RequestPatchModel { .. } => "request_patch_model",
             Self::ModelRateCardGovernance { .. } => "model_rate_card_governance",
             Self::LogicalModelCreate | Self::LogicalModel { .. } => "logical_model",
@@ -135,21 +131,21 @@ impl AdminModelsCatalogWriter {
 
     pub fn invalidation(self) -> AdminCatalogInvalidation {
         match self {
-            Self::Provider { provider_id }
-            | Self::ModelCreate { provider_id }
-            | Self::Source { provider_id } => AdminCatalogInvalidation::Provider {
-                id: provider_id,
-                key: None,
-            },
-            Self::Model { model_id }
-            | Self::ModelSourceConfig { model_id }
-            | Self::ModelRateCardGovernance { model_id } => AdminCatalogInvalidation::Model {
-                id: model_id,
-                name: None,
-                previous_name: None,
-            },
-            Self::RequestPatchSource { source_id } => {
-                AdminCatalogInvalidation::RequestPatchSource { source_id }
+            Self::Provider { provider_id } | Self::ModelCreate { provider_id } => {
+                AdminCatalogInvalidation::Provider {
+                    id: provider_id,
+                    key: None,
+                }
+            }
+            Self::RequestPatchProvider { provider_id } => {
+                AdminCatalogInvalidation::RequestPatchProvider { provider_id }
+            }
+            Self::Model { model_id } | Self::ModelRateCardGovernance { model_id } => {
+                AdminCatalogInvalidation::Model {
+                    id: model_id,
+                    name: None,
+                    previous_name: None,
+                }
             }
             Self::RequestPatchModel { model_id } => {
                 AdminCatalogInvalidation::RequestPatchModel { model_id }
@@ -454,10 +450,8 @@ impl AdminMutationRunner {
                     .invalidate_provider_api_keys(*provider_id)
                     .await
             }
-            AdminCatalogInvalidation::RequestPatchSource { source_id } => {
-                self.catalog
-                    .invalidate_request_patch_source(*source_id)
-                    .await
+            AdminCatalogInvalidation::RequestPatchProvider { provider_id } => {
+                self.catalog.invalidate_provider(*provider_id, None).await
             }
             AdminCatalogInvalidation::Model {
                 id,
@@ -541,9 +535,7 @@ mod tests {
             AdminModelsCatalogWriter::Provider { provider_id: 1 },
             AdminModelsCatalogWriter::ModelCreate { provider_id: 1 },
             AdminModelsCatalogWriter::Model { model_id: 1 },
-            AdminModelsCatalogWriter::Source { provider_id: 1 },
-            AdminModelsCatalogWriter::ModelSourceConfig { model_id: 1 },
-            AdminModelsCatalogWriter::RequestPatchSource { source_id: 1 },
+            AdminModelsCatalogWriter::RequestPatchProvider { provider_id: 1 },
             AdminModelsCatalogWriter::RequestPatchModel { model_id: 1 },
             AdminModelsCatalogWriter::ModelRateCardGovernance { model_id: 1 },
             AdminModelsCatalogWriter::LogicalModelCreate,
@@ -562,9 +554,7 @@ mod tests {
                 "provider",
                 "model",
                 "model",
-                "source",
-                "model_source_config",
-                "request_patch_source",
+                "request_patch_provider",
                 "request_patch_model",
                 "model_rate_card_governance",
                 "logical_model",
@@ -575,7 +565,7 @@ mod tests {
         let affected = [
             AdminCatalogInvalidation::ModelsCatalog,
             AdminCatalogInvalidation::Provider { id: 1, key: None },
-            AdminCatalogInvalidation::RequestPatchSource { source_id: 1 },
+            AdminCatalogInvalidation::RequestPatchProvider { provider_id: 1 },
             AdminCatalogInvalidation::Model {
                 id: 1,
                 name: None,
@@ -709,7 +699,7 @@ mod tests {
             tokio::spawn(async move {
                 runner
                     .run_models_catalog_write(
-                        AdminModelsCatalogWriter::RequestPatchSource { source_id: 93 },
+                        AdminModelsCatalogWriter::RequestPatchProvider { provider_id: 93 },
                         async move {
                             started.notify_one();
                             resume.notified().await;
@@ -747,14 +737,14 @@ mod tests {
             tokio::spawn(async move {
                 runner
                     .run_models_catalog_write(
-                        AdminModelsCatalogWriter::Source { provider_id: 94 },
+                        AdminModelsCatalogWriter::Provider { provider_id: 94 },
                         async move {
                             started.notify_one();
                             resume.notified().await;
                             Ok::<_, &'static str>(94_i64)
                         },
                         |_| true,
-                        |id| ModelsCatalogCommittedResource::new("upstream_source", *id, None),
+                        |id| ModelsCatalogCommittedResource::new("provider", *id, None),
                     )
                     .await
             })

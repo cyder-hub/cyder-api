@@ -21,8 +21,8 @@ use crate::service::admin::lifecycle::LifecycleAdminService;
 use cyder_domain::logical_model::lifecycle::LIFECYCLE_CONTRACT_VERSION;
 
 const CURRENT_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-const POSTGRES_SMOKE_DATABASE: &str = "cyder_r1_migration_smoke";
+const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+const POSTGRES_SMOKE_DATABASE: &str = "cyder_schema_test";
 
 type SecretTuple = (
     Option<Vec<u8>>,
@@ -532,16 +532,18 @@ async fn api_key_admin_acl_update_owns_fence_recovery_and_publishes_logical_rule
              ) VALUES (85001, 185001, 'r51-admin-acl-provider', 'R5.1 Admin ACL Provider', 0, NULL, 1, 1);
              INSERT INTO provider_version (
                 id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
-             ) VALUES (185001, 85001, 1, 'R5.1 Admin ACL Provider', TRUE, 'QUEUE', NULL, 1);
+                credential_selection_mode, created_at, channel_type,
+                config_structure_version, config_json
+             ) VALUES (185001, 85001, 1, 'R5.1 Admin ACL Provider', TRUE, 'QUEUE', 1,
+                'OPENAI_COMPATIBLE', 1, json_object('base_url', 'https://acl.example/v1', 'use_proxy', json('false')));
              INSERT INTO model (
                 id, provider_id, current_version_id, current_public_name, model_kind,
                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
              ) VALUES (85002, 85001, 185002, 'r51-admin-acl-target', 'CHAT', 'METERED', NULL, 0, NULL, 1, 1);
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
-             ) VALUES (185002, 85002, 85001, 1, 'r51-admin-acl-target', 'r51-admin-acl-target', 'INHERIT_ALL', TRUE, TRUE, 1);
+                is_enabled, direct_access_enabled, created_at
+             ) VALUES (185002, 85002, 85001, 1, 'r51-admin-acl-target', 'r51-admin-acl-target', TRUE, TRUE, 1);
              INSERT INTO logical_model (
                 id, current_version_id, current_public_name, model_kind, description,
                 revision, deleted_at, created_at, updated_at
@@ -731,16 +733,18 @@ async fn late_acl_create_and_replace_cannot_commit_after_lifecycle_delete() {
              ) VALUES (86001, 186001, 'acl-barrier-provider', 'ACL Barrier Provider', 0, NULL, 1, 1);
              INSERT INTO provider_version (
                 id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
-             ) VALUES (186001, 86001, 1, 'ACL Barrier Provider', TRUE, 'QUEUE', NULL, 1);
+                credential_selection_mode, created_at, channel_type,
+                config_structure_version, config_json
+             ) VALUES (186001, 86001, 1, 'ACL Barrier Provider', TRUE, 'QUEUE', 1,
+                'OPENAI_COMPATIBLE', 1, json_object('base_url', 'https://acl-barrier.example/v1', 'use_proxy', json('false')));
              INSERT INTO model (
                 id, provider_id, current_version_id, current_public_name, model_kind,
                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
              ) VALUES (86002, 86001, 186002, 'acl-barrier-model', 'CHAT', 'FREE', NULL, 0, NULL, 1, 1);
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
-             ) VALUES (186002, 86002, 86001, 1, 'acl-barrier-model', 'acl-barrier-model', 'INHERIT_ALL', TRUE, TRUE, 1);
+                is_enabled, direct_access_enabled, created_at
+             ) VALUES (186002, 86002, 86001, 1, 'acl-barrier-model', 'acl-barrier-model', TRUE, TRUE, 1);
              INSERT INTO logical_model (
                 id, current_version_id, current_public_name, model_kind, description,
                 revision, deleted_at, created_at, updated_at

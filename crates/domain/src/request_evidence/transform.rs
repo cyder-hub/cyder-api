@@ -1,6 +1,33 @@
 use serde::{Deserialize, Serialize};
 use strum_macros::EnumString;
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, EnumString,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+pub enum TransformSegmentV3 {
+    Request,
+    NonStreamResponse,
+    StreamResponse,
+}
+
+impl TransformSegmentV3 {
+    pub const ALL: [Self; 3] = [Self::Request, Self::NonStreamResponse, Self::StreamResponse];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "REQUEST",
+            Self::NonStreamResponse => "NON_STREAM_RESPONSE",
+            Self::StreamResponse => "STREAM_RESPONSE",
+        }
+    }
+
+    pub(super) const fn is_response(self) -> bool {
+        matches!(self, Self::NonStreamResponse | Self::StreamResponse)
+    }
+}
+
 pub(crate) const TRANSFORM_DIAGNOSTIC_LIMIT: usize = 32;
 
 #[derive(
@@ -242,6 +269,7 @@ pub enum TransformReasonCode {
     UsageSnapshotRegressed,
     UsageOverflow,
     StreamEventTypeMismatch,
+    StrictSchemaConstraintNotPortable,
 }
 
 impl TransformReasonCode {
@@ -301,6 +329,7 @@ impl TransformReasonCode {
             Self::UsageSnapshotRegressed => "usage_snapshot_regressed",
             Self::UsageOverflow => "usage_overflow",
             Self::StreamEventTypeMismatch => "stream_event_type_mismatch",
+            Self::StrictSchemaConstraintNotPortable => "strict_schema_constraint_not_portable",
         }
     }
 }
@@ -325,5 +354,33 @@ impl TransformFailureOrigin {
             Self::TargetEncoding => "target_encoding",
             Self::InternalInvariant => "internal_invariant",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_schema_reason_has_stable_bounded_wire_and_log_names() {
+        let reason = TransformReasonCode::StrictSchemaConstraintNotPortable;
+        assert_eq!(reason.as_str(), "strict_schema_constraint_not_portable");
+        assert_eq!(
+            serde_json::to_value(reason).unwrap(),
+            serde_json::json!("STRICT_SCHEMA_CONSTRAINT_NOT_PORTABLE")
+        );
+        assert_eq!(
+            serde_json::from_value::<TransformReasonCode>(serde_json::json!(
+                "STRICT_SCHEMA_CONSTRAINT_NOT_PORTABLE"
+            ))
+            .unwrap(),
+            reason
+        );
+        assert_eq!(
+            "STRICT_SCHEMA_CONSTRAINT_NOT_PORTABLE"
+                .parse::<TransformReasonCode>()
+                .unwrap(),
+            reason
+        );
     }
 }

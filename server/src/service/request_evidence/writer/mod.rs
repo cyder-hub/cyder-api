@@ -26,13 +26,13 @@ use cyder_database::{
 };
 
 use super::{
-    EvidenceDrainReport, EvidenceErrorCategory, EvidenceFlushReport, EvidenceGapReason,
-    EvidenceGapSample, EvidenceSubmissionOutcome, EvidenceWriterLifecycle, EvidenceWriterSnapshot,
-    RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence, VersionedEvidenceEnvelope,
+    EvidenceDrainReport, EvidenceEnvelopeV15, EvidenceErrorCategory, EvidenceFlushReport,
+    EvidenceGapReason, EvidenceGapSample, EvidenceSubmissionOutcome, EvidenceWriterLifecycle,
+    EvidenceWriterSnapshot, RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence,
 };
 
 #[cfg(test)]
-use super::{EvidenceEnvelopeV11, EvidenceEnvelopeValidationError, RequestRecord};
+use super::{EvidenceEnvelopeValidationError, RequestRecord};
 
 mod admission;
 mod barrier;
@@ -315,13 +315,8 @@ impl EvidenceWriter {
     #[cfg(test)]
     pub(crate) fn submit(&self, record: RequestRecord) -> bool {
         let sequence = self.next_sequence();
-        let request_id = record.request_id.clone();
-        let envelope = match EvidenceEnvelopeV11::try_new(
-            request_id.clone(),
-            record,
-            Vec::new(),
-            Vec::new(),
-        ) {
+        let request_id = record.request_id().clone();
+        let envelope = match cyder_database::request_record::terminal_envelope_fixture(record) {
             Ok(envelope) => envelope,
             Err(error) => {
                 let reason = envelope_error_reason(&error);
@@ -335,13 +330,13 @@ impl EvidenceWriter {
                 return false;
             }
         };
-        self.admit_detached(sequence, envelope.into()).accepted()
+        self.admit_detached(sequence, envelope).accepted()
     }
 
     #[cfg(test)]
     pub(crate) async fn admit_envelope<E>(&self, envelope: E) -> EvidenceAdmissionResult
     where
-        E: Into<VersionedEvidenceEnvelope>,
+        E: Into<EvidenceEnvelopeV15>,
     {
         let submission = EvidenceSubmission::new(self.next_sequence(), envelope);
         self.admit_submission(submission).await
@@ -350,7 +345,7 @@ impl EvidenceWriter {
     async fn admit(
         &self,
         sequence: SubmissionSequence,
-        envelope: VersionedEvidenceEnvelope,
+        envelope: EvidenceEnvelopeV15,
         resources: SubmissionResources,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
@@ -431,7 +426,7 @@ impl EvidenceWriter {
     fn admit_detached(
         &self,
         sequence: SubmissionSequence,
-        envelope: VersionedEvidenceEnvelope,
+        envelope: EvidenceEnvelopeV15,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
         let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {

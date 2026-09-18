@@ -32,22 +32,6 @@ export function buildRateCardCostLocation(
   );
 }
 
-export function costSourceAnchor(sourceId: number): string {
-  return `cost-source-${sourceId}`;
-}
-
-export function buildProviderSourceLocation(
-  providerId: number,
-  sourceId: number,
-) {
-  return {
-    name: "ProviderEdit",
-    params: { id: providerId },
-    query: { tab: "sources" },
-    hash: `#${costSourceAnchor(sourceId)}`,
-  };
-}
-
 export function buildRecordCostLocation(requestId: string) {
   return {
     name: "Record",

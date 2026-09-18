@@ -8,7 +8,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import type { ModelSummaryItem } from "@/services/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import ModelBillingCell from "./ModelBillingCell.vue";
-import { sourceProfileLabel } from "@/pages/provider-edit/composables/sourceProfileContract";
 
 defineProps<{
   models: ModelSummaryItem[];
@@ -16,7 +15,6 @@ defineProps<{
 }>();
 defineEmits<{
   open: [id: number];
-  test: [model: ModelSummaryItem];
 }>();
 
 const { t } = useI18n();
@@ -36,9 +34,9 @@ const { t } = useI18n();
           <TooltipProvider :delay-duration="180"><ModelBillingCell :model="model" /></TooltipProvider>
         </div>
         <div class="flex items-center justify-between gap-3">
-          <span class="text-muted-foreground">{{ t("modelPage.table.sourceConfig") }}</span>
-          <Badge :variant="model.source_config.source_selection_mode === 'INHERIT_ALL' ? 'secondary' : 'outline'">
-            {{ model.source_config.source_selection_mode === "INHERIT_ALL" ? t("modelPage.allSources") : model.source_config.bindings.map((source) => sourceProfileLabel(source.profile_type)).join(", ") }}
+          <span class="text-muted-foreground">{{ t("modelPage.table.channel") }}</span>
+          <Badge :variant="model.channel.executable ? 'secondary' : 'outline'">
+            {{ t(`providerEditPage.channel.types.${model.channel.channel_type}`) }}
           </Badge>
         </div>
         <div v-if="logicalNamesByModelId.get(model.id)?.length" class="flex items-center justify-between gap-3">
@@ -54,7 +52,6 @@ const { t } = useI18n();
       </div>
 
       <template #actions>
-        <Button variant="ghost" size="sm" @click="$emit('test', model)">{{ t("modelPage.actions.test") }}</Button>
         <Button variant="ghost" size="sm" @click="$emit('open', model.id)">{{ t("common.edit") }}</Button>
       </template>
     </MobileCrudCard>

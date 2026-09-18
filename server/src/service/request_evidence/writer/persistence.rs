@@ -4,7 +4,7 @@ use super::*;
 pub(super) trait EvidencePersister: Send + Sync {
     async fn persist(
         &self,
-        envelope: &VersionedEvidenceEnvelope,
+        envelope: &EvidenceEnvelopeV15,
     ) -> Result<PersistOutcome, EvidencePersistenceError>;
 }
 
@@ -16,7 +16,7 @@ pub(super) struct RepositoryEvidencePersister {
 impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
         &self,
-        envelope: &VersionedEvidenceEnvelope,
+        envelope: &EvidenceEnvelopeV15,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         RequestRecordRepository::persist_envelope(self.database.as_ref(), envelope).await
     }
@@ -87,15 +87,15 @@ pub(super) async fn process_submission(
                 let context = RequestRecordPersistedContext {
                     request_record_id,
                     request_id: request_id.clone(),
-                    api_key_id: envelope.request_record().api_key.id,
-                    completed_at: envelope.request_record().timing.completed_at,
+                    api_key_id: envelope.request_record().api_key().id,
+                    completed_at: envelope.request_record().timing().completed_at,
                     credit_account,
                     #[cfg(test)]
-                    final_error_stage: (envelope.request_record().outcome.status
+                    final_error_stage: (envelope.request_record().outcome().status
                         != cyder_domain::enums::RequestRecordStatus::Success)
-                        .then_some(envelope.request_record().outcome.stage),
+                        .then_some(envelope.request_record().outcome().stage),
                     #[cfg(test)]
-                    response_visibility: envelope.request_record().outcome.visibility,
+                    response_visibility: envelope.request_record().outcome().visibility,
                 };
                 crate::debug_event!(
                     "persistence.request_record_inserted",

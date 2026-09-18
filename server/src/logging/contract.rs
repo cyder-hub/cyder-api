@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use cyder_domain::channel::ChannelApiIdentity;
 use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
     RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
@@ -16,13 +17,14 @@ use crate::service::metrics::process::{
 #[cfg(test)]
 use super::test_observer::TestEventObserver;
 
-pub(crate) const REQUEST_IDENTITY_FIELDS: [&str; 7] = [
+pub(crate) const REQUEST_IDENTITY_FIELDS: [&str; 8] = [
     "request_id",
     "api_key_id",
     "logical_model_id",
     "provider_id",
     "model_id",
-    "upstream_source_id",
+    "channel_type",
+    "channel_api_id",
     "provider_api_key_id",
 ];
 
@@ -38,7 +40,8 @@ const OPTIONAL_REQUEST_IDENTITIES: &[&str] = &[
     "logical_model_id",
     "provider_id",
     "model_id",
-    "upstream_source_id",
+    "channel_type",
+    "channel_api_id",
     "provider_api_key_id",
 ];
 
@@ -62,10 +65,10 @@ const PLAN_SELECTED_REQUIRED: &[&str] = &[
     "api_key_id",
     "provider_id",
     "model_id",
-    "upstream_source_id",
+    "channel_type",
+    "channel_api_id",
     "operation",
     "resolution_namespace",
-    "source_profile_type",
     "downstream_protocol",
     "upstream_protocol",
     "selection_reason",
@@ -85,7 +88,8 @@ const TRANSFORM_SUMMARY_REQUIRED: &[&str] = &[
     "api_key_id",
     "provider_id",
     "model_id",
-    "upstream_source_id",
+    "channel_type",
+    "channel_api_id",
     "segment",
     "downstream_protocol",
     "upstream_protocol",
@@ -107,7 +111,8 @@ const TRANSFORM_FAILURE_REQUIRED: &[&str] = &[
     "api_key_id",
     "provider_id",
     "model_id",
-    "upstream_source_id",
+    "channel_type",
+    "channel_api_id",
     "segment",
     "downstream_protocol",
     "upstream_protocol",
@@ -141,7 +146,8 @@ const PROXY_ERROR_OPTIONAL: &[&str] = &[
     "logical_model_id",
     "provider_id",
     "model_id",
-    "upstream_source_id",
+    "channel_type",
+    "channel_api_id",
     "provider_api_key_id",
     "timeout_phase",
     "upstream_status",
@@ -168,7 +174,8 @@ const REQUEST_COMPLETED_OPTIONAL: &[&str] = &[
     "logical_model_id",
     "provider_id",
     "model_id",
-    "upstream_source_id",
+    "channel_type",
+    "channel_api_id",
     "provider_api_key_id",
     "operation",
     "requested_response_mode",
@@ -293,7 +300,7 @@ pub(crate) struct ExecutionTargetIdentity {
     logical_model_id: Option<i64>,
     provider_id: i64,
     model_id: i64,
-    upstream_source_id: i64,
+    channel_api: ChannelApiIdentity,
 }
 
 impl ExecutionTargetIdentity {
@@ -301,19 +308,18 @@ impl ExecutionTargetIdentity {
         logical_model_id: Option<i64>,
         provider_id: i64,
         model_id: i64,
-        upstream_source_id: i64,
+        channel_api: ChannelApiIdentity,
     ) -> Result<Self, IdentityAttachError> {
         if let Some(logical_model_id) = logical_model_id {
             positive_id(logical_model_id)?;
         }
         positive_id(provider_id)?;
         positive_id(model_id)?;
-        positive_id(upstream_source_id)?;
         Ok(Self {
             logical_model_id,
             provider_id,
             model_id,
-            upstream_source_id,
+            channel_api,
         })
     }
 
@@ -329,8 +335,8 @@ impl ExecutionTargetIdentity {
         self.model_id
     }
 
-    pub(crate) const fn upstream_source_id(self) -> i64 {
-        self.upstream_source_id
+    pub(crate) const fn channel_api(self) -> ChannelApiIdentity {
+        self.channel_api
     }
 }
 
@@ -638,15 +644,11 @@ impl RequestObservationContext {
         logical_model_id: Option<i64>,
         provider_id: i64,
         model_id: i64,
-        upstream_source_id: i64,
+        channel_api: ChannelApiIdentity,
     ) -> Result<IdentityAttachOutcome, IdentityAttachError> {
-        let identity = ExecutionTargetIdentity::try_new(
-            logical_model_id,
-            provider_id,
-            model_id,
-            upstream_source_id,
-        )
-        .inspect_err(|error| self.log_identity_rejection("execution_target", *error))?;
+        let identity =
+            ExecutionTargetIdentity::try_new(logical_model_id, provider_id, model_id, channel_api)
+                .inspect_err(|error| self.log_identity_rejection("execution_target", *error))?;
         attach_once(&self.execution_target, identity)
             .inspect_err(|error| self.log_identity_rejection("execution_target", *error))
     }
@@ -674,8 +676,12 @@ impl RequestObservationContext {
             fields.push(("provider_id", identity.provider_id().to_string()));
             fields.push(("model_id", identity.model_id().to_string()));
             fields.push((
-                "upstream_source_id",
-                identity.upstream_source_id().to_string(),
+                "channel_type",
+                identity.channel_api().channel_type.as_str().to_string(),
+            ));
+            fields.push((
+                "channel_api_id",
+                identity.channel_api().api_id.as_str().to_string(),
             ));
         }
         if let Some(identity) = self.provider_credential_identity() {
@@ -696,12 +702,12 @@ impl RequestObservationContext {
             return false;
         }
 
-        let provider_source = self
+        let provider_api = self
             .execution_target_identity()
-            .map(|identity| (identity.provider_id(), identity.upstream_source_id()));
+            .map(|identity| (identity.provider_id(), identity.channel_api()));
         best_effort_process_metrics(&self.process_metrics, || {
             self.process_metrics
-                .record_proxy_completion(facts, provider_source);
+                .record_proxy_completion(facts, provider_api);
         });
         best_effort_process_metrics(&self.process_metrics, || {
             self.process_metrics
@@ -787,6 +793,7 @@ mod tests {
     use std::sync::Arc;
 
     use axum::http::HeaderMap;
+    use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
 
     use super::*;
     use crate::{
@@ -805,6 +812,11 @@ mod tests {
         (observation, observer)
     }
 
+    const OPENAI_CHAT_API: ChannelApiIdentity = ChannelApiIdentity {
+        channel_type: ChannelType::Openai,
+        api_id: ChannelApiId::ChatCompletions,
+    };
+
     #[test]
     fn identity_snapshots_require_positive_ids_and_are_monotonic() {
         let (context, observer) = observed_context();
@@ -822,7 +834,7 @@ mod tests {
             Err(IdentityAttachError::Conflict)
         );
         assert_eq!(
-            context.attach_execution_target(Some(21), 31, 41, 51),
+            context.attach_execution_target(Some(21), 31, 41, OPENAI_CHAT_API),
             Ok(IdentityAttachOutcome::Attached)
         );
         assert_eq!(
@@ -842,7 +854,8 @@ mod tests {
                 ("logical_model_id", "21".to_string()),
                 ("provider_id", "31".to_string()),
                 ("model_id", "41".to_string()),
-                ("upstream_source_id", "51".to_string()),
+                ("channel_type", "OPENAI".to_string()),
+                ("channel_api_id", "chat_completions".to_string()),
                 ("provider_api_key_id", "61".to_string()),
             ]
         );
@@ -860,7 +873,7 @@ mod tests {
     fn direct_execution_target_omits_logical_model_identity() {
         let (context, _) = observed_context();
         context
-            .attach_execution_target(None, 31, 41, 51)
+            .attach_execution_target(None, 31, 41, OPENAI_CHAT_API)
             .expect("direct identity should attach");
 
         let fields = context.identity_fields();
@@ -919,7 +932,7 @@ mod tests {
             observer,
         );
         context
-            .attach_execution_target(Some(21), 31, 41, 51)
+            .attach_execution_target(Some(21), 31, 41, OPENAI_CHAT_API)
             .expect("execution target should attach");
         let facts = RequestCompletionFacts {
             request_status: RequestRecordStatus::Error,
@@ -963,13 +976,13 @@ mod tests {
             )
         );
         assert!(body.contains(
-            "cyder_api_provider_source_requests_total{provider_id=\"31\",source_id=\"51\",result=\"error\"} 1"
+            "cyder_api_provider_channel_api_requests_total{provider_id=\"31\",channel_type=\"OPENAI\",api_id=\"chat_completions\",result=\"error\"} 1"
         ));
         assert!(body.contains(
-            "cyder_api_provider_source_errors_total{provider_id=\"31\",source_id=\"51\",error_code=\"upstream_service_error\"} 1"
+            "cyder_api_provider_channel_api_errors_total{provider_id=\"31\",channel_type=\"OPENAI\",api_id=\"chat_completions\",error_code=\"upstream_service_error\"} 1"
         ));
         assert!(body.contains(
-            "cyder_api_provider_source_request_duration_seconds_count{provider_id=\"31\",source_id=\"51\"} 1"
+            "cyder_api_provider_channel_api_request_duration_seconds_count{provider_id=\"31\",channel_type=\"OPENAI\",api_id=\"chat_completions\"} 1"
         ));
     }
 

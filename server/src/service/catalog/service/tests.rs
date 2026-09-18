@@ -1,15 +1,22 @@
 use super::{CatalogService, select_catalog_cache_backend_status};
 use crate::config::CacheBackendType;
 use crate::service::cache::repository::FailingCacheRepository;
-use cyder_database::TestDatabase;
-use cyder_database::model::ModelRepository;
-use cyder_database::provider::{NewProvider, NewUpstreamSource, ProviderRepository};
+use cyder_database::provider::{
+    BootstrapProviderInput, NewProviderApiKey, ProviderApiKeyRepository, ProviderRepository,
+    ProviderVersionedRepository,
+};
 use cyder_database::rate_card::{PricingAdjustmentWriter, RateCardV1Repository, RateCardV1Writer};
+use cyder_database::{StoredSecretEnvelope, TestDatabase};
+use cyder_domain::channel::{
+    CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
+    KnownApiRootConfig,
+};
 use cyder_domain::cost::rate_card::{
     CurrencyCode, PRICING_SCHEMA_VERSION, PriceBandV1, PriceItemV1, PriceProfileV1,
     PricingAdjustmentV1, PricingPayloadV1, RateCardRootV1, ValidatedPricingPayloadV1,
 };
-use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode};
+use cyder_domain::provider::ProviderVersionDraft;
 use cyder_domain::usage::UsageMeter;
 use std::sync::Arc;
 
@@ -32,44 +39,46 @@ fn catalog_backend_selection_is_explicit_about_redis_fallback() {
     assert!(available.fallback_reason.is_none());
 }
 
+#[test]
+fn catalog_cache_namespace_reads_only_r101_and_explicitly_retires_r53() {
+    assert_eq!(super::CATALOG_CACHE_SCHEMA_PREFIX, "r101:");
+    assert!(
+        super::RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r53:"),
+        "the old r53 namespace must be cleanup-only"
+    );
+    assert!(!super::RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r101:"));
+}
+
 async fn seed_model(database: &TestDatabase) -> i64 {
-    ProviderRepository::create(
+    ProviderRepository::bootstrap(
         database,
-        &NewProvider {
-            id: 6_101,
+        &BootstrapProviderInput {
+            provider_id: 6_101,
             provider_key: "catalog-provider".to_string(),
             name: "Catalog Provider".to_string(),
-            is_enabled: true,
-            created_at: 1,
-            updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://catalog.example.com/v1".to_string()),
+                use_proxy: false,
+            }),
+            credential_form: ChannelCredentialForm::ApiKey,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            credential_id: 6_102,
+            credential_description: None,
+            key_prefix: "test".to_string(),
+            key_last4: "test".to_string(),
+            encrypted_secret: StoredSecretEnvelope::new(vec![1, 2], vec![3; 24], 1, "a".repeat(64)),
+            secret_hmac: "b".repeat(64),
+            model_name: "catalog-model".to_string(),
+            real_model_name: None,
+            model_kind: ModelKind::Chat,
+            billing_mode: BillingMode::Free,
         },
-        &NewUpstreamSource {
-            id: 6_102,
-            provider_id: 6_101,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://catalog.example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
-        },
-    )
-    .await
-    .unwrap();
-    ModelRepository::create(
-        database,
-        6_101,
-        "catalog-model",
-        None,
-        ModelKind::Chat,
-        BillingMode::Free,
-        true,
     )
     .await
     .unwrap()
+    .created_model
     .id
 }
 
@@ -217,4 +226,74 @@ async fn timeline_cache_failure_degrades_to_database_resolution() {
         .await
         .unwrap();
     assert_eq!(resolved.winner.unwrap().id(), 6_401);
+}
+
+#[tokio::test]
+async fn catalog_and_credential_fences_publish_future_snapshots_without_mutating_inflight_arcs() {
+    let database = TestDatabase::new_sqlite_default("catalog-channel-fences.sqlite").await;
+    seed_model(&database).await;
+    let catalog = CatalogService::new(database.runtime(), true).await;
+    catalog.reload().await;
+
+    let in_flight_catalog = catalog.get_models_catalog().await.unwrap();
+    assert_eq!(in_flight_catalog.providers[0].name, "Catalog Provider");
+    let fence = catalog.begin_models_catalog_mutation().await;
+    assert!(catalog.trusted_models_catalog_snapshot().await.is_err());
+    let before = ProviderVersionedRepository::get(&database, 6_101)
+        .await
+        .unwrap();
+    ProviderVersionedRepository::update_provider(
+        &database,
+        6_101,
+        before.root.revision,
+        6_103,
+        before.root.updated_at.saturating_add(1),
+        ProviderVersionDraft {
+            name: "Catalog Provider Edited".to_string(),
+            is_enabled: before.current.is_enabled,
+            credential_selection_mode: before.current.credential_selection_mode,
+            channel_type: before.current.channel_type,
+            config_structure_version: before.current.config_structure_version,
+            channel_config: before.current.channel_config,
+        },
+        before.root.balance_query_config,
+    )
+    .await
+    .unwrap();
+    catalog
+        .finish_models_catalog_mutation_committed(
+            fence,
+            super::ModelsCatalogCommittedResource::new("provider", 6_101, Some(1)),
+        )
+        .await
+        .unwrap();
+    let future_catalog = catalog.get_models_catalog().await.unwrap();
+    assert_eq!(future_catalog.providers[0].name, "Catalog Provider Edited");
+    assert_eq!(in_flight_catalog.providers[0].name, "Catalog Provider");
+    assert!(!Arc::ptr_eq(&in_flight_catalog, &future_catalog));
+
+    let in_flight_credentials = catalog.get_provider_api_keys(6_101).await.unwrap();
+    ProviderApiKeyRepository::insert(
+        &database,
+        &NewProviderApiKey {
+            id: 6_104,
+            provider_id: 6_101,
+            credential_form: ChannelCredentialForm::ApiKey,
+            description: Some("rotated".to_string()),
+            key_prefix: "next".to_string(),
+            key_last4: "next".to_string(),
+            encrypted_secret: StoredSecretEnvelope::new(vec![4, 5], vec![6; 24], 1, "c".repeat(64)),
+            secret_hmac: "d".repeat(64),
+            is_enabled: true,
+            created_at: 2,
+            updated_at: 2,
+        },
+    )
+    .await
+    .unwrap();
+    catalog.invalidate_provider_api_keys(6_101).await.unwrap();
+    let future_credentials = catalog.get_provider_api_keys(6_101).await.unwrap();
+    assert_eq!(in_flight_credentials.len(), 1);
+    assert_eq!(future_credentials.len(), 2);
+    assert!(!Arc::ptr_eq(&in_flight_credentials, &future_credentials));
 }

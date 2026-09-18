@@ -379,37 +379,29 @@ domain. Preserve the browser's real Origin, keep Manager UI/API same-origin,
 and do not infer authorization from Host or forwarding headers. This repository
 does not provide or validate an Nginx/Caddy configuration.
 
-## Portable V2 cutover and rollback
+## R10.1 in-place schema upgrade and rollback
 
-Portable Config moves a six-module configuration allowlist; it is not a
-database, Artifact, identity, or business-history backup. Use only a V2 export
-for current operations. See [Portable Config](portable-config.md) for the wire
-and domain contract; this deployment procedure intentionally excludes its
-historical V1 migration flow.
+Ordinary Portable Config import and export are unavailable during Channel
+development and return authenticated `503 PORTABLE_CONFIG_UNAVAILABLE`; see
+[Portable Config](portable-config.md). Do not use an old Portable package for
+an R10.1 cutover.
 
-1. Export a V2 package in the old Manager UI. Retain its passphrase separately.
-2. Gracefully stop the old environment. Retain the old image, YAML/JWT/encryption
-   keys, database, Redis location, and Local root or MinIO Bucket unchanged.
-3. Prepare a separate new data directory and new SQLite file, or a separate new
-   PostgreSQL database, plus a new Local root or MinIO Bucket. Do not reuse any
-   old/new database or Artifact location.
-4. Start the new empty environment, create a new Manager through Web Bootstrap,
-   then Inspect and Preview the V2 package in the Portable Config page.
-5. Apply the same package/passphrase and verify `APPLIED_RESTART_REQUIRED`.
-   Before restart, readiness and all Proxy dispatch must reject new work.
-6. Gracefully restart the new environment and verify activation is `ACTIVE`,
-   six-module aggregate counts match, a restored Key authenticates, and one
-   restored `FREE` model request succeeds.
-7. Stop the new environment before rollback. Restore the exact old
-   image+YAML/Secrets+database+Redis+Artifact combination, then start only the
-   old instance. Changing only the image tag while opening the new database is
-   not rollback.
+Startup upgrades only the exact complete R9.9 terminal schema in place. The
+upgrade transaction preserves Manager authentication, downstream API Keys and
+quota state, Rate Cards, FX inputs, and Credit account state. It removes the
+retired Provider/Source/Model/Logical/Patch graph, API Key ACL entries that
+refer to that graph, and old request/evidence/Usage/Cost/Metric/Artifact facts
+that cannot truthfully satisfy the R10.1 Channel and Evidence contracts.
 
-New API Keys are enabled with `ALLOW`, empty ACL, unlimited quotas, and a
-zero-balance account; set required ACLs, quotas, and funds before public
-exposure. Portable does not move startup YAML, Manager identity/session/TOTP,
-request/Usage/Cost/Artifact/Metrics history, ACL/quota counters, balances,
-ledger, or FX.
+Stop all application writers and take a native database backup before the
+first R10.1 startup. After upgrade, rebuild Providers, Models, Channel
+configuration, Patch, ACL, and pricing bindings before exposing proxy traffic.
+Because the old Artifact facts are removed, the startup reconciler can treat
+their Local/S3 objects as orphaned and delete them. Back up the Artifact
+namespace too when rollback or historical payload recovery must remain possible.
+Rollback requires stopping R10.1 and restoring the pre-upgrade database with
+the matching old image and configuration; the migration is not downgraded in
+place.
 
 ## Data and backup responsibility
 

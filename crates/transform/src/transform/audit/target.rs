@@ -1,4 +1,5 @@
 use super::*;
+use crate::transform::unified::UnifiedToolResultPart;
 
 fn push_kind(kinds: &mut Vec<TransformValueKind>, kind: TransformValueKind) {
     if !kinds.contains(&kind) {
@@ -100,6 +101,48 @@ pub(in crate::transform) fn audit_target_request(
     target: UpstreamProtocol,
     request: &UnifiedRequest,
 ) {
+    if request.items.is_empty() {
+        for message in &request.messages {
+            for part in &message.content {
+                if let UnifiedContentPart::ToolResult(result) = part {
+                    audit_tool_result_media(target, &result.output);
+                }
+            }
+        }
+    } else {
+        for item in &request.items {
+            match item {
+                UnifiedItem::FunctionCallOutput(output) => {
+                    audit_tool_result_media(target, &output.output)
+                }
+                UnifiedItem::Message(message) => {
+                    for part in &message.content {
+                        if let UnifiedContentPart::ToolResult(result) = part {
+                            audit_tool_result_media(target, &result.output);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if target != UpstreamProtocol::Anthropic
+        && request.content_items().iter().any(|item| match item {
+            UnifiedItem::FunctionCallOutput(output) => matches!(output.output, UnifiedToolResultOutput::Error { .. }),
+            UnifiedItem::Message(message) => message.content.iter().any(|part| matches!(part,
+                UnifiedContentPart::ToolResult(result) if matches!(result.output, UnifiedToolResultOutput::Error { .. })
+            )),
+            _ => false,
+        })
+    {
+        // The explicit Anthropic error flag has no equivalent control on these
+        // wires. Serializing an `error` business key cannot preserve provenance.
+        record_rejection(
+            TransformPhase::RequestEncode,
+            TransformSemanticUnit::ToolResult,
+            TransformReasonCode::UnsupportedContent,
+        );
+    }
     for kind in collect_request_kinds(request) {
         if target == UpstreamProtocol::Gemini && kind == TransformValueKind::ImageUrl {
             // Gemini inline image data URLs are classified from their source value below.
@@ -398,14 +441,14 @@ pub(in crate::transform) fn audit_target_request(
             .as_deref()
             .is_some_and(|tools| tools.iter().any(|tool| tool.function.strict == Some(true)))
     {
-        record_minor_mapping(
+        record_rejection(
             TransformPhase::RequestEncode,
             TransformSemanticUnit::ToolDefinitions,
             TransformReasonCode::ToolStrictnessNotPortable,
         );
     }
     if target == UpstreamProtocol::Gemini && request.parallel_tool_calls.is_some() {
-        record_minor_mapping(
+        record_rejection(
             TransformPhase::RequestEncode,
             TransformSemanticUnit::ToolDefinitions,
             TransformReasonCode::ParallelToolPolicyNotPortable,
@@ -578,10 +621,10 @@ pub(in crate::transform) fn audit_target_request(
             record_minor_reasoning_mapping(TransformPhase::RequestEncode);
         } else if target == UpstreamProtocol::Gemini {
             if effort == UnifiedReasoningEffort::Xhigh {
-                record_minor_mapping(
+                record_rejection(
                     TransformPhase::RequestEncode,
                     TransformSemanticUnit::ReasoningContent,
-                    TransformReasonCode::ReasoningEffortClampedToHigh,
+                    TransformReasonCode::UnsupportedReasoning,
                 );
             }
         } else if !matches!(
@@ -598,6 +641,20 @@ pub(in crate::transform) fn audit_target_request(
 
     if let Some(structured_output) = request.structured_output.as_ref() {
         match (target, structured_output) {
+            (
+                UpstreamProtocol::Gemini,
+                UnifiedStructuredOutput::JsonSchema {
+                    schema,
+                    strict: true,
+                    ..
+                },
+            ) if !crate::transform::structured::gemini_strict_schema_is_portable(schema) => {
+                record_rejection(
+                    TransformPhase::RequestEncode,
+                    TransformSemanticUnit::StructuredOutput,
+                    TransformReasonCode::StrictSchemaConstraintNotPortable,
+                );
+            }
             (UpstreamProtocol::Anthropic, UnifiedStructuredOutput::JsonSchema { schema, .. })
                 if schema.is_object() =>
             {
@@ -767,6 +824,98 @@ pub(in crate::transform) fn audit_target_request(
             TransformSemanticUnit::Metadata,
             TransformReasonCode::SyntheticCorrelationId,
         );
+    }
+}
+
+fn audit_tool_result_media(target: UpstreamProtocol, output: &UnifiedToolResultOutput) {
+    let single = match output {
+        UnifiedToolResultOutput::File { filename, file_url } => vec![UnifiedToolResultPart::File {
+            filename: filename.clone(),
+            file_url: file_url.clone(),
+        }],
+        UnifiedToolResultOutput::Image {
+            image_url,
+            file_url,
+        } => vec![UnifiedToolResultPart::Image {
+            image_url: image_url.clone(),
+            file_url: file_url.clone(),
+        }],
+        _ => Vec::new(),
+    };
+    let parts = match output {
+        UnifiedToolResultOutput::Content { parts } => parts.as_slice(),
+        _ => single.as_slice(),
+    };
+    let has_media = parts.iter().any(|part| {
+        matches!(
+            part,
+            UnifiedToolResultPart::File { .. } | UnifiedToolResultPart::Image { .. }
+        )
+    });
+    if has_media && target == UpstreamProtocol::Openai {
+        record_rejection(
+            TransformPhase::RequestEncode,
+            TransformSemanticUnit::ToolResult,
+            TransformReasonCode::UnsupportedContent,
+        );
+    }
+    if target != UpstreamProtocol::Anthropic {
+        return;
+    }
+    if has_media
+        && parts
+            .iter()
+            .any(|part| matches!(part, UnifiedToolResultPart::Json { .. }))
+    {
+        record_rejection(
+            TransformPhase::RequestEncode,
+            TransformSemanticUnit::ToolResult,
+            TransformReasonCode::UnsupportedContent,
+        );
+    }
+    for part in parts {
+        let url = match part {
+            UnifiedToolResultPart::Image {
+                image_url,
+                file_url,
+            } => image_url.as_deref().or(file_url.as_deref()),
+            UnifiedToolResultPart::File { file_url, .. } => file_url.as_deref(),
+            _ => continue,
+        };
+        let valid = match part {
+            UnifiedToolResultPart::Image {
+                image_url,
+                file_url,
+            } => {
+                !(image_url.is_some() && file_url.is_some() && image_url != file_url)
+                    && url.is_some_and(is_valid_image_reference)
+            }
+            UnifiedToolResultPart::File { .. } => url.is_some_and(|url| {
+                crate::transform::media::is_valid_http_url(url)
+                    || parse_base64_data_url(url).is_some_and(|data| {
+                        data.mime_type == "application/pdf"
+                            && crate::transform::media::is_valid_base64(data.data)
+                    })
+            }),
+            _ => unreachable!("matched media"),
+        };
+        if !valid {
+            record_rejection(
+                TransformPhase::RequestEncode,
+                TransformSemanticUnit::ToolResult,
+                TransformReasonCode::UnsupportedContent,
+            );
+        }
+        if url
+            .and_then(parse_base64_data_url)
+            .is_some_and(|data| data.has_parameters)
+        {
+            record_minor_drop_with_reason(
+                TransformPhase::RequestEncode,
+                TransformSemanticUnit::Metadata,
+                TransformReasonCode::MediaDataUrlParametersNotPortable,
+            );
+        }
     }
 }
 

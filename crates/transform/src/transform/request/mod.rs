@@ -16,7 +16,10 @@ use super::{
     TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformResult,
     TransformSafeSummary, TransformSemanticUnit,
 };
-use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
+use cyder_domain::channel::ChannelApiIdentity;
+#[cfg(test)]
+use cyder_domain::channel::{ChannelApiId, ChannelType};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinalRequestValidationError {
@@ -50,12 +53,15 @@ fn require_non_empty_string(
 }
 
 mod anthropic;
+mod assessment;
+mod controls;
 mod openai;
 mod responses;
 mod transform;
 mod validation;
 
 use anthropic::*;
+pub use assessment::{GenerationLossLevel, GenerationRequestAssessment, assess_generation_request};
 use openai::*;
 use responses::*;
 pub(in crate::transform) use transform::{finalize_request_data, transform_request_data};

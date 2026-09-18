@@ -41,7 +41,7 @@ paths:
   /ai/manager/api/cost-analysis/query:
     post:
       operationId: queryCostAnalysis
-      description: Returns coverage-only cross-currency analysis or exact single-currency money, trend, ranking, gap, and reported-cost comparison results.
+      description: Returns coverage-only cross-currency analysis or exact single-currency money, trend, ranking, and gap results.
       x-cyder-error-codes: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436, 1517, 1518, 1521]
       requestBody:
         required: true
@@ -243,7 +243,7 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/ExportPreviewEnvelope" } } }
     CsvExportSuccess:
       description: Fully spooled UTF-8 CSV attachment with RFC-compatible quoting and spreadsheet formula guards
-      x-cyder-csv-columns: [request_id, cost_event_at_ms, cost_event_at_utc, received_at_ms, received_at_utc, completed_at_ms, completed_at_utc, api_key_id, api_key_name, api_key_prefix, api_key_last4, provider_id, provider_name, source_id, source_name, model_id, model_public_name, requested_model_namespace, requested_model_variant, requested_model_full_name, requested_model_base_name, requested_model_suffix, logical_model_bucket_kind, logical_model_id, logical_model_public_name, logical_model_version_id, logical_model_version_no, logical_model_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, token_uncached_input_quantity, token_uncached_input_source, token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity, token_cache_read_source, token_output_quantity, token_output_source, request_count_quantity, request_count_source, image_input_count_quantity, image_input_count_source, image_output_count_quantity, image_output_count_source, reasoning_output_tokens_quantity, reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source, image_output_tokens_quantity, image_output_tokens_source, rating_status, context_state, rate_card_id, rate_card_version_id, selected_price_profile, pricing_adjustment_id, local_currency_code, calculated_amount_picos, known_subtotal_amount_picos, usd_coverage, usd_amount_picos, usd_capture_source, issues_json, reported_profile, reported_state, reported_currency_code, reported_amount_picos, comparison_state, comparison_reason, difference_amount_picos]
+      x-cyder-csv-columns: [request_id, cost_event_at_ms, cost_event_at_utc, received_at_ms, received_at_utc, completed_at_ms, completed_at_utc, api_key_id, api_key_name, api_key_prefix, api_key_last4, provider_id, provider_name, channel_type, api_id, model_id, model_public_name, requested_model_namespace, requested_model_variant, requested_model_full_name, requested_model_base_name, requested_model_suffix, logical_model_bucket_kind, logical_model_id, logical_model_public_name, logical_model_version_id, logical_model_version_no, logical_model_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, token_uncached_input_quantity, token_uncached_input_source, token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity, token_cache_read_source, token_output_quantity, token_output_source, request_count_quantity, request_count_source, image_input_count_quantity, image_input_count_source, image_output_count_quantity, image_output_count_source, reasoning_output_tokens_quantity, reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source, image_output_tokens_quantity, image_output_tokens_source, rating_status, context_state, rate_card_id, rate_card_version_id, selected_price_profile, pricing_adjustment_id, local_currency_code, calculated_amount_picos, known_subtotal_amount_picos, usd_coverage, usd_amount_picos, usd_capture_source, issues_json]
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
         Content-Disposition:
@@ -401,8 +401,8 @@ components:
     RatingStatus: { type: string, enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE] }
     RatingContextState: { type: string, enum: [RESOLVED, MISSING_BINDING, MISSING_EFFECTIVE_VERSION, RESOLUTION_FAILED] }
     SelectedPriceProfile: { type: string, enum: [STANDARD, PERIODIC_ALTERNATE] }
-    ReportedCostProfile: { type: string, enum: [NONE, OPENROUTER_USAGE_COST_USD] }
-    ReportedCostState: { type: string, enum: [ABSENT, REPORTED, INVALID] }
+    ChannelType: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE] }
+    ChannelApiId: { type: string, enum: [responses, chat_completions, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank] }
     UsdCostCoverage: { type: string, enum: [COMPLETE, PARTIAL] }
     UsdCaptureSource: { type: string, enum: [REALTIME, HISTORICAL_BACKFILL] }
     ProjectionMode: { type: string, enum: [READY, REBUILDING, REBUILD_FAILED] }
@@ -413,18 +413,16 @@ components:
     KnownCostContributionKind: { type: string, enum: [COMPLETE_RATED, PARTIALLY_RATED_KNOWN, RATING_FAILED_KNOWN] }
     RequestedModelNamespace: { type: string, enum: [DIRECT, LOGICAL, UNKNOWN] }
     RequestedModelVariant: { type: string, enum: [BASE, SUFFIX, UNKNOWN] }
-    TopDimension: { type: string, enum: [PROVIDER, MODEL, API_KEY, SOURCE, LOGICAL_MODEL] }
+    TopDimension: { type: string, enum: [PROVIDER, MODEL, API_KEY, CHANNEL_API, LOGICAL_MODEL] }
     GapCode:
       type: string
-      enum: [RATING_EVIDENCE_MISSING, USAGE_EVIDENCE_MISSING, MISSING_BINDING, MISSING_EFFECTIVE_VERSION, MISSING_USAGE, MISSING_PRICE, TIER_BASIS_UNAVAILABLE, OVERFLOW, CONTEXT_RESOLUTION_FAILED, INTERNAL_RATING_FAILURE, REPORTED_COST_MISSING, REPORTED_COST_INVALID, REPORTED_CURRENCY_MISMATCH, PROJECTION_INTEGRITY]
+      enum: [RATING_EVIDENCE_MISSING, USAGE_EVIDENCE_MISSING, MISSING_BINDING, MISSING_EFFECTIVE_VERSION, MISSING_USAGE, MISSING_PRICE, TIER_BASIS_UNAVAILABLE, OVERFLOW, CONTEXT_RESOLUTION_FAILED, INTERNAL_RATING_FAILURE, PROJECTION_INTEGRITY]
     UsageMeter:
       type: string
       enum: [token.uncached_input, token.cache_write, token.cache_read, token.output, request.count, image.input_count, image.output_count]
     UsageDetail:
       type: string
       enum: [reasoning_output_tokens, image_input_tokens, image_output_tokens]
-    ReportedComparisonState: { type: string, enum: [NOT_CONFIGURED, NOT_COMPARABLE, COMPARABLE] }
-    ReportedComparisonReason: { type: string, enum: [PRODUCER_NOT_CONFIGURED, REPORTED_COST_MISSING, REPORTED_COST_INVALID, LOCAL_COST_NOT_RATED, LOCAL_CURRENCY_UNAVAILABLE, CURRENCY_MISMATCH, COMPARABLE] }
     RebuildStartOutcome: { type: string, enum: [STARTED] }
     CostAnalysisFilter:
       type: object
@@ -433,7 +431,8 @@ components:
         api_key_id: { type: [integer, "null"], format: int64, minimum: 1 }
         provider_id: { type: [integer, "null"], format: int64, minimum: 1 }
         model_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        source_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        channel_type: { oneOf: [{ $ref: "#/components/schemas/ChannelType" }, { type: "null" }] }
+        api_id: { oneOf: [{ $ref: "#/components/schemas/ChannelApiId" }, { type: "null" }] }
         logical_model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         requested_model_namespace: { oneOf: [{ $ref: "#/components/schemas/RequestedModelNamespace" }, { type: "null" }] }
         requested_model_variant: { oneOf: [{ $ref: "#/components/schemas/RequestedModelVariant" }, { type: "null" }] }
@@ -519,15 +518,25 @@ components:
         snapshot_label: { type: string, minLength: 1 }
         exists: { type: boolean }
         request_count: { $ref: "#/components/schemas/Count" }
+    ChannelApiFacetOption:
+      type: object
+      additionalProperties: false
+      required: [provider_id, channel_type, api_id, snapshot_label, request_count]
+      properties:
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        api_id: { $ref: "#/components/schemas/ChannelApiId" }
+        snapshot_label: { type: string, minLength: 1 }
+        request_count: { $ref: "#/components/schemas/Count" }
     CostAnalysisFacets:
       type: object
       additionalProperties: false
-      required: [api_keys, providers, models, sources, logical_models, direct_request_count, unresolved_logical_request_count, unknown_namespace_request_count, currencies, unassigned_currency_request_count]
+      required: [api_keys, providers, models, channel_apis, logical_models, direct_request_count, unresolved_logical_request_count, unknown_namespace_request_count, currencies, unassigned_currency_request_count]
       properties:
         api_keys: { type: array, items: { $ref: "#/components/schemas/FacetOption" } }
         providers: { type: array, items: { $ref: "#/components/schemas/FacetOption" } }
         models: { type: array, items: { $ref: "#/components/schemas/FacetOption" } }
-        sources: { type: array, items: { $ref: "#/components/schemas/FacetOption" } }
+        channel_apis: { type: array, items: { $ref: "#/components/schemas/ChannelApiFacetOption" } }
         logical_models: { type: array, items: { $ref: "#/components/schemas/LogicalFacetOption" } }
         direct_request_count: { $ref: "#/components/schemas/Count" }
         unresolved_logical_request_count: { $ref: "#/components/schemas/Count" }
@@ -582,16 +591,6 @@ components:
         unrated_request_count: { $ref: "#/components/schemas/Count" }
         rating_failed_request_count: { $ref: "#/components/schemas/Count" }
         rating_evidence_missing_request_count: { $ref: "#/components/schemas/Count" }
-    ReportedCoverageSummary:
-      type: object
-      additionalProperties: false
-      required: [configured_request_count, valid_reported_request_count, missing_reported_request_count, invalid_reported_request_count, comparable_request_count]
-      properties:
-        configured_request_count: { $ref: "#/components/schemas/Count" }
-        valid_reported_request_count: { $ref: "#/components/schemas/Count" }
-        missing_reported_request_count: { $ref: "#/components/schemas/Count" }
-        invalid_reported_request_count: { $ref: "#/components/schemas/Count" }
-        comparable_request_count: { $ref: "#/components/schemas/Count" }
     KnownCostContribution:
       type: object
       additionalProperties: false
@@ -671,8 +670,21 @@ components:
       additionalProperties: false
       required: [dimension, id, snapshot_label, request_count, rated_request_count, known_cost_micros]
       properties:
-        dimension: { type: string, enum: [PROVIDER, MODEL, API_KEY, SOURCE] }
+        dimension: { type: string, enum: [PROVIDER, MODEL, API_KEY] }
         id: { type: integer, format: int64, minimum: 1 }
+        snapshot_label: { type: string, minLength: 1 }
+        request_count: { $ref: "#/components/schemas/Count" }
+        rated_request_count: { $ref: "#/components/schemas/Count" }
+        known_cost_micros: { $ref: "#/components/schemas/AmountMicros" }
+    ChannelApiTopRow:
+      type: object
+      additionalProperties: false
+      required: [dimension, provider_id, channel_type, api_id, snapshot_label, request_count, rated_request_count, known_cost_micros]
+      properties:
+        dimension: { type: string, const: CHANNEL_API }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        api_id: { $ref: "#/components/schemas/ChannelApiId" }
         snapshot_label: { type: string, minLength: 1 }
         request_count: { $ref: "#/components/schemas/Count" }
         rated_request_count: { $ref: "#/components/schemas/Count" }
@@ -730,6 +742,7 @@ components:
     TopRow:
       oneOf:
         - { $ref: "#/components/schemas/PhysicalTopRow" }
+        - { $ref: "#/components/schemas/ChannelApiTopRow" }
         - { $ref: "#/components/schemas/LogicalTopRow" }
       discriminator:
         propertyName: dimension
@@ -737,7 +750,7 @@ components:
           PROVIDER: "#/components/schemas/PhysicalTopRow"
           MODEL: "#/components/schemas/PhysicalTopRow"
           API_KEY: "#/components/schemas/PhysicalTopRow"
-          SOURCE: "#/components/schemas/PhysicalTopRow"
+          CHANNEL_API: "#/components/schemas/ChannelApiTopRow"
           LOGICAL_MODEL: "#/components/schemas/LogicalTopRow"
     GapDistributionRow:
       type: object
@@ -747,28 +760,16 @@ components:
         code: { $ref: "#/components/schemas/GapCode" }
         meter: { oneOf: [{ $ref: "#/components/schemas/UsageMeter" }, { type: "null" }] }
         request_count: { $ref: "#/components/schemas/Count" }
-    ReportedComparisonSummary:
-      type: object
-      additionalProperties: false
-      required: [comparable_request_count, local_cost_micros, reported_cost_micros, difference_micros, absolute_difference_micros, relative_difference_ppm]
-      properties:
-        comparable_request_count: { $ref: "#/components/schemas/Count" }
-        local_cost_micros: { $ref: "#/components/schemas/AmountMicros" }
-        reported_cost_micros: { $ref: "#/components/schemas/AmountMicros" }
-        difference_micros: { $ref: "#/components/schemas/SignedAmountMicros" }
-        absolute_difference_micros: { $ref: "#/components/schemas/AmountMicros" }
-        relative_difference_ppm: { type: [integer, "null"], format: int64, description: Signed parts-per-million difference using comparable local cost as denominator; null when that denominator is zero. }
     CostAnalysisQueryResponse:
       type: object
       additionalProperties: false
-      required: [scope, scan_count, freshness, request_coverage, rating_coverage, reported_coverage, by_currency, money, usage_meters, usage_details, trend, top, gaps, reported_comparison]
+      required: [scope, scan_count, freshness, request_coverage, rating_coverage, by_currency, money, usage_meters, usage_details, trend, top, gaps]
       properties:
         scope: { $ref: "#/components/schemas/NormalizedScope" }
         scan_count: { $ref: "#/components/schemas/Count" }
         freshness: { $ref: "#/components/schemas/ProjectionFreshness" }
         request_coverage: { $ref: "#/components/schemas/RequestCoverageSummary" }
         rating_coverage: { $ref: "#/components/schemas/RatingCoverageSummary" }
-        reported_coverage: { $ref: "#/components/schemas/ReportedCoverageSummary" }
         by_currency: { type: array, items: { $ref: "#/components/schemas/CurrencyPartitionSummary" } }
         money: { oneOf: [{ $ref: "#/components/schemas/CostMoneySummary" }, { type: "null" }] }
         usage_meters: { type: array, items: { $ref: "#/components/schemas/UsageMeterAggregate" } }
@@ -776,7 +777,6 @@ components:
         trend: { type: array, maxItems: 1000, items: { $ref: "#/components/schemas/TrendPoint" } }
         top: { type: array, items: { $ref: "#/components/schemas/TopRow" } }
         gaps: { type: array, items: { $ref: "#/components/schemas/GapDistributionRow" } }
-        reported_comparison: { oneOf: [{ $ref: "#/components/schemas/ReportedComparisonSummary" }, { type: "null" }] }
     CostAnalysisPeriodMoney:
       type: object
       additionalProperties: false
@@ -954,23 +954,6 @@ components:
         coverage: { oneOf: [{ $ref: "#/components/schemas/UsdCostCoverage" }, { type: "null" }] }
         amount_picos: { $ref: "#/components/schemas/UsdAmountPicos" }
         capture_source: { oneOf: [{ $ref: "#/components/schemas/UsdCaptureSource" }, { type: "null" }] }
-    RequestReportedCostDetail:
-      type: object
-      additionalProperties: false
-      required: [profile, state, currency_code, reported_amount_picos]
-      properties:
-        profile: { $ref: "#/components/schemas/ReportedCostProfile" }
-        state: { $ref: "#/components/schemas/ReportedCostState" }
-        currency_code: { $ref: "#/components/schemas/NullableCurrencyCode" }
-        reported_amount_picos: { $ref: "#/components/schemas/AmountPicos" }
-    RequestReportedComparisonDetail:
-      type: object
-      additionalProperties: false
-      required: [state, reason, difference_amount_picos]
-      properties:
-        state: { $ref: "#/components/schemas/ReportedComparisonState" }
-        reason: { $ref: "#/components/schemas/ReportedComparisonReason" }
-        difference_amount_picos: { $ref: "#/components/schemas/SignedAmountPicos" }
     RequestedModelIdentity:
       type: object
       additionalProperties: false
@@ -994,7 +977,7 @@ components:
     CostRequestDetail:
       type: object
       additionalProperties: false
-      required: [request_record_id, request_id, cost_event_at, received_at, completed_at, api_key_id, api_key_name, api_key_prefix, api_key_last4, requested_model, logical_model, provider_id, provider_name, provider_exists, model_id, model_public_name, model_exists, source_id, source_name, source_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, usage_meters, usage_details, local_cost, usd_cost, reported_cost, reported_comparison, gaps]
+      required: [request_record_id, request_id, cost_event_at, received_at, completed_at, api_key_id, api_key_name, api_key_prefix, api_key_last4, requested_model, logical_model, provider_id, provider_name, provider_exists, model_id, model_public_name, model_exists, channel_type, api_id, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, usage_meters, usage_details, local_cost, usd_cost, gaps]
       properties:
         request_record_id: { type: integer, format: int64, minimum: 1 }
         request_id: { type: string, format: uuid }
@@ -1013,9 +996,8 @@ components:
         model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         model_public_name: { type: [string, "null"] }
         model_exists: { type: boolean }
-        source_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        source_name: { type: [string, "null"] }
-        source_exists: { type: boolean }
+        channel_type: { oneOf: [{ $ref: "#/components/schemas/ChannelType" }, { type: "null" }] }
+        api_id: { oneOf: [{ $ref: "#/components/schemas/ChannelApiId" }, { type: "null" }] }
         downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
         upstream_protocol: { oneOf: [{ $ref: "#/components/schemas/UpstreamProtocol" }, { type: "null" }] }
         model_kind: { oneOf: [{ $ref: "#/components/schemas/ModelKind" }, { type: "null" }] }
@@ -1027,8 +1009,6 @@ components:
         usage_details: { type: array, items: { $ref: "#/components/schemas/RequestUsageDetailValue" } }
         local_cost: { $ref: "#/components/schemas/RequestLocalCostDetail" }
         usd_cost: { $ref: "#/components/schemas/RequestUsdCostDetail" }
-        reported_cost: { $ref: "#/components/schemas/RequestReportedCostDetail" }
-        reported_comparison: { $ref: "#/components/schemas/RequestReportedComparisonDetail" }
         gaps: { type: array, items: { $ref: "#/components/schemas/CostGapDetail" } }
     CostAnalysisRequestsResponse:
       type: object

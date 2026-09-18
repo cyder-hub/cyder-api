@@ -4,6 +4,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::canonical::{CanonicalJsonCodec, ContentDigest};
+use crate::channel::ApiRequestContractId;
 use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
 use crate::model::{CurrentPublicNameClaim, CurrentPublicNameOwnerKind};
 use crate::payload::MAX_REQUEST_PATCH_PAYLOAD_BYTES;
@@ -20,7 +21,8 @@ const REQUEST_PATCH_PAYLOAD_DEPTH: usize = MAX_REQUEST_PATCH_JSON_DEPTH + 3;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestPatchVariantRoot {
     pub id: i64,
-    pub source_id: i64,
+    pub provider_id: i64,
+    pub request_contract: ApiRequestContractId,
     pub model_id: Option<i64>,
     pub current_version_id: i64,
     pub current_suffix: Option<String>,
@@ -119,9 +121,8 @@ pub struct RequestPatchRulesPayload {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestPatchScopeState {
-    pub source_provider_id: i64,
+    pub provider_id: i64,
     pub model_provider_id: Option<i64>,
-    pub model_has_current_source_binding: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,7 +156,7 @@ pub enum VersionedRequestPatchError {
     RevisionConflict,
     #[error("Request Patch Root/Version ownership is invalid")]
     InvalidOwnership,
-    #[error("Request Patch Source/Model scope is invalid")]
+    #[error("Request Patch Provider/request-contract/Model scope is invalid")]
     InvalidScope,
     #[error("Request Patch rules payload is invalid")]
     InvalidRulesPayload,
@@ -293,12 +294,56 @@ impl RequestPatchRulesPayload {
 }
 
 impl VersionedRequestPatchVariant {
+    pub fn validate_mutation_plan(
+        &self,
+        plan: &RequestPatchVersionMutationPlan,
+        now: i64,
+        scope: RequestPatchScopeState,
+    ) -> Result<(), VersionedRequestPatchError> {
+        self.validate(scope)?;
+        let RequestPatchVersionMutationPlan::AppendVersion {
+            expected_revision,
+            version,
+            ..
+        } = plan
+        else {
+            return Ok(());
+        };
+        if version.variant_id != self.root.id || version.id == self.current.id {
+            return Err(VersionedRequestPatchError::InvalidOwnership);
+        }
+        let payload = validate_version(version)?;
+        let expected = self.plan_update(
+            *expected_revision,
+            version.id,
+            now,
+            RequestPatchVariantInput {
+                provider_id: self.root.provider_id,
+                request_contract: self.root.request_contract,
+                model_id: self.root.model_id,
+                suffix: version.suffix.clone(),
+                enabled: version.is_enabled,
+                expose_in_models: version.expose_in_models,
+                rules: payload
+                    .rules()
+                    .iter()
+                    .map(RequestPatchRulePayloadV1::to_input)
+                    .collect(),
+            },
+            scope,
+        )?;
+        if &expected != plan {
+            return Err(VersionedRequestPatchError::InvalidRulesPayload);
+        }
+        Ok(())
+    }
+
     pub fn validate(
         &self,
         scope: RequestPatchScopeState,
     ) -> Result<(), VersionedRequestPatchError> {
         if self.root.id <= 0
-            || self.root.source_id <= 0
+            || self.root.provider_id <= 0
             || self.root.current_version_id != self.current.id
             || self.current.variant_id != self.root.id
             || self.current.version_no <= 0
@@ -308,6 +353,10 @@ impl VersionedRequestPatchVariant {
             || self.current.created_at < 0
         {
             return Err(VersionedRequestPatchError::InvalidOwnership);
+        }
+        if self.root.provider_id != scope.provider_id || !self.root.request_contract.accepts_patch()
+        {
+            return Err(VersionedRequestPatchError::InvalidScope);
         }
         validate_scope(self.root.model_id, scope)?;
         validate_version(&self.current)?;
@@ -326,7 +375,13 @@ impl VersionedRequestPatchVariant {
         if expected_revision != self.root.revision {
             return Err(VersionedRequestPatchError::RevisionConflict);
         }
-        if input.source_id != self.root.source_id || input.model_id != self.root.model_id {
+        if new_version_id <= 0 || now < self.current.created_at {
+            return Err(VersionedRequestPatchError::InvalidOwnership);
+        }
+        if input.provider_id != self.root.provider_id
+            || input.request_contract != self.root.request_contract
+            || input.model_id != self.root.model_id
+        {
             return Err(VersionedRequestPatchError::InvalidScope);
         }
         let suffix = normalize_suffix(input.suffix.as_deref())
@@ -381,10 +436,7 @@ impl VersionedRequestPatchVariant {
         affected_models: &[RequestPatchAffectedModel],
     ) -> Result<Vec<CurrentPublicNameClaim>, VersionedRequestPatchError> {
         validate_version(&self.current)?;
-        if self.root.deleted_at.is_some()
-            || !self.current.is_enabled
-            || !self.current.expose_in_models
-        {
+        if self.root.deleted_at.is_some() || self.current.suffix.is_none() {
             return Ok(Vec::new());
         }
         let suffix = self
@@ -418,13 +470,10 @@ fn validate_scope(
     model_id: Option<i64>,
     scope: RequestPatchScopeState,
 ) -> Result<(), VersionedRequestPatchError> {
-    if scope.source_provider_id <= 0
+    if scope.provider_id <= 0
         || match model_id {
-            Some(_) => {
-                scope.model_provider_id != Some(scope.source_provider_id)
-                    || !scope.model_has_current_source_binding
-            }
-            None => scope.model_provider_id.is_some() || scope.model_has_current_source_binding,
+            Some(id) => id <= 0 || scope.model_provider_id != Some(scope.provider_id),
+            None => scope.model_provider_id.is_some(),
         }
     {
         Err(VersionedRequestPatchError::InvalidScope)
@@ -436,12 +485,14 @@ fn validate_scope(
 fn validate_version(
     version: &RequestPatchVariantVersion,
 ) -> Result<RequestPatchRulesPayload, VersionedRequestPatchError> {
-    if version.rules_schema_version != REQUEST_PATCH_RULES_SCHEMA_VERSION
+    if version.id <= 0
+        || version.variant_id <= 0
+        || version.created_at < 0
+        || version.rules_schema_version != REQUEST_PATCH_RULES_SCHEMA_VERSION
         || (version.expose_in_models && (!version.is_enabled || version.suffix.is_none()))
-        || version
-            .suffix
-            .as_deref()
-            .is_some_and(|suffix| normalize_suffix(Some(suffix)).is_err())
+        || version.suffix.as_deref().is_some_and(|suffix| {
+            normalize_suffix(Some(suffix)).ok().flatten().as_deref() != Some(suffix)
+        })
     {
         return Err(VersionedRequestPatchError::InvalidRulesPayload);
     }
@@ -465,6 +516,160 @@ fn payload_codec() -> Result<CanonicalJsonCodec, VersionedRequestPatchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_or_unexposed_suffix_reserves_name_until_explicit_delete() {
+        let mut variant = aggregate();
+        variant.current.is_enabled = false;
+        variant.current.expose_in_models = false;
+        let model = RequestPatchAffectedModel {
+            model_id: 20,
+            public_name: "chat".into(),
+        };
+        let claims = variant
+            .current_public_name_claims(&[model.clone()])
+            .unwrap();
+        assert_eq!(claims[0].public_name, "chat-tools");
+        variant.root.deleted_at = Some(2);
+        assert!(
+            variant
+                .current_public_name_claims(&[model])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn update_cannot_rebind_instance_or_request_contract() {
+        let variant = aggregate();
+        let input = RequestPatchVariantInput {
+            provider_id: 10,
+            request_contract: ApiRequestContractId::ChatCompletions,
+            model_id: Some(20),
+            suffix: Some("tools".into()),
+            enabled: true,
+            expose_in_models: true,
+            rules: rules(),
+        };
+        let mut foreign = input.clone();
+        foreign.provider_id = 11;
+        assert_eq!(
+            variant.plan_update(3, 101, 2, foreign, scope()),
+            Err(VersionedRequestPatchError::InvalidScope)
+        );
+        let mut foreign = input;
+        foreign.request_contract = ApiRequestContractId::Responses;
+        assert_eq!(
+            variant.plan_update(3, 101, 2, foreign, scope()),
+            Err(VersionedRequestPatchError::InvalidScope)
+        );
+    }
+
+    #[test]
+    fn mutation_plan_recomputes_version_revision_identity_timestamp_and_canonical_rules() {
+        let current = aggregate();
+        let valid = current
+            .plan_update(
+                3,
+                101,
+                2,
+                RequestPatchVariantInput {
+                    provider_id: 10,
+                    request_contract: ApiRequestContractId::ChatCompletions,
+                    model_id: Some(20),
+                    suffix: Some("next".into()),
+                    enabled: true,
+                    expose_in_models: true,
+                    rules: rules(),
+                },
+                scope(),
+            )
+            .unwrap();
+        current.validate_mutation_plan(&valid, 2, scope()).unwrap();
+        for mutation in 0..10 {
+            let mut forged = valid.clone();
+            let RequestPatchVersionMutationPlan::AppendVersion {
+                expected_revision,
+                new_revision,
+                version,
+            } = &mut forged
+            else {
+                panic!("fixture must append");
+            };
+            match mutation {
+                0 => *expected_revision = 2,
+                1 => *new_revision = 3,
+                2 => *new_revision = 5,
+                3 => version.version_no = 1,
+                4 => version.version_no = 3,
+                5 => version.variant_id = 9,
+                6 => version.id = current.current.id,
+                7 => version.created_at = 1,
+                8 => version.rules_payload.push(' '),
+                9 => version.payload_hash = ContentDigest::try_from_slice(&[0; 32]).unwrap(),
+                _ => unreachable!(),
+            }
+            assert!(
+                current.validate_mutation_plan(&forged, 2, scope()).is_err(),
+                "mutation {mutation}"
+            );
+        }
+        assert!(current.validate_mutation_plan(&valid, 3, scope()).is_err());
+    }
+
+    #[test]
+    fn patch_version_identity_and_time_are_positive_and_do_not_rewind() {
+        for mutation in 0..3 {
+            let mut current = aggregate();
+            match mutation {
+                0 => {
+                    current.root.current_version_id = 0;
+                    current.current.id = 0;
+                }
+                1 => current.current.variant_id = 0,
+                2 => current.current.created_at = -1,
+                _ => unreachable!(),
+            }
+            assert!(current.validate(scope()).is_err());
+        }
+        let current = aggregate();
+        for (id, now) in [(0, 2), (-1, 2), (101, 0)] {
+            assert!(
+                current
+                    .plan_update(
+                        3,
+                        id,
+                        now,
+                        RequestPatchVariantInput {
+                            provider_id: 10,
+                            request_contract: ApiRequestContractId::ChatCompletions,
+                            model_id: Some(20),
+                            suffix: Some("next".into()),
+                            enabled: true,
+                            expose_in_models: true,
+                            rules: rules(),
+                        },
+                        scope()
+                    )
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn stored_suffix_must_already_be_canonical_not_merely_normalizable() {
+        for suffix in [" quiet ", "", "   ", "Quiet"] {
+            let mut current = aggregate();
+            current.root.current_suffix = Some(suffix.into());
+            current.current.suffix = Some(suffix.into());
+            assert!(current.validate(scope()).is_err());
+        }
+        let mut current = aggregate();
+        let maximum = "s".repeat(super::super::MAX_REQUEST_PATCH_SUFFIX_BYTES);
+        current.root.current_suffix = Some(maximum.clone());
+        current.current.suffix = Some(maximum);
+        current.validate(scope()).unwrap();
+    }
 
     fn rules() -> Vec<RequestPatchRuleInput> {
         vec![
@@ -490,7 +695,8 @@ mod tests {
         VersionedRequestPatchVariant {
             root: RequestPatchVariantRoot {
                 id: 1,
-                source_id: 10,
+                provider_id: 10,
+                request_contract: ApiRequestContractId::ChatCompletions,
                 model_id: Some(20),
                 current_version_id: 100,
                 current_suffix: Some("tools".into()),
@@ -516,9 +722,8 @@ mod tests {
 
     fn scope() -> RequestPatchScopeState {
         RequestPatchScopeState {
-            source_provider_id: 7,
-            model_provider_id: Some(7),
-            model_has_current_source_binding: true,
+            provider_id: 10,
+            model_provider_id: Some(10),
         }
     }
 
@@ -555,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_requires_same_provider_and_current_binding() {
+    fn scope_requires_instance_ownership_and_generation_contract() {
         let aggregate = aggregate();
         assert!(aggregate.validate(scope()).is_ok());
         assert_eq!(
@@ -565,11 +770,10 @@ mod tests {
             }),
             Err(VersionedRequestPatchError::InvalidScope)
         );
+        let mut utility = aggregate.clone();
+        utility.root.request_contract = ApiRequestContractId::OpenaiEmbeddings;
         assert_eq!(
-            aggregate.validate(RequestPatchScopeState {
-                model_has_current_source_binding: false,
-                ..scope()
-            }),
+            utility.validate(scope()),
             Err(VersionedRequestPatchError::InvalidScope)
         );
     }
@@ -578,7 +782,8 @@ mod tests {
     fn update_is_complete_cas_noop_and_suffix_versioned() {
         let aggregate = aggregate();
         let unchanged = RequestPatchVariantInput {
-            source_id: 10,
+            provider_id: 10,
+            request_contract: ApiRequestContractId::ChatCompletions,
             model_id: Some(20),
             suffix: Some("tools".into()),
             enabled: true,

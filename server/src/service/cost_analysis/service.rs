@@ -259,9 +259,11 @@ mod tests {
         cyder_database::{
             TestDatabase,
             cost_analysis::CostAnalysisRepository,
-            request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
+            request_record::{
+                PersistOutcome, RequestRecordRepository, success_record_fixture,
+                terminal_envelope_fixture,
+            },
         },
-        cyder_domain::request_evidence::EvidenceEnvelopeV11,
     };
 
     #[tokio::test]
@@ -270,9 +272,7 @@ mod tests {
         database.seed_terminal_evidence_identity_fixture().await;
         let record =
             success_record_fixture("75a50000-0000-4000-8000-000000000701", 1_700_000_000_000);
-        let envelope =
-            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-                .unwrap();
+        let envelope = terminal_envelope_fixture(record).unwrap();
         let request_record_id =
             match RequestRecordRepository::persist_envelope(&database, &envelope)
                 .await
@@ -322,9 +322,7 @@ mod tests {
         let state = AppState::new_for_test(database.clone()).await;
         let request_id = "75a50000-0000-4000-8000-000000000702";
         let record = success_record_fixture(request_id, 1_700_000_100_000);
-        let envelope =
-            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-                .unwrap();
+        let envelope = terminal_envelope_fixture(record).unwrap();
         assert!(
             state
                 .evidence_writer()
@@ -371,13 +369,7 @@ mod tests {
         for suffix in 1..=3 {
             let request_id = format!("75a50000-0000-4000-8000-{suffix:012}");
             let record = success_record_fixture(&request_id, Utc::now().timestamp_millis() - 1_000);
-            let envelope = EvidenceEnvelopeV11::try_new(
-                record.request_id.clone(),
-                record,
-                Vec::new(),
-                Vec::new(),
-            )
-            .unwrap();
+            let envelope = terminal_envelope_fixture(record).unwrap();
             assert!(
                 state
                     .evidence_writer()
@@ -434,9 +426,7 @@ mod tests {
         database.seed_terminal_evidence_identity_fixture().await;
         let record =
             success_record_fixture("75a50000-0000-4000-8000-000000000703", 1_700_000_200_000);
-        let envelope =
-            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-                .unwrap();
+        let envelope = terminal_envelope_fixture(record).unwrap();
         let request_record_id =
             match RequestRecordRepository::persist_envelope(&database, &envelope)
                 .await

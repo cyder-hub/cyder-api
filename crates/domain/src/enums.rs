@@ -1,51 +1,6 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default, Encode, Decode,
-)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum UpstreamProfileType {
-    #[default]
-    Openai,
-    OpenaiCompatible,
-    Gemini,
-    Vertex,
-    Anthropic,
-    Responses,
-    GeminiOpenai,
-}
-
-impl UpstreamProfileType {
-    pub const ALL: [Self; 7] = [
-        Self::Openai,
-        Self::OpenaiCompatible,
-        Self::Gemini,
-        Self::Vertex,
-        Self::Anthropic,
-        Self::Responses,
-        Self::GeminiOpenai,
-    ];
-}
-
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default, Encode, Decode,
-)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ReportedCostProfile {
-    #[default]
-    None,
-    OpenrouterUsageCostUsd,
-}
-
-impl ReportedCostProfile {
-    pub const ALL: [Self; 2] = [Self::None, Self::OpenrouterUsageCostUsd];
-
-    pub const fn is_valid_for(self, profile_type: UpstreamProfileType) -> bool {
-        matches!(self, Self::None) || matches!(profile_type, UpstreamProfileType::OpenaiCompatible)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ModelKind {
@@ -556,17 +511,15 @@ closed_business_enum!(FxRateDerivation, [Direct, Inverse, Cross]);
 
 #[cfg(test)]
 mod tests {
-    use super::{UpstreamProfileType, UpstreamProtocol};
+    use super::UpstreamProtocol;
 
     #[test]
     fn upstream_domains_expose_only_the_retained_protocols() {
-        assert_eq!(UpstreamProfileType::ALL.len(), 7);
         assert_eq!(UpstreamProtocol::ALL.len(), 4);
     }
 
     #[test]
     fn serde_rejects_retired_ollama_values() {
-        assert!(serde_json::from_str::<UpstreamProfileType>("\"OLLAMA\"").is_err());
         assert!(serde_json::from_str::<UpstreamProtocol>("\"OLLAMA\"").is_err());
     }
 }

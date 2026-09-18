@@ -20,7 +20,10 @@ fn gemini_same_wire_media_and_future_parts_remain_raw() {
         &transformed.value,
         DownstreamProtocol::Gemini,
         UpstreamProtocol::Gemini,
-        &UpstreamProfileType::Gemini,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Gemini,
+            api_id: ChannelApiId::GenerateContent,
+        },
     )
     .expect("same-wire native media must pass the raw final boundary");
 }
@@ -107,7 +110,10 @@ fn anthropic_same_wire_media_extensions_are_raw_and_cross_wire_outputs_fail_clos
         &same_wire.value,
         DownstreamProtocol::Anthropic,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Anthropic,
+            api_id: ChannelApiId::Messages,
+        },
     )
     .expect("same-wire file and future media sources must pass the raw boundary");
 

@@ -55,7 +55,7 @@ function identityClass(state: RequestIdentityState): string {
 }
 
 function contextLabel(item: CostAnalysisRequestDetail): string {
-  return [item.provider_name, item.model_public_name, item.source_name]
+  return [item.provider_name, item.model_public_name, item.channel_type, item.api_id]
     .filter((value): value is string => Boolean(value))
     .join(" / ") || t("common.notAvailable");
 }

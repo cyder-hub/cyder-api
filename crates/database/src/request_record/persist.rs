@@ -3,9 +3,7 @@ use cyder_domain::{
     api_key::ApiKeyQuotaWindowKind,
     canonical::ContentDigest,
     request_evidence::{
-        DiagnosticDetailV3, DiagnosticTimelineV1, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V13,
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V14,
+        DiagnosticDetailV4, DiagnosticTimelineV2, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V15,
     },
     request_patch::{REQUEST_PATCH_RULES_SCHEMA_VERSION, RequestPatchRulesPayload},
 };
@@ -21,12 +19,12 @@ pub(super) enum PersistEnvelopeFailpoint {
     BeforeRequestRecordInsert,
     AfterRequestRecordInsert,
     AfterRequestDetailInsert,
+    AfterChannelApiSnapshotInsert,
     AfterDiagnosticInsert,
     AfterUsageFactInsert,
     AfterInitialCostFactInsert,
     AfterUsdInitialInsert,
     AfterUsdFactInsert,
-    AfterReportedCostEvidenceInsert,
     AfterCreditSettlementInsert,
     AfterCreditTransactionInsert,
     AfterCreditProjectionUpdate,
@@ -45,6 +43,7 @@ enum PersistenceAttemptOutcome {
 struct PatchReferenceRequirement {
     maximum_rule_ordinal: u16,
     exact_rule_count: Option<u32>,
+    expected_model_id: Option<Option<i64>>,
 }
 
 fn fail_if(
@@ -63,15 +62,7 @@ fn permanent(category: EvidenceErrorCategory) -> EvidencePersistenceError {
 }
 
 pub(super) fn is_supported_evidence_schema(schema_version: i32) -> bool {
-    [
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12,
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V13,
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V14,
-    ]
-    .into_iter()
-    .filter_map(|version| i32::try_from(version).ok())
-    .any(|version| version == schema_version)
+    i32::try_from(EVIDENCE_ENVELOPE_SCHEMA_VERSION_V15) == Ok(schema_version)
 }
 
 fn request_advisory_key(request_id: &RequestRecordId) -> i64 {
@@ -133,26 +124,27 @@ fn include_patch_reference(
 }
 
 fn collect_patch_references(
-    timeline: &DiagnosticTimelineV1,
+    timeline: &DiagnosticTimelineV2,
+    record: &DomainRequestRecord,
 ) -> Result<BTreeMap<(i64, i64), PatchReferenceRequirement>, EvidencePersistenceError> {
     let mut references = BTreeMap::new();
     for event in timeline.events() {
         match event.detail() {
-            DiagnosticDetailV3::PatchLayer(detail) => include_patch_reference(
+            DiagnosticDetailV4::PatchLayer(detail) => include_patch_reference(
                 &mut references,
                 detail.variant_id,
                 detail.version_id,
                 None,
                 Some(detail.rule_count),
             )?,
-            DiagnosticDetailV3::PatchRuleApplied(detail) => include_patch_reference(
+            DiagnosticDetailV4::PatchRuleApplied(detail) => include_patch_reference(
                 &mut references,
                 detail.variant_id,
                 detail.version_id,
                 Some(detail.rule_ordinal),
                 None,
             )?,
-            DiagnosticDetailV3::PatchRuleOverridden(detail) => {
+            DiagnosticDetailV4::PatchRuleOverridden(detail) => {
                 include_patch_reference(
                     &mut references,
                     detail.variant_id,
@@ -168,7 +160,7 @@ fn collect_patch_references(
                     None,
                 )?;
             }
-            DiagnosticDetailV3::PatchConflict(detail) => {
+            DiagnosticDetailV4::PatchConflict(detail) => {
                 include_patch_reference(
                     &mut references,
                     detail.lower_variant_id,
@@ -185,6 +177,32 @@ fn collect_patch_references(
                 )?;
             }
             _ => {}
+        }
+    }
+    if let Some(patch) = record
+        .target()
+        .and_then(|target| target.channel_api.as_ref())
+        .and_then(|api| api.request_patch())
+    {
+        for (variant, model_id) in [
+            (patch.provider_base(), None),
+            (patch.model_base(), Some(patch.model_id())),
+            (patch.provider_suffix(), None),
+            (patch.model_suffix(), Some(patch.model_id())),
+        ] {
+            if let Some(variant) = variant {
+                include_patch_reference(
+                    &mut references,
+                    variant.variant_id(),
+                    variant.version_id(),
+                    None,
+                    None,
+                )?;
+                references
+                    .get_mut(&(variant.variant_id(), variant.version_id()))
+                    .ok_or_else(|| permanent(EvidenceErrorCategory::Validation))?
+                    .expected_model_id = Some(model_id);
+            }
         }
     }
     Ok(references)
@@ -283,21 +301,14 @@ impl RequestRecordRepository {
             return Err(permanent(EvidenceErrorCategory::Encoding));
         }
         let record_id = database.id_generator().generate_id();
-        let received_at = envelope.request_record().timing.received_at;
+        let received_at = envelope.request_record().timing().received_at;
         let persisted_at = Utc::now().timestamp_millis().max(received_at);
         let new_record =
             NewTerminalRequestRecordAggregate::try_from_envelope(record_id, persisted_at, envelope)
                 .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
         let expected_content_sha256 = new_record.detail.evidence_content_sha256.clone();
         let request_id = envelope.request_id().clone();
-        let diagnostic_timeline = match envelope.diagnostic_timeline() {
-            Some(timeline) => timeline.clone(),
-            None => DiagnosticTimelineV1::from_final_events(
-                request_id.clone(),
-                envelope.diagnostic_events().to_vec(),
-            )
-            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?,
-        };
+        let diagnostic_timeline = envelope.diagnostic_timeline().clone();
         if diagnostic_timeline.request_id() != &request_id {
             return Err(permanent(EvidenceErrorCategory::Validation));
         }
@@ -306,7 +317,29 @@ impl RequestRecordRepository {
             &diagnostic_timeline,
         )
         .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
-        let patch_references = collect_patch_references(&diagnostic_timeline)?;
+        let patch_references =
+            collect_patch_references(&diagnostic_timeline, envelope.request_record())?;
+        let failed_patch_contract = diagnostic_timeline.events().iter().find_map(|event| {
+            let DiagnosticDetailV4::PatchEvaluated(detail) = event.detail() else {
+                return None;
+            };
+            if detail.executable {
+                return None;
+            }
+            match detail.request_contract {
+                cyder_domain::channel::ApiRequestContractId::ChatCompletions => {
+                    Some("CHAT_COMPLETIONS")
+                }
+                cyder_domain::channel::ApiRequestContractId::Responses => Some("RESPONSES"),
+                cyder_domain::channel::ApiRequestContractId::AnthropicMessages => {
+                    Some("ANTHROPIC_MESSAGES")
+                }
+                cyder_domain::channel::ApiRequestContractId::GeminiGenerateContent => {
+                    Some("GEMINI_GENERATE_CONTENT")
+                }
+                _ => None,
+            }
+        });
         let usage_fact = envelope
             .usage_fact()
             .map(|fact| encode_usage_fact_row(record_id, fact))
@@ -344,12 +377,6 @@ impl RequestRecordRepository {
             .map(|fact| encode_cost_usd_fact_row(&fact))
             .transpose()
             .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
-        let reported_cost = envelope
-            .reported_cost_evidence()
-            .filter(|evidence| evidence.profile() != cyder_domain::enums::ReportedCostProfile::None)
-            .map(|evidence| encode_reported_cost_evidence_row(record_id, evidence))
-            .transpose()
-            .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
         let artifacts = envelope
             .artifact_initial_manifests()
             .iter()
@@ -357,7 +384,7 @@ impl RequestRecordRepository {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
         let completed_at = received_at
-            .checked_add(envelope.request_record().timing.total_duration_ms)
+            .checked_add(envelope.request_record().timing().total_duration_ms)
             .ok_or_else(|| permanent(EvidenceErrorCategory::Validation))?;
         let (day_window_start, month_window_start) = quota_window_starts(completed_at)?;
         let known_token_lower_bound =
@@ -468,8 +495,14 @@ impl RequestRecordRepository {
                                             i16,
                                             String,
                                             Vec<u8>,
+                                            i64,
+                                            Option<i64>,
+                                            String,
                                         )>(
                                             request_patch_variant_version::table
+                                                .inner_join(request_patch_variant::table.on(
+                                                    request_patch_variant::dsl::id.eq(request_patch_variant_version::dsl::variant_id),
+                                                ))
                                                 .filter(
                                                     request_patch_variant_version::dsl::id
                                                         .eq_any(version_ids),
@@ -480,6 +513,9 @@ impl RequestRecordRepository {
                                                     request_patch_variant_version::dsl::rules_schema_version,
                                                     request_patch_variant_version::dsl::rules_payload,
                                                     request_patch_variant_version::dsl::payload_hash,
+                                                    request_patch_variant::dsl::provider_id,
+                                                    request_patch_variant::dsl::model_id,
+                                                    request_patch_variant::dsl::request_contract,
                                                 )),
                                             &mut *conn,
                                         )
@@ -493,6 +529,9 @@ impl RequestRecordRepository {
                                             rules_schema_version,
                                             rules_payload,
                                             payload_hash,
+                                            provider_id,
+                                            model_id,
+                                            request_contract,
                                         ) in versions
                                         {
                                             let Some(requirement) =
@@ -500,6 +539,30 @@ impl RequestRecordRepository {
                                             else {
                                                 return Err(EvidenceTransactionError::Injected);
                                             };
+                                            let (expected_provider_id, expected_model_id, expected_contract) =
+                                                if let Some(snapshot) = new_record.channel_api.as_ref() {
+                                                    (
+                                                        snapshot.provider_id,
+                                                        snapshot.model_id,
+                                                        snapshot.request_contract.as_str(),
+                                                    )
+                                                } else {
+                                                    let (Some(provider_id), Some(model_id), Some(contract)) = (
+                                                        new_record.parent.provider_id,
+                                                        new_record.parent.model_id,
+                                                        failed_patch_contract,
+                                                    ) else {
+                                                        return Err(EvidenceTransactionError::Injected);
+                                                    };
+                                                    (provider_id, model_id, contract)
+                                                };
+                                            if provider_id != expected_provider_id
+                                                || request_contract != expected_contract
+                                                || model_id.is_some_and(|model_id| model_id != expected_model_id)
+                                                || requirement.expected_model_id.is_some_and(|expected| expected != model_id)
+                                            {
+                                                return Err(EvidenceTransactionError::Injected);
+                                            }
                                             if u32::try_from(rules_schema_version)
                                                 != Ok(REQUEST_PATCH_RULES_SCHEMA_VERSION)
                                             {
@@ -678,6 +741,22 @@ impl RequestRecordRepository {
                                         PersistEnvelopeFailpoint::AfterRequestDetailInsert,
                                     )?;
 
+                                    if let Some(row) = new_record.channel_api.as_ref() {
+                                        let affected = diesel_async::RunQueryDsl::execute(
+                                            diesel::insert_into(request_channel_api_snapshot::table)
+                                                .values(RequestChannelApiSnapshotRowDb::to_db(row)),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if affected != 1 {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterChannelApiSnapshotInsert,
+                                    )?;
+
                                     let affected = diesel_async::RunQueryDsl::execute(
                                         diesel::insert_into(request_diagnostic::table).values(
                                             NewRequestDiagnosticRowDb::to_db(
@@ -787,22 +866,6 @@ impl RequestRecordRepository {
                                     fail_if(
                                         failpoint,
                                         PersistEnvelopeFailpoint::AfterUsdFactInsert,
-                                    )?;
-
-                                    if let Some(row) = reported_cost.as_ref() {
-                                        let affected = diesel_async::RunQueryDsl::execute(
-                                            diesel::insert_into(reported_cost_evidence::table)
-                                                .values(ReportedCostEvidenceRowDb::to_db(row)),
-                                            &mut *conn,
-                                        )
-                                        .await?;
-                                        if affected != 1 {
-                                            return Err(EvidenceTransactionError::Injected);
-                                        }
-                                    }
-                                    fail_if(
-                                        failpoint,
-                                        PersistEnvelopeFailpoint::AfterReportedCostEvidenceInsert,
                                     )?;
 
                                     let mut committed_credit_account = None;

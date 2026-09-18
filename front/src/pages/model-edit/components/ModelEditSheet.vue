@@ -14,11 +14,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Loader2 } from "lucide-vue-next";
 import ModelBaseInfoForm from "./ModelBaseInfoForm.vue";
 import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
-import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourceConfigEditor.vue";
-import ModelRequestPatchPanel from "./ModelRequestPatchPanel.vue";
 import ModelRateCardPanel from "./ModelRateCardPanel.vue";
 import ModelPricingAdjustmentDrawer from "./ModelPricingAdjustmentDrawer.vue";
-import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
+import ModelRequestPatchPanel from "./ModelRequestPatchPanel.vue";
 import { useModelEdit } from "../composables/useModelEdit";
 import type { EditingModelData } from "../types";
 
@@ -47,20 +45,10 @@ const {
   isSaving,
   modelDetail,
   editingData,
-  providerSources,
-  sourceConfigSummary,
-  sourceConfigDraft,
-  isSourceConfigDirty,
-  isSourceConfigSaving,
-  sourceConfigError,
-  sourceConfigExplain,
-  sourceConfigMutation,
   currentProvider,
   fetchData,
   refreshRateCard,
   handleSaveModel,
-  handleSaveSourceConfig,
-  handleExplainSourceConfig,
 } = useModelEdit(modelIdRef, false);
 
 watch(
@@ -78,32 +66,14 @@ const onSaveAndClose = async () => {
   const saved = await handleSaveModel();
   if (!saved || !editingData.value) return;
 
-  // The footer is the aggregate Save action for this drawer. Persist the
-  // independently editable Source Config before closing so its draft cannot
-  // be replaced by fetchData() on the next open.
-  const sourceConfigSaved = await handleSaveSourceConfig();
-  if (!sourceConfigSaved || !editingData.value) return;
-
   emit("saved", {
     ...editingData.value,
-    source_config: sourceConfigSummary.value ?? undefined,
     rate_card: modelDetail.value?.rate_card,
     billing_readiness: modelDetail.value?.billing_readiness,
   });
   isOpen.value = false;
 };
 
-const onSaveSourceConfig = async () => {
-  const saved = await handleSaveSourceConfig();
-  if (!saved || !editingData.value) return;
-
-  emit("saved", {
-    ...editingData.value,
-    source_config: sourceConfigSummary.value ?? undefined,
-    rate_card: modelDetail.value?.rate_card,
-    billing_readiness: modelDetail.value?.billing_readiness,
-  });
-};
 </script>
 
 <template>
@@ -134,9 +104,8 @@ const onSaveSourceConfig = async () => {
           <Tabs v-model="activeTab">
             <TabsList class="w-full justify-start overflow-x-auto">
               <TabsTrigger value="basic">{{ t("common.basicInfo") }}</TabsTrigger>
-              <TabsTrigger value="sources">{{ t("modelPage.table.sourceConfig") }}</TabsTrigger>
               <TabsTrigger value="billing">{{ t("modelPage.table.billing") }}</TabsTrigger>
-              <TabsTrigger value="patch">{{ t("requestPatchVariant.manager.eyebrow") }}</TabsTrigger>
+              <TabsTrigger value="patch">{{ t("providerEditPage.tabs.patch") }}</TabsTrigger>
             </TabsList>
 
             <TabsContent value="basic" class="space-y-4 pt-3">
@@ -148,20 +117,6 @@ const onSaveSourceConfig = async () => {
                 </Badge>
               </div>
               <ModelBaseInfoForm v-model:editingData="editingData" />
-            </TabsContent>
-
-            <TabsContent value="sources" class="pt-3">
-              <ModelSourceConfigEditor
-                v-model="sourceConfigDraft"
-                :sources="providerSources"
-                :summary="sourceConfigSummary"
-                :explain="sourceConfigExplain"
-                :dirty="isSourceConfigDirty"
-                :saving="isSourceConfigSaving"
-                :error="sourceConfigError"
-                @save="onSaveSourceConfig"
-                @explain="handleExplainSourceConfig"
-              />
             </TabsContent>
 
             <TabsContent value="billing" class="space-y-4 pt-3">
@@ -184,16 +139,14 @@ const onSaveSourceConfig = async () => {
               />
             </TabsContent>
 
-            <TabsContent value="patch" class="pt-3">
+            <TabsContent v-if="editingData.channel" value="patch" class="pt-3">
               <ModelRequestPatchPanel
-                :model-id="editingData.id"
                 :provider-id="editingData.provider_id"
-                :provider-name="currentProvider?.name"
-                :provider-key="currentProvider?.provider_key"
-                :sources="providerSources"
-                :source-config="sourceConfigSummary"
+                :model-id="editingData.id"
+                :channel-type="editingData.channel.channel_type"
               />
             </TabsContent>
+
           </Tabs>
         </div>
       </div>
@@ -222,20 +175,5 @@ const onSaveSourceConfig = async () => {
     :provider-name="currentProvider?.name"
   />
 
-  <PublicNameImpactDialog
-    :open="sourceConfigMutation.open.value"
-    :title="sourceConfigMutation.intent.value?.title ?? ''"
-    :description="sourceConfigMutation.intent.value?.description ?? ''"
-    :confirm-label="sourceConfigMutation.intent.value?.confirmLabel ?? ''"
-    :classification="sourceConfigMutation.intent.value?.classification"
-    :preview="sourceConfigMutation.mutation.preview.value"
-    :phase="sourceConfigMutation.mutation.phase.value"
-    :error="sourceConfigMutation.mutation.error.value"
-    :committed-runtime-failure="sourceConfigMutation.mutation.committedRuntimeFailure.value"
-    :refresh-error="sourceConfigMutation.mutation.refreshError.value"
-    @cancel="sourceConfigMutation.close"
-    @confirm="sourceConfigMutation.confirm"
-    @repreview="sourceConfigMutation.repreview"
-  />
 
 </template>

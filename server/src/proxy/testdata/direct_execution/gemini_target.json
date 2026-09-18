@@ -3,12 +3,12 @@
   "model": "$UPSTREAM_MODEL",
   "profiles": [
     {
-      "profile_type": "GEMINI",
+      "channel_type": "GEMINI",
       "base_url": "https://generativelanguage.googleapis.com/v1beta/models",
       "auth": "x_goog_api_key"
     },
     {
-      "profile_type": "VERTEX",
+      "channel_type": "VERTEX_AI",
       "base_url": "https://us-central1-aiplatform.googleapis.com/v1/projects/project-fixture/locations/us-central1/publishers/google/models",
       "auth": "bearer"
     }
@@ -53,7 +53,7 @@
           "status": "controlled_loss",
           "downstream_request": {"model": "$REQUESTED_MODEL", "messages": [{"role": "user", "content": "reason"}], "reasoning_effort": "xhigh"},
           "expected_upstream": {"contents": [{"role": "user", "parts": [{"text": "reason"}]}], "generationConfig": {"candidateCount": 1, "thinkingConfig": {"thinkingLevel": "high", "includeThoughts": true}}},
-          "expected_loss_reason": "reasoning_effort_clamped_to_high",
+          "expected_loss_reason": "unsupported_reasoning",
           "rejection_request": {"model": "$REQUESTED_MODEL", "messages": [{"role": "user", "content": "reason"}], "reasoning_effort": "future"}
         },
         {
@@ -98,7 +98,7 @@
           "status": "controlled_loss",
           "downstream_request": {"model": "$REQUESTED_MODEL", "input": "reason", "reasoning": {"effort": "xhigh", "summary": "auto"}},
           "expected_upstream": {"contents": [{"role": "user", "parts": [{"text": "reason"}]}], "generationConfig": {"candidateCount": 1, "thinkingConfig": {"thinkingLevel": "high", "includeThoughts": true}}},
-          "expected_loss_reason": "reasoning_effort_clamped_to_high",
+          "expected_loss_reason": "unsupported_reasoning",
           "rejection_request": {"model": "$REQUESTED_MODEL", "input": "reason", "reasoning": {"effort": "future"}}
         },
         {
@@ -143,7 +143,7 @@
           "status": "controlled_loss",
           "downstream_request": {"model": "$REQUESTED_MODEL", "max_tokens": 2048, "messages": [{"role": "user", "content": "reason"}], "thinking": {"type": "adaptive"}, "output_config": {"effort": "max"}},
           "expected_upstream": {"contents": [{"role": "user", "parts": [{"text": "reason"}]}], "generationConfig": {"candidateCount": 1, "maxOutputTokens": 2048, "thinkingConfig": {"thinkingLevel": "high", "includeThoughts": true}}},
-          "expected_loss_reason": "reasoning_effort_clamped_to_high",
+          "expected_loss_reason": "unsupported_reasoning",
           "rejection_request": {"model": "$REQUESTED_MODEL", "max_tokens": 64, "messages": [{"role": "user", "content": "reason"}], "thinking": {"type": "enabled", "budget_tokens": -1}}
         },
         {

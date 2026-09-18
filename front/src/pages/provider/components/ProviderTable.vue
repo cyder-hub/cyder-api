@@ -12,14 +12,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAppI18n } from "@/i18n";
 import type {
   ProviderBalanceItemResult,
   ProviderSummaryItem,
-  UpstreamSource,
 } from "@/services/types";
-import { sourceProfileLabel } from "@/pages/provider-edit/composables/sourceProfileContract";
 import ProviderBalanceCell from "./ProviderBalanceCell.vue";
 import type {
   ProviderBadgeClassResolver,
@@ -31,7 +28,6 @@ import type {
 
 defineProps<{
   providers: ProviderSummaryItem[];
-  sourcesByProviderId: Map<number, UpstreamSource[]>;
   runtimeLevels: ProviderRuntimeLevelMap;
   providerStateLabel: ProviderLabelResolver;
   providerStateClass: ProviderBadgeClassResolver;
@@ -43,7 +39,6 @@ defineProps<{
 
 defineEmits<{
   edit: [provider: ProviderSummaryItem];
-  sources: [provider: ProviderSummaryItem];
   records: [provider: ProviderSummaryItem];
   delete: [provider: ProviderSummaryItem];
   balanceDetails: [provider: ProviderSummaryItem];
@@ -51,23 +46,6 @@ defineEmits<{
 
 const { t } = useAppI18n();
 
-function sourceLabel(source: UpstreamSource) {
-  return sourceProfileLabel(source.profile_type);
-}
-
-function safeSourceUrl(source: UpstreamSource) {
-  if (!source.base_url) return "";
-  try {
-    const url = new URL(source.base_url);
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return url.toString();
-  } catch {
-    return "";
-  }
-}
 </script>
 
 <template>
@@ -77,7 +55,7 @@ function safeSourceUrl(source: UpstreamSource) {
         <TableRow class="bg-muted/50 hover:bg-muted/50">
           <TableHead>{{ t("providerPage.table.name") }}</TableHead>
           <TableHead>{{ t("providerPage.table.key") }}</TableHead>
-          <TableHead>{{ t("providerPage.table.sources") }}</TableHead>
+          <TableHead>{{ t("providerPage.table.channel") }}</TableHead>
           <TableHead>{{ t("providerPage.table.balance") }}</TableHead>
           <TableHead>{{ t("providerPage.table.status") }}</TableHead>
           <TableHead class="text-right">{{ t("common.actions") }}</TableHead>
@@ -90,21 +68,9 @@ function safeSourceUrl(source: UpstreamSource) {
             {{ provider.provider_key }}
           </TableCell>
           <TableCell>
-            <TooltipProvider :delay-duration="180">
-              <div class="flex max-w-xl flex-wrap gap-1.5">
-                <Tooltip v-for="source in sourcesByProviderId.get(provider.id) ?? []" :key="source.id">
-                  <TooltipTrigger as-child>
-                    <Badge :variant="source.is_default ? 'default' : 'outline'" :class="!source.is_enabled && 'opacity-50 line-through'">
-                      {{ sourceLabel(source) }}
-                    </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent class="max-w-sm space-y-1.5 p-3">
-                    <p v-if="safeSourceUrl(source)" class="break-all font-mono text-xs">{{ safeSourceUrl(source) }}</p>
-                    <p class="text-xs">{{ source.is_enabled ? t("common.enabled") : t("common.disabled") }}</p>
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-            </TooltipProvider>
+            <Badge variant="outline">
+              {{ t(`providerEditPage.channel.types.${provider.channel_type}`) }}
+            </Badge>
           </TableCell>
           <TableCell>
             <ProviderBalanceCell
@@ -142,9 +108,6 @@ function safeSourceUrl(source: UpstreamSource) {
                   <DropdownMenuGroup>
                     <DropdownMenuItem @select="$emit('edit', provider)">
                       {{ t("common.edit") }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem @select="$emit('sources', provider)">
-                      {{ t("providerPage.sources.manage") }}
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
                   <DropdownMenuSeparator />

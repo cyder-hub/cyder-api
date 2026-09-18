@@ -15,7 +15,7 @@ export interface PublicNameImpactSummary {
   removedCount: number;
   retainedCount: number;
   affectedLogicalModelCount: number;
-  affectedSourceCount: number;
+  affectedProviderCount: number;
   affectedVariantCount: number;
   diagnosticCount: number;
 }
@@ -37,7 +37,7 @@ export function summarizePublicNameImpact(
     removedCount: impact.removed_entries.length,
     retainedCount: impact.retained_entries.length,
     affectedLogicalModelCount: impact.root.affected_logical_model_ids.length,
-    affectedSourceCount: impact.root.affected_source_ids.length,
+    affectedProviderCount: impact.root.affected_provider_ids.length,
     affectedVariantCount: impact.root.affected_variant_ids.length,
     diagnosticCount: impact.diagnostics_after.length,
   };
@@ -52,7 +52,7 @@ export function publicNameDiagnosticIdentity(
     key.public_name ?? "-",
     key.logical_model_ids.join(","),
     key.suffixes.map((suffix) => suffix ?? "-").join(","),
-    key.source_ids.join(","),
+    key.provider_ids.join(","),
     key.variant_ids.join(","),
   ].join(":");
 }

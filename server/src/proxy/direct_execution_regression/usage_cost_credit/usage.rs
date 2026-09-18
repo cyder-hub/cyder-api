@@ -156,7 +156,7 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
 
     for is_stream in [false, true] {
         let mut fixture = base_fixture.clone();
-        fixture.profile_type = UpstreamProfileType::Vertex;
+        fixture.channel_type = ChannelType::VertexAi;
         fixture.upstream_headers = BTreeMap::from([(
             "authorization".to_string(),
             "Bearer vertex-extension-token".to_string(),
@@ -194,10 +194,7 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
             };
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
             let runtime_source_id = router
-                .replace_default_gemini_profile_in_place(
-                    &upstream.base_url,
-                    UpstreamProfileType::Vertex,
-                )
+                .replace_channel_type(&upstream.base_url, ChannelType::VertexAi)
                 .await;
             let runtime_provider_key_id = router
                 .prepare_cached_vertex_credential("vertex-extension-token")
@@ -278,8 +275,9 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
                 &log,
                 runtime_provider_key_id,
                 runtime_source_id,
+                fixture_selection_reason(&fixture),
             );
-            assert_eq!(log.source_profile_type, Some(UpstreamProfileType::Vertex));
+            assert_eq!(log.channel_type_for_test(), Some(ChannelType::VertexAi));
             assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -297,9 +295,9 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
         .map(|(_, fixture)| fixture)
         .expect("Gemini fixture");
     let target = gemini_target_golden();
-    for (profile_type, profile_name) in [
-        (UpstreamProfileType::Gemini, "gemini"),
-        (UpstreamProfileType::Vertex, "vertex"),
+    for (channel_type, profile_name) in [
+        (ChannelType::Gemini, "gemini"),
+        (ChannelType::VertexAi, "vertex"),
     ] {
         for (shape_name, version, request_body) in [
             (
@@ -328,28 +326,27 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                 .await;
                 let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
                 let (runtime_source_id, runtime_provider_key_id) =
-                    if profile_type == UpstreamProfileType::Vertex {
+                    if channel_type == ChannelType::VertexAi {
                         let source_id = router
-                            .replace_default_gemini_profile_in_place(
-                                &upstream.base_url,
-                                UpstreamProfileType::Vertex,
-                            )
+                            .replace_channel_type(&upstream.base_url, ChannelType::VertexAi)
                             .await;
                         let provider_key_id = router
                             .prepare_cached_vertex_credential("vertex-count-tokens-access-token")
                             .await;
                         (source_id, provider_key_id)
                     } else {
-                        (router.source_id, router.provider_key_id)
+                        (router.provider_id, router.provider_key_id)
                     };
                 router
                     .app_state
                     .admin()
                     .request_patch
-                    .create_source_variant(
+                    .create_variant(
                         runtime_source_id,
+                        None,
                         RequestPatchVariantInput {
-                            source_id: runtime_source_id,
+                            provider_id: runtime_source_id,
+                            request_contract: router.request_contract,
                             model_id: None,
                             suffix: None,
                             enabled: true,
@@ -417,7 +414,7 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                 assert_eq!(captured[0].method, Method::POST, "{case_name}");
                 assert_eq!(
                     captured[0].path,
-                    if profile_type == UpstreamProfileType::Vertex {
+                    if channel_type == ChannelType::VertexAi {
                         format!(
                             "/v1/projects/project-fixture/locations/us-central1/publishers/google/models/{UPSTREAM_MODEL}:countTokens"
                         )
@@ -430,7 +427,7 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                 let captured_body: Value = serde_json::from_slice(&captured[0].body)
                     .expect("captured CountTokens request should be JSON");
                 assert_eq!(captured_body, request_body, "{case_name}");
-                if profile_type == UpstreamProfileType::Vertex {
+                if channel_type == ChannelType::VertexAi {
                     assert_eq!(
                         captured[0]
                             .headers
@@ -462,13 +459,17 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                 );
 
                 let log = router.wait_for_record(RequestRecordStatus::Success).await;
-                assert_eq!(log.source_id, Some(runtime_source_id), "{case_name}");
+                assert_eq!(log.provider_id, Some(runtime_source_id), "{case_name}");
                 assert_eq!(
                     log.provider_key_id,
                     Some(runtime_provider_key_id),
                     "{case_name}"
                 );
-                assert_eq!(log.source_profile_type, Some(profile_type), "{case_name}");
+                assert_eq!(
+                    log.channel_type_for_test(),
+                    Some(channel_type),
+                    "{case_name}"
+                );
                 assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
                 let fact =
                     cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -503,8 +504,6 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                     &router.app_state,
                     &log,
                     RatingStatus::NotBillable,
-                    ReportedCostProfile::None,
-                    ReportedCostState::Absent,
                     &case_name,
                 )
                 .await;
@@ -878,19 +877,14 @@ fn generation_usage_fact_and_downstream_projection_matrix_covers_32_cells() {
 
                     assert_generation_downstream_usage_projection(
                         fixture.protocol,
-                        upstream_runtime_profile(&fixture.profile_type).upstream_protocol,
+                        fixture_upstream_protocol(&fixture),
                         is_stream,
                         &body,
                         &cell_name,
                     );
 
-                    router.app_state.flush_request_records().await;
-                    let record = RequestRecordRepository::get_by_request_id(
-                        &router.app_state.database(),
-                        &request_id,
-                    )
-                    .await
-                    .expect("usage matrix cell should persist one RequestRecord");
+                    let record = router.wait_for_record(RequestRecordStatus::Success).await;
+                    assert_eq!(record.request_id, request_id, "{cell_name}");
                     assert_eq!(record.status, RequestRecordStatus::Success, "{cell_name}");
                     assert_eq!(
                         record.stream_mode,
@@ -901,8 +895,7 @@ fn generation_usage_fact_and_downstream_projection_matrix_covers_32_cells() {
                         },
                         "{cell_name}",
                     );
-                    let upstream_protocol =
-                        upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+                    let upstream_protocol = fixture_upstream_protocol(&fixture);
                     assert_generation_usage_fact(
                         &router,
                         &record,
@@ -1041,18 +1034,7 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
         )
         .await;
         router
-            .replace_default_openai_profile_in_place(
-                &upstream.base_url,
-                UpstreamProfileType::OpenaiCompatible,
-            )
-            .await;
-        router
-            .update_source_operation(UpdateUpstreamSourceData {
-                rerank_enabled: Some(true),
-                rerank_path_override: Some(Some("vendor/v2/rank".to_string())),
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            })
+            .replace_channel_type(&upstream.base_url, ChannelType::OpenaiCompatible)
             .await;
         let request = json!({
             "model": router.requested_model(),
@@ -1087,7 +1069,7 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
         let requests = upstream.requests().await;
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].method, Method::POST);
-        assert_eq!(requests[0].path, "/v1/vendor/v2/rank");
+        assert_eq!(requests[0].path, "/v1/rerank");
         let upstream_body: Value = serde_json::from_slice(&requests[0].body)
             .expect("rerank upstream request should be JSON");
         assert_eq!(upstream_body["model"], UPSTREAM_MODEL);
@@ -1103,8 +1085,8 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.model_kind, Some(ModelKind::Rerank));
         assert_eq!(
-            log.source_profile_type,
-            Some(UpstreamProfileType::OpenaiCompatible)
+            log.channel_type_for_test(),
+            Some(ChannelType::OpenaiCompatible)
         );
         let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),

@@ -22,7 +22,8 @@ The observation context is enriched only when stable facts form:
 | Frozen execution plan | `logical_model_id` | Present only for Logical execution; absent for direct execution |
 | Frozen execution plan | `provider_id` | Physical Provider identity |
 | Frozen execution plan | `model_id` | Physical Model identity, including Logical execution |
-| Frozen execution plan | `upstream_source_id` | Selected Upstream Source identity |
+| Frozen execution plan | `channel_type` | Code-owned Channel type |
+| Frozen execution plan | `channel_api_id` | Stable API identity within the Channel type |
 | Successful Provider credential selection | `provider_api_key_id` | Durable selected Provider API Key identity |
 
 Identity is monotonic: a formed identity cannot be changed, and an unavailable
@@ -32,7 +33,8 @@ string, `unknown`, `none`, or another placeholder. In particular:
 - authentication and route/extractor failures have `request_id` but no target
   identity and do not form a RequestRecord;
 - Provider credential selection failure retains the already-frozen Provider,
-  Model, and Source identities but omits `provider_api_key_id`;
+  Model, Channel type, and Channel API identities but omits
+  `provider_api_key_id`;
 - direct and Logical execution both carry the physical `model_id`, while only
   Logical execution carries `logical_model_id`.
 
@@ -79,14 +81,14 @@ registry contains exactly these 11 keys:
 | `proxy.request_received` | `request_id`, `downstream_protocol`, `query_param_count` | none |
 | `auth.request_accepted` | `request_id`, `api_key_id`, `downstream_protocol`, `credential_position` | none |
 | `auth.request_rejected` | `request_id`, `downstream_protocol`, `error_code`, `stage`, `response_visibility` | `credential_position` |
-| `proxy.execution_plan_selected` | `request_id`, `api_key_id`, `provider_id`, `model_id`, `upstream_source_id`, `operation`, `resolution_namespace`, `source_profile_type`, `downstream_protocol`, `upstream_protocol`, `selection_reason` | `logical_model_id`, `logical_model_revision` |
+| `proxy.execution_plan_selected` | `request_id`, `api_key_id`, `provider_id`, `model_id`, `channel_type`, `channel_api_id`, `operation`, `resolution_namespace`, `downstream_protocol`, `upstream_protocol`, `selection_reason` | `logical_model_id`, `logical_model_version_no` |
 | `proxy.execution_plan_build_failed` | `request_id`, `api_key_id`, `downstream_protocol`, `operation`, `failure_kind`, `error_code`, `stage` | none |
-| `proxy.transform_summary` | `request_id`, `api_key_id`, `provider_id`, `model_id`, `upstream_source_id`, `segment`, `downstream_protocol`, `upstream_protocol`, `total_fact_count`, `internal_retained_count`, `internal_dropped_count`, `issue_group_retained_count`, `issue_omitted_fact_count`, `omitted_fatal_issue_fact_count`, `omitted_reject_issue_fact_count`, `omitted_major_loss_issue_fact_count`, `omitted_observation_degraded_issue_fact_count`, `omitted_minor_loss_issue_fact_count`, `highest_outcome` | `logical_model_id`, `provider_api_key_id` |
+| `proxy.transform_summary` | `request_id`, `api_key_id`, `provider_id`, `model_id`, `channel_type`, `channel_api_id`, `segment`, `downstream_protocol`, `upstream_protocol`, `total_fact_count`, `internal_retained_count`, `internal_dropped_count`, `issue_group_retained_count`, `issue_omitted_fact_count`, `omitted_fatal_issue_fact_count`, `omitted_reject_issue_fact_count`, `omitted_major_loss_issue_fact_count`, `omitted_observation_degraded_issue_fact_count`, `omitted_minor_loss_issue_fact_count`, `highest_outcome` | `logical_model_id`, `provider_api_key_id` |
 | `proxy.transform_failure` | all `proxy.transform_summary` required fields plus `failure_origin`, `failure_phase`, `semantic_unit`, `reason_code` | `logical_model_id`, `provider_api_key_id` |
-| `proxy.error_response` | `request_id`, `downstream_protocol`, `error_code`, `stage`, `response_visibility`, `error_http_status`, `operator_message` | `api_key_id`, `logical_model_id`, `provider_id`, `model_id`, `upstream_source_id`, `provider_api_key_id`, `timeout_phase`, `upstream_status`, `upstream_payload_kind`, `upstream_captured_bytes`, `upstream_limit_bytes`, `upstream_truncated` |
-| `proxy.http_response_ready` | `request_id`, `downstream_protocol`, `downstream_http_status`, `duration_ms` | `api_key_id`, `logical_model_id`, `provider_id`, `model_id`, `upstream_source_id`, `provider_api_key_id` |
+| `proxy.error_response` | `request_id`, `downstream_protocol`, `error_code`, `stage`, `response_visibility`, `error_http_status`, `operator_message` | `api_key_id`, `logical_model_id`, `provider_id`, `model_id`, `channel_type`, `channel_api_id`, `provider_api_key_id`, `timeout_phase`, `upstream_status`, `upstream_payload_kind`, `upstream_captured_bytes`, `upstream_limit_bytes`, `upstream_truncated` |
+| `proxy.http_response_ready` | `request_id`, `downstream_protocol`, `downstream_http_status`, `duration_ms` | `api_key_id`, `logical_model_id`, `provider_id`, `model_id`, `channel_type`, `channel_api_id`, `provider_api_key_id` |
 | `proxy.stream_failure_observed` | same required fields as `proxy.error_response` | same optional fields as `proxy.error_response` |
-| `proxy.request_completed` | `request_id`, `request_status`, `stage`, `duration_ms`, `downstream_protocol` | `api_key_id`, `logical_model_id`, `provider_id`, `model_id`, `upstream_source_id`, `provider_api_key_id`, `operation`, `requested_response_mode`, `actual_response_mode`, `downstream_http_status`, `response_visibility`, `upstream_protocol`, `error_code` |
+| `proxy.request_completed` | `request_id`, `request_status`, `stage`, `duration_ms`, `downstream_protocol` | `api_key_id`, `logical_model_id`, `provider_id`, `model_id`, `channel_type`, `channel_api_id`, `provider_api_key_id`, `operation`, `requested_response_mode`, `actual_response_mode`, `downstream_http_status`, `response_visibility`, `upstream_protocol`, `error_code` |
 
 The registry is a current hard-cut contract: old event keys and fields are not
 dual-written or adapted. Changes must update the code registry, lint rules,

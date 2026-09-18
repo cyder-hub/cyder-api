@@ -1,5 +1,5 @@
 use cyder_domain::request_evidence::{
-    DiagnosticDetailV3, GovernanceDimensionV1, GovernanceFailedDetailV1, GovernanceFailureKindV1,
+    DiagnosticDetailV4, GovernanceDimensionV1, GovernanceFailedDetailV1, GovernanceFailureKindV1,
     GovernanceRejectedDetailV1,
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -272,7 +272,7 @@ pub(super) async fn admit_api_key_request_with_evidence(
         .await
     {
         Ok(guard) => {
-            record_governance_diagnostic(evidence, DiagnosticDetailV3::GovernanceAdmitted);
+            record_governance_diagnostic(evidence, DiagnosticDetailV4::GovernanceAdmitted);
             Ok(guard)
         }
         Err(error) => {
@@ -286,10 +286,10 @@ fn duration_millis_saturated(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> DiagnosticDetailV3 {
+fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> DiagnosticDetailV4 {
     let rejected = match error {
         ApiKeyGovernanceAdmissionError::Internal(_) => {
-            return DiagnosticDetailV3::GovernanceFailed(GovernanceFailedDetailV1 {
+            return DiagnosticDetailV4::GovernanceFailed(GovernanceFailedDetailV1 {
                 failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
             });
         }
@@ -342,10 +342,10 @@ fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> Diagn
             retry_after_ms: Some(duration_millis_saturated(*retry_after)),
         },
     };
-    DiagnosticDetailV3::GovernanceRejected(rejected)
+    DiagnosticDetailV4::GovernanceRejected(rejected)
 }
 
-fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV3) {
+fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV4) {
     let kind = detail.kind().as_str();
     match evidence.record_diagnostic(ExecutionStage::Governance, detail) {
         Ok(true) => {}

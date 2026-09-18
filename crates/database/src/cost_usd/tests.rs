@@ -100,7 +100,6 @@ fn fixture_binary(database: &TestDatabase, byte: u8) -> String {
 
 async fn seed_backfill_base(database: &TestDatabase) {
     database.seed_terminal_evidence_identity_fixture().await;
-    let hash = fixture_binary(database, 0);
     database
         .execute_batch(format!(
             "BEGIN;
@@ -113,15 +112,6 @@ async fn seed_backfill_base(database: &TestDatabase) {
                  (704, 'usd-backfill-jpy', 'USD Backfill JPY', NULL, 'CHAT', 'JPY', NULL, 0, 1, 1),
                  (706, 'usd-backfill-eur', 'USD Backfill EUR', NULL, 'CHAT', 'EUR', NULL, 0, 1, 1),
                  (708, 'usd-backfill-gbp', 'USD Backfill GBP', NULL, 'CHAT', 'GBP', NULL, 0, 1, 1);
-             INSERT INTO rate_card_version (
-                 id, rate_card_id, version_no, effective_from, pricing_schema_version,
-                 pricing_payload, payload_hash, cancelled_at, cancellation_reason, created_at
-             ) VALUES
-                 (701, 700, 1, 1, 1, '{{}}', {hash}, NULL, NULL, 1),
-                 (703, 702, 1, 1, 1, '{{}}', {hash}, NULL, NULL, 1),
-                 (705, 704, 1, 1, 1, '{{}}', {hash}, NULL, NULL, 1),
-                 (707, 706, 1, 1, 1, '{{}}', {hash}, NULL, NULL, 1),
-                 (709, 708, 1, 1, 1, '{{}}', {hash}, NULL, NULL, 1);
              COMMIT;"
         ))
         .await
@@ -137,69 +127,123 @@ async fn insert_rated_cost_fact(
     amount_picos: i64,
     partial: bool,
 ) {
-    let hash = fixture_binary(database, 0);
-    let (rate_card_id, rate_card_version_id) = match currency_code {
-        "CNY" => (700, 701),
-        "USD" => (702, 703),
-        "JPY" => (704, 705),
-        "EUR" => (706, 707),
-        "GBP" => (708, 709),
+    use cyder_domain::{
+        cost::rate_card::{
+            ChargeTrigger, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
+            ValidatedPricingPayloadV1,
+        },
+        cost::rating::{
+            RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
+            RatingContextState,
+        },
+        enums::ModelKind,
+        request_evidence::{
+            EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, build_initial_cost_fact,
+        },
+        usage::{UsageFact, UsageFinality, UsageMeter, UsageObservation, UsageProducerProfile},
+    };
+    let rate_card_id = match currency_code {
+        "CNY" => 700,
+        "USD" => 702,
+        "JPY" => 704,
+        "EUR" => 706,
+        "GBP" => 708,
         other => panic!("unexpected fixture currency: {other}"),
     };
-    let (rating_status, calculated_amount, known_subtotal) = if partial {
-        (
-            "PARTIALLY_RATED",
-            "NULL".to_string(),
-            amount_picos.to_string(),
-        )
-    } else {
-        ("RATED", amount_picos.to_string(), "NULL".to_string())
-    };
+    let version_id = 1_000_000 + request_record_id;
+    let effective_from = database.fixture_row_counts(&["rate_card_version"])[0] + 1;
+    let mut items = vec![PriceItemV1 {
+        meter: UsageMeter::RequestCount,
+        amount_picos,
+        pricing_quantity: 1,
+        charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
+    }];
+    if partial {
+        items.push(PriceItemV1 {
+            meter: UsageMeter::TokenOutput,
+            amount_picos: 1,
+            pricing_quantity: 1,
+            charge_trigger: None,
+        });
+    }
+    let pricing = ValidatedPricingPayloadV1::try_new(
+        ModelKind::Chat,
+        PricingPayloadV1 {
+            standard: Some(PriceProfileV1 {
+                base: PriceBandV1 {
+                    min_total_input_tokens: 0,
+                    items,
+                },
+                tiers: vec![],
+            }),
+            scheduled: None,
+        },
+    )
+    .unwrap();
+    let payload = pricing.canonical().replace('\'', "''");
+    let digest = fixture_bytes(database, pricing.digest().as_bytes());
+    database.execute_batch(format!(
+        "INSERT INTO rate_card_version(id,rate_card_id,version_no,effective_from,pricing_schema_version,pricing_payload,payload_hash,created_at)
+         VALUES({version_id},{rate_card_id},{request_record_id},{effective_from},1,'{payload}',{digest},1)"
+    )).await.unwrap();
     let request_id = format!("00000000-0000-0000-0000-{request_record_id:012x}");
-    database
-        .execute_batch(format!(
-            "BEGIN;
-             INSERT INTO request_record (
-                 record_id, request_id, api_key_id, api_key_version_id,
-                 api_key_credential_id, operation, downstream_protocol, upstream_protocol,
-                 stream_mode, requested_model_name, requested_model_namespace,
-                 requested_model_variant, status, terminal_stage, visibility,
-                 received_at, persisted_at, total_duration_ms,
-                 upstream_request_sent_after_ms, first_response_body_after_ms,
-                 first_token_after_ms
-             ) VALUES (
-                 {request_record_id}, '{request_id}', 101, 102, 103,
-                 'GENERATION', 'OPENAI', 'OPENAI', 'NON_STREAMING', 'gateway-model',
-                 'PHYSICAL', 'BASE', 'SUCCESS', 'upstream_response', 'body_started',
-                 {created_at}, {created_at}, 100, 10, 20, 30
-             );
-             INSERT INTO request_record_detail (
-                 request_record_id, evidence_schema_version, evidence_content_sha256,
-                 downstream_route_id, upstream_outcome, actual_response_mode,
-                 upstream_request_sent_at
-             ) VALUES (
-                 {request_record_id}, 14, {hash}, 'OPENAI_CHAT_COMPLETIONS',
-                 'SUCCEEDED', 'NON_STREAMING', {pricing_at}
-             );
-             INSERT INTO cost_fact (
-                 request_record_id, fact_schema_version, detail_schema_version,
-                 pricing_schema_version, pricing_engine_version, billing_mode,
-                 non_billable_reason, rating_status, context_state, pricing_at,
-                 rate_card_id, rate_card_version_id, selected_price_profile,
-                 pricing_adjustment_id, currency_code, calculated_amount_picos,
-                 known_subtotal_amount_picos, input_fingerprint, detail_sha256,
-                 detail_payload, created_at
-             ) VALUES (
-                 {request_record_id}, 1, 1, 1, 1, 'METERED', NULL,
-                 '{rating_status}', 'RESOLVED', {pricing_at}, {rate_card_id},
-                 {rate_card_version_id}, 'STANDARD', NULL, '{currency_code}',
-                 {calculated_amount}, {known_subtotal}, {hash}, {hash}, '{{}}',
-                 {created_at}
-             );
-             COMMIT;"
-        ))
-        .await
-        .expect("rated CostFact fixture should persist");
+    let record = crate::request_record::success_record_fixture(&request_id, pricing_at - 10);
+    let rating = RatingContextSnapshot::try_new(
+        pricing_at,
+        record
+            .target()
+            .unwrap()
+            .channel_api
+            .as_ref()
+            .unwrap()
+            .identity(),
+        Some(RateCardBindingSnapshot::try_new(301, 0, rate_card_id).unwrap()),
+        Some(
+            RateCardVersionSnapshot::try_new(
+                rate_card_id,
+                version_id,
+                request_record_id,
+                ModelKind::Chat,
+                currency(currency_code),
+                effective_from,
+                pricing,
+            )
+            .unwrap(),
+        ),
+        None,
+        RatingContextState::Resolved,
+    )
+    .unwrap();
+    let usage = UsageFact::freeze(
+        UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration),
+        UsageFinality::Final,
+    )
+    .unwrap()
+    .fact;
+    let cost = build_initial_cost_fact(&record, Some(&usage), None, Some(&rating))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        cost.calculated()
+            .or_else(|| cost.known_subtotal())
+            .unwrap()
+            .amount_picos,
+        amount_picos
+    );
+    assert_eq!(cost.calculated().is_none(), partial);
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: record,
+        usage_fact: Some(usage),
+        billing_context: None,
+        rating_context: Some(rating),
+        initial_cost_fact: Some(cost),
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: vec![],
+        artifact_initial_manifests: vec![],
+    })
+    .unwrap();
+    persist_backfill_source_fixture(database, request_record_id, created_at, envelope).await;
 }
 
 async fn insert_not_billable_cost_fact(
@@ -207,39 +251,127 @@ async fn insert_not_billable_cost_fact(
     request_record_id: i64,
     created_at: i64,
 ) {
-    let hash = fixture_binary(database, 0);
     let request_id = format!("00000000-0000-0000-0000-{request_record_id:012x}");
+    let envelope = crate::request_record::terminal_envelope_fixture(
+        crate::request_record::success_record_fixture(&request_id, created_at),
+    )
+    .unwrap();
+    assert_eq!(
+        envelope.initial_cost_fact().unwrap().status(),
+        cyder_domain::cost::rating::RatingStatus::NotBillable
+    );
+    persist_backfill_source_fixture(database, request_record_id, created_at, envelope).await;
+}
+
+/// Source-repository fixture: explicitly controlled IDs and CostFact sort times
+/// are independent of request timing. This is not a realtime Writer clock test.
+/// Payloads, fingerprints, API snapshot and rating all come from V15 admission;
+/// no historical-schema literals, fake CostFact JSON or invented zero usage.
+async fn persist_backfill_source_fixture(
+    database: &TestDatabase,
+    record_id: i64,
+    cost_created_at: i64,
+    envelope: cyder_domain::request_evidence::EvidenceEnvelopeV15,
+) {
+    use crate::runtime::{DatabaseWorkload, db_execute as async_db_execute};
+    mod _postgres_model {
+        pub(crate) use crate::cost_fact::_postgres_model::CostFactRowDb;
+        pub(crate) use crate::request_record::_postgres_model::{
+            NewTerminalRequestRecordDetailRowDb, NewTerminalRequestRecordRowDb,
+            RequestChannelApiSnapshotRowDb,
+        };
+        pub(crate) use crate::usage_fact::_postgres_model::UsageFactRowDb;
+    }
+    mod _sqlite_model {
+        pub(crate) use crate::cost_fact::_sqlite_model::CostFactRowDb;
+        pub(crate) use crate::request_record::_sqlite_model::{
+            NewTerminalRequestRecordDetailRowDb, NewTerminalRequestRecordRowDb,
+            RequestChannelApiSnapshotRowDb,
+        };
+        pub(crate) use crate::usage_fact::_sqlite_model::UsageFactRowDb;
+    }
+    let persisted_at = cost_created_at.max(
+        envelope.request_record().timing().received_at
+            + envelope.request_record().timing().total_duration_ms,
+    );
+    let aggregate = crate::request_record::NewTerminalRequestRecordAggregate::try_from_envelope(
+        record_id,
+        persisted_at,
+        &envelope,
+    )
+    .unwrap();
+    let cost = crate::cost_fact::encode_aggregate(
+        record_id,
+        cost_created_at,
+        envelope.initial_cost_fact().unwrap(),
+    )
+    .unwrap();
+    let usage = crate::usage_fact::encode_row(record_id, envelope.usage_fact().unwrap()).unwrap();
     database
-        .execute_batch(format!(
-            "BEGIN;
-             INSERT INTO request_record (
-                 record_id, request_id, api_key_id, api_key_version_id,
-                 api_key_credential_id, operation, downstream_protocol, stream_mode,
-                 requested_model_name, requested_model_namespace, requested_model_variant,
-                 status, terminal_stage, visibility, error_code, received_at, persisted_at,
-                 total_duration_ms
-             ) VALUES (
-                 {request_record_id}, '{request_id}', 101, 102, 103, 'GENERATION',
-                 'OPENAI', 'UNKNOWN', 'gateway-model', 'PHYSICAL', 'BASE', 'ERROR',
-                 'governance', 'not_visible', 'not_billable', {created_at}, {created_at}, 0
-             );
-             INSERT INTO cost_fact (
-                 request_record_id, fact_schema_version, detail_schema_version,
-                 pricing_schema_version, pricing_engine_version, billing_mode,
-                 non_billable_reason, rating_status, context_state, pricing_at,
-                 rate_card_id, rate_card_version_id, selected_price_profile,
-                 pricing_adjustment_id, currency_code, calculated_amount_picos,
-                 known_subtotal_amount_picos, input_fingerprint, detail_sha256,
-                 detail_payload, created_at
-             ) VALUES (
-                 {request_record_id}, 1, 1, NULL, 1, 'FREE', 'MODEL_FREE',
-                 'NOT_BILLABLE', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                 NULL, {hash}, {hash}, '{{}}', {created_at}
-             );
-             COMMIT;"
-        ))
+        .runtime()
+        .run_db(DatabaseWorkload::Foreground, move |connection| {
+            Box::pin(async move {
+                async_db_execute!(connection as conn, {
+                    use diesel_async::AsyncConnection;
+                    conn.transaction(async move |conn| {
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(request_record::table)
+                                .values(NewTerminalRequestRecordRowDb::to_db(&aggregate.parent)),
+                            &mut *conn,
+                        )
+                        .await?;
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(request_record_detail::table).values(
+                                NewTerminalRequestRecordDetailRowDb::to_db(&aggregate.detail),
+                            ),
+                            &mut *conn,
+                        )
+                        .await?;
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(request_channel_api_snapshot::table).values(
+                                RequestChannelApiSnapshotRowDb::to_db(
+                                    &aggregate.channel_api.unwrap(),
+                                ),
+                            ),
+                            &mut *conn,
+                        )
+                        .await?;
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(usage_fact::table)
+                                .values(UsageFactRowDb::to_db(&usage)),
+                            &mut *conn,
+                        )
+                        .await?;
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(cost_fact::table)
+                                .values(CostFactRowDb::to_db(&cost)),
+                            &mut *conn,
+                        )
+                        .await?;
+                        Ok::<_, crate::error::PersistenceError>(())
+                    })
+                    .await
+                })
+            })
+        })
         .await
-        .expect("non-billable CostFact fixture should persist");
+        .unwrap();
+    let persisted = crate::cost_fact::CostFactRepository::load(&database, record_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.created_at, cost_created_at);
+}
+
+fn fixture_bytes(database: &TestDatabase, bytes: &[u8]) -> String {
+    let hex = bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    match database.runtime().backend() {
+        DatabaseBackendKind::Postgres => format!("decode('{hex}', 'hex')"),
+        DatabaseBackendKind::Sqlite => format!("X'{hex}'"),
+    }
 }
 
 async fn insert_fx_fact(
@@ -278,14 +410,37 @@ async fn insert_fx_fact(
         .expect("historical FX fixture should persist");
 }
 
-fn realtime_usd_fact(request_record_id: i64, amount_picos: i64, pricing_at: i64) -> UsdCostFact {
+async fn realtime_usd_fact(
+    database: &TestDatabase,
+    request_record_id: i64,
+    amount_picos: i64,
+    pricing_at: i64,
+) -> UsdCostFact {
+    use crate::runtime::{DatabaseWorkload, db_execute as async_db_execute};
+    #[derive(diesel::QueryableByName)]
+    struct Digests {
+        #[diesel(sql_type = diesel::sql_types::Binary)]
+        input_fingerprint: Vec<u8>,
+        #[diesel(sql_type = diesel::sql_types::Binary)]
+        detail_sha256: Vec<u8>,
+    }
+    let digests = database.runtime().run_db(DatabaseWorkload::Foreground, move |connection| {
+        Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                diesel_async::RunQueryDsl::get_result::<Digests>(
+                    diesel::sql_query("SELECT input_fingerprint,detail_sha256 FROM cost_fact WHERE request_record_id=$1")
+                        .bind::<diesel::sql_types::BigInt,_>(request_record_id), &mut **conn,
+                ).await.map_err(crate::error::PersistenceError::from)
+            })
+        })
+    }).await.unwrap();
     let source = UsdSourceCost::try_new(
         UsdCostCoverage::Complete,
         Some(currency("USD")),
         Some(amount_picos),
         pricing_at,
-        RatingFingerprint::from_bytes([0; 32]),
-        [0; 32],
+        RatingFingerprint::from_bytes(digests.input_fingerprint.try_into().unwrap()),
+        digests.detail_sha256.try_into().unwrap(),
     )
     .unwrap();
     let valuation = UsdValuation::from_source(
@@ -370,7 +525,7 @@ async fn sqlite_backfill_uses_historical_cutoffs_and_preserves_realtime_facts() 
     insert_rated_cost_fact(&database, 1_108, 107, 1_000, "USD", 333, false).await;
     CostUsdFactRepository::insert_once(
         database.runtime().as_ref(),
-        &realtime_usd_fact(1_108, 333, 1_000),
+        &realtime_usd_fact(&database, 1_108, 333, 1_000).await,
     )
     .await
     .unwrap();

@@ -494,7 +494,6 @@ impl CostAnalysisRepository {
         let model_ids = positive_ids(rows.iter().filter_map(|row| row.parent.model_id))?;
         let logical_model_ids =
             positive_ids(rows.iter().filter_map(|row| row.parent.logical_model_id))?;
-        let source_ids = positive_ids(rows.iter().filter_map(|row| row.parent.source_id))?;
         let mut rate_card_ids = BTreeSet::new();
         for row in rows {
             let schema_version = u32::try_from(row.measure.detail_schema_version)
@@ -551,20 +550,6 @@ impl CostAnalysisRepository {
                         .map_err(|source| db_error("load live Logical Models", source))?
                         .into_iter()
                         .collect();
-                        let source_provider_ids = diesel_async::RunQueryDsl::load::<(i64, i64)>(
-                            upstream_source::table
-                                .filter(upstream_source::dsl::id.eq_any(&source_ids))
-                                .filter(upstream_source::dsl::deleted_at.is_null())
-                                .select((
-                                    upstream_source::dsl::id,
-                                    upstream_source::dsl::provider_id,
-                                )),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(|source| db_error("load live Sources", source))?
-                        .into_iter()
-                        .collect();
                         let rate_card_ids = diesel_async::RunQueryDsl::load::<i64>(
                             rate_card::table
                                 .filter(rate_card::dsl::id.eq_any(&rate_card_ids))
@@ -579,7 +564,6 @@ impl CostAnalysisRepository {
                             provider_ids,
                             model_ids,
                             logical_model_ids,
-                            source_provider_ids,
                             rate_card_ids,
                         })
                     })

@@ -7,11 +7,6 @@ import type {
   LifecycleApplyResult,
   LifecyclePreviewData,
   ModelRateCardMutationResult,
-  ModelSourceConfigPayload,
-  ModelSourceConfigApplyPayload,
-  ModelSourceConfigMutationPreview,
-  ModelSourceConfigSummary,
-  ModelSourceExplain,
   ModelSummaryItem,
   UpdateModelRateCardPayload,
   UpdateModelPayload,
@@ -65,32 +60,6 @@ export function getModelDetail(
   id: number | string,
 ): Promise<ModelDetailResponse> {
   return request.get(`/ai/manager/api/model/${id}/detail`);
-}
-
-export function getModelSourceConfig(
-  id: number | string,
-): Promise<ModelSourceConfigSummary> {
-  return request.get(`/ai/manager/api/model/${id}/source-config`);
-}
-
-export function previewModelSourceConfig(
-  id: number | string,
-  payload: ModelSourceConfigPayload,
-): Promise<ModelSourceConfigMutationPreview> {
-  return request.post(`/ai/manager/api/model/${id}/source-config/preview`, payload);
-}
-
-export function applyModelSourceConfig(
-  id: number | string,
-  payload: ModelSourceConfigApplyPayload,
-): Promise<ModelSourceConfigSummary> {
-  return request.post(`/ai/manager/api/model/${id}/source-config/apply`, payload);
-}
-
-export function getModelSourceExplain(
-  id: number | string,
-): Promise<ModelSourceExplain> {
-  return request.get(`/ai/manager/api/model/${id}/source-config/explain`);
 }
 
 export function updateModelRateCard(

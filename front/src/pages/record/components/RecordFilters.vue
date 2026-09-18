@@ -66,7 +66,8 @@
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <FilterInput :label="t('recordPage.filter.requestIdLabel')" :model-value="filters.request_id" mono @update:model-value="update('request_id', $event)" />
             <FilterInput :label="t('recordPage.filter.clientRequestIdLabel')" :model-value="filters.client_request_id" mono @update:model-value="update('client_request_id', $event)" />
-            <FilterSelect :label="t('recordPage.filter.sourceIdLabel')" :model-value="filters.source_id || 'ALL'" :options="withAll(sourceOptions)" @update:model-value="select('source_id', $event === 'ALL' ? '' : $event)" />
+            <FilterSelect :label="t('recordPage.filter.channelTypeLabel')" :model-value="filters.channel_type" :options="channelTypeOptions" @update:model-value="select('channel_type', $event)" />
+            <FilterSelect :label="t('recordPage.filter.apiIdLabel')" :model-value="filters.api_id" :options="channelApiOptions" @update:model-value="select('api_id', $event)" />
             <FilterSelect :label="t('recordPage.filter.providerCredentialIdLabel')" :model-value="filters.provider_credential_id || 'ALL'" :options="withAll(credentialOptions)" @update:model-value="select('provider_credential_id', $event === 'ALL' ? '' : $event)" />
             <FilterSelect :label="t('recordPage.filter.operationLabel')" :model-value="filters.operation" :options="operationOptions" @update:model-value="select('operation', $event)" />
             <FilterSelect :label="t('recordPage.filter.downstreamProtocolLabel')" :model-value="filters.downstream_protocol" :options="protocolOptions" @update:model-value="select('downstream_protocol', $event)" />
@@ -133,7 +134,6 @@ const props = defineProps<{
   modelOptions: FilterOption[];
   logicalModelOptions: FilterOption[];
   apiKeyOptions: FilterOption[];
-  sourceOptions: FilterOption[];
   credentialOptions: FilterOption[];
 }>();
 
@@ -178,7 +178,8 @@ const optionSets = computed<Record<string, FilterOption[]>>(() => ({
   model_id: withAll(props.modelOptions),
   logical_model_id: withAll(props.logicalModelOptions),
   api_key_id: withAll(props.apiKeyOptions),
-  source_id: withAll(props.sourceOptions),
+  channel_type: channelTypeOptions.value,
+  api_id: channelApiOptions.value,
   provider_credential_id: withAll(props.credentialOptions),
 }));
 const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
@@ -187,7 +188,8 @@ const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
   api_key_id: "apiKeyIdLabel",
   provider_id: "providerIdLabel",
   model_id: "modelIdLabel",
-  source_id: "sourceIdLabel",
+  channel_type: "channelTypeLabel",
+  api_id: "apiIdLabel",
   provider_credential_id: "providerCredentialIdLabel",
   logical_model_id: "logicalModelIdLabel",
   requested_model_namespace: "requestedNamespaceLabel",
@@ -234,6 +236,8 @@ const syncAdvanced = (open: boolean) => {
 const statusOptions = computed(() => rawOptions(["SUCCESS", "ERROR", "CANCELLED"]));
 const operationOptions = computed(() => rawOptions(["GENERATION", "EMBEDDING", "RERANK", "COUNT_TOKENS", "MODELS_LIST"]));
 const protocolOptions = computed(() => rawOptions(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]));
+const channelTypeOptions = computed(() => rawOptions(["OPENAI", "ANTHROPIC", "GEMINI", "VERTEX_AI", "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE"]));
+const channelApiOptions = computed(() => rawOptions(["responses", "chat_completions", "embeddings", "messages", "generate_content", "count_tokens", "openai_chat", "openai_embeddings", "rerank"]));
 const upstreamProtocolOptions = computed(() => [
   ...protocolOptions.value,
   { value: "NULL", label: t("recordPage.filter.noUpstreamProtocol") },

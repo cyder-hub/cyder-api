@@ -766,7 +766,9 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
         "CostAnalysisQueryResponse",
         "CostRequestDetail",
         "LogicalFacetOption",
+        "ChannelApiFacetOption",
         "PhysicalTopRow",
+        "ChannelApiTopRow",
         "LogicalTopRow",
         "LogicalModelBucket",
         "DirectLogicalBucket",
@@ -802,7 +804,7 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
             .as_sequence()
             .unwrap()
             .len(),
-        14,
+        11,
     );
     assert_eq!(
         document["components"]["schemas"]["AmountPicos"]["format"].as_str(),
@@ -828,9 +830,17 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
             .iter()
             .filter_map(serde_yaml::Value::as_str)
             .collect::<Vec<_>>(),
-        ["PROVIDER", "MODEL", "API_KEY", "SOURCE", "LOGICAL_MODEL"],
+        [
+            "PROVIDER",
+            "MODEL",
+            "API_KEY",
+            "CHANNEL_API",
+            "LOGICAL_MODEL"
+        ],
     );
     for field in [
+        "channel_type",
+        "api_id",
         "logical_model_id",
         "requested_model_namespace",
         "requested_model_variant",
@@ -846,7 +856,7 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
             .as_sequence()
             .unwrap()
             .len(),
-        2,
+        3,
     );
     assert_eq!(
         document["components"]["schemas"]["CostAnalysisLogicalBucket"]["oneOf"]
@@ -866,6 +876,19 @@ fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
     );
 
     let json = serde_json::to_value(&document).unwrap();
+    let serialized = serde_json::to_string(&document).unwrap();
+    for retired in [
+        "source_id",
+        "reported_cost",
+        "reported_comparison",
+        "reported_coverage",
+        "REPORTED_COST_MISSING",
+    ] {
+        assert!(
+            !serialized.contains(retired),
+            "retired Cost Analysis contract leaked: {retired}"
+        );
+    }
     assert_local_refs_resolve(&json, &json);
 }
 

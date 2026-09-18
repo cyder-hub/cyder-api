@@ -1,21 +1,14 @@
 import type {
   BillingMode,
-  ModelDetail,
+  ModelBillingReadiness,
+  ModelChannelSummary,
   ModelDetailModel,
   ModelKind,
 } from "./models";
 import type { RequestPatchVariantAggregate } from "./requestPatch";
-import type { LogicalPublicNameImpact } from "./publicNames";
+import type { ModelRateCardSummary } from "./rateCards";
+import type { ApiRequestContractId } from "./requestPatch";
 
-export type UpstreamProfileType =
-  | "OPENAI"
-  | "OPENAI_COMPATIBLE"
-  | "GEMINI_OPENAI"
-  | "GEMINI"
-  | "VERTEX"
-  | "ANTHROPIC"
-  | "RESPONSES";
-export type ReportedCostProfile = "NONE" | "OPENROUTER_USAGE_COST_USD";
 export type ProviderBalanceAuthType =
   | "BEARER_API_KEY"
   | "ANTHROPIC_API_KEY"
@@ -91,9 +84,89 @@ export interface ProviderBalanceBatchResult {
   items: ProviderBalanceItemResult[];
 }
 
-// ========== Provider Types ==========
+export type ChannelType =
+  | "OPENAI"
+  | "ANTHROPIC"
+  | "GEMINI"
+  | "VERTEX_AI"
+  | "OPENAI_COMPATIBLE"
+  | "RESPONSES_COMPATIBLE"
+  | "ANTHROPIC_COMPATIBLE"
+  | "GEMINI_COMPATIBLE";
+
+export type ChannelConfigShape =
+  | "KNOWN_API_ROOT"
+  | "COMPATIBLE_API_ROOT"
+  | "VERTEX_DEPLOYMENT";
+export type ChannelCredentialForm = "API_KEY" | "VERTEX_SERVICE_ACCOUNT";
+export type ChannelApiId =
+  | "responses"
+  | "chat_completions"
+  | "embeddings"
+  | "messages"
+  | "generate_content"
+  | "count_tokens"
+  | "openai_chat"
+  | "openai_embeddings"
+  | "rerank";
+export type ChannelRequestOperation =
+  | "GENERATION"
+  | "EMBEDDING"
+  | "RERANK"
+  | "COUNT_TOKENS";
+
+export interface ChannelApiDefinition {
+  id: ChannelApiId;
+  request_contract: ApiRequestContractId;
+  operation: ChannelRequestOperation;
+  supports_streaming: boolean;
+  is_default_generation: boolean;
+  auth: string;
+  endpoint: string;
+  constraint_policy: string;
+  response_adapter: string;
+}
+
+export interface ChannelDefinition {
+  config_structure_version: number;
+  channel_type: ChannelType;
+  rules_version: number;
+  credential_form: ChannelCredentialForm;
+  config_shape: ChannelConfigShape;
+  default_base_url: string | null;
+  allows_base_url_override: boolean;
+  apis: ChannelApiDefinition[];
+}
+
+export interface KnownApiRootConfig {
+  base_url_override: string | null;
+  use_proxy: boolean;
+}
+
+export interface CompatibleApiRootConfig {
+  base_url: string;
+  use_proxy: boolean;
+}
+
+export interface VertexChannelConfig {
+  project: string;
+  location: string;
+  use_proxy: boolean;
+}
+
+export type ChannelConfig =
+  | { channel_type: "OPENAI"; config: KnownApiRootConfig }
+  | { channel_type: "ANTHROPIC"; config: KnownApiRootConfig }
+  | { channel_type: "GEMINI"; config: KnownApiRootConfig }
+  | { channel_type: "VERTEX_AI"; config: VertexChannelConfig }
+  | { channel_type: "OPENAI_COMPATIBLE"; config: CompatibleApiRootConfig }
+  | { channel_type: "RESPONSES_COMPATIBLE"; config: CompatibleApiRootConfig }
+  | { channel_type: "ANTHROPIC_COMPATIBLE"; config: CompatibleApiRootConfig }
+  | { channel_type: "GEMINI_COMPATIBLE"; config: CompatibleApiRootConfig };
+
 export interface ProviderBase {
   id: number;
+  current_version_id: number;
   revision: number;
   provider_key: string;
   name: string;
@@ -103,100 +176,9 @@ export interface ProviderBase {
   created_at: number;
   updated_at: number;
   credential_selection_mode: "QUEUE" | "RANDOM";
-  upstream_sources: UpstreamSource[];
-}
-
-interface UpstreamSourceCommon {
-  id: number;
-  revision: number;
-  provider_id: number;
-  base_url: string;
-  base_url_is_default: boolean;
-  use_proxy: boolean;
-  is_enabled: boolean;
-  is_default: boolean;
-  deleted_at: number | null;
-  created_at: number;
-  updated_at: number;
-}
-
-export type UpstreamSource =
-  | (UpstreamSourceCommon & {
-      profile_type: "OPENAI" | "GEMINI_OPENAI";
-      reported_cost_profile: "NONE";
-      chat_completions_enabled: boolean;
-      chat_completions_path_override: string | null;
-      embeddings_enabled: boolean;
-      embeddings_path_override: string | null;
-      rerank_enabled?: never;
-      rerank_path_override?: never;
-    })
-  | (UpstreamSourceCommon & {
-      profile_type: "OPENAI_COMPATIBLE";
-      reported_cost_profile: ReportedCostProfile;
-      chat_completions_enabled: boolean;
-      chat_completions_path_override: string | null;
-      embeddings_enabled: boolean;
-      embeddings_path_override: string | null;
-      rerank_enabled: boolean;
-      rerank_path_override: string | null;
-    })
-  | (UpstreamSourceCommon & {
-      profile_type: "GEMINI" | "VERTEX" | "ANTHROPIC" | "RESPONSES";
-      reported_cost_profile: "NONE";
-      chat_completions_enabled?: never;
-      chat_completions_path_override?: never;
-      embeddings_enabled?: never;
-      embeddings_path_override?: never;
-      rerank_enabled?: never;
-      rerank_path_override?: never;
-    });
-
-interface SourceLifecyclePayload {
-  use_proxy: boolean;
-  is_enabled: boolean;
-  is_default: boolean;
-}
-
-export type UpstreamSourcePayload =
-  | (SourceLifecyclePayload & {
-      profile_type: "OPENAI" | "GEMINI_OPENAI";
-      reported_cost_profile?: "NONE";
-      base_url?: string | null;
-      chat_completions_enabled?: boolean;
-      chat_completions_path_override?: string;
-      embeddings_enabled?: boolean;
-      embeddings_path_override?: string;
-    })
-  | (SourceLifecyclePayload & {
-      profile_type: "OPENAI_COMPATIBLE";
-      reported_cost_profile?: ReportedCostProfile;
-      base_url: string;
-      chat_completions_enabled?: boolean;
-      chat_completions_path_override?: string;
-      embeddings_enabled?: boolean;
-      embeddings_path_override?: string;
-      rerank_enabled?: boolean;
-      rerank_path_override?: string;
-    })
-  | (SourceLifecyclePayload & {
-      profile_type: "GEMINI" | "VERTEX" | "ANTHROPIC" | "RESPONSES";
-      reported_cost_profile?: "NONE";
-      base_url: string;
-    });
-
-export interface UpstreamSourceUpdatePayload {
-  expected_revision: number;
-  reported_cost_profile?: ReportedCostProfile;
-  base_url?: string | null;
-  use_proxy?: boolean;
-  chat_completions_enabled?: boolean;
-  chat_completions_path_override?: string | null;
-  embeddings_enabled?: boolean;
-  embeddings_path_override?: string | null;
-  rerank_enabled?: boolean;
-  rerank_path_override?: string | null;
-  is_enabled?: boolean;
+  channel_type: ChannelType;
+  config_structure_version: number;
+  channel_config: ChannelConfig;
 }
 
 export interface ProviderSummaryItem {
@@ -204,16 +186,14 @@ export interface ProviderSummaryItem {
   provider_key: string;
   name: string;
   is_enabled: boolean;
-  source_count: number;
-  enabled_source_count: number;
-  default_source_id: number | null;
-  default_source_profile_type: string | null;
+  channel_type: ChannelType;
   balance_query_available: boolean;
 }
 
 export interface ProviderCredentialSummary {
   id: number;
   provider_id: number;
+  credential_form: ChannelCredentialForm;
   description: string | null;
   key_prefix: string;
   key_last4: string;
@@ -226,113 +206,120 @@ export interface ProviderCredentialReveal extends ProviderCredentialSummary {
   api_key: string;
 }
 
+export interface ProviderModelDetail {
+  model: ModelDetailModel;
+  request_patch_variants: RequestPatchVariantAggregate[];
+  channel: ModelChannelSummary;
+  rate_card: ModelRateCardSummary | null;
+  billing_readiness: ModelBillingReadiness;
+}
+
 export interface ProviderListItem {
   provider: ProviderBase;
-  models: ModelDetail[];
+  models: ProviderModelDetail[];
   provider_credentials: ProviderCredentialSummary[];
   request_patch_variants: RequestPatchVariantAggregate[];
 }
 
-
-// ========== Provider CRUD Payloads ==========
-export type SourceImpactAction =
-  | "DISABLE"
-  | "DELETE"
-  | "SET_DEFAULT"
-  | "UNSET_DEFAULT";
-
-export interface SourceImpactProtocolSummary {
-  downstream_protocol: string;
-  selection_changed_count: number;
-  would_become_unselectable_count: number;
+export interface ChannelSwitchModelImpact {
+  model_id: number;
+  model_kind: ModelKind;
+  operation: ChannelRequestOperation;
+  model_enabled: boolean;
+  channel_compatible: boolean;
+  executable: boolean;
+  failure_reason: string | null;
 }
 
-export interface SourceImpactReport {
-  action: SourceImpactAction;
+export interface ChannelSwitchPatchImpact {
+  variant_id: number;
+  request_contract: string;
+  model_id: number | null;
+  suffix: string | null;
+  enabled: boolean;
+  expose_in_models: boolean;
+  current_applicability: string;
+  applicability: string;
+  public_name_reserved: boolean;
+  directory_visibility_may_change: boolean;
+}
+
+export interface ChannelSwitchPreview {
   provider_id: number;
-  source_id: number;
-  inherit_all_model_count: number;
-  explicit_binding_model_count: number;
-  explicit_default_model_count: number;
-  source_variant_count: number;
-  model_variant_count: number;
-  request_patch_rule_count: number;
-  protocols: SourceImpactProtocolSummary[];
-  public_name_impact?: LogicalPublicNameImpact;
-  state_fingerprint?: string;
-}
-
-export interface PublicNameApplyPayload {
-  contract_version: 1;
-  state_fingerprint: string;
+  current_channel_type: ChannelType;
+  target_channel_type: ChannelType;
+  proposed_config: ChannelConfig;
+  cleared_fields: Array<"BASE_URL" | "PROJECT" | "LOCATION">;
+  expected_credential_form: ChannelCredentialForm;
+  incompatible_credential_ids: number[];
+  models: ChannelSwitchModelImpact[];
+  patches: ChannelSwitchPatchImpact[];
 }
 
 export type ProviderCheckPayload = (
-  | {
-      model_id: number;
-      draft_model?: never;
-    }
+  | { model_id: number; draft_model?: never }
   | {
       model_id?: never;
-      draft_model: {
-        model_kind: "CHAT";
-        upstream_model_name: string;
-      };
+      draft_model: { model_kind: "CHAT"; upstream_model_name: string };
     }
-) & {
-  provider_credential_id?: number;
-  provider_credential?: string;
-};
+) &
+  (
+    | { provider_credential_id: number; provider_credential?: never }
+    | { provider_credential_id?: never; provider_credential: string }
+  ) & {
+    draft_channel?: {
+      channel_type: ChannelType;
+      channel_config: ChannelConfig;
+    };
+  };
 
 export interface ProviderCheckResponse {
-  source_id: number;
-  profile_type: string;
+  success: boolean;
+  message: string;
+  provider_id: number;
+  channel_api: { channel_type: ChannelType; api_id: ChannelApiId };
+  request_contract: string;
   provider_credential_id: number | null;
 }
 
 export interface ProviderBootstrapPayload {
-  initial_source: UpstreamSourcePayload;
-  credential_secret: string;
-  public_name: string;
+  provider_key: string;
+  name: string;
+  channel_type: ChannelType;
+  channel_config: ChannelConfig;
+  credential_selection_mode?: "QUEUE" | "RANDOM";
+  credential: string;
+  credential_description?: string | null;
+  model_name: string;
+  real_model_name?: string | null;
   model_kind: ModelKind;
   billing_mode: BillingMode;
-  key: string;
-  name?: string;
-  upstream_model_name?: string | null;
-  save_and_test?: boolean;
-  credential_description?: string | null;
+  perform_check?: boolean;
 }
 
 export interface ProviderBootstrapResponse {
-  provider?: ProviderBase;
-  created_credential?: ProviderCredentialSummary | null;
-  // The bootstrap API returns the raw Model core row. Source Config is
-  // hydrated from the returned Provider Sources by the provider editor.
-  created_model?: ModelDetailModel | null;
-  provider_name?: string | null;
-  provider_key?: string | null;
-  check_result?: ProviderBootstrapCheckResult | null;
-}
-
-export interface ProviderBootstrapCheckResult {
-  status: "success" | "failed" | "check_skipped";
-  message: string;
+  provider: ProviderBase;
+  created_credential: ProviderCredentialSummary;
+  created_model: ModelDetailModel;
+  check_result: ProviderCheckResponse | null;
 }
 
 export interface ProviderCreatePayload {
-  key: string;
+  provider_key: string;
   name: string;
   is_enabled?: boolean;
   credential_selection_mode?: "QUEUE" | "RANDOM";
-  initial_source?: UpstreamSourcePayload;
+  channel_type: ChannelType;
+  channel_config: ChannelConfig;
 }
 
 export interface ProviderUpdatePayload {
   expected_revision: number;
   name: string;
-  is_enabled?: boolean;
-  credential_selection_mode?: "QUEUE" | "RANDOM";
-  default_source_id?: number | null;
+  is_enabled: boolean;
+  credential_selection_mode: "QUEUE" | "RANDOM";
+  channel_type: ChannelType;
+  channel_config: ChannelConfig;
   balance_query_config?: ProviderBalanceQueryConfig | null;
 }
 

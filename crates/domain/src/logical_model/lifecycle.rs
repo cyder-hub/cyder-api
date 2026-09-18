@@ -9,12 +9,12 @@ use crate::{
     logical_model::{
         LogicalModel, LogicalModelTargetSwitchPlan, LogicalModelValidationError,
         LogicalPublicNameImpactOperation, LogicalPublicNameImpactRootKind,
-        LogicalPublicNameImpactV1, normalize_logical_model_name,
+        LogicalPublicNameImpactV2, normalize_logical_model_name,
     },
     model::Model,
 };
 
-pub const LIFECYCLE_CONTRACT_VERSION: u16 = 2;
+pub const LIFECYCLE_CONTRACT_VERSION: u16 = 3;
 pub const LIFECYCLE_V1_CONTRACT_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,7 +103,6 @@ pub struct LifecycleAclRuleState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum LifecycleDependentKind {
-    ProviderSource,
     ProviderCredential,
     RequestPatchVariant,
     RequestPatchRule,
@@ -113,7 +112,6 @@ pub enum LifecycleDependentKind {
 impl LifecycleDependentKind {
     const fn canonical_order(self) -> u8 {
         match self {
-            Self::ProviderSource => 0,
             Self::ProviderCredential => 1,
             Self::RequestPatchVariant => 2,
             Self::RequestPatchRule => 3,
@@ -313,7 +311,7 @@ impl LifecycleStateProjectionV1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LifecycleStateProjectionV2Input {
+pub struct LifecycleStateProjectionV3Input {
     pub operation: LifecycleOperation,
     pub root: LifecycleRoot,
     pub target_transition: Option<LifecycleTargetTransition>,
@@ -323,13 +321,13 @@ pub struct LifecycleStateProjectionV2Input {
     pub api_keys: Vec<LifecycleApiKeyState>,
     pub acl_rules: Vec<LifecycleAclRuleState>,
     pub dependents: Vec<LifecycleDependentState>,
-    pub public_name_impact: LogicalPublicNameImpactV1,
+    pub public_name_impact: LogicalPublicNameImpactV2,
 }
 
-/// Lifecycle contract V2. V1 remains a recognizable historical shape, but only
+/// Lifecycle contract V3. V1 remains a recognizable historical shape, but only
 /// this projection may be accepted by current Apply endpoints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LifecycleStateProjectionV2 {
+pub struct LifecycleStateProjectionV3 {
     contract_version: u16,
     operation: LifecycleOperation,
     root: LifecycleRoot,
@@ -340,12 +338,12 @@ pub struct LifecycleStateProjectionV2 {
     api_keys: Vec<LifecycleApiKeyState>,
     acl_rules: Vec<LifecycleAclRuleState>,
     dependents: Vec<LifecycleDependentState>,
-    public_name_impact: LogicalPublicNameImpactV1,
+    public_name_impact: LogicalPublicNameImpactV2,
 }
 
-impl LifecycleStateProjectionV2 {
+impl LifecycleStateProjectionV3 {
     pub fn try_new(
-        mut input: LifecycleStateProjectionV2Input,
+        mut input: LifecycleStateProjectionV3Input,
     ) -> Result<Self, LifecycleValidationError> {
         validate_positive_id("root.id", input.root.id)?;
         validate_operation_root(
@@ -447,7 +445,7 @@ impl LifecycleStateProjectionV2 {
         &self.dependents
     }
 
-    pub const fn public_name_impact(&self) -> &LogicalPublicNameImpactV1 {
+    pub const fn public_name_impact(&self) -> &LogicalPublicNameImpactV2 {
         &self.public_name_impact
     }
 
@@ -725,7 +723,7 @@ fn validate_operation_root(
 fn validate_public_name_impact_alignment(
     operation: LifecycleOperation,
     root: &LifecycleRoot,
-    impact: &LogicalPublicNameImpactV1,
+    impact: &LogicalPublicNameImpactV2,
 ) -> Result<(), LifecycleValidationError> {
     let (expected_operation, expected_root_kind) = match operation {
         LifecycleOperation::TargetSwitch => (
@@ -752,7 +750,7 @@ fn validate_public_name_impact_alignment(
         LogicalPublicNameImpactRootKind::LogicalModel => LifecycleRootKind::LogicalModel,
         LogicalPublicNameImpactRootKind::Model => LifecycleRootKind::Model,
         LogicalPublicNameImpactRootKind::Provider => LifecycleRootKind::Provider,
-        LogicalPublicNameImpactRootKind::PatchVariant | LogicalPublicNameImpactRootKind::Source => {
+        LogicalPublicNameImpactRootKind::PatchVariant => {
             return Err(LifecycleValidationError::PublicNameImpactMismatch);
         }
     };
@@ -1084,7 +1082,6 @@ mod tests {
             model_name: format!("physical-{id}"),
             real_model_name: None,
             model_kind: kind,
-            source_selection_mode: "INHERIT_ALL".to_string(),
             billing_mode: BillingMode::Free,
             deleted_at: None,
             is_enabled: false,
@@ -1245,7 +1242,7 @@ mod tests {
         .unwrap()
     }
 
-    fn public_name_impact() -> LogicalPublicNameImpactV1 {
+    fn public_name_impact() -> LogicalPublicNameImpactV2 {
         let entries = vec![LogicalPublicNameEntry {
             public_name: "public-chat".to_string(),
             logical_model_id: 30,
@@ -1257,19 +1254,22 @@ mod tests {
             families: vec![LogicalPublicNameFamily {
                 logical_model_id: 30,
                 base_name: "public-chat".to_string(),
-                declared_source_ids: Vec::new(),
+                provider_id: Some(1),
+                declared_request_contracts: Vec::new(),
                 entries: entries.clone(),
             }],
             entries,
             diagnostics: Vec::new(),
         };
-        LogicalPublicNameImpactV1::try_new(LogicalPublicNameImpactInput {
+        let mut after = registry.clone();
+        after.families[0].provider_id = Some(2);
+        LogicalPublicNameImpactV2::try_new(LogicalPublicNameImpactInput {
             operation: LogicalPublicNameImpactOperation::TargetSwitch,
             root: LogicalPublicNameImpactRoot {
                 kind: LogicalPublicNameImpactRootKind::LogicalModel,
                 id: 30,
                 affected_logical_model_ids: vec![30],
-                affected_source_ids: Vec::new(),
+                affected_provider_ids: Vec::new(),
                 affected_variant_ids: Vec::new(),
             },
             preconditions: vec![LogicalPublicNameImpactPrecondition::LogicalModel {
@@ -1281,14 +1281,14 @@ mod tests {
                 deleted: false,
             }],
             before: registry.clone(),
-            after: registry,
+            after,
         })
         .unwrap()
     }
 
-    fn projection_v2(reverse: bool) -> LifecycleStateProjectionV2 {
+    fn projection_v3(reverse: bool) -> LifecycleStateProjectionV3 {
         let value = projection(reverse);
-        LifecycleStateProjectionV2::try_new(LifecycleStateProjectionV2Input {
+        LifecycleStateProjectionV3::try_new(LifecycleStateProjectionV3Input {
             operation: value.operation,
             root: value.root,
             target_transition: value.target_transition,
@@ -1318,7 +1318,7 @@ mod tests {
             Err(LifecycleFingerprintError::UnsupportedContractVersion { actual: 1 })
         ));
         assert_eq!(
-            LifecycleStateFingerprint::parse_for_contract(2, &fingerprint.as_hex()).unwrap(),
+            LifecycleStateFingerprint::parse_for_contract(3, &fingerprint.as_hex()).unwrap(),
             fingerprint
         );
         assert_eq!(fingerprint.as_hex().len(), 64);
@@ -1412,18 +1412,28 @@ mod tests {
     }
 
     #[test]
-    fn r53_public_name_lifecycle_v2_is_canonical_and_rejects_v1_contract() {
-        let ordered = projection_v2(false);
-        let reordered = projection_v2(true);
+    fn channel_public_name_lifecycle_v3_is_canonical_and_rejects_retired_contracts() {
+        let ordered = projection_v3(false);
+        let reordered = projection_v3(true);
         let fingerprint = ordered.fingerprint().unwrap();
-        assert_eq!(ordered.contract_version(), 2);
+        assert_eq!(ordered.contract_version(), 3);
         assert_eq!(fingerprint, reordered.fingerprint().unwrap());
         assert_eq!(
             fingerprint.as_hex(),
-            "46ad720581dc7fa014dd947d3f8d61a1394a09d1f4c3d9f9c2f392543d5caaf0"
+            "16896a559ba04469e0c39f0f5ae2d99e78579a2d077176804ad7dd660caaaa95"
         );
         let encoded = serde_json::to_vec(&ordered).unwrap();
-        assert!(encoded.starts_with(b"{\"contract_version\":2,"));
+        assert!(encoded.starts_with(b"{\"contract_version\":3,"));
+        assert_eq!(
+            encoded,
+            include_str!("fixtures/channel_lifecycle_v3.json")
+                .trim_end()
+                .as_bytes()
+        );
+        assert!(matches!(
+            LifecycleStateFingerprint::parse_for_contract(2, &fingerprint.as_hex()),
+            Err(LifecycleFingerprintError::UnsupportedContractVersion { actual: 2 })
+        ));
         assert_eq!(
             ordered.public_name_impact().operation(),
             LogicalPublicNameImpactOperation::TargetSwitch
@@ -1433,7 +1443,7 @@ mod tests {
             Err(LifecycleFingerprintError::UnsupportedContractVersion { actual: 1 })
         ));
         assert_eq!(
-            LifecycleStateFingerprint::parse_for_contract(2, &fingerprint.as_hex()).unwrap(),
+            LifecycleStateFingerprint::parse_for_contract(3, &fingerprint.as_hex()).unwrap(),
             fingerprint
         );
     }
@@ -1447,16 +1457,16 @@ mod tests {
                 kind: LogicalPublicNameImpactRootKind::LogicalModel,
                 id: 30,
                 affected_logical_model_ids: vec![30],
-                affected_source_ids: Vec::new(),
+                affected_provider_ids: Vec::new(),
                 affected_variant_ids: Vec::new(),
             },
             preconditions: Vec::new(),
             before: LogicalPublicNameRegistry::default(),
             after: LogicalPublicNameRegistry::default(),
         };
-        let impact = LogicalPublicNameImpactV1::try_new(impact_input.clone()).unwrap();
+        let impact = LogicalPublicNameImpactV2::try_new(impact_input.clone()).unwrap();
         assert_eq!(
-            LifecycleStateProjectionV2::try_new(LifecycleStateProjectionV2Input {
+            LifecycleStateProjectionV3::try_new(LifecycleStateProjectionV3Input {
                 operation: value.operation,
                 root: value.root,
                 target_transition: value.target_transition,
@@ -1472,7 +1482,7 @@ mod tests {
         );
 
         impact_input.operation = LogicalPublicNameImpactOperation::TargetSwitch;
-        assert!(LogicalPublicNameImpactV1::try_new(impact_input).is_ok());
+        assert!(LogicalPublicNameImpactV2::try_new(impact_input).is_ok());
     }
 
     #[test]

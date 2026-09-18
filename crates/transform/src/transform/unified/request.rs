@@ -78,18 +78,6 @@ pub enum UnifiedToolResultPart {
 }
 
 impl UnifiedToolResult {
-    pub fn from_legacy_content(
-        tool_call_id: String,
-        name: Option<String>,
-        content: String,
-    ) -> Self {
-        Self {
-            tool_call_id,
-            name,
-            output: parse_unified_tool_result_content(&content),
-        }
-    }
-
     pub fn legacy_content(&self) -> String {
         stringify_unified_tool_result_output(&self.output)
     }
@@ -170,7 +158,11 @@ pub enum UnifiedItem {
     FileReference(UnifiedFileReferenceItem),
 }
 
+#[cfg(test)]
 fn unified_tool_result_part_from_value(value: Value) -> UnifiedToolResultPart {
+    if !is_closed_tool_result_part(&value) {
+        return UnifiedToolResultPart::Json { value };
+    }
     let type_name = value
         .get("type")
         .and_then(Value::as_str)
@@ -208,6 +200,26 @@ fn unified_tool_result_part_from_value(value: Value) -> UnifiedToolResultPart {
     }
 }
 
+// These legacy typed recipes are recognized only when the entire object fits.
+// A business object sharing a tag is opaque, not permission to discard siblings.
+#[cfg(test)]
+fn is_closed_tool_result_part(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let allowed: &[&str] = match object.get("type").and_then(Value::as_str) {
+        Some("text" | "output_text") => {
+            return object.len() == 2 && object.get("text").is_some_and(Value::is_string);
+        }
+        Some("file") => &["type", "filename", "file_url"],
+        Some("image") => &["type", "image_url", "file_url"],
+        _ => return false,
+    };
+    object.iter().all(|(key, value)| {
+        allowed.contains(&key.as_str()) && (value.is_string() || value.is_null())
+    })
+}
+
 fn unified_tool_result_part_to_value(part: &UnifiedToolResultPart) -> Value {
     match part {
         UnifiedToolResultPart::Text { text } => {
@@ -226,6 +238,7 @@ fn unified_tool_result_part_to_value(part: &UnifiedToolResultPart) -> Value {
     }
 }
 
+#[cfg(test)]
 pub fn unified_tool_result_output_from_value(value: Value) -> UnifiedToolResultOutput {
     match value {
         Value::String(text) => UnifiedToolResultOutput::Text { text },
@@ -246,6 +259,9 @@ pub fn unified_tool_result_output_from_value(value: Value) -> UnifiedToolResultO
                         .expect("single-key error object must contain error")
                         .clone(),
                 };
+            }
+            if !is_closed_tool_result_part(&value) {
+                return UnifiedToolResultOutput::Json { value };
             }
             let type_name = value
                 .get("type")
@@ -337,14 +353,6 @@ fn canonicalize_json(value: Value) -> Value {
         }
         scalar => scalar,
     }
-}
-
-fn parse_unified_tool_result_content(content: &str) -> UnifiedToolResultOutput {
-    serde_json::from_str(content)
-        .map(unified_tool_result_output_from_value)
-        .unwrap_or_else(|_| UnifiedToolResultOutput::Text {
-            text: content.to_string(),
-        })
 }
 
 pub fn legacy_content_to_unified_items(
@@ -529,6 +537,7 @@ pub struct UnifiedMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnifiedFunctionDefinition {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub parameters: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]

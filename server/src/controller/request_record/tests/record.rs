@@ -2,7 +2,7 @@ use super::*;
 
 use cyder_database::rate_card::RateCardV1Writer;
 use cyder_domain::request_evidence::{
-    DiagnosticDetailV3, TransformIssueDetailV3, TransformPhase, TransformSegmentSummaryDetailV3,
+    DiagnosticDetailV4, TransformIssueDetailV3, TransformPhase, TransformSegmentSummaryDetailV3,
     TransformSemanticUnit,
 };
 use cyder_domain::{
@@ -42,16 +42,20 @@ fn r97_request_cost_pricing() -> ValidatedPricingPayloadV1 {
 }
 
 fn r97_request_cost_evidence(
-    pricing_at: i64,
+    record: &RequestRecord,
     quantity: i64,
 ) -> (UsageFact, RatingContextSnapshot, CostFactDraft) {
+    let pricing_at = record.timing().upstream_request_sent_at.unwrap();
+    let channel_api = record
+        .target()
+        .and_then(|target| target.channel_api.as_ref())
+        .expect("rated request fixture must select a channel API")
+        .identity();
     let currency = CurrencyCode::parse("USD").unwrap();
     let pricing = r97_request_cost_pricing();
     let context = RatingContextSnapshot::try_new(
         pricing_at,
-        201,
-        301,
-        401,
+        channel_api,
         Some(RateCardBindingSnapshot::try_new(301, 0, 97_901).unwrap()),
         Some(
             RateCardVersionSnapshot::try_new(
@@ -95,14 +99,14 @@ async fn insert_fatal_transform_record(
     received_at: i64,
 ) {
     let record = success_record_fixture(request_id, received_at);
-    let mut diagnostics = DiagnosticCollectorV3::new(record.request_id.clone());
+    let mut diagnostics = DiagnosticCollectorV4::new(record.request_id().clone());
     diagnostics
         .record_transform_segment(
             ExecutionStage::UpstreamResponse,
             5,
             TransformSegmentV3::NonStreamResponse,
             vec![
-                DiagnosticDetailV3::TransformIssueGrouped(TransformIssueDetailV3 {
+                DiagnosticDetailV4::TransformIssueGrouped(TransformIssueDetailV3 {
                     segment: TransformSegmentV3::NonStreamResponse,
                     phase: TransformPhase::ResponseDecode,
                     semantic_unit: TransformSemanticUnit::ResponseEnvelope,
@@ -113,7 +117,7 @@ async fn insert_fatal_transform_record(
                     first_internal_sequence: 1,
                     failure_origin: Some(TransformFailureOrigin::UpstreamPayload),
                 }),
-                DiagnosticDetailV3::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
+                DiagnosticDetailV4::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
                     segment: TransformSegmentV3::NonStreamResponse,
                     total_fact_count: 1,
                     internal_retained_count: 1,
@@ -136,13 +140,7 @@ async fn insert_fatal_transform_record(
             ],
         )
         .expect("fatal Transform fixture should be valid");
-    let envelope = EvidenceEnvelopeV11::try_new(
-        record.request_id.clone(),
-        record,
-        diagnostics.into_events(),
-        Vec::new(),
-    )
-    .expect("fatal Transform envelope should be valid");
+    let envelope = current_envelope(record, diagnostics.into_events(), Vec::new(), None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
         .await
         .expect("fatal Transform envelope should persist");
@@ -156,7 +154,8 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
         "api_key_id": 1,
         "provider_id": 2,
         "model_id": 3,
-        "source_id": 4,
+        "channel_type": "OPENAI",
+        "api_id": "chat_completions",
         "provider_credential_id": 5,
         "logical_model_id": 6,
         "requested_model_namespace": "LOGICAL",
@@ -197,7 +196,14 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
     assert_eq!(filters.api_key_id, Some(1));
     assert_eq!(filters.provider_id, Some(2));
     assert_eq!(filters.model_id, Some(3));
-    assert_eq!(filters.source_id, Some(4));
+    assert_eq!(
+        filters.channel_type,
+        Some(cyder_domain::channel::ChannelType::Openai)
+    );
+    assert_eq!(
+        filters.api_id,
+        Some(cyder_domain::channel::ChannelApiId::ChatCompletions)
+    );
     assert_eq!(filters.provider_credential_id, Some(5));
     assert_eq!(filters.logical_model_id, Some(6));
     assert_eq!(
@@ -326,7 +332,7 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
     assert!(item.get("id").is_none());
     assert!(item.get("record_id").is_none());
     assert!(item["request"].get("downstream_request_url").is_none());
-    assert!(item["target"]["source"].get("base_url").is_none());
+    assert!(item["target"]["channel_api"].get("actual_url").is_none());
     assert!(item["timing"].get("persisted_at").is_none());
     assert!(
         item["timing"]
@@ -354,7 +360,7 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
             "fact_present": true,
             "billability": "BILLABLE",
             "completeness": "PARTIAL",
-            "finality": "NON_FINAL",
+            "finality": "FINAL",
             "total_input_tokens": null,
             "cache_read_input_tokens": null,
             "output_tokens": null,
@@ -462,28 +468,20 @@ async fn r97_numbered_list_binds_each_cost_summary_and_preserves_cursor_mode() {
             models_list_record_fixture(request_id, received_at)
         };
         let envelope = if let Some(quantity) = cost {
-            let (usage, context, cost) = r97_request_cost_evidence(received_at + 10, quantity);
-            EvidenceEnvelopeV11::try_new_with_cost_evidence(
-                record.request_id.clone(),
-                record,
-                Some(usage),
-                Some(context),
-                Some(cost),
-                None,
-                Vec::new(),
-                Vec::new(),
-            )
+            let (usage, context, cost) = r97_request_cost_evidence(&record, quantity);
+            EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+                request_record: record,
+                usage_fact: Some(usage),
+                billing_context: None,
+                rating_context: Some(context),
+                initial_cost_fact: Some(cost),
+                usd_initial_capture: None,
+                terminal_credit: None,
+                diagnostic_events: Vec::new(),
+                artifact_initial_manifests: Vec::new(),
+            })
         } else {
-            EvidenceEnvelopeV11::try_new_with_cost_evidence(
-                record.request_id.clone(),
-                record,
-                None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                Vec::new(),
-            )
+            terminal_envelope_fixture(record)
         }
         .expect("RequestRecord cost envelope should be valid");
         RequestRecordRepository::persist_envelope(&database, &envelope)
@@ -696,14 +694,12 @@ async fn http_usage_fact_contract_and_known_lower_bound_filter_are_exact() {
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "4a1cc9e5-12f7-45eb-a020-71a0b742fef4";
     let record = success_record_fixture(request_id, 1_700_000_000_400);
-    let envelope = EvidenceEnvelopeV11::try_new_with_usage_fact(
-        record.request_id.clone(),
+    let envelope = current_envelope(
         record,
+        Vec::new(),
+        Vec::new(),
         Some(complete_openai_usage_fact()),
-        Vec::new(),
-        Vec::new(),
-    )
-    .expect("UsageFact controller fixture should form a valid Envelope");
+    );
     RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
         .await
         .expect("UsageFact controller fixture should persist");
@@ -773,14 +769,12 @@ async fn http_usage_fact_contract_and_known_lower_bound_filter_are_exact() {
 
     let partial_request_id = "4b1cc9e5-12f7-45eb-a020-71a0b742fef4";
     let partial_record = success_record_fixture(partial_request_id, 1_700_000_000_401);
-    let partial_envelope = EvidenceEnvelopeV11::try_new_with_usage_fact(
-        partial_record.request_id.clone(),
+    let partial_envelope = current_envelope(
         partial_record,
+        Vec::new(),
+        Vec::new(),
         Some(partial_openai_usage_fact()),
-        Vec::new(),
-        Vec::new(),
-    )
-    .expect("partial UsageFact controller fixture should form a valid Envelope");
+    );
     RequestRecordRepository::persist_envelope(&app_state.database(), &partial_envelope)
         .await
         .expect("partial UsageFact controller fixture should persist");
@@ -886,7 +880,7 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
     database.seed_terminal_evidence_identity_fixture().await;
     database
         .execute_unbounded_fixture_batch(
-            "BEGIN;
+            r#"BEGIN;
              INSERT INTO provider (
                 id, current_version_id, provider_key, current_name, revision,
                 deleted_at, created_at, updated_at
@@ -894,8 +888,10 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
                 0, NULL, 1, 1);
              INSERT INTO provider_version (
                 id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
-             ) VALUES (54014, 54010, 1, 'R5.4 Current Provider', TRUE, 'QUEUE', NULL, 1);
+                credential_selection_mode, channel_type, config_structure_version,
+                config_json, created_at
+             ) VALUES (54014, 54010, 1, 'R5.4 Current Provider', TRUE, 'QUEUE',
+                'OPENAI', 1, '{"base_url_override":null,"use_proxy":false}', 1);
              INSERT INTO model (
                 id, provider_id, current_version_id, current_public_name, model_kind,
                 billing_mode, current_rate_card_id, revision, deleted_at, created_at, updated_at
@@ -903,9 +899,9 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
                 'FREE', NULL, 0, NULL, 1, 1);
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
+                is_enabled, direct_access_enabled, created_at
              ) VALUES (54015, 54011, 54010, 1, 'r54-current-target', 'r54-upstream',
-                'INHERIT_ALL', TRUE, TRUE, 1);
+                TRUE, TRUE, 1);
              INSERT INTO logical_model (
                 id, current_version_id, current_public_name, model_kind,
                 description, revision, deleted_at, created_at, updated_at
@@ -920,43 +916,135 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
                 (54024, 54012, 9, 'renamed-current-logical', 54011, TRUE, 1),
                 (54023, 54013, 2, 'deleted-snapshot', 301, TRUE, 1),
                 (54025, 54013, 7, 'deleted-current-logical', 54011, TRUE, 1);
-             COMMIT;",
+             COMMIT;"#,
         )
         .await;
+    let persisted_patch = cyder_database::request_patch::RequestPatchVariantRepository::create(
+        &database,
+        &cyder_domain::request_patch::RequestPatchVariantInput {
+            provider_id: 201,
+            request_contract: cyder_domain::channel::ApiRequestContractId::ChatCompletions,
+            model_id: Some(301),
+            suffix: Some("fast".to_string()),
+            enabled: true,
+            expose_in_models: true,
+            rules: vec![cyder_domain::request_patch::RequestPatchRuleInput {
+                placement: cyder_domain::enums::RequestPatchPlacement::Body,
+                target: "/temperature".to_string(),
+                operation: cyder_domain::enums::RequestPatchOperation::Set,
+                value_json: Some(Some(json!(0.5))),
+                description: None,
+            }],
+        },
+    )
+    .await
+    .expect("Logical suffix fixture Patch should persist");
     let app_state = create_test_app_state(database.clone()).await;
 
     let mut live =
-        success_record_fixture("54000000-0000-4000-8000-000000000201", 1_700_540_000_201);
+        success_record_fixture("54000000-0000-4000-8000-000000000201", 1_700_540_000_201)
+            .into_input_for_test();
     live.requested_model_name = Some("historical-logical-fast".to_string());
     live.base_requested_model_name = Some("historical-logical".to_string());
     live.resolved_patch_suffix = Some("fast".to_string());
     live.logical_model = Some(
         LogicalModelSnapshot::try_new(54012, 54022, "historical-logical".to_string(), 4).unwrap(),
     );
-    let live = EvidenceEnvelopeV12::try_new(live.request_id.clone(), live, Vec::new(), Vec::new())
-        .unwrap();
+    let target = live.target.as_mut().expect("live fixture has a target");
+    let identity = target
+        .channel_api
+        .as_ref()
+        .expect("live fixture has a selected API")
+        .identity();
+    let patch_variant = cyder_domain::request_patch::CatalogRequestPatchVariant {
+        id: persisted_patch.variant.id,
+        version_id: persisted_patch.variant.current_version_id,
+        provider_id: persisted_patch.variant.provider_id,
+        request_contract: persisted_patch.variant.request_contract,
+        model_id: persisted_patch.variant.model_id,
+        suffix: persisted_patch.variant.current_suffix.clone(),
+        enabled: persisted_patch.variant.is_enabled,
+        expose_in_models: persisted_patch.variant.expose_in_models,
+        rules: persisted_patch
+            .rules
+            .iter()
+            .enumerate()
+            .map(
+                |(ordinal, rule)| cyder_domain::request_patch::CatalogRequestPatchRule {
+                    variant_id: persisted_patch.variant.id,
+                    version_id: persisted_patch.variant.current_version_id,
+                    ordinal: u16::try_from(ordinal).unwrap(),
+                    placement: rule.placement,
+                    target: rule.target.clone(),
+                    operation: rule.operation,
+                    value_json: rule.value_json.clone(),
+                    description: rule.description.clone(),
+                    created_at: rule.created_at,
+                    updated_at: rule.updated_at,
+                },
+            )
+            .collect(),
+    };
+    let patch = cyder_domain::request_evidence::FrozenRequestPatchSnapshot::capture(
+        identity,
+        &cyder_domain::request_patch::evaluate_request_patch_variants_for_channel(
+            &[patch_variant],
+            identity.provider_id(),
+            identity.api().channel_type,
+            identity.request_contract(),
+            Some(identity.model_id()),
+            Some("fast"),
+        ),
+    )
+    .expect("Logical suffix fixture Patch snapshot should be valid");
+    target.channel_api = Some(
+        cyder_domain::request_evidence::SelectedChannelApiSnapshot::try_new(
+            identity,
+            cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch,
+            Some(&cyder_domain::provider::ProviderCredentialSummary {
+                id: 501,
+                provider_id: 201,
+                credential_form: cyder_domain::channel::ChannelCredentialForm::ApiKey,
+                description: None,
+                key_prefix: "sk-test".to_string(),
+                key_last4: "test".to_string(),
+                is_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+            }),
+            Some(patch),
+        )
+        .expect("Logical suffix fixture selected API should be valid"),
+    );
+    let live = cyder_domain::request_evidence::RequestRecord::try_new(live)
+        .expect("live Logical RequestRecord should be valid");
+    let live = current_envelope(live, Vec::new(), Vec::new(), None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &live)
         .await
         .expect("live Logical RequestRecord should persist");
 
     let mut deleted =
-        success_record_fixture("54000000-0000-4000-8000-000000000202", 1_700_540_000_202);
+        success_record_fixture("54000000-0000-4000-8000-000000000202", 1_700_540_000_202)
+            .into_input_for_test();
     deleted.requested_model_name = Some("deleted-snapshot".to_string());
     deleted.base_requested_model_name = Some("deleted-snapshot".to_string());
     deleted.logical_model = Some(
         LogicalModelSnapshot::try_new(54013, 54023, "deleted-snapshot".to_string(), 2).unwrap(),
     );
-    let deleted =
-        EvidenceEnvelopeV12::try_new(deleted.request_id.clone(), deleted, Vec::new(), Vec::new())
-            .unwrap();
+    let deleted = cyder_domain::request_evidence::RequestRecord::try_new(deleted)
+        .expect("deleted Logical RequestRecord should be valid");
+    let deleted = current_envelope(deleted, Vec::new(), Vec::new(), None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &deleted)
         .await
         .expect("deleted Logical RequestRecord should persist");
 
     let unresolved_id = "54000000-0000-4000-8000-000000000203";
-    let mut unresolved = parse_error_record_fixture(unresolved_id, 1_700_540_000_203);
+    let mut unresolved =
+        parse_error_record_fixture(unresolved_id, 1_700_540_000_203).into_input_for_test();
     unresolved.requested_model_name = Some("missing-logical".to_string());
     unresolved.base_requested_model_name = Some("missing-logical".to_string());
+    let unresolved = cyder_domain::request_evidence::RequestRecord::try_new(unresolved)
+        .expect("unresolved Logical RequestRecord should be valid");
     RequestRecordRepository::insert(&app_state.database(), &unresolved)
         .await
         .expect("unresolved Logical RequestRecord should persist");
@@ -1082,13 +1170,16 @@ async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
             .contains("%5BREDACTED%5D")
     );
     assert_eq!(data["target"]["provider"]["id"], 201);
-    assert_eq!(data["target"]["source"]["provider_credential"]["id"], 501);
+    assert_eq!(
+        data["target"]["channel_api"]["provider_credential"]["id"],
+        501
+    );
     assert_eq!(data["timing"]["total_duration_ms"], 50);
     assert_eq!(data["outcome"]["actual_response_mode"], "NON_STREAMING");
     assert_eq!(data["outcome"]["downstream_http_status"], 200);
     assert_eq!(data["usage_fact"]["billability"], "BILLABLE");
     assert_eq!(data["usage_fact"]["completeness"], "PARTIAL");
-    assert_eq!(data["usage_fact"]["finality"], "NON_FINAL");
+    assert_eq!(data["usage_fact"]["finality"], "FINAL");
     assert!(data.get("usage_summary").is_none());
 
     let models_request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef8";
@@ -1223,7 +1314,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     let runtime = &document["components"]["schemas"]["RequestEvidenceRuntime"];
     assert_eq!(
         runtime["properties"]["evidence_schema_version"]["const"].as_u64(),
-        Some(14)
+        Some(15)
     );
     assert_eq!(
         document["components"]["schemas"]["EvidenceGapReasonCounts"]["required"]
@@ -1266,7 +1357,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     for removed in ["trigger", "reason"] {
         assert!(cost_fact["properties"][removed].is_null());
     }
-    for amount_owner in ["MoneyPicos", "CostFactLine", "ReportedCostEvidence"] {
+    for amount_owner in ["MoneyPicos", "CostFactLine"] {
         assert!(
             document["components"]["schemas"][amount_owner]["properties"]["amount_picos"]
                 .is_mapping()
@@ -1290,13 +1381,6 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
             .len(),
         3
     );
-    assert!(
-            document["components"]["schemas"]["ReportedCostEvidence"]["properties"]["amount_picos"]
-                ["type"]
-                .as_sequence()
-                .unwrap()
-                .contains(&serde_yaml::Value::from("null"))
-        );
     for snapshot in [
         "RatingContextSnapshot",
         "RateCardBindingSnapshot",
@@ -1307,17 +1391,6 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     for child in ["CostFactLine", "CostFactIssue"] {
         assert!(document["components"]["schemas"][child].is_mapping());
     }
-    assert_eq!(
-            document["components"]["schemas"]["ReportedCostEvidence"]["properties"]
-                ["raw_scalar"]["maxLength"]
-                .as_u64(),
-            Some(128)
-        );
-    assert_eq!(
-        document["components"]["schemas"]["ReportedCostDetails"]["properties"]["json"]["maxLength"]
-            .as_u64(),
-        Some(16_384)
-    );
     for path in [
         "/ai/manager/api/cost",
         "/ai/manager/api/cost-catalog",
@@ -1571,7 +1644,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
             .as_str()
             .unwrap();
     assert!(list_description.contains("not embedded"));
-    assert!(list_description.contains("immutable Diagnostic V3 facts"));
+    assert!(list_description.contains("immutable Diagnostic V4 facts"));
     assert_eq!(
         schemas["RequestRecordListItem"]["properties"]
             .as_mapping()
@@ -1676,6 +1749,9 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         "estimated_cost",
         "cost_catalog",
         "cost_snapshot",
+        "reported_cost",
+        "reported_comparison",
+        "source_id",
         "DAILY_BUDGET",
         "MONTHLY_BUDGET",
         "usage_summary",
@@ -1698,8 +1774,8 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         19
     );
     let expected_kinds = [
-        "SOURCE_SELECTED",
-        "SOURCE_SELECTION_FAILED",
+        "CHANNEL_API_SELECTED",
+        "CHANNEL_API_PLANNING_FAILED",
         "ACL_ALLOWED",
         "ACL_DENIED",
         "GOVERNANCE_ADMITTED",
@@ -1738,7 +1814,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
             .filter_map(serde_yaml::Value::as_str)
             .collect::<std::collections::BTreeSet<_>>(),
         [
-            "SOURCE",
+            "CHANNEL_API",
             "API_KEY_ACL",
             "API_KEY_GOVERNANCE",
             "PROVIDER_KEY",
@@ -1769,16 +1845,16 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     );
     for (kind, event_schema, variant_schema, detail_schema) in [
         (
-            "SOURCE_SELECTED",
-            "SourceSelectedEvent",
-            "SourceSelectedVariant",
-            "SourceSelectedDetail",
+            "CHANNEL_API_SELECTED",
+            "ChannelApiSelectedEvent",
+            "ChannelApiSelectedVariant",
+            "ChannelApiSelectedDetail",
         ),
         (
-            "SOURCE_SELECTION_FAILED",
-            "SourceSelectionFailedEvent",
-            "SourceSelectionFailedVariant",
-            "SourceSelectionFailedDetail",
+            "CHANNEL_API_PLANNING_FAILED",
+            "ChannelApiPlanningFailedEvent",
+            "ChannelApiPlanningFailedVariant",
+            "ChannelApiPlanningFailedDetail",
         ),
         (
             "ACL_ALLOWED",
@@ -1904,11 +1980,11 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     let timeline = &schemas["RequestDiagnosticTimeline"];
     assert_eq!(
         timeline["properties"]["diagnostics_schema_version"]["const"],
-        3
+        4
     );
     assert_eq!(
         schemas["DiagnosticEventCommon"]["properties"]["event_schema_version"]["const"],
-        3
+        4
     );
     assert_eq!(
         schemas["UsageObservationDegradedDetail"]["properties"]["affected_fields"]["items"]["$ref"]
@@ -1956,7 +2032,9 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         .collect()
     );
     for field in [
-        "source_id",
+        "provider_id",
+        "request_contract",
+        "applicability",
         "model_id",
         "suffix",
         "suffix_truncated",
@@ -1978,8 +2056,8 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     }
     for schema_name in [
         "DiagnosticEventCommon",
-        "SourceSelectedDetail",
-        "SourceSelectionFailedDetail",
+        "ChannelApiSelectedDetail",
+        "ChannelApiPlanningFailedDetail",
         "AclDecisionDetail",
         "GovernanceRejectedDetail",
         "GovernanceFailedDetail",

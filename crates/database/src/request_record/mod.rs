@@ -33,11 +33,6 @@ use super::{
         _postgres_model as fx_postgres_model, _sqlite_model as fx_sqlite_model, FxRateFactRow,
         FxRateObservationRow,
     },
-    reported_cost_evidence::{
-        _postgres_model as reported_cost_postgres_model,
-        _sqlite_model as reported_cost_sqlite_model,
-        encode_row as encode_reported_cost_evidence_row,
-    },
     request_artifact::{
         _postgres_model as artifact_postgres_model, _sqlite_model as artifact_sqlite_model,
         ArtifactLifecycleCursor, ArtifactLifecycleRecord, NewRequestArtifactRow,
@@ -65,8 +60,7 @@ mod envelope_postgres_model {
     pub(super) use super::{
         artifact_postgres_model::*, cost_fact_postgres_model::*, cost_usd_postgres_model::*,
         credit_postgres_model::*, diagnostic_postgres_model::*, fx_postgres_model::*,
-        quota_postgres_model::*, reported_cost_postgres_model::*, terminal_postgres_model::*,
-        usage_fact_postgres_model::*,
+        quota_postgres_model::*, terminal_postgres_model::*, usage_fact_postgres_model::*,
     };
 }
 
@@ -74,8 +68,7 @@ mod envelope_sqlite_model {
     pub(super) use super::{
         artifact_sqlite_model::*, cost_fact_sqlite_model::*, cost_usd_sqlite_model::*,
         credit_sqlite_model::*, diagnostic_sqlite_model::*, fx_sqlite_model::*,
-        quota_sqlite_model::*, reported_cost_sqlite_model::*, terminal_sqlite_model::*,
-        usage_fact_sqlite_model::*,
+        quota_sqlite_model::*, terminal_sqlite_model::*, usage_fact_sqlite_model::*,
     };
 }
 
@@ -83,7 +76,7 @@ use {
     crate::schema::db_enum::{
         DbActualResponseMode, DbDownstreamProtocol, DbExecutionStage, DbModelKind,
         DbNullableUpstreamProtocol, DbRequestOperation, DbRequestRecordStatus, DbRequestStreamMode,
-        DbResponseVisibility, DbUpstreamOutcome, DbUpstreamProfileType, DbUpstreamProtocol,
+        DbResponseVisibility, DbUpstreamOutcome, DbUpstreamProtocol,
     },
     cyder_domain::credit::{
         CreditProjectionMutationDraft, CreditSettlementDraft, CreditTransactionDraft,
@@ -91,7 +84,7 @@ use {
     cyder_domain::enums::{
         CreditAccountStatus, CreditTransactionKind, DownstreamProtocol, ExecutionStage, ModelKind,
         ProxyErrorCode, RequestOperation, RequestRecordStatus, RequestStreamMode,
-        ResponseVisibility, UpstreamProfileType, UpstreamProtocol,
+        ResponseVisibility, UpstreamProtocol,
     },
     cyder_domain::{
         logical_model::{RequestedModelNamespace, RequestedModelVariant},
@@ -123,7 +116,8 @@ pub struct RequestRecordListFilters {
     pub api_key_id: Option<i64>,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
-    pub source_id: Option<i64>,
+    pub channel_type: Option<cyder_domain::channel::ChannelType>,
+    pub api_id: Option<cyder_domain::channel::ChannelApiId>,
     pub provider_credential_id: Option<i64>,
     pub logical_model_id: Option<i64>,
     pub requested_model_namespace: Option<RequestedModelNamespace>,
@@ -176,22 +170,29 @@ pub struct RequestRecordListPage {
 
 pub struct RequestRecordRepository;
 
-// C4 Cost Analysis still imports the owning module's parent-row DB alias.
-// Keep that narrow alias until Task 25 gives the projection its own read model.
 pub(crate) mod _postgres_model {
+    #[cfg(test)]
     pub(crate) use super::terminal::_postgres_model::{
-        TerminalRequestRecordDetailRowDb as RequestRecordDetailRowDb,
-        TerminalRequestRecordRowDb as RequestRecordParentRowDb,
+        NewTerminalRequestRecordDetailRowDb, NewTerminalRequestRecordRowDb,
+    };
+    pub(crate) use super::terminal::_postgres_model::{
+        RequestChannelApiSnapshotRowDb, TerminalRequestRecordDetailRowDb,
+        TerminalRequestRecordRowDb,
     };
 }
 pub(crate) mod _sqlite_model {
+    #[cfg(test)]
     pub(crate) use super::terminal::_sqlite_model::{
-        TerminalRequestRecordDetailRowDb as RequestRecordDetailRowDb,
-        TerminalRequestRecordRowDb as RequestRecordParentRowDb,
+        NewTerminalRequestRecordDetailRowDb, NewTerminalRequestRecordRowDb,
+    };
+    pub(crate) use super::terminal::_sqlite_model::{
+        RequestChannelApiSnapshotRowDb, TerminalRequestRecordDetailRowDb,
+        TerminalRequestRecordRowDb,
     };
 }
 
 mod artifact;
+mod channel_read;
 mod credit;
 mod diagnostic;
 mod error;
@@ -201,11 +202,14 @@ mod query;
 mod read;
 mod terminal;
 
+pub(crate) use channel_read::decode_channel_snapshot;
+pub(crate) use terminal::RequestChannelApiSnapshotRow;
+
+pub use channel_read::{RequestChannelApiHistory, RequestPatchHistory, RequestPatchVariantHistory};
 pub use read::{
     RequestApiKeyHistory, RequestLogicalModelHistory, RequestModelHistory,
     RequestProviderCredentialHistory, RequestProviderHistory, RequestRecordListRow,
-    RequestRecordParentRow, RequestRecordRow, RequestSourceHistory, RequestTargetHistory,
-    RequestUsdEvidence,
+    RequestRecordParentRow, RequestRecordRow, RequestTargetHistory, RequestUsdEvidence,
 };
 pub use terminal::TerminalRequestRecordRow;
 pub(crate) use terminal::{
@@ -220,6 +224,7 @@ mod fixtures;
 #[cfg(any(test, feature = "test-support"))]
 pub use fixtures::{
     models_list_record_fixture, parse_error_record_fixture, success_record_fixture,
+    terminal_envelope_fixture,
 };
 
 #[cfg(test)]

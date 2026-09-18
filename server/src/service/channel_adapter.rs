@@ -1,0 +1,615 @@
+use std::fmt;
+
+use axum::http::{HeaderMap, Method};
+use reqwest::Url;
+
+use cyder_domain::channel::{
+    ApiRequestContractId, ChannelApiAuth, ChannelApiIdentity, ChannelConfig, ChannelConfigError,
+    ChannelContractError, ChannelEndpoint, ChannelResponseAdapter,
+};
+use cyder_domain::enums::UpstreamProtocol;
+
+use super::{
+    provider_credential::{
+        ProviderCredential, ProviderCredentialError, apply_channel_api_auth_header,
+    },
+    provider_http::{
+        ANTHROPIC_VERSION, ANTHROPIC_VERSION_HEADER, ProviderHttpUrlError, validate_gemini_model_id,
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChannelRequestMode {
+    NonStream,
+    Stream,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChannelAdapterError {
+    InvalidChannelConfig(ChannelConfigError),
+    InvalidApi(ChannelContractError),
+    ConfigChannelMismatch,
+    StreamingUnsupported,
+    UpstreamModelRequired,
+    InvalidGeminiModel(ProviderHttpUrlError),
+    InvalidApiRoot,
+    InvalidCredential(ProviderCredentialError),
+}
+
+impl fmt::Display for ChannelAdapterError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidChannelConfig(_) => "channel configuration is invalid",
+            Self::InvalidApi(_) => "channel API is invalid",
+            Self::ConfigChannelMismatch => {
+                "channel configuration does not match the selected channel API"
+            }
+            Self::StreamingUnsupported => "channel API does not support streaming",
+            Self::UpstreamModelRequired => "upstream model is required",
+            Self::InvalidGeminiModel(_) => "Gemini upstream model is invalid",
+            Self::InvalidApiRoot => "channel API root cannot be used as a URL base",
+            Self::InvalidCredential(_) => "provider credential cannot satisfy channel API auth",
+        })
+    }
+}
+
+impl std::error::Error for ChannelAdapterError {}
+
+/// A request-local, code-owned transport contract. It contains no secret and
+/// cannot carry a user path override or a legacy Source/Profile identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChannelRequestTarget {
+    identity: ChannelApiIdentity,
+    request_contract: ApiRequestContractId,
+    upstream_protocol: UpstreamProtocol,
+    response_adapter: ChannelResponseAdapter,
+    auth: ChannelApiAuth,
+    method: Method,
+    mode: ChannelRequestMode,
+    url: Url,
+    use_proxy: bool,
+}
+
+impl ChannelRequestTarget {
+    pub(crate) const fn identity(&self) -> ChannelApiIdentity {
+        self.identity
+    }
+
+    pub(crate) const fn request_contract(&self) -> ApiRequestContractId {
+        self.request_contract
+    }
+
+    pub(crate) const fn upstream_protocol(&self) -> UpstreamProtocol {
+        self.upstream_protocol
+    }
+
+    pub(crate) const fn response_adapter(&self) -> ChannelResponseAdapter {
+        self.response_adapter
+    }
+
+    pub(crate) const fn auth(&self) -> ChannelApiAuth {
+        self.auth
+    }
+
+    pub(crate) fn method(&self) -> &Method {
+        &self.method
+    }
+
+    pub(crate) const fn mode(&self) -> ChannelRequestMode {
+        self.mode
+    }
+
+    pub(crate) fn url(&self) -> &Url {
+        &self.url
+    }
+
+    pub(crate) const fn use_proxy(&self) -> bool {
+        self.use_proxy
+    }
+}
+
+fn append_segments(root: &mut Url, segments: &[&str]) -> Result<(), ChannelAdapterError> {
+    let mut path = root
+        .path_segments_mut()
+        .map_err(|_| ChannelAdapterError::InvalidApiRoot)?;
+    path.pop_if_empty();
+    for segment in segments {
+        path.push(segment);
+    }
+    Ok(())
+}
+
+fn gemini_action(mode: ChannelRequestMode) -> &'static str {
+    match mode {
+        ChannelRequestMode::NonStream => "generateContent",
+        ChannelRequestMode::Stream => "streamGenerateContent",
+    }
+}
+
+fn append_model_action(
+    root: &mut Url,
+    upstream_model: &str,
+    action: &str,
+) -> Result<(), ChannelAdapterError> {
+    validate_gemini_model_id(upstream_model).map_err(ChannelAdapterError::InvalidGeminiModel)?;
+    let terminal = format!("{upstream_model}:{action}");
+    append_segments(root, &["models", &terminal])
+}
+
+pub(crate) fn resolve_channel_request_target(
+    config: &ChannelConfig,
+    identity: ChannelApiIdentity,
+    upstream_model: &str,
+    mode: ChannelRequestMode,
+) -> Result<ChannelRequestTarget, ChannelAdapterError> {
+    config
+        .validate()
+        .map_err(ChannelAdapterError::InvalidChannelConfig)?;
+    if config.channel_type() != identity.channel_type {
+        return Err(ChannelAdapterError::ConfigChannelMismatch);
+    }
+    let api = identity
+        .definition()
+        .map_err(ChannelAdapterError::InvalidApi)?;
+    if mode == ChannelRequestMode::Stream && !api.supports_streaming {
+        return Err(ChannelAdapterError::StreamingUnsupported);
+    }
+    if upstream_model.is_empty() {
+        return Err(ChannelAdapterError::UpstreamModelRequired);
+    }
+
+    let mut url = config
+        .resolved_api_root()
+        .map_err(ChannelAdapterError::InvalidChannelConfig)?;
+    use ChannelEndpoint as E;
+    match api.endpoint {
+        E::Responses => append_segments(&mut url, &["responses"]),
+        E::ChatCompletions => append_segments(&mut url, &["chat", "completions"]),
+        E::Embeddings => append_segments(&mut url, &["embeddings"]),
+        E::Messages => append_segments(&mut url, &["messages"]),
+        E::GeminiGenerateContent | E::VertexGenerateContent => {
+            append_model_action(&mut url, upstream_model, gemini_action(mode))?;
+            if mode == ChannelRequestMode::Stream {
+                url.query_pairs_mut().append_pair("alt", "sse");
+            }
+            Ok(())
+        }
+        E::GeminiCountTokens | E::VertexCountTokens => {
+            append_model_action(&mut url, upstream_model, "countTokens")
+        }
+        E::GeminiOpenaiChat => append_segments(&mut url, &["openai", "chat", "completions"]),
+        E::GeminiOpenaiEmbeddings => append_segments(&mut url, &["openai", "embeddings"]),
+        E::Rerank => append_segments(&mut url, &["rerank"]),
+    }?;
+
+    Ok(ChannelRequestTarget {
+        identity,
+        request_contract: api.request_contract,
+        upstream_protocol: api.request_contract.wire_protocol(),
+        response_adapter: api.response_adapter,
+        auth: api.auth,
+        method: Method::POST,
+        mode,
+        url,
+        use_proxy: config.use_proxy(),
+    })
+}
+
+/// Installs the selected API's exact auth contract and its code-owned headers.
+/// Every other auth form is removed first, so credentials cannot cross APIs.
+pub(crate) fn apply_channel_request_authentication(
+    headers: &mut HeaderMap,
+    target: &ChannelRequestTarget,
+    credential: &ProviderCredential,
+) -> Result<(), ChannelAdapterError> {
+    apply_channel_api_auth_header(headers, target.auth, credential)
+        .map_err(ChannelAdapterError::InvalidCredential)?;
+    headers.remove(ANTHROPIC_VERSION_HEADER);
+    if target.auth == ChannelApiAuth::AnthropicApiKey {
+        headers.insert(
+            ANTHROPIC_VERSION_HEADER,
+            ANTHROPIC_VERSION
+                .parse()
+                .expect("the code-owned Anthropic version is a valid header value"),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::HeaderValue;
+    use cyder_domain::channel::{
+        ChannelApiId, ChannelType, CompatibleApiRootConfig, KnownApiRootConfig, VertexChannelConfig,
+    };
+
+    use super::*;
+
+    fn config(channel_type: ChannelType) -> ChannelConfig {
+        let known = || KnownApiRootConfig {
+            base_url_override: Some("https://gateway.example/root".to_string()),
+            use_proxy: true,
+        };
+        let compatible = || CompatibleApiRootConfig {
+            base_url: "https://compatible.example/api/v9".to_string(),
+            use_proxy: false,
+        };
+        match channel_type {
+            ChannelType::Openai => ChannelConfig::Openai(known()),
+            ChannelType::Anthropic => ChannelConfig::Anthropic(known()),
+            ChannelType::Gemini => ChannelConfig::Gemini(known()),
+            ChannelType::VertexAi => ChannelConfig::VertexAi(VertexChannelConfig {
+                project: "project-1".to_string(),
+                location: "us-central1".to_string(),
+                use_proxy: true,
+            }),
+            ChannelType::OpenaiCompatible => ChannelConfig::OpenaiCompatible(compatible()),
+            ChannelType::ResponsesCompatible => ChannelConfig::ResponsesCompatible(compatible()),
+            ChannelType::AnthropicCompatible => ChannelConfig::AnthropicCompatible(compatible()),
+            ChannelType::GeminiCompatible => ChannelConfig::GeminiCompatible(compatible()),
+        }
+    }
+
+    fn id(channel_type: ChannelType, api_id: ChannelApiId) -> ChannelApiIdentity {
+        ChannelApiIdentity {
+            channel_type,
+            api_id,
+        }
+    }
+
+    #[test]
+    fn all_seventeen_channel_apis_have_fixed_non_stream_targets() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        let cases = [
+            (
+                C::Openai,
+                I::Responses,
+                "https://gateway.example/root/responses",
+            ),
+            (
+                C::Openai,
+                I::ChatCompletions,
+                "https://gateway.example/root/chat/completions",
+            ),
+            (
+                C::Openai,
+                I::Embeddings,
+                "https://gateway.example/root/embeddings",
+            ),
+            (
+                C::Anthropic,
+                I::Messages,
+                "https://gateway.example/root/messages",
+            ),
+            (
+                C::Gemini,
+                I::GenerateContent,
+                "https://gateway.example/root/models/model-1:generateContent",
+            ),
+            (
+                C::Gemini,
+                I::CountTokens,
+                "https://gateway.example/root/models/model-1:countTokens",
+            ),
+            (
+                C::Gemini,
+                I::OpenaiChat,
+                "https://gateway.example/root/openai/chat/completions",
+            ),
+            (
+                C::Gemini,
+                I::OpenaiEmbeddings,
+                "https://gateway.example/root/openai/embeddings",
+            ),
+            (
+                C::VertexAi,
+                I::GenerateContent,
+                "https://us-central1-aiplatform.googleapis.com/v1/projects/project-1/locations/us-central1/publishers/google/models/model-1:generateContent",
+            ),
+            (
+                C::VertexAi,
+                I::CountTokens,
+                "https://us-central1-aiplatform.googleapis.com/v1/projects/project-1/locations/us-central1/publishers/google/models/model-1:countTokens",
+            ),
+            (
+                C::OpenaiCompatible,
+                I::ChatCompletions,
+                "https://compatible.example/api/v9/chat/completions",
+            ),
+            (
+                C::OpenaiCompatible,
+                I::Embeddings,
+                "https://compatible.example/api/v9/embeddings",
+            ),
+            (
+                C::OpenaiCompatible,
+                I::Rerank,
+                "https://compatible.example/api/v9/rerank",
+            ),
+            (
+                C::ResponsesCompatible,
+                I::Responses,
+                "https://compatible.example/api/v9/responses",
+            ),
+            (
+                C::AnthropicCompatible,
+                I::Messages,
+                "https://compatible.example/api/v9/messages",
+            ),
+            (
+                C::GeminiCompatible,
+                I::GenerateContent,
+                "https://compatible.example/api/v9/models/model-1:generateContent",
+            ),
+            (
+                C::GeminiCompatible,
+                I::CountTokens,
+                "https://compatible.example/api/v9/models/model-1:countTokens",
+            ),
+        ];
+        assert_eq!(cases.len(), 17);
+        for (channel, api, expected) in cases {
+            let target = resolve_channel_request_target(
+                &config(channel),
+                id(channel, api),
+                "model-1",
+                ChannelRequestMode::NonStream,
+            )
+            .unwrap();
+            assert_eq!(
+                target.url().as_str(),
+                expected,
+                "channel={channel:?} api={api:?}"
+            );
+            assert_eq!(target.identity(), id(channel, api));
+            assert_eq!(
+                target.request_contract(),
+                id(channel, api).definition().unwrap().request_contract
+            );
+            assert_eq!(
+                target.response_adapter(),
+                id(channel, api).definition().unwrap().response_adapter
+            );
+            assert_eq!(
+                target.upstream_protocol(),
+                target.request_contract().wire_protocol()
+            );
+            assert_eq!(target.use_proxy(), config(channel).use_proxy());
+            assert_eq!(target.method(), Method::POST);
+            assert_eq!(target.mode(), ChannelRequestMode::NonStream);
+        }
+    }
+
+    #[test]
+    fn known_channels_use_code_owned_default_roots_and_vertex_global_host() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        for (config, identity, expected) in [
+            (
+                ChannelConfig::Openai(KnownApiRootConfig::default()),
+                id(C::Openai, I::Responses),
+                "https://api.openai.com/v1/responses",
+            ),
+            (
+                ChannelConfig::Anthropic(KnownApiRootConfig::default()),
+                id(C::Anthropic, I::Messages),
+                "https://api.anthropic.com/v1/messages",
+            ),
+            (
+                ChannelConfig::Gemini(KnownApiRootConfig::default()),
+                id(C::Gemini, I::GenerateContent),
+                "https://generativelanguage.googleapis.com/v1beta/models/model-1:generateContent",
+            ),
+            (
+                ChannelConfig::VertexAi(VertexChannelConfig {
+                    project: "project-1".to_string(),
+                    location: "global".to_string(),
+                    use_proxy: false,
+                }),
+                id(C::VertexAi, I::GenerateContent),
+                "https://aiplatform.googleapis.com/v1/projects/project-1/locations/global/publishers/google/models/model-1:generateContent",
+            ),
+        ] {
+            assert_eq!(
+                resolve_channel_request_target(
+                    &config,
+                    identity,
+                    "model-1",
+                    ChannelRequestMode::NonStream,
+                )
+                .unwrap()
+                .url()
+                .as_str(),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn all_ten_generation_apis_have_explicit_stream_targets() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        let cases = [
+            (
+                C::Openai,
+                I::Responses,
+                "https://gateway.example/root/responses",
+            ),
+            (
+                C::Openai,
+                I::ChatCompletions,
+                "https://gateway.example/root/chat/completions",
+            ),
+            (
+                C::Anthropic,
+                I::Messages,
+                "https://gateway.example/root/messages",
+            ),
+            (
+                C::Gemini,
+                I::GenerateContent,
+                "https://gateway.example/root/models/model-1:streamGenerateContent?alt=sse",
+            ),
+            (
+                C::Gemini,
+                I::OpenaiChat,
+                "https://gateway.example/root/openai/chat/completions",
+            ),
+            (
+                C::VertexAi,
+                I::GenerateContent,
+                "https://us-central1-aiplatform.googleapis.com/v1/projects/project-1/locations/us-central1/publishers/google/models/model-1:streamGenerateContent?alt=sse",
+            ),
+            (
+                C::OpenaiCompatible,
+                I::ChatCompletions,
+                "https://compatible.example/api/v9/chat/completions",
+            ),
+            (
+                C::ResponsesCompatible,
+                I::Responses,
+                "https://compatible.example/api/v9/responses",
+            ),
+            (
+                C::AnthropicCompatible,
+                I::Messages,
+                "https://compatible.example/api/v9/messages",
+            ),
+            (
+                C::GeminiCompatible,
+                I::GenerateContent,
+                "https://compatible.example/api/v9/models/model-1:streamGenerateContent?alt=sse",
+            ),
+        ];
+        assert_eq!(cases.len(), 10);
+        for (channel, api, expected) in cases {
+            let target = resolve_channel_request_target(
+                &config(channel),
+                id(channel, api),
+                "model-1",
+                ChannelRequestMode::Stream,
+            )
+            .unwrap();
+            assert_eq!(
+                target.url().as_str(),
+                expected,
+                "channel={channel:?} api={api:?}"
+            );
+            assert_eq!(target.method(), Method::POST);
+            assert_eq!(target.mode(), ChannelRequestMode::Stream);
+        }
+    }
+
+    #[test]
+    fn utility_apis_reject_stream_and_gemini_models_are_safe_terminal_segments() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        for (channel, api) in [
+            (C::Openai, I::Embeddings),
+            (C::Gemini, I::CountTokens),
+            (C::Gemini, I::OpenaiEmbeddings),
+            (C::VertexAi, I::CountTokens),
+            (C::OpenaiCompatible, I::Embeddings),
+            (C::OpenaiCompatible, I::Rerank),
+            (C::GeminiCompatible, I::CountTokens),
+        ] {
+            assert_eq!(
+                resolve_channel_request_target(
+                    &config(channel),
+                    id(channel, api),
+                    "model-1",
+                    ChannelRequestMode::Stream
+                ),
+                Err(ChannelAdapterError::StreamingUnsupported),
+            );
+        }
+        for model in [
+            "",
+            " model",
+            "models/model",
+            "model/private",
+            "model%2fprivate",
+        ] {
+            assert!(
+                resolve_channel_request_target(
+                    &config(C::Gemini),
+                    id(C::Gemini, I::GenerateContent),
+                    model,
+                    ChannelRequestMode::NonStream,
+                )
+                .is_err(),
+                "model={model:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_identity_mismatch_and_unknown_api_fail_before_target_construction() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        assert_eq!(
+            resolve_channel_request_target(
+                &config(C::Openai),
+                id(C::Anthropic, I::Messages),
+                "model",
+                ChannelRequestMode::NonStream
+            ),
+            Err(ChannelAdapterError::ConfigChannelMismatch),
+        );
+        assert!(matches!(
+            resolve_channel_request_target(
+                &config(C::Anthropic),
+                id(C::Anthropic, I::Responses),
+                "model",
+                ChannelRequestMode::NonStream
+            ),
+            Err(ChannelAdapterError::InvalidApi(
+                ChannelContractError::UnknownApi
+            )),
+        ));
+    }
+
+    #[test]
+    fn every_api_installs_exactly_one_auth_form_and_only_anthropic_version() {
+        let credential = ProviderCredential::for_test(7, "private-provider-secret");
+        for channel in cyder_domain::channel::ChannelType::ALL {
+            for api in channel.definition().apis {
+                let target = resolve_channel_request_target(
+                    &config(channel),
+                    id(channel, api.id),
+                    "model-1",
+                    ChannelRequestMode::NonStream,
+                )
+                .unwrap();
+                let mut headers = HeaderMap::new();
+                headers.insert("authorization", HeaderValue::from_static("Bearer stale"));
+                headers.insert("x-api-key", HeaderValue::from_static("stale"));
+                headers.insert("x-goog-api-key", HeaderValue::from_static("stale"));
+                headers.insert(ANTHROPIC_VERSION_HEADER, HeaderValue::from_static("stale"));
+                apply_channel_request_authentication(&mut headers, &target, &credential).unwrap();
+                let values = ["authorization", "x-api-key", "x-goog-api-key"]
+                    .into_iter()
+                    .filter_map(|name| headers.get(name))
+                    .collect::<Vec<_>>();
+                assert_eq!(values.len(), 1, "channel={channel:?} api={:?}", api.id);
+                assert_eq!(
+                    values[0],
+                    if api.auth == ChannelApiAuth::BearerApiKey
+                        || api.auth == ChannelApiAuth::VertexOauthBearer
+                    {
+                        "Bearer private-provider-secret"
+                    } else {
+                        "private-provider-secret"
+                    }
+                );
+                assert_eq!(
+                    headers
+                        .get(ANTHROPIC_VERSION_HEADER)
+                        .and_then(|value| value.to_str().ok()),
+                    (api.auth == ChannelApiAuth::AnthropicApiKey).then_some(ANTHROPIC_VERSION),
+                );
+            }
+        }
+    }
+}

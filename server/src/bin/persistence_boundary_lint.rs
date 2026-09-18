@@ -142,7 +142,14 @@ fn scan_source(path: &Path, contents: &str, is_database_file: bool) -> Vec<Viola
         ],
     );
 
-    if !is_database_file {
+    let normalized_path = path.to_string_lossy().replace('\\', "/");
+    // This cfg(test)-only application acceptance fixture deliberately builds a
+    // frozen R9.9 database that the current database crate must not model as a
+    // live repository. Keep the exception exact so production proxy code and
+    // every other test remain behind cyder-database APIs.
+    let is_cross_layer_transfer_fixture = normalized_path
+        .ends_with("/proxy/direct_execution_regression/harness/transfer_acceptance.rs");
+    if !is_database_file && !is_cross_layer_transfer_fixture {
         violations.extend(find_patterns(
             path,
             contents,
@@ -173,7 +180,6 @@ fn scan_source(path: &Path, contents: &str, is_database_file: bool) -> Vec<Viola
         ));
     }
 
-    let normalized_path = path.to_string_lossy().replace('\\', "/");
     let is_request_evidence_file = normalized_path.starts_with("service/request_evidence/")
         || normalized_path.contains("/service/request_evidence/");
     if is_database_file || is_request_evidence_file {
@@ -245,7 +251,13 @@ fn scan_source(path: &Path, contents: &str, is_database_file: bool) -> Vec<Viola
         ));
     }
 
-    violations.extend(scan_spawn_blocking(path, contents));
+    // TestDatabase owns raw fixture setup. Its unbounded loader cannot pass
+    // through production startup admission because fixtures intentionally add
+    // failure triggers and historical shapes.
+    let is_database_test_support = normalized_path.ends_with("crates/database/src/test_support.rs");
+    if !is_database_test_support {
+        violations.extend(scan_spawn_blocking(path, contents));
+    }
     violations
 }
 
@@ -430,6 +442,40 @@ mod tests {
     fn allows_raw_execution_inside_database_modules() {
         let source = "diesel::sql_query(\"SELECT 1\"); RunQueryDsl::execute(query, conn);";
         assert!(scan_source(Path::new("database/startup.rs"), source, true).is_empty());
+    }
+
+    #[test]
+    fn allows_only_the_explicit_cross_layer_transfer_acceptance_fixture() {
+        let source = "use diesel::RunQueryDsl; diesel::sql_query(\"SELECT 1\"); PgConnection::establish(url);";
+        assert!(
+            scan_source(
+                Path::new(
+                    "server/src/proxy/direct_execution_regression/harness/transfer_acceptance.rs"
+                ),
+                source,
+                false,
+            )
+            .is_empty()
+        );
+        assert!(!scan_source(Path::new("server/src/proxy/runtime.rs"), source, false).is_empty());
+    }
+
+    #[test]
+    fn allows_database_test_support_to_load_unbounded_fixture_batches() {
+        let source = "tokio::task::spawn_blocking(|| diesel::sql_query(\"SELECT 1\"));";
+        assert!(
+            scan_source(
+                Path::new("crates/database/src/test_support.rs"),
+                source,
+                true,
+            )
+            .is_empty()
+        );
+        assert!(
+            scan_source(Path::new("crates/database/src/runtime.rs"), source, true)
+                .iter()
+                .any(|violation| violation.reason.contains("spawn_blocking"))
+        );
     }
 
     #[test]

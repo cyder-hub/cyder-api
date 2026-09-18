@@ -413,13 +413,6 @@ impl CatalogService {
             .map(|index| Arc::new(catalog.logical_public_names[index].clone())))
     }
 
-    pub async fn invalidate_request_patch_source(
-        &self,
-        _source_id: i64,
-    ) -> Result<(), AppStoreError> {
-        Ok(())
-    }
-
     pub async fn invalidate_request_patch_model(
         &self,
         _model_id: i64,
@@ -441,30 +434,20 @@ impl CatalogService {
             .iter()
             .map(CacheModel::from_versioned)
             .collect::<Vec<_>>();
-        let source_ids = providers
+        let provider_ids = providers
             .iter()
-            .flat_map(|provider| provider.upstream_sources.iter().map(|source| source.id))
+            .map(|provider| provider.id)
             .collect::<Vec<_>>();
-        let model_ids = models.iter().map(|model| model.id).collect::<Vec<_>>();
-        let source_variants =
-            RequestPatchVariantRepository::list_by_source_ids(&self.database, &source_ids)
+        let provider_variants =
+            RequestPatchVariantRepository::list_by_provider_ids(&self.database, &provider_ids)
                 .await
                 .map_err(|e| {
                     AppStoreError::DatabaseError(format!(
                         "failed to list request patch Variants: {e:?}"
                     ))
                 })?;
-        let model_variants =
-            RequestPatchVariantRepository::list_by_model_ids(&self.database, &model_ids)
-                .await
-                .map_err(|e| {
-                    AppStoreError::DatabaseError(format!(
-                        "failed to list request patch Variants: {e:?}"
-                    ))
-                })?;
-        let request_patch_variants = source_variants
+        let request_patch_variants = provider_variants
             .into_iter()
-            .chain(model_variants)
             .map(crate::service::cache::types::catalog_request_patch_variant)
             .collect();
         let logical_models = LogicalModelVersionedRepository::list(&self.database)
@@ -533,13 +516,13 @@ impl CatalogService {
         );
         for LogicalPublicNameDiagnostic { key, .. } in &registry.diagnostics {
             let logical_model_ids = format_stable_ids(&key.logical_model_ids);
-            let source_ids = format_stable_ids(&key.source_ids);
+            let provider_ids = format_stable_ids(&key.provider_ids);
             let variant_ids = format_stable_ids(&key.variant_ids);
             crate::warn_event!(
                 "cache.models_catalog_registry_diagnostic",
                 diagnostic_kind = format!("{:?}", key.kind),
                 logical_model_ids = logical_model_ids,
-                source_ids = source_ids,
+                provider_ids = provider_ids,
                 variant_ids = variant_ids,
             );
         }

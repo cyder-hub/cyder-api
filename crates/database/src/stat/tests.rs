@@ -14,7 +14,10 @@ use crate::{
 use chrono::TimeZone;
 use cyder_domain::{
     enums::{ExecutionStage, ProxyErrorCode, ResponseVisibility, UpstreamOutcome},
-    request_evidence::{ErrorFacts, EvidenceEnvelopeV11, RequestRecord, TerminalOutcome},
+    request_evidence::{
+        BillingContextSnapshot, ErrorFacts, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input,
+        RequestRecord, TerminalOutcome, build_initial_cost_fact,
+    },
     usage::{
         UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
         UsageProducerProfile,
@@ -102,7 +105,9 @@ fn stat_usage_fact() -> UsageFact {
 }
 
 fn upstream_error_record(request_id: &str, received_at: i64) -> RequestRecord {
-    let mut record = success_record_fixture(request_id, received_at);
+    let mut record = success_record_fixture(request_id, received_at)
+        .facts()
+        .clone();
     record.upstream.as_mut().unwrap().http_status = Some(503);
     record.upstream_outcome = UpstreamOutcome::Failed;
     record.downstream_http_status = Some(503);
@@ -119,7 +124,7 @@ fn upstream_error_record(request_id: &str, received_at: i64) -> RequestRecord {
         .unwrap(),
     )
     .unwrap();
-    record
+    RequestRecord::try_new(record).unwrap()
 }
 
 async fn persist_stat_record(
@@ -127,13 +132,30 @@ async fn persist_stat_record(
     record: RequestRecord,
     usage_fact: Option<UsageFact>,
 ) {
-    let envelope = EvidenceEnvelopeV11::try_new_with_usage_fact(
-        record.request_id.clone(),
-        record,
+    let billing_context = record.timing().upstream_request_sent_at.map(|sent| {
+        BillingContextSnapshot::try_new(
+            sent,
+            cyder_domain::enums::BillingMode::Free,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    });
+    let initial_cost_fact =
+        build_initial_cost_fact(&record, usage_fact.as_ref(), billing_context.as_ref(), None)
+            .unwrap();
+    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        request_record: record,
         usage_fact,
-        Vec::new(),
-        Vec::new(),
-    )
+        billing_context,
+        rating_context: None,
+        initial_cost_fact,
+        usd_initial_capture: None,
+        terminal_credit: None,
+        diagnostic_events: vec![],
+        artifact_initial_manifests: vec![],
+    })
     .unwrap();
     assert!(matches!(
         RequestRecordRepository::persist_envelope(database, &envelope)
@@ -246,22 +268,20 @@ async fn renamed_entities_are_reaggregated_by_stable_identity() {
             "BEGIN;
              INSERT INTO provider_version (
                 id, provider_id, version_no, name, is_enabled,
-                credential_selection_mode, default_source_id, created_at
-             ) VALUES (1202, 201, 2, 'Provider Current', TRUE, 'QUEUE', 401, 2);
+                credential_selection_mode, channel_type, config_structure_version, config_json, created_at
+             ) VALUES (1202, 201, 2, 'Provider Current', TRUE, 'QUEUE', 'OPENAI', 1,
+                '{\"base_url_override\":null,\"use_proxy\":false}', 2);
              UPDATE provider
                 SET current_version_id = 1202, current_name = 'Provider Current',
                     revision = 1, updated_at = 2
               WHERE id = 201;
              INSERT INTO model_version (
                 id, model_id, provider_id, version_no, public_name, upstream_model_name,
-                source_selection_mode, is_enabled, direct_access_enabled, created_at
+                is_enabled, direct_access_enabled, created_at
              ) VALUES (
                 1302, 301, 201, 2, 'gateway-current', 'upstream-model',
-                'EXPLICIT', TRUE, TRUE, 2
+                TRUE, TRUE, 2
              );
-             INSERT INTO model_version_source_binding (
-                model_version_id, provider_id, source_id, is_default
-             ) VALUES (1302, 201, 401, TRUE);
              UPDATE model
                 SET current_version_id = 1302, current_public_name = 'gateway-current',
                     revision = 1, updated_at = 2
@@ -378,8 +398,8 @@ async fn renamed_entities_are_reaggregated_by_stable_identity() {
 #[tokio::test]
 #[ignore = "requires a dedicated PostgreSQL 17 database"]
 async fn postgres_request_record_fallback_queries_preserve_snapshot_and_timing_semantics() {
-    const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-    const POSTGRES_SMOKE_DATABASE: &str = "cyder_r1_migration_smoke";
+    const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+    const POSTGRES_SMOKE_DATABASE: &str = "cyder_schema_test";
     let database_url = std::env::var(POSTGRES_SMOKE_URL_ENV).unwrap_or_else(|_| {
         panic!("{POSTGRES_SMOKE_URL_ENV} must point to the dedicated PostgreSQL smoke database")
     });

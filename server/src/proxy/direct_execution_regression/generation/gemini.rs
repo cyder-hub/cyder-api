@@ -22,7 +22,7 @@ fn r3_19_gemini_target_fixtures_define_complete_protocol_contract() {
     let gemini = target
         .profiles
         .iter()
-        .find(|profile| profile.profile_type == UpstreamProfileType::Gemini)
+        .find(|profile| profile.channel_type == ChannelType::Gemini)
         .expect("GEMINI profile fixture");
     assert_eq!(
         gemini.base_url,
@@ -33,7 +33,7 @@ fn r3_19_gemini_target_fixtures_define_complete_protocol_contract() {
     let vertex = target
         .profiles
         .iter()
-        .find(|profile| profile.profile_type == UpstreamProfileType::Vertex)
+        .find(|profile| profile.channel_type == ChannelType::VertexAi)
         .expect("VERTEX profile fixture");
     assert_eq!(
         vertex.base_url,
@@ -150,10 +150,12 @@ fn r3_19_gemini_query_auth_and_patch_boundary_is_enforced_end_to_end() {
             .app_state
             .admin()
             .request_patch
-            .create_source_variant(
-                router.source_id,
+            .create_variant(
+                router.provider_id,
+                None,
                 RequestPatchVariantInput {
-                    source_id: router.source_id,
+                    provider_id: router.provider_id,
+                    request_contract: router.request_contract,
                     model_id: None,
                     suffix: None,
                     enabled: true,
@@ -251,7 +253,7 @@ fn r3_19_gemini_query_auth_and_patch_boundary_is_enforced_end_to_end() {
 }
 
 #[test]
-fn r3_19_gemini_tool_and_reasoning_streams_preserve_ids_signatures_and_native_deltas() {
+fn gemini_strict_tool_and_reasoning_stream_is_rejected_before_dispatch() {
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
         .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
@@ -297,90 +299,19 @@ fn r3_19_gemini_tool_and_reasoning_streams_preserve_ids_signatures_and_native_de
 
             let response = router.send(&fixture, true, &request).await;
 
-            assert_eq!(response.status(), StatusCode::OK);
-            let request_id = assert_downstream_request_identity(&response);
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
-                .expect("advanced Gemini stream response should complete");
-            let downstream_events = parse_downstream_events(fixture.protocol, &body);
-            let rendered = downstream_events
-                .iter()
-                .map(|event| event.data.to_string())
-                .collect::<String>();
-            assert!(rendered.contains("plan"));
-            assert!(rendered.contains(" now"));
-            assert!(rendered.contains("call-provider"));
-            assert!(rendered.contains("lookup"));
-            assert!(rendered.contains("Shanghai"));
-            assert!(!rendered.contains("sig-reasoning"));
-            assert!(!rendered.contains("sig-reasoning-tail"));
-            assert!(!rendered.contains("sig-tool"));
+                .expect("strict tool rejection should complete");
+            let body: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(
-                downstream_events
-                    .iter()
-                    .filter(|event| event.data == "[DONE]")
-                    .count(),
-                1
+                downstream_error_code(&body, fixture.protocol),
+                Some("invalid_request_error")
             );
-            assert_eq!(
-                downstream_events
-                    .iter()
-                    .filter(|event| {
-                        event.data.pointer("/choices/0/finish_reason") == Some(&json!("tool_calls"))
-                    })
-                    .count(),
-                1
-            );
-
-            let captured = upstream.requests().await;
-            assert_upstream(
-                "r3-19-gemini-tool-reasoning-stream-ids-signatures",
-                &fixture,
-                &captured,
-                &fixture.stream.upstream_path,
-                fixture.stream.upstream_query.as_deref(),
-                &json!({
-                    "contents":[{"role":"user","parts":[{"text":"plan and call"}]}],
-                    "generationConfig":{"candidateCount":1,"thinkingConfig":{"thinkingLevel":"high","includeThoughts":true}},
-                    "tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"object"}}]}]
-                }),
-                &router.requested_model(),
-                &request_id,
-            );
-            let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_request_record_common(&router, &fixture, &log);
-            assert!(log.error_code.is_none());
-            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
-                &router.app_state.database(),
-                &request_id,
-            )
-            .await
-            .expect("Gemini stream loss diagnostics should query");
-            let stream_summary = diagnostics
-                .transform_segments
-                .iter()
-                .find(|segment| segment.segment == "STREAM_RESPONSE")
-                .expect("Gemini signature drops should persist one stream Summary");
-            assert_eq!(stream_summary.highest_outcome, "CONTROLLED_LOSS_MINOR");
-            let stream_issues = diagnostics
-                .transform_issues
-                .iter()
-                .filter(|issue| issue.segment == "STREAM_RESPONSE")
-                .collect::<Vec<_>>();
-            assert!(!stream_issues.is_empty());
-            assert!(stream_issues.iter().all(|issue| {
-                issue.outcome == "CONTROLLED_LOSS_MINOR" && issue.failure_origin.is_none()
-            }));
-            assert!(
-                !format!(
-                    "{:?}{:?}",
-                    diagnostics.transform_segments, diagnostics.transform_issues
-                )
-                .contains("sig-reasoning")
-            );
-            router.wait_for_api_key_lease_release().await;
+            assert!(upstream.requests().await.is_empty());
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
             assert_eq!(router.request_records().await.len(), 1);
-            assert_eq!(captured.len(), 1);
             upstream.shutdown().await;
         },
     );

@@ -483,6 +483,7 @@ impl Drop for TestUpstream {
 }
 
 pub(super) struct RouterFixture {
+    context: TestDatabase,
     pub(super) app_state: Arc<AppState>,
     pub(super) downstream_key: String,
     pub(super) downstream_key_name: String,
@@ -490,7 +491,8 @@ pub(super) struct RouterFixture {
     provider_id: i64,
     provider_key: String,
     provider_name: String,
-    source_id: i64,
+    channel_type: ChannelType,
+    request_contract: ApiRequestContractId,
     provider_key_id: i64,
     model_id: i64,
     model_name: String,

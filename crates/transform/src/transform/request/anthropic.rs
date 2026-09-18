@@ -521,6 +521,39 @@ pub(super) fn validate_final_anthropic_messages(
                     }
                 }
                 Some("tool_result") if role == Some("user") => {
+                    if let Some(parts) = block.get("content").and_then(Value::as_array) {
+                        for part in parts {
+                            match part.get("type").and_then(Value::as_str) {
+                                Some("text") if part.get("text").is_some_and(Value::is_string) => {}
+                                Some(kind @ ("image" | "document")) => {
+                                    validate_anthropic_media_source(
+                                        kind,
+                                        part.get("source").unwrap_or(&Value::Null),
+                                        same_wire,
+                                    )
+                                    .map_err(|error| {
+                                        invalid_anthropic_request(
+                                            "/messages/*/content/*/content/*/source",
+                                            error.reason,
+                                        )
+                                    })?
+                                }
+                                Some("text") | None => {
+                                    return Err(invalid_anthropic_request(
+                                        "/messages/*/content/*/content/*",
+                                        "must be a typed content block with valid known values",
+                                    ));
+                                }
+                                Some(_) if same_wire => {}
+                                _ => {
+                                    return Err(invalid_anthropic_request(
+                                        "/messages/*/content/*/content/*/type",
+                                        "is not portable nested tool content",
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     if saw_non_tool_result {
                         return Err(invalid_anthropic_request(
                             "/messages/*/content",

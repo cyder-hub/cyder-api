@@ -1,7 +1,13 @@
 use super::*;
-use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
+use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 use cyder_domain::request_patch::{RequestPatchVariantOrigin, RuntimeResolvedRequestPatch};
 use cyder_transform::validate_final_generation_request_for_downstream;
+
+const ANTHROPIC_MESSAGES_API: ChannelApiIdentity = ChannelApiIdentity {
+    channel_type: ChannelType::Anthropic,
+    api_id: ChannelApiId::Messages,
+};
 
 fn runtime_rule(
     operation: RequestPatchOperation,
@@ -16,10 +22,10 @@ fn runtime_rule(
         source: RequestPatchSource::Variant {
             variant_id: 1,
             version_id: 11,
-            origin: RequestPatchVariantOrigin::SourceBase,
+            origin: RequestPatchVariantOrigin::ProviderBase,
         },
         source_rule_ordinal: Some(1),
-        source_origin: Some(RequestPatchVariantOrigin::SourceBase),
+        source_origin: Some(RequestPatchVariantOrigin::ProviderBase),
         overridden_rules: Vec::new(),
         overridden_sources: Vec::new(),
         description: None,
@@ -76,7 +82,7 @@ fn anthropic_max_tokens_patch_is_revalidated_after_synthesis() {
         &valid,
         DownstreamProtocol::Openai,
         UpstreamProtocol::Anthropic,
-        &UpstreamProfileType::Anthropic,
+        &ANTHROPIC_MESSAGES_API,
     )
     .expect("positive patched value should pass final validation");
 
@@ -99,7 +105,7 @@ fn anthropic_max_tokens_patch_is_revalidated_after_synthesis() {
             &invalid,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Anthropic,
-            &UpstreamProfileType::Anthropic,
+            &ANTHROPIC_MESSAGES_API,
         )
         .expect_err("invalid patched max_tokens must fail closed");
         assert_eq!(error.path, "/max_tokens");

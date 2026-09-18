@@ -10,7 +10,7 @@ pub(crate) mod timing;
 pub(crate) mod test_support;
 
 use cyder_domain::request_evidence::{
-    BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticDetailV3,
+    BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticDetailV4,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -56,7 +56,7 @@ use {
         upstream_response::normalize_content_type,
     },
     cyder_domain::cost::picos_to_json_safe_micros,
-    cyder_domain::enums::{BillingMode, DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
+    cyder_domain::enums::{BillingMode, DownstreamProtocol, UpstreamProtocol},
     cyder_domain::usage::UsageProducerProfile,
 };
 
@@ -262,7 +262,7 @@ const fn billing_diagnostic_reason(kind: BillingPreflightFailureKind) -> Billing
 fn record_billing_diagnostic(evidence: &RequestEvidenceHandle, reason: BillingDiagnosticReasonV1) {
     if let Err(_error) = evidence.record_diagnostic(
         ExecutionStage::Governance,
-        DiagnosticDetailV3::BillingDecision(BillingDecisionDetailV1 { reason }),
+        DiagnosticDetailV4::BillingDecision(BillingDecisionDetailV1 { reason }),
     ) {
         crate::error_event!("billing.diagnostic_record_failed", reason = reason.as_str(),);
     }
@@ -314,7 +314,6 @@ pub(in crate::proxy) async fn send_materialized_request(
     response_mode: ProxyResponseMode,
     usage_profile: UsageProducerProfile,
     billing_target: BillingDispatchTarget,
-    reported_cost_profile: ReportedCostProfile,
     input_image_count: i64,
     response_visibility: ResponseVisibilityTracker,
 ) -> Result<ProxyRequestOutcome, ProxyRequestFailure> {
@@ -377,6 +376,10 @@ pub(in crate::proxy) async fn send_materialized_request(
     );
 
     let send_deadline = prepare_send_deadline(&cancellation, &proxy_timeouts);
+    #[cfg(test)]
+    let dispatch_url = app_state.infra().rewrite_provider_url_for_test(&url);
+    #[cfg(not(test))]
+    let dispatch_url = url.clone();
     let billing_context_deadline = (Instant::now() + RATING_CONTEXT_LOOKUP_TIMEOUT)
         .min(send_deadline.request_send_deadline)
         .min(send_deadline.total_deadline);
@@ -410,7 +413,7 @@ pub(in crate::proxy) async fn send_materialized_request(
             });
         }
     };
-    if billing_resolution.snapshot().billing_mode == BillingMode::Free {
+    if billing_resolution.snapshot().billing_mode() == BillingMode::Free {
         record_billing_diagnostic(&evidence, BillingDiagnosticReasonV1::ModelFree);
     }
     let mut billing_boundary_reloads = 0_u8;
@@ -419,7 +422,7 @@ pub(in crate::proxy) async fn send_materialized_request(
         let send_result = send_with_prepared_deadline_observed(
             &cancellation,
             client
-                .request(Method::POST, &url)
+                .request(Method::POST, &dispatch_url)
                 .headers(headers.clone())
                 .body(data.clone()),
             "LLM request",
@@ -435,9 +438,9 @@ pub(in crate::proxy) async fn send_materialized_request(
                 let billing_context = dispatch
                     .snapshot
                     .ok_or(DispatchStartError::BillingBoundaryCrossed(request_sent_at))?;
-                let rating_context = billing_context.rating_context.clone();
+                let rating_context = billing_context.rating_context().cloned();
                 debug_assert!(
-                    billing_context.pricing_at == request_sent_at
+                    billing_context.pricing_at() == request_sent_at
                         && rating_context
                             .as_ref()
                             .is_none_or(|context| context.pricing_at() == request_sent_at),
@@ -469,12 +472,6 @@ pub(in crate::proxy) async fn send_materialized_request(
                         None,
                         "failed to initialize the immutable UsageFact at dispatch",
                     )));
-                }
-                if !evidence.begin_reported_cost_observation(reported_cost_profile) {
-                    crate::warn_event!(
-                        "cost.reported_observation_not_initialized",
-                        reason = "duplicate_or_terminal",
-                    );
                 }
                 if !evidence.freeze_rating_context(rating_context) {
                     crate::warn_event!(
@@ -692,7 +689,6 @@ pub(in crate::proxy) async fn send_materialized_request(
             api_key_request_lease,
             downstream_protocol,
             upstream_protocol,
-            reported_cost_profile,
             proxy_timeouts.clone(),
             sse_response_limits,
             response_visibility.clone(),
@@ -723,7 +719,6 @@ pub(in crate::proxy) async fn send_materialized_request(
             &url,
             api_key_request_lease,
             response_mode,
-            reported_cost_profile,
             upstream_error_body_limit_bytes,
             &client_bundle.proxy_request.non_stream_response,
             response_visibility,

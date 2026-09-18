@@ -991,6 +991,7 @@ dependencies = [
  "cyder-tools",
  "cyder-transform",
  "dashmap",
+ "diesel",
  "flate2",
  "futures",
  "hmac 0.12.1",

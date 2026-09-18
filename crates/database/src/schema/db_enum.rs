@@ -1,4 +1,5 @@
 use cyder_domain::api_key::ApiKeyQuotaWindowKind;
+use cyder_domain::channel::{ChannelCredentialForm, ChannelType};
 use cyder_domain::enums::*;
 use diesel::{
     Queryable,
@@ -336,26 +337,27 @@ macro_rules! db_enum_mapping {
 }
 
 db_enum_mapping!(
-    upstream_profile_type,
-    UpstreamProfileType,
-    UpstreamProfileTypeMapping,
-    "upstream_profile_type_enum",
+    channel_type,
+    ChannelType,
+    ChannelTypeMapping,
+    "channel_type_enum",
     [
         Openai => "OPENAI",
-        OpenaiCompatible => "OPENAI_COMPATIBLE",
-        Gemini => "GEMINI",
-        Vertex => "VERTEX",
         Anthropic => "ANTHROPIC",
-        Responses => "RESPONSES",
-        GeminiOpenai => "GEMINI_OPENAI",
+        Gemini => "GEMINI",
+        VertexAi => "VERTEX_AI",
+        OpenaiCompatible => "OPENAI_COMPATIBLE",
+        ResponsesCompatible => "RESPONSES_COMPATIBLE",
+        AnthropicCompatible => "ANTHROPIC_COMPATIBLE",
+        GeminiCompatible => "GEMINI_COMPATIBLE",
     ]
 );
 db_enum_mapping!(
-    reported_cost_profile,
-    ReportedCostProfile,
-    ReportedCostProfileMapping,
-    "reported_cost_profile_enum",
-    [None => "NONE", OpenrouterUsageCostUsd => "OPENROUTER_USAGE_COST_USD"]
+    channel_credential_form,
+    ChannelCredentialForm,
+    ChannelCredentialFormMapping,
+    "channel_credential_form_enum",
+    [ApiKey => "API_KEY", VertexServiceAccount => "VERTEX_SERVICE_ACCOUNT"]
 );
 db_enum_mapping!(model_kind, ModelKind, ModelKindMapping, "model_kind_enum", [
     Chat => "CHAT",
@@ -601,8 +603,8 @@ db_enum_mapping!(
     [Direct => "DIRECT", Inverse => "INVERSE", Cross => "CROSS"]
 );
 
-pub(crate) type DbUpstreamProfileType = upstream_profile_type::Value;
-pub(crate) type DbReportedCostProfile = reported_cost_profile::Value;
+pub(crate) type DbChannelType = channel_type::Value;
+pub(crate) type DbChannelCredentialForm = channel_credential_form::Value;
 pub(crate) type DbModelKind = model_kind::Value;
 pub(crate) type DbDownstreamProtocol = downstream_protocol::Value;
 pub(crate) type DbUpstreamProtocol = upstream_protocol::Value;
@@ -638,16 +640,23 @@ mod tests {
     use super::*;
 
     #[derive(Debug, QueryableByName)]
-    struct UpstreamProfileRow {
+    struct ChannelTypeRow {
         #[diesel(sql_type = diesel::sql_types::Text)]
-        #[diesel(deserialize_as = DbUpstreamProfileType)]
-        value: UpstreamProfileType,
+        #[diesel(deserialize_as = DbChannelType)]
+        value: ChannelType,
+    }
+
+    #[derive(Debug, QueryableByName)]
+    struct CredentialFormRow {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        #[diesel(deserialize_as = DbChannelCredentialForm)]
+        value: ChannelCredentialForm,
     }
 
     #[test]
     fn every_domain_enum_has_an_explicit_bidirectional_database_mapping() {
-        upstream_profile_type::assert_mapping_contract();
-        reported_cost_profile::assert_mapping_contract();
+        channel_type::assert_mapping_contract();
+        channel_credential_form::assert_mapping_contract();
         model_kind::assert_mapping_contract();
         downstream_protocol::assert_mapping_contract();
         upstream_protocol::assert_mapping_contract();
@@ -682,25 +691,66 @@ mod tests {
     fn sqlite_round_trip_uses_domain_enum_and_rejects_unknown_value() {
         let mut connection =
             SqliteConnection::establish(":memory:").expect("in-memory SQLite should establish");
-        let row = diesel::sql_query("SELECT ? AS value")
-            .bind::<diesel::sql_types::Text, _>(DbUpstreamProfileType::from(
-                UpstreamProfileType::OpenaiCompatible,
-            ))
-            .get_result::<UpstreamProfileRow>(&mut connection)
-            .expect("known enum should round trip through SQLite");
-        assert_eq!(row.value, UpstreamProfileType::OpenaiCompatible);
+        for channel in [
+            ChannelType::Openai,
+            ChannelType::Anthropic,
+            ChannelType::Gemini,
+            ChannelType::VertexAi,
+            ChannelType::OpenaiCompatible,
+            ChannelType::ResponsesCompatible,
+            ChannelType::AnthropicCompatible,
+            ChannelType::GeminiCompatible,
+        ] {
+            let row = diesel::sql_query("SELECT ? AS value")
+                .bind::<diesel::sql_types::Text, _>(DbChannelType::from(channel))
+                .get_result::<ChannelTypeRow>(&mut connection)
+                .expect("known channel should round trip through SQLite");
+            assert_eq!(row.value, channel);
+        }
 
         let error = diesel::sql_query("SELECT '__UNKNOWN_DATABASE_ENUM__' AS value")
-            .get_result::<UpstreamProfileRow>(&mut connection)
+            .get_result::<ChannelTypeRow>(&mut connection)
             .expect_err("unknown database enum must fail");
         assert!(error.to_string().contains("Unrecognized enum variant"));
+
+        for retired in ["GEMINI_OPENAI", "VERTEX", "RESPONSES"] {
+            assert!(
+                diesel::sql_query("SELECT ? AS value")
+                    .bind::<diesel::sql_types::Text, _>(retired)
+                    .get_result::<ChannelTypeRow>(&mut connection)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
-    #[ignore = "requires a destructive dedicated PostgreSQL 17 database"]
+    fn sqlite_credential_forms_round_trip_without_legacy_profile_coercion() {
+        let mut connection = SqliteConnection::establish(":memory:").unwrap();
+        for form in [
+            ChannelCredentialForm::ApiKey,
+            ChannelCredentialForm::VertexServiceAccount,
+        ] {
+            let row = diesel::sql_query("SELECT ? AS value")
+                .bind::<diesel::sql_types::Text, _>(DbChannelCredentialForm::from(form))
+                .get_result::<CredentialFormRow>(&mut connection)
+                .unwrap();
+            assert_eq!(row.value, form);
+        }
+        for unknown in ["NONE", "OPENROUTER_USAGE_COST_USD", "VERTEX", ""] {
+            assert!(
+                diesel::sql_query("SELECT ? AS value")
+                    .bind::<diesel::sql_types::Text, _>(unknown)
+                    .get_result::<CredentialFormRow>(&mut connection)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
     fn postgres_round_trip_covers_every_database_enum_mapping() {
-        const URL_ENV: &str = "CYDER_DATABASE_ENUM_POSTGRES_URL";
-        const DATABASE_NAME: &str = "cyder_database_enum_test";
+        const URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
+        const DATABASE_NAME: &str = "cyder_schema_test";
         let database_url = std::env::var(URL_ENV)
             .unwrap_or_else(|_| panic!("{URL_ENV} must point to the dedicated enum test database"));
         crate::TestDatabase::reset_dedicated_postgres17_schema(
@@ -713,8 +763,8 @@ mod tests {
         crate::run_postgres_migrations(&mut connection)
             .expect("PostgreSQL enum test migrations should run");
 
-        upstream_profile_type::assert_postgres_round_trip(&mut connection);
-        reported_cost_profile::assert_postgres_round_trip(&mut connection);
+        channel_type::assert_postgres_round_trip(&mut connection);
+        channel_credential_form::assert_postgres_round_trip(&mut connection);
         model_kind::assert_postgres_round_trip(&mut connection);
         downstream_protocol::assert_postgres_round_trip(&mut connection);
         upstream_protocol::assert_postgres_round_trip(&mut connection);

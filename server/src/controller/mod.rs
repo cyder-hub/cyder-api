@@ -235,98 +235,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restart_required_manager_gate_preserves_auth_inspect_and_ui_access() {
+    async fn portable_unavailability_preserves_normal_manager_auth_and_ui_access() {
         let database =
-            TestDatabase::new_sqlite_default("manager-portable-config-restart-required.sqlite")
-                .await;
+            TestDatabase::new_sqlite_default("manager-portable-unavailable-isolation.sqlite").await;
         let app_state = create_test_app_state(database).await;
+        app_state
+            .start_background_workers()
+            .await
+            .expect("ordinary startup must satisfy the fixed task barrier");
         let tokens = app_state
             .admin()
             .auth
-            .bootstrap("manager portable config restart required")
+            .bootstrap("manager portable unavailable isolation")
             .await
-            .expect("manager bootstrap should succeed");
-        let public_dir = tempfile::tempdir().expect("manager public fixture should create");
+            .unwrap();
+        let public_dir = tempfile::tempdir().unwrap();
         fs::write(
             public_dir.path().join("index.html"),
-            "<html>portable config</html>",
+            "<html>normal manager</html>",
         )
-        .expect("index fixture should write");
-        app_state.portable_config_runtime().mark_restart_required();
+        .unwrap();
 
-        let blocked = send(
-            &app_state,
-            request(
-                Method::GET,
-                "/manager/api/system/overview",
-                Some(&tokens.access_token),
-                Body::empty(),
-            ),
-        )
-        .await;
-        assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_no_store(&blocked);
-        assert_manager_security(&blocked);
-        let blocked_body = to_bytes(blocked.into_body(), usize::MAX)
-            .await
-            .expect("restart-required manager body should read");
-        let blocked_body: serde_json::Value =
-            serde_json::from_slice(&blocked_body).expect("restart-required body should be JSON");
-        assert_eq!(blocked_body["code"], 1559);
-        assert_eq!(blocked_body["symbol"], "PORTABLE_CONFIG_RESTART_REQUIRED");
-
-        let auth_status = send(
-            &app_state,
-            request(
-                Method::GET,
-                "/manager/api/auth/bootstrap/status",
-                None,
-                Body::empty(),
-            ),
-        )
-        .await;
-        assert_eq!(auth_status.status(), StatusCode::OK);
-        assert_no_store(&auth_status);
-
-        let inspect = send(
-            &app_state,
-            request(
-                Method::POST,
-                "/manager/api/portable-config/inspect",
-                Some(&tokens.access_token),
-                Body::empty(),
-            ),
-        )
-        .await;
-        assert_ne!(inspect.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_no_store(&inspect);
-
-        let apply = send(
+        let unavailable = send(
             &app_state,
             request(
                 Method::POST,
                 "/manager/api/portable-config/import/apply",
                 Some(&tokens.access_token),
-                Body::empty(),
+                Body::from("malicious old package"),
             ),
         )
         .await;
-        assert_ne!(apply.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_no_store(&apply);
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&unavailable);
+        assert_manager_security(&unavailable);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(unavailable.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body["symbol"], "PORTABLE_CONFIG_UNAVAILABLE");
 
-        let blocked_export = send(
-            &app_state,
-            request(
-                Method::POST,
-                "/manager/api/portable-config/export",
-                Some(&tokens.access_token),
-                Body::empty(),
-            ),
-        )
-        .await;
-        assert_eq!(blocked_export.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_no_store(&blocked_export);
-
+        for path in [
+            "/manager/api/system/overview",
+            "/manager/api/auth/bootstrap/status",
+        ] {
+            let response = send(
+                &app_state,
+                request(Method::GET, path, Some(&tokens.access_token), Body::empty()),
+            )
+            .await;
+            let status = response.status();
+            assert_no_store(&response);
+            assert_manager_security(&response);
+            let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{path}: {}",
+                String::from_utf8_lossy(&body),
+            );
+        }
         let ui = send_with_public_dir(
             &app_state,
             request(Method::GET, "/manager/ui/", None, Body::empty()),
@@ -335,11 +302,10 @@ mod tests {
         .await;
         assert_eq!(ui.status(), StatusCode::OK);
         assert_eq!(
-            to_bytes(ui.into_body(), usize::MAX)
-                .await
-                .expect("manager UI body should read"),
-            "<html>portable config</html>"
+            to_bytes(ui.into_body(), usize::MAX).await.unwrap(),
+            "<html>normal manager</html>",
         );
+        app_state.shutdown_persistence().await;
     }
 
     #[tokio::test]

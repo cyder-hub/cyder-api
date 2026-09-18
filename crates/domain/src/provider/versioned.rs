@@ -1,10 +1,8 @@
-use std::collections::BTreeSet;
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use url::Url;
 
-use crate::enums::{ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType};
+use crate::channel::{ChannelConfig, ChannelConfigError, ChannelType};
+use crate::enums::ProviderApiKeyMode;
 
 use super::balance::{ProviderBalanceConfigError, ProviderBalanceQueryConfig};
 
@@ -38,38 +36,9 @@ pub struct ProviderVersion {
     pub name: String,
     pub is_enabled: bool,
     pub credential_selection_mode: ProviderApiKeyMode,
-    pub default_source_id: Option<i64>,
-    pub created_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceRoot {
-    pub id: i64,
-    pub provider_id: i64,
-    pub current_version_id: i64,
-    pub wire_family: UpstreamWireFamily,
-    pub profile_type: UpstreamProfileType,
-    pub revision: i64,
-    pub deleted_at: Option<i64>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceVersion {
-    pub id: i64,
-    pub source_id: i64,
-    pub version_no: i64,
-    pub is_enabled: bool,
-    pub reported_cost_profile: ReportedCostProfile,
-    pub base_url: String,
-    pub use_proxy: bool,
-    pub chat_completions_enabled: Option<bool>,
-    pub chat_completions_path_override: Option<String>,
-    pub embeddings_enabled: Option<bool>,
-    pub embeddings_path_override: Option<String>,
-    pub rerank_enabled: Option<bool>,
-    pub rerank_path_override: Option<String>,
+    pub channel_type: ChannelType,
+    pub config_structure_version: u32,
+    pub channel_config: ChannelConfig,
     pub created_at: i64,
 }
 
@@ -77,13 +46,6 @@ pub struct SourceVersion {
 pub struct ProviderCatalogAggregate {
     pub root: ProviderRoot,
     pub current: ProviderVersion,
-    pub sources: Vec<SourceAggregate>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceAggregate {
-    pub root: SourceRoot,
-    pub current: SourceVersion,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,21 +53,9 @@ pub struct ProviderVersionDraft {
     pub name: String,
     pub is_enabled: bool,
     pub credential_selection_mode: ProviderApiKeyMode,
-    pub default_source_id: Option<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceVersionDraft {
-    pub is_enabled: bool,
-    pub reported_cost_profile: ReportedCostProfile,
-    pub base_url: String,
-    pub use_proxy: bool,
-    pub chat_completions_enabled: Option<bool>,
-    pub chat_completions_path_override: Option<String>,
-    pub embeddings_enabled: Option<bool>,
-    pub embeddings_path_override: Option<String>,
-    pub rerank_enabled: Option<bool>,
-    pub rerank_path_override: Option<String>,
+    pub channel_type: ChannelType,
+    pub config_structure_version: u32,
+    pub channel_config: ChannelConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,28 +84,16 @@ pub enum ProviderCurrentMutationPlan {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SourceMutationPlan {
-    Noop,
-    AppendVersion {
-        expected_revision: i64,
-        new_revision: i64,
-        version: SourceVersion,
-    },
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ProviderContractError {
     #[error("provider revision does not match")]
     RevisionConflict,
     #[error("provider aggregate ownership is invalid")]
     InvalidOwnership,
-    #[error("provider or Source value is invalid")]
+    #[error("provider value is invalid")]
     InvalidValue,
-    #[error("a live Source already owns this Provider wire family")]
-    DuplicateWireFamily,
-    #[error("default Source does not belong to this Provider")]
-    InvalidDefaultSource,
+    #[error(transparent)]
+    InvalidChannelConfig(#[from] ChannelConfigError),
     #[error("Provider Credential Secret identity cannot be replaced")]
     CredentialSecretReplacement,
     #[error("Provider Credential lifecycle transition is invalid")]
@@ -180,24 +118,9 @@ impl ProviderCatalogAggregate {
         {
             return Err(ProviderContractError::InvalidOwnership);
         }
-        validate_provider_version(&self.current, &self.sources)?;
+        validate_provider_version(&self.current)?;
         if let Some(config) = &self.root.balance_query_config {
             config.validate()?;
-        }
-        let mut ids = BTreeSet::new();
-        let mut families = BTreeSet::new();
-        for source in &self.sources {
-            source.validate()?;
-            if source.root.provider_id != self.root.id
-                || !ids.insert(source.root.id)
-                || (source.root.deleted_at.is_none() && !families.insert(source.root.wire_family))
-            {
-                return Err(if source.root.provider_id != self.root.id {
-                    ProviderContractError::InvalidOwnership
-                } else {
-                    ProviderContractError::DuplicateWireFamily
-                });
-            }
         }
         Ok(())
     }
@@ -224,10 +147,12 @@ impl ProviderCatalogAggregate {
             name: draft.name,
             is_enabled: draft.is_enabled,
             credential_selection_mode: draft.credential_selection_mode,
-            default_source_id: draft.default_source_id,
+            channel_type: draft.channel_type,
+            config_structure_version: draft.config_structure_version,
+            channel_config: draft.channel_config,
             created_at: now,
         };
-        validate_provider_version(&candidate, &self.sources)?;
+        validate_provider_version(&candidate)?;
         if same_provider_semantics(&self.current, &candidate) {
             return Ok(ProviderMutationPlan::Noop);
         }
@@ -280,167 +205,17 @@ impl ProviderCatalogAggregate {
     }
 }
 
-impl SourceAggregate {
-    pub fn validate(&self) -> Result<(), ProviderContractError> {
-        if self.root.id <= 0
-            || self.root.provider_id <= 0
-            || self.root.current_version_id != self.current.id
-            || self.current.source_id != self.root.id
-            || self.current.version_no <= 0
-            || self.root.revision < 0
-            || self.root.wire_family != wire_family(self.root.profile_type)
-            || self.root.updated_at < self.root.created_at
-        {
-            return Err(ProviderContractError::InvalidOwnership);
-        }
-        validate_source_version(self.root.profile_type, &self.current)
-    }
-
-    pub fn plan_update(
-        &self,
-        expected_revision: i64,
-        new_version_id: i64,
-        now: i64,
-        draft: SourceVersionDraft,
-    ) -> Result<SourceMutationPlan, ProviderContractError> {
-        self.validate()?;
-        if self.root.revision != expected_revision {
-            return Err(ProviderContractError::RevisionConflict);
-        }
-        let candidate = SourceVersion {
-            id: new_version_id,
-            source_id: self.root.id,
-            version_no: self
-                .current
-                .version_no
-                .checked_add(1)
-                .ok_or(ProviderContractError::Overflow)?,
-            is_enabled: draft.is_enabled,
-            reported_cost_profile: draft.reported_cost_profile,
-            base_url: draft.base_url,
-            use_proxy: draft.use_proxy,
-            chat_completions_enabled: draft.chat_completions_enabled,
-            chat_completions_path_override: draft.chat_completions_path_override,
-            embeddings_enabled: draft.embeddings_enabled,
-            embeddings_path_override: draft.embeddings_path_override,
-            rerank_enabled: draft.rerank_enabled,
-            rerank_path_override: draft.rerank_path_override,
-            created_at: now,
-        };
-        validate_source_version(self.root.profile_type, &candidate)?;
-        if same_source_semantics(&self.current, &candidate) {
-            return Ok(SourceMutationPlan::Noop);
-        }
-        Ok(SourceMutationPlan::AppendVersion {
-            expected_revision,
-            new_revision: expected_revision
-                .checked_add(1)
-                .ok_or(ProviderContractError::Overflow)?,
-            version: candidate,
-        })
-    }
-}
-
-fn validate_provider_version(
-    version: &ProviderVersion,
-    sources: &[SourceAggregate],
-) -> Result<(), ProviderContractError> {
+fn validate_provider_version(version: &ProviderVersion) -> Result<(), ProviderContractError> {
     validate_positive(version.id)?;
     validate_positive(version.provider_id)?;
     validate_text(&version.name, 120)?;
     if version.created_at < 0 {
         return Err(ProviderContractError::InvalidValue);
     }
-    if let Some(default_source_id) = version.default_source_id {
-        if !sources.iter().any(|source| {
-            source.root.id == default_source_id
-                && source.root.provider_id == version.provider_id
-                && source.root.deleted_at.is_none()
-                && source.current.is_enabled
-        }) {
-            return Err(ProviderContractError::InvalidDefaultSource);
-        }
-    }
+    version
+        .channel_config
+        .validate_version(version.channel_type, version.config_structure_version)?;
     Ok(())
-}
-
-fn validate_source_version(
-    profile: UpstreamProfileType,
-    version: &SourceVersion,
-) -> Result<(), ProviderContractError> {
-    validate_positive(version.id)?;
-    validate_positive(version.source_id)?;
-    let url = Url::parse(&version.base_url).map_err(|_| ProviderContractError::InvalidValue)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || version.base_url.len() > 4_096
-        || version.created_at < 0
-    {
-        return Err(ProviderContractError::InvalidValue);
-    }
-    if version.reported_cost_profile == ReportedCostProfile::OpenrouterUsageCostUsd
-        && profile != UpstreamProfileType::OpenaiCompatible
-    {
-        return Err(ProviderContractError::InvalidValue);
-    }
-    let openai_shape = matches!(
-        profile,
-        UpstreamProfileType::Openai
-            | UpstreamProfileType::OpenaiCompatible
-            | UpstreamProfileType::GeminiOpenai
-    );
-    let operations = [
-        (
-            version.chat_completions_enabled,
-            version.chat_completions_path_override.as_deref(),
-        ),
-        (
-            version.embeddings_enabled,
-            version.embeddings_path_override.as_deref(),
-        ),
-        (
-            version.rerank_enabled,
-            version.rerank_path_override.as_deref(),
-        ),
-    ];
-    if (openai_shape && operations.iter().any(|(enabled, _)| enabled.is_none()))
-        || (!openai_shape
-            && operations
-                .iter()
-                .any(|(enabled, path)| enabled.is_some() || path.is_some()))
-        || (!matches!(profile, UpstreamProfileType::OpenaiCompatible)
-            && openai_shape
-            && (version.rerank_enabled != Some(false) || version.rerank_path_override.is_some()))
-        || operations
-            .iter()
-            .any(|(_, path)| validate_operation_path(*path).is_err())
-    {
-        return Err(ProviderContractError::InvalidValue);
-    }
-    Ok(())
-}
-
-fn validate_operation_path(path: Option<&str>) -> Result<(), ProviderContractError> {
-    let Some(path) = path else { return Ok(()) };
-    if path.trim().is_empty()
-        || path.trim() != path
-        || path.len() > 2_048
-        || path.starts_with('/')
-        || path.contains("://")
-        || path.contains('?')
-        || path.contains('#')
-        || path.contains('\\')
-        || path.split('/').any(|segment| matches!(segment, "." | ".."))
-        || path.chars().any(char::is_control)
-    {
-        Err(ProviderContractError::InvalidValue)
-    } else {
-        Ok(())
-    }
 }
 
 fn validate_text(value: &str, max_chars: usize) -> Result<(), ProviderContractError> {
@@ -467,37 +242,16 @@ fn same_provider_semantics(left: &ProviderVersion, right: &ProviderVersion) -> b
     left.name == right.name
         && left.is_enabled == right.is_enabled
         && left.credential_selection_mode == right.credential_selection_mode
-        && left.default_source_id == right.default_source_id
-}
-
-fn same_source_semantics(left: &SourceVersion, right: &SourceVersion) -> bool {
-    left.is_enabled == right.is_enabled
-        && left.reported_cost_profile == right.reported_cost_profile
-        && left.base_url == right.base_url
-        && left.use_proxy == right.use_proxy
-        && left.chat_completions_enabled == right.chat_completions_enabled
-        && left.chat_completions_path_override == right.chat_completions_path_override
-        && left.embeddings_enabled == right.embeddings_enabled
-        && left.embeddings_path_override == right.embeddings_path_override
-        && left.rerank_enabled == right.rerank_enabled
-        && left.rerank_path_override == right.rerank_path_override
-}
-
-pub const fn wire_family(profile: UpstreamProfileType) -> UpstreamWireFamily {
-    match profile {
-        UpstreamProfileType::Openai
-        | UpstreamProfileType::OpenaiCompatible
-        | UpstreamProfileType::GeminiOpenai => UpstreamWireFamily::Openai,
-        UpstreamProfileType::Responses => UpstreamWireFamily::Responses,
-        UpstreamProfileType::Anthropic => UpstreamWireFamily::Anthropic,
-        UpstreamProfileType::Gemini | UpstreamProfileType::Vertex => UpstreamWireFamily::Gemini,
-    }
+        && left.channel_type == right.channel_type
+        && left.config_structure_version == right.config_structure_version
+        && left.channel_config == right.channel_config
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderCredentialIdentity {
     pub id: i64,
     pub provider_id: i64,
+    pub credential_form: crate::channel::ChannelCredentialForm,
     pub secret_hmac: Option<String>,
     pub description: Option<String>,
     pub is_enabled: bool,
@@ -506,6 +260,15 @@ pub struct ProviderCredentialIdentity {
 }
 
 impl ProviderCredentialIdentity {
+    pub fn validate_channel_applicability(
+        &self,
+        channel_type: ChannelType,
+    ) -> Result<(), crate::channel::ChannelContractError> {
+        channel_type
+            .definition()
+            .validate_credential(self.credential_form)
+    }
+
     pub fn validate_rewrap(&self, candidate_hmac: &str) -> Result<(), ProviderContractError> {
         if self.deleted_at.is_some() || self.secret_hmac.as_deref() != Some(candidate_hmac) {
             Err(ProviderContractError::CredentialSecretReplacement)
@@ -555,47 +318,16 @@ impl ProviderCredentialIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn source(id: i64, profile: UpstreamProfileType) -> SourceAggregate {
-        SourceAggregate {
-            root: SourceRoot {
-                id,
-                provider_id: 1,
-                current_version_id: id + 100,
-                wire_family: wire_family(profile),
-                profile_type: profile,
-                revision: 0,
-                deleted_at: None,
-                created_at: 1,
-                updated_at: 1,
-            },
-            current: SourceVersion {
-                id: id + 100,
-                source_id: id,
-                version_no: 1,
-                is_enabled: true,
-                reported_cost_profile: ReportedCostProfile::None,
-                base_url: "https://example.test/v1".to_string(),
-                use_proxy: false,
-                chat_completions_enabled: Some(true),
-                chat_completions_path_override: None,
-                embeddings_enabled: Some(true),
-                embeddings_path_override: None,
-                rerank_enabled: Some(matches!(profile, UpstreamProfileType::OpenaiCompatible)),
-                rerank_path_override: None,
-                created_at: 1,
-            },
-        }
-    }
+    use crate::channel::CHANNEL_CONFIG_STRUCTURE_VERSION;
+    use crate::channel::{ChannelCredentialForm, KnownApiRootConfig, VertexChannelConfig};
 
     fn provider() -> ProviderCatalogAggregate {
-        let source = source(10, UpstreamProfileType::OpenaiCompatible);
         ProviderCatalogAggregate {
             root: ProviderRoot {
                 id: 1,
                 current_version_id: 101,
-                provider_key: "stable-key".to_string(),
-                current_name: "Provider".to_string(),
+                provider_key: "stable-key".into(),
+                current_name: "Provider".into(),
                 balance_query_config: None,
                 revision: 0,
                 deleted_at: None,
@@ -606,13 +338,14 @@ mod tests {
                 id: 101,
                 provider_id: 1,
                 version_no: 1,
-                name: "Provider".to_string(),
+                name: "Provider".into(),
                 is_enabled: true,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
-                default_source_id: Some(10),
+                channel_type: ChannelType::Openai,
+                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
                 created_at: 1,
             },
-            sources: vec![source],
         }
     }
 
@@ -633,7 +366,9 @@ mod tests {
             name: "Provider".to_string(),
             is_enabled: true,
             credential_selection_mode: ProviderApiKeyMode::Queue,
-            default_source_id: Some(10),
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(crate::channel::KnownApiRootConfig::default()),
         };
         assert_eq!(
             aggregate.plan_update(0, 102, 2, same.clone()).unwrap(),
@@ -652,7 +387,11 @@ mod tests {
                     name: "Renamed".to_string(),
                     is_enabled: true,
                     credential_selection_mode: ProviderApiKeyMode::Random,
-                    default_source_id: Some(10),
+                    channel_type: ChannelType::Openai,
+                    config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                    channel_config: ChannelConfig::Openai(
+                        crate::channel::KnownApiRootConfig::default(),
+                    ),
                 },
             )
             .unwrap();
@@ -674,7 +413,9 @@ mod tests {
             name: aggregate.current.name.clone(),
             is_enabled: aggregate.current.is_enabled,
             credential_selection_mode: aggregate.current.credential_selection_mode.clone(),
-            default_source_id: aggregate.current.default_source_id,
+            channel_type: aggregate.current.channel_type,
+            config_structure_version: aggregate.current.config_structure_version,
+            channel_config: aggregate.current.channel_config.clone(),
         };
         let config = balance_config();
         assert_eq!(
@@ -721,62 +462,84 @@ mod tests {
     }
 
     #[test]
-    fn source_identity_is_fixed_and_execution_changes_append_versions() {
-        let aggregate = source(10, UpstreamProfileType::OpenaiCompatible);
-        let mut draft = SourceVersionDraft {
-            is_enabled: aggregate.current.is_enabled,
-            reported_cost_profile: aggregate.current.reported_cost_profile.clone(),
-            base_url: aggregate.current.base_url.clone(),
-            use_proxy: aggregate.current.use_proxy,
-            chat_completions_enabled: aggregate.current.chat_completions_enabled,
-            chat_completions_path_override: None,
-            embeddings_enabled: aggregate.current.embeddings_enabled,
-            embeddings_path_override: None,
-            rerank_enabled: aggregate.current.rerank_enabled,
-            rerank_path_override: None,
-        };
-        assert_eq!(
-            aggregate.plan_update(0, 111, 2, draft.clone()).unwrap(),
-            SourceMutationPlan::Noop
-        );
-        draft.use_proxy = true;
-        assert!(matches!(
-            aggregate.plan_update(0, 111, 2, draft).unwrap(),
-            SourceMutationPlan::AppendVersion {
-                new_revision: 1,
-                version: SourceVersion { version_no: 2, .. },
-                ..
-            }
-        ));
-        assert_eq!(
-            aggregate.root.profile_type,
-            UpstreamProfileType::OpenaiCompatible
-        );
+    fn multiple_instances_of_the_same_channel_have_independent_identity() {
+        let first = provider();
+        let mut second = provider();
+        second.root.id = 2;
+        second.root.provider_key = "second-key".into();
+        second.root.current_version_id = 201;
+        second.current.id = 201;
+        second.current.provider_id = 2;
+        first.validate().unwrap();
+        second.validate().unwrap();
+        assert_ne!(first.root.id, second.root.id);
+        assert_eq!(first.current.channel_type, second.current.channel_type);
     }
 
     #[test]
-    fn provider_rejects_cross_owner_default_and_duplicate_live_family() {
-        let mut aggregate = provider();
-        aggregate.current.default_source_id = Some(999);
+    fn channel_version_rejects_mismatch_and_preserves_aggregate_cas() {
+        let aggregate = provider();
+        let mut invalid = aggregate.clone();
+        invalid.current.channel_type = ChannelType::Gemini;
         assert_eq!(
-            aggregate.validate(),
-            Err(ProviderContractError::InvalidDefaultSource)
+            invalid.validate(),
+            Err(ProviderContractError::InvalidChannelConfig(
+                ChannelConfigError::TypeMismatch
+            ))
         );
-
-        let mut aggregate = provider();
-        aggregate.sources[0].current.is_enabled = false;
+        invalid.current.channel_type = ChannelType::Openai;
+        invalid.current.config_structure_version = 99;
         assert_eq!(
-            aggregate.validate(),
-            Err(ProviderContractError::InvalidDefaultSource)
+            invalid.validate(),
+            Err(ProviderContractError::InvalidChannelConfig(
+                ChannelConfigError::UnsupportedVersion
+            ))
         );
-
-        let mut aggregate = provider();
-        aggregate
-            .sources
-            .push(source(11, UpstreamProfileType::Openai));
+        let switched = aggregate
+            .current
+            .channel_config
+            .plan_type_switch(
+                ChannelType::VertexAi,
+                Some(VertexChannelConfig {
+                    project: "test-project".into(),
+                    location: "global".into(),
+                    use_proxy: false,
+                }),
+            )
+            .unwrap();
+        let plan = aggregate
+            .plan_update(
+                0,
+                102,
+                2,
+                ProviderVersionDraft {
+                    name: aggregate.current.name.clone(),
+                    is_enabled: true,
+                    credential_selection_mode: aggregate.current.credential_selection_mode.clone(),
+                    channel_type: ChannelType::VertexAi,
+                    config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+                    channel_config: switched.config,
+                },
+            )
+            .unwrap();
+        let ProviderMutationPlan::AppendVersion {
+            version,
+            new_revision,
+            ..
+        } = plan
+        else {
+            panic!("type switch requires a version");
+        };
+        assert_eq!(new_revision, 1);
+        assert_eq!(version.provider_id, aggregate.root.id);
+        assert_eq!(version.version_no, 2);
+        assert_eq!(aggregate.current.channel_type, ChannelType::Openai);
         assert_eq!(
-            aggregate.validate(),
-            Err(ProviderContractError::DuplicateWireFamily)
+            version
+                .channel_type
+                .definition()
+                .validate_credential(ChannelCredentialForm::ApiKey),
+            Err(crate::channel::ChannelContractError::IncompatibleCredential)
         );
     }
 
@@ -785,6 +548,7 @@ mod tests {
         let credential = ProviderCredentialIdentity {
             id: 7,
             provider_id: 1,
+            credential_form: ChannelCredentialForm::ApiKey,
             secret_hmac: Some("identity-a".to_string()),
             description: Some("primary".to_string()),
             is_enabled: true,
@@ -792,6 +556,18 @@ mod tests {
             updated_at: 1,
         };
         assert!(credential.validate_rewrap("identity-a").is_ok());
+        let retained = credential.clone();
+        credential
+            .validate_channel_applicability(ChannelType::Gemini)
+            .unwrap();
+        assert_eq!(
+            credential.validate_channel_applicability(ChannelType::VertexAi),
+            Err(crate::channel::ChannelContractError::IncompatibleCredential)
+        );
+        credential
+            .validate_channel_applicability(ChannelType::Openai)
+            .unwrap();
+        assert_eq!(credential, retained);
         assert_eq!(
             credential.validate_rewrap("identity-b"),
             Err(ProviderContractError::CredentialSecretReplacement)

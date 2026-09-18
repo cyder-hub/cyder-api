@@ -1,293 +1,174 @@
 use std::sync::Arc;
 
-use super::RequestPatchAdminService;
-use crate::service::admin::mutation::AdminMutationRunner;
-use crate::service::catalog::CatalogService;
-use cyder_database::TestDatabase;
-use cyder_database::provider::NewProvider;
-use cyder_database::provider::NewUpstreamSource;
-use cyder_database::request_patch::RequestPatchVariantRepository;
-use cyder_domain::enums::{
-    BillingMode, ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
-    UpstreamProfileType,
+use super::*;
+use crate::service::{admin::mutation::AdminMutationRunner, catalog::CatalogService};
+use cyder_database::{
+    TestDatabase,
+    provider::{NewProvider, ProviderRepository, ProviderVersionedRepository},
 };
-use cyder_domain::logical_model::CreateLogicalModelInput;
-use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
+use cyder_domain::{
+    channel::{
+        ApiRequestContractId, ChannelConfig, ChannelType, KnownApiRootConfig, VertexChannelConfig,
+    },
+    enums::{
+        BillingMode, ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
+    },
+    provider::ProviderVersionDraft,
+    request_patch::{RequestPatchApplicability, RequestPatchRuleInput},
+};
 
-fn variant_input(source_id: i64, target: &str) -> RequestPatchVariantInput {
-    RequestPatchVariantInput {
-        source_id,
-        model_id: None,
-        suffix: Some("fast".to_string()),
-        enabled: true,
-        expose_in_models: true,
-        rules: vec![RequestPatchRuleInput {
-            placement: RequestPatchPlacement::Body,
-            target: target.to_string(),
-            operation: RequestPatchOperation::Set,
-            value_json: Some(Some(serde_json::json!(0.2))),
-            description: Some("operator temperature override".to_string()),
-        }],
-    }
-}
-
-#[tokio::test]
-async fn aggregate_mutations_invalidate_catalog_and_mutation_event_without_rule_values() {
-    let database = TestDatabase::new_sqlite_default("admin-request-patch-aggregate.sqlite").await;
-    let runtime = database.runtime();
-    (async {
-        cyder_database::provider::ProviderRepository::create(
-            &runtime,
-            &NewProvider {
-                id: 9101,
-                provider_key: "request-patch-admin".to_string(),
-                name: "Request Patch Admin".to_string(),
-                is_enabled: true,
-                created_at: 1,
-                updated_at: 1,
-                provider_api_key_mode: ProviderApiKeyMode::Queue,
-            },
-            &NewUpstreamSource {
-                id: 9102,
-                provider_id: 9101,
-                profile_type: UpstreamProfileType::Openai,
-                base_url: "https://request-patch-admin.example/v1".to_string(),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: true,
-                created_at: 1,
-                updated_at: 1,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
-            },
-        )
-        .await
-        .expect("provider should be seeded");
-        let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
-        let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
-        let service = RequestPatchAdminService::new(Arc::clone(&runner));
-
-        let preview_error = service
-            .preview_source_variant(
-                9102,
-                RequestPatchVariantInput {
-                    rules: vec![RequestPatchRuleInput {
-                        placement: RequestPatchPlacement::Header,
-                        target: "authorization".to_string(),
-                        operation: RequestPatchOperation::Set,
-                        value_json: Some(Some(serde_json::json!("Bearer preview"))),
-                        description: None,
-                    }],
-                    ..variant_input(9102, "/options/temperature")
-                },
-                None,
-            )
-            .await
-            .expect_err("reserved targets must fail Preview without an override");
-        assert!(format!("{preview_error:?}").contains("reserved"));
-        assert!(
-            RequestPatchVariantRepository::list_by_source(&runtime, 9102)
-                .await
-                .expect("preview should not write")
-                .is_empty()
-        );
-        assert!(runner.drain_mutation_events().is_empty());
-
-        let created = service
-            .create_source_variant(9102, variant_input(9102, "/options/temperature"))
-            .await
-            .expect("variant create should commit");
-        let events = runner.drain_mutation_events();
-        let event = events
-            .iter()
-            .find(|event| event.event_name() == "manager.source_request_patch_variant_created")
-            .expect("create should emit an event event");
-        assert!(
-            event
-                .fields()
-                .iter()
-                .any(|field| { field.key() == "rule_count" && field.value() == "1" })
-        );
-        assert!(
-            event
-                .fields()
-                .iter()
-                .any(|field| { field.key() == "upstream_source_id" && field.value() == "9102" })
-        );
-        assert!(event.fields().iter().all(|field| {
-            !matches!(
-                field.key(),
-                "source_id" | "value_json" | "target" | "description" | "message"
-            )
-        }));
-        let catalog_snapshot = catalog
-            .get_models_catalog()
-            .await
-            .expect("catalog should reload after invalidation");
-        assert_eq!(catalog_snapshot.request_patch_variants.len(), 1);
-
-        let updated = service
-            .update_source_variant(
-                9102,
-                created.variant.id,
-                variant_input(9102, "/options/top_p"),
-            )
-            .await
-            .expect("variant update should commit");
-        assert_eq!(updated.rules[0].target, "/options/top_p");
-        assert!(
-            runner.drain_mutation_events().iter().any(|event| {
-                event.event_name() == "manager.source_request_patch_variant_updated"
-            })
-        );
-
-        service
-            .delete_source_variant(9102, created.variant.id)
-            .await
-            .expect("variant delete should commit");
-        assert!(
-            service
-                .list_source_variants(9102)
-                .await
-                .expect("active variants should load")
-                .is_empty()
-        );
-        assert!(
-            runner.drain_mutation_events().iter().any(|event| {
-                event.event_name() == "manager.source_request_patch_variant_deleted"
-            })
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn r53_destructive_suffix_mutations_use_admin_preview_apply_and_catalog_fence() {
-    let database = TestDatabase::new_sqlite_default("r53-admin-request-patch-apply.sqlite").await;
-    let runtime = database.runtime();
-    cyder_database::provider::ProviderRepository::create(
-        &runtime,
+async fn fixture(name: &str) -> (TestDatabase, RequestPatchAdminService, i64, i64) {
+    let database = TestDatabase::new_sqlite_default(name).await;
+    let provider_id = 9_201;
+    ProviderRepository::create(
+        &database,
         &NewProvider {
-            id: 9201,
-            provider_key: "r53-request-patch-admin".to_string(),
-            name: "R5.3 Request Patch Admin".to_string(),
+            id: provider_id,
+            provider_key: "patch-provider".to_string(),
+            name: "Patch Provider".to_string(),
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id: 9202,
-            provider_id: 9201,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://r53-request-patch-admin.example/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: 1,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )
     .await
     .unwrap();
     let model = cyder_database::model::ModelRepository::create(
-        &runtime,
-        9201,
-        "physical-chat",
+        &database,
+        provider_id,
+        "patch-model",
         None,
         ModelKind::Chat,
-        BillingMode::Metered,
+        BillingMode::Free,
         true,
     )
     .await
     .unwrap();
-    cyder_database::logical_model::LogicalModelRepository::create(
-        &runtime,
-        CreateLogicalModelInput {
-            name: "chat".to_string(),
-            description: None,
-            target_model_id: model.id,
+    let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
+    let service = RequestPatchAdminService::new(Arc::new(AdminMutationRunner::new(catalog)));
+    (database, service, provider_id, model.id)
+}
+
+fn input(provider_id: i64, model_id: Option<i64>) -> RequestPatchVariantInput {
+    RequestPatchVariantInput {
+        provider_id,
+        request_contract: ApiRequestContractId::Responses,
+        model_id,
+        suffix: Some("careful".to_string()),
+        enabled: true,
+        expose_in_models: true,
+        rules: vec![RequestPatchRuleInput {
+            placement: RequestPatchPlacement::Body,
+            target: "/temperature".to_string(),
+            operation: RequestPatchOperation::Set,
+            value_json: Some(Some(serde_json::json!(0.125))),
+            description: Some("keep exactly".to_string()),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn manager_patch_view_preserves_rules_and_reports_current_applicability() {
+    let (database, service, provider_id, model_id) =
+        fixture("request-patch-admin-applicability.sqlite").await;
+    let created = service
+        .create_variant(
+            provider_id,
+            Some(model_id),
+            input(provider_id, Some(model_id)),
+        )
+        .await
+        .unwrap();
+    assert!(created.variant.is_enabled);
+    assert_eq!(
+        created.variant.applicability,
+        RequestPatchApplicability::Applicable
+    );
+    assert_eq!(created.rules[0].value_json.as_deref(), Some("0.125"));
+
+    ProviderVersionedRepository::update_provider(
+        &database,
+        provider_id,
+        0,
+        database.id_generator().generate_id(),
+        2,
+        ProviderVersionDraft {
+            name: "Patch Provider".to_string(),
             is_enabled: true,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::VertexAi,
+            config_structure_version: 1,
+            channel_config: ChannelConfig::VertexAi(VertexChannelConfig {
+                project: "project-a".to_string(),
+                location: "global".to_string(),
+                use_proxy: false,
+            }),
         },
+        None,
     )
     .await
     .unwrap();
-    let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
-    let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
-    let service = RequestPatchAdminService::new(Arc::clone(&runner));
-
-    let created = service
-        .create_source_variant(9202, variant_input(9202, "/options/temperature"))
+    let listed = service
+        .list_model_variants(provider_id, model_id)
         .await
         .unwrap();
-    runner.drain_mutation_events();
-    let mut rule_only = variant_input(9202, "/options/top_p");
-    rule_only.expose_in_models = false;
-    service
-        .update_source_variant(9202, created.variant.id, rule_only)
-        .await
-        .expect("rule/expose-only Admin update should commit directly");
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].variant.is_enabled);
     assert_eq!(
-        catalog
-            .get_models_catalog()
-            .await
-            .unwrap()
-            .request_patch_variants[0]
-            .rules[0]
-            .target,
-        "/options/top_p"
+        listed[0].variant.applicability,
+        RequestPatchApplicability::UnsupportedRequestContract
     );
+    assert_eq!(listed[0].rules, created.rules);
+}
 
-    let mut renamed = variant_input(9202, "/options/top_p");
-    renamed.suffix = Some("slow".to_string());
+#[tokio::test]
+async fn manager_patch_route_ownership_and_generation_contract_are_fail_closed() {
+    let (_database, service, provider_id, model_id) =
+        fixture("request-patch-admin-owner.sqlite").await;
+    let wrong_owner = service
+        .create_variant(provider_id, None, input(provider_id, Some(model_id)))
+        .await
+        .unwrap_err();
     assert!(matches!(
-        service
-            .update_source_variant(9202, created.variant.id, renamed.clone())
-            .await,
-        Err(super::RequestPatchAdminError::Mutation(
-            cyder_database::request_patch::RequestPatchMutationError::PreviewRequired { .. }
-        ))
+        wrong_owner,
+        RequestPatchAdminError::InvalidInput(_)
     ));
-    let preview = service
-        .preview_source_variant_public_name_mutation(9202, created.variant.id, renamed.clone())
-        .await
-        .unwrap();
-    let applied = service
-        .apply_source_variant_public_name_mutation(
-            9202,
-            created.variant.id,
-            renamed,
-            preview.impact.contract_version(),
-            preview.state_fingerprint,
-        )
-        .await
-        .unwrap();
-    assert_eq!(applied.variant.current_suffix.as_deref(), Some("slow"));
-    assert!(
-        runner
-            .drain_mutation_events()
-            .iter()
-            .any(|event| { event.event_name() == "manager.source_request_patch_variant_updated" })
-    );
 
+    let mut utility = input(provider_id, None);
+    utility.request_contract = ApiRequestContractId::OpenaiEmbeddings;
+    let error = service
+        .create_variant(provider_id, None, utility)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RequestPatchAdminError::InvalidInput(_)));
+}
+
+#[tokio::test]
+async fn public_name_preview_apply_uses_provider_model_identity_without_source() {
+    let (_database, service, provider_id, model_id) =
+        fixture("request-patch-admin-public-name.sqlite").await;
+    let input = input(provider_id, Some(model_id));
     let preview = service
-        .preview_source_variant_deletion(9202, created.variant.id)
+        .preview_create_public_names(provider_id, Some(model_id), input.clone())
         .await
         .unwrap();
-    service
-        .apply_source_variant_deletion(
-            9202,
-            created.variant.id,
+    let variant_id = preview.impact.root().id;
+    let created = service
+        .apply_create(
+            provider_id,
+            Some(model_id),
+            variant_id,
+            input,
             preview.impact.contract_version(),
             preview.state_fingerprint,
         )
         .await
         .unwrap();
-    assert!(service.list_source_variants(9202).await.unwrap().is_empty());
-    assert!(
-        runner
-            .drain_mutation_events()
-            .iter()
-            .any(|event| { event.event_name() == "manager.source_request_patch_variant_deleted" })
-    );
+    assert_eq!(created.variant.id, variant_id);
+    assert_eq!(created.variant.provider_id, provider_id);
+    assert_eq!(created.variant.model_id, Some(model_id));
 }

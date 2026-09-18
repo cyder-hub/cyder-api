@@ -3,16 +3,21 @@ use {
     cyder_database::{
         TestDatabase,
         model::{ModelVersionedRepository, ModelVersionedWriter},
-        provider::{NewProvider, NewUpstreamSource},
+        provider::NewProvider,
         rate_card::{PricingAdjustmentWriter, RateCardV1Writer},
     },
     cyder_domain::{
+        channel::{
+            ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, CHANNEL_RULES_VERSION,
+            ChannelApiId, ChannelApiIdentity, ChannelConfig, ChannelType, FrozenChannelApiIdentity,
+            FrozenChannelApiIdentityInput, KnownApiRootConfig,
+        },
         cost::rate_card::{
             CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1, PricingAdjustmentV1,
             PricingPayloadV1, RateCardRootV1, RateCardVersionPlanV1, RateCardVersionV1,
             ValidatedPricingPayloadV1,
         },
-        enums::{ProviderApiKeyMode, UpstreamProfileType},
+        enums::ProviderApiKeyMode,
         usage::UsageMeter,
     },
 };
@@ -45,7 +50,6 @@ async fn seeded_catalog(
     let database = TestDatabase::new_sqlite_default(name).await;
     let runtime = database.runtime();
     let provider_id = 61_001;
-    let source_id = 61_002;
     let provider = cyder_database::provider::ProviderRepository::create(
         &runtime,
         &NewProvider {
@@ -55,19 +59,13 @@ async fn seeded_catalog(
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-        },
-        &NewUpstreamSource {
-            id: source_id,
-            provider_id,
-            profile_type: UpstreamProfileType::Openai,
-            base_url: "https://api.example.com/v1".to_string(),
-            use_proxy: false,
-            is_enabled: true,
-            is_default: true,
-            created_at: 1,
-            updated_at: 1,
-            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                base_url_override: Some("https://api.example.com/v1".to_string()),
+                use_proxy: false,
+            }),
         },
     )
     .await
@@ -172,10 +170,20 @@ async fn seeded_catalog(
     let catalog = CatalogService::new(runtime, true).await;
     let cached_model = catalog.get_model_by_id(model.id).await.unwrap().unwrap();
     let target = RatingDispatchTarget {
-        provider_id,
-        model_id: model.id,
+        channel_api: FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+            provider_id,
+            provider_version_id: provider.current_version_id,
+            model_id: model.id,
+            model_version_id: cached_model.version_id,
+            api: ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
+            request_contract: ApiRequestContractId::ChatCompletions,
+            rules_version: CHANNEL_RULES_VERSION,
+        })
+        .expect("rating fixture channel identity should be valid"),
         model_kind: ModelKind::Chat,
-        upstream_source_id: source_id,
         rate_card_binding: cached_model.rate_card_binding,
     };
     (

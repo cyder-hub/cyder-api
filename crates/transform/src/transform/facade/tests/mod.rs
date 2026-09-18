@@ -3,7 +3,8 @@ use crate::transform::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
     TransformReasonCode, TransformSemanticUnit,
 };
-use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
+use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 use serde_json::{Value, json};
 
 #[path = "anthropic.rs"]

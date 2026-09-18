@@ -15,6 +15,10 @@ use {
     },
     cyder_domain::enums::ModelKind,
     cyder_domain::{
+        channel::{
+            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
+            ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+        },
         cost::rate_card::{
             CurrencyCode, PriceBandV1, PriceItemV1, PriceProfileV1, PricingPayloadV1,
             RateCardRootV1, RateCardVersionPlanV1, RateCardVersionV1, ValidatedPricingPayloadV1,
@@ -43,7 +47,6 @@ async fn seeded_app(
     let runtime = database.runtime();
     database.seed_terminal_evidence_identity_fixture().await;
     let provider_id = 201;
-    let source_id = 401;
     let model_id = 301;
     let card_id = 72_001;
     if options.binding || options.version {
@@ -126,11 +129,10 @@ async fn seeded_app(
     )
     .await
     .unwrap();
-    let model_revision = ModelVersionedRepository::get(&runtime, model_id)
+    let current_model = ModelVersionedRepository::get(&runtime, model_id)
         .await
-        .unwrap()
-        .root
-        .revision;
+        .unwrap();
+    let model_revision = current_model.root.revision;
     let api_key_id = 101;
     if let Some((currency, available)) = options.account {
         assert!(
@@ -174,14 +176,32 @@ async fn seeded_app(
             .unwrap();
     }
     let app_state = create_test_app_state(database).await;
+    if options.account.is_some_and(|(_, available)| available > 0) {
+        let lease = app_state
+            .credit_runtime()
+            .admit(73_101)
+            .await
+            .expect("positive-balance fixture should warm the credit runtime");
+        lease.release().await;
+    }
     let target = BillingDispatchTarget {
         api_key_id,
         billing_mode: options.billing_mode,
         rating: RatingDispatchTarget {
-            provider_id,
-            model_id,
+            channel_api: FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+                provider_id,
+                provider_version_id: 202,
+                model_id,
+                model_version_id: current_model.current.id,
+                api: ChannelApiIdentity {
+                    channel_type: ChannelType::Openai,
+                    api_id: ChannelApiId::ChatCompletions,
+                },
+                request_contract: ApiRequestContractId::ChatCompletions,
+                rules_version: CHANNEL_RULES_VERSION,
+            })
+            .expect("billing fixture channel identity should be valid"),
             model_kind: ModelKind::Chat,
-            upstream_source_id: source_id,
             rate_card_binding: options.binding.then_some(CacheModelRateCardBinding {
                 rate_card_id: card_id,
                 revision: model_revision,
@@ -262,10 +282,10 @@ async fn free_resolves_without_rate_fx_account_or_credit_lease() {
     let mut resolution = resolve_dispatch_billing_context(&app_state, target, 200)
         .await
         .unwrap();
-    assert_eq!(resolution.snapshot().billing_mode, BillingMode::Free);
-    assert!(resolution.snapshot().rating_context.is_none());
-    assert!(resolution.snapshot().fx.is_none());
-    assert!(resolution.snapshot().credit.is_none());
+    assert_eq!(resolution.snapshot().billing_mode(), BillingMode::Free);
+    assert!(resolution.snapshot().rating_context().is_none());
+    assert!(resolution.snapshot().fx().is_none());
+    assert!(resolution.snapshot().credit().is_none());
     assert!(resolution.take_credit_lease().is_none());
     app_state.shutdown_persistence().await;
 }
@@ -284,22 +304,20 @@ async fn metered_all_zero_card_freezes_same_time_fx_account_and_lease() {
         },
     )
     .await;
-    let mut resolution = resolve_dispatch_billing_context(&app_state, target, 200)
+    let pricing_at = Utc::now().timestamp_millis().max(0);
+    let mut resolution = resolve_dispatch_billing_context(&app_state, target, pricing_at)
         .await
         .unwrap();
     let snapshot = resolution.snapshot();
-    assert_eq!(snapshot.pricing_at, 200);
-    assert_eq!(snapshot.billing_mode, BillingMode::Metered);
-    assert_eq!(snapshot.rating_context.as_ref().unwrap().pricing_at(), 200);
+    assert_eq!(snapshot.pricing_at(), pricing_at);
+    assert_eq!(snapshot.billing_mode(), BillingMode::Metered);
+    assert_eq!(snapshot.rating_context().unwrap().pricing_at(), pricing_at);
     assert_eq!(
-        snapshot.fx.as_ref().unwrap().ratio,
+        snapshot.fx().unwrap().ratio,
         FxRatio::try_new(7, 1).unwrap()
     );
-    assert_eq!(
-        snapshot.credit.as_ref().unwrap().facts.account_id,
-        account_id
-    );
-    assert_eq!(snapshot.credit.as_ref().unwrap().in_flight_count, 1);
+    assert_eq!(snapshot.credit().unwrap().facts.account_id, account_id);
+    assert_eq!(snapshot.credit().unwrap().in_flight_count, 1);
     assert_eq!(
         app_state
             .credit_runtime()
@@ -334,10 +352,11 @@ async fn dispatch_pricing_refreshes_fx_against_the_request_sent_timestamp() {
         },
     )
     .await;
-    let mut resolution = resolve_dispatch_billing_context(&app_state, target, 200)
+    let pricing_at = Utc::now().timestamp_millis().max(0);
+    let mut resolution = resolve_dispatch_billing_context(&app_state, target, pricing_at)
         .await
         .unwrap();
-    let initial_fact_id = resolution.snapshot().fx.as_ref().unwrap().fact_id;
+    let initial_fact_id = resolution.snapshot().fx().unwrap().fact_id;
 
     FxRateRepository::append_manual(
         &app_state.database(),
@@ -350,7 +369,7 @@ async fn dispatch_pricing_refreshes_fx_against_the_request_sent_timestamp() {
             .unwrap(),
             FxRatio::try_new(8, 1).unwrap(),
             "dispatch-time FX fixture",
-            250,
+            pricing_at.saturating_add(100),
             NaiveDate::from_ymd_opt(2026, 8, 26).unwrap(),
         )
         .unwrap(),
@@ -359,14 +378,14 @@ async fn dispatch_pricing_refreshes_fx_against_the_request_sent_timestamp() {
     .unwrap();
 
     let dispatch = resolution
-        .at_pricing_time(&app_state.database(), 300)
+        .at_pricing_time(&app_state.database(), pricing_at.saturating_add(200))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(dispatch.pricing_at, 300);
-    assert_ne!(dispatch.fx.as_ref().unwrap().fact_id, initial_fact_id);
+    assert_eq!(dispatch.pricing_at(), pricing_at.saturating_add(200));
+    assert_ne!(dispatch.fx().unwrap().fact_id, initial_fact_id);
     assert_eq!(
-        dispatch.fx.as_ref().unwrap().ratio,
+        dispatch.fx().unwrap().ratio,
         FxRatio::try_new(8, 1).unwrap()
     );
     resolution.release_credit_lease().await;
@@ -387,24 +406,28 @@ async fn dispatch_finalization_retimes_prepared_facts_after_async_lookup() {
         },
     )
     .await;
-    let mut resolution = resolve_dispatch_billing_context(&app_state, target, 200)
+    let pricing_at = Utc::now().timestamp_millis().max(0);
+    let mut resolution = resolve_dispatch_billing_context(&app_state, target, pricing_at)
         .await
         .unwrap();
     let prepared = resolution
-        .at_pricing_time(&app_state.database(), 300)
+        .at_pricing_time(&app_state.database(), pricing_at.saturating_add(100))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(prepared.pricing_at, 300);
+    assert_eq!(prepared.pricing_at(), pricing_at.saturating_add(100));
 
     let dispatch = resolution
-        .finalize_dispatch_context(prepared, 350)
+        .finalize_dispatch_context(prepared, pricing_at.saturating_add(150))
         .unwrap()
         .expect("the selected pricing facts remain valid at dispatch");
-    assert_eq!(dispatch.pricing_at, 350);
-    assert_eq!(dispatch.rating_context.as_ref().unwrap().pricing_at(), 350);
-    assert!(dispatch.fx.as_ref().unwrap().fetched_at <= dispatch.pricing_at);
-    assert!(dispatch.fx.as_ref().unwrap().created_at <= dispatch.pricing_at);
+    assert_eq!(dispatch.pricing_at(), pricing_at.saturating_add(150));
+    assert_eq!(
+        dispatch.rating_context().unwrap().pricing_at(),
+        pricing_at.saturating_add(150)
+    );
+    assert!(dispatch.fx().unwrap().fetched_at <= dispatch.pricing_at());
+    assert!(dispatch.fx().unwrap().created_at <= dispatch.pricing_at());
 
     let before_dispatch_lookup = Utc::now().timestamp_millis().max(0);
     let observed = resolution
@@ -415,7 +438,7 @@ async fn dispatch_finalization_retimes_prepared_facts_after_async_lookup() {
     assert!(observed.pricing_at >= before_dispatch_lookup);
     assert!(observed.pricing_at <= after_dispatch_lookup);
     assert_eq!(
-        observed.snapshot.as_ref().unwrap().pricing_at,
+        observed.snapshot.as_ref().unwrap().pricing_at(),
         observed.pricing_at
     );
     assert_eq!(
@@ -444,7 +467,8 @@ async fn dispatch_usd_lookup_failure_is_best_effort_after_account_fx_is_ready() 
         },
     )
     .await;
-    let mut resolution = resolve_dispatch_billing_context(&app_state, target, 200)
+    let pricing_at = Utc::now().timestamp_millis().max(0);
+    let mut resolution = resolve_dispatch_billing_context(&app_state, target, pricing_at)
         .await
         .unwrap();
 

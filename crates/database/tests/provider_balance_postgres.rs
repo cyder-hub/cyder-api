@@ -4,6 +4,9 @@ use cyder_database::provider::{
     VersionedWriteOutcome,
 };
 use cyder_database::{StoredSecretEnvelope, TestDatabase};
+use cyder_domain::channel::{
+    ChannelConfig, ChannelCredentialForm, ChannelType, KnownApiRootConfig,
+};
 use cyder_domain::cost::rate_card::CurrencyCode;
 use cyder_domain::enums::ProviderApiKeyMode;
 use cyder_domain::provider::ProviderVersionDraft;
@@ -24,9 +27,30 @@ fn config() -> ProviderBalanceQueryConfig {
 async fn provider_balance_root_cas_and_target_filter_match_postgres() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL")
         .expect("CYDER_TEST_POSTGRES_URL must target the dedicated cyder_schema_test database");
+    let (authority, selected_database) = url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"))
+        .and_then(|rest| rest.split_once('/'))
+        .expect("test PostgreSQL URL must be explicit");
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let port = host_port
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| host_port.strip_prefix("localhost:"))
+        .or_else(|| host_port.strip_prefix("[::1]:"));
+    assert!(
+        !url.contains('?')
+            && !url.contains('#')
+            && selected_database == "cyder_schema_test"
+            && port.is_some_and(|port| {
+                !port.is_empty()
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
+                    && port.parse::<u16>().is_ok_and(|port| port != 0)
+            }),
+        "destructive test reset requires a dedicated loopback URL without overrides"
+    );
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_schema_test", "postgres");
     let database = TestDatabase::new_postgres(&url).await;
-    ProviderRepository::create_optional(
+    ProviderRepository::create(
         &database,
         &NewProvider {
             id: 1,
@@ -35,9 +59,11 @@ async fn provider_balance_root_cas_and_target_filter_match_postgres() {
             is_enabled: true,
             created_at: 1,
             updated_at: 1,
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: 1,
+            channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
-        None,
     )
     .await
     .unwrap();
@@ -46,6 +72,7 @@ async fn provider_balance_root_cas_and_target_filter_match_postgres() {
         &NewProviderApiKey {
             id: 2,
             provider_id: 1,
+            credential_form: ChannelCredentialForm::ApiKey,
             description: Some("primary".to_string()),
             key_prefix: "sk-p".to_string(),
             key_last4: "test".to_string(),
@@ -73,7 +100,9 @@ async fn provider_balance_root_cas_and_target_filter_match_postgres() {
                 name: initial.current.name,
                 is_enabled: initial.current.is_enabled,
                 credential_selection_mode: initial.current.credential_selection_mode,
-                default_source_id: initial.current.default_source_id,
+                channel_type: initial.current.channel_type,
+                config_structure_version: initial.current.config_structure_version,
+                channel_config: initial.current.channel_config,
             },
             Some(config()),
         )

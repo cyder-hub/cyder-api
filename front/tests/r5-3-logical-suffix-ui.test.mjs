@@ -34,7 +34,9 @@ test("Logical public-name report and rename use the dedicated governed APIs", as
   assert.match(rename, /isDesktop|sm:max-w-lg|sm:flex-row/);
   assert.match(registry, /report\.families/);
   assert.match(registry, /entry\.provenance/);
-  assert.match(registry, /diagnostic\.key\.source_ids/);
+  assert.match(registry, /diagnostic\.key\.provider_ids/);
+  assert.match(registry, /declared_request_contracts/);
+  assert.match(registry, /item\.request_contract/);
   assert.doesNotMatch(registry, /diagnostic\.reason|JSON\.stringify|value_json/);
   assert.match(quickPublish, /publicNameConflict\.owners/);
   assert.match(quickPublish, /owner\.base_name/);
@@ -57,7 +59,8 @@ test("shared impact dialog is responsive, safe, and enforces re-preview", async 
   assert.match(dialog, /entry\.base_name/);
   assert.match(dialog, /entry\.suffix/);
   assert.match(dialog, /entry\.provenance/);
-  assert.match(dialog, /diagnostic\.key\.source_ids/);
+  assert.match(dialog, /diagnostic\.key\.provider_ids/);
+  assert.match(dialog, /item\.request_contract/);
   assert.doesNotMatch(dialog, /diagnostic\.reason|JSON\.stringify|value_json|api_key|credential/i);
   assert.match(state, /phase\.value = "STALE"/);
   assert.match(state, /phase\.value = "COMMITTED"/);
@@ -66,40 +69,37 @@ test("shared impact dialog is responsive, safe, and enforces re-preview", async 
   assert.match(publicState, /mutation\.applyPreview/);
 });
 
-test("Source Config, Source deletion, and Patch mutations have no legacy bypass", async () => {
-  const [modelService, providerService, patchService, modelEdit, providerSources, patchManager, patchTypes] =
+test("Provider/request-contract Patch mutations have no Source or stale-fingerprint bypass", async () => {
+  const [modelService, providerService, patchService, modelEdit, patchManager, patchTypes] =
     await Promise.all([
       readSource("src/services/models.ts"),
       readSource("src/services/providers.ts"),
       readSource("src/services/requestPatch.ts"),
       readSource("src/pages/model-edit/composables/useModelEdit.ts"),
-      readSource("src/pages/provider-edit/composables/useProviderSources.ts"),
       readSource("src/components/request-patch/RequestPatchVariantManager.vue"),
       readSource("src/services/types/requestPatch.ts"),
     ]);
 
-  assert.match(modelService, /source-config\/preview/);
-  assert.match(modelService, /source-config\/apply/);
-  assert.doesNotMatch(modelService, /request\.put\(`\/ai\/manager\/api\/model\/\$\{id\}\/source-config/);
-  assert.match(modelEdit, /classifyPublicNameImpact/);
-  assert.match(modelEdit, /classification === "DESTRUCTIVE"/);
-  assert.match(modelEdit, /state_fingerprint: accepted\.state_fingerprint/);
+  assert.doesNotMatch(modelService, /source-config|sources/);
+  assert.doesNotMatch(modelEdit, /sourceConfig|UpstreamSource/);
 
   assert.match(providerService, /deletion\/preview/);
   assert.match(providerService, /deletion\/apply/);
-  assert.doesNotMatch(providerService, /request\.delete\([\s\S]{0,120}\/sources\/\$\{sourceId\}/);
-  assert.match(providerSources, /deletePreviewInvalid/);
-  assert.match(providerSources, /state_fingerprint: preview\.state_fingerprint/);
-  assert.doesNotMatch(providerSources, /applyProviderSourceDeletion[\s\S]{0,200}catch[\s\S]{0,200}delete/i);
+  assert.doesNotMatch(providerService, /\/sources\//);
 
-  assert.match(patchService, /request_patch\/preview/);
-  assert.match(patchService, /request_patch\/apply/);
-  assert.doesNotMatch(patchService, /requestPatch\/variants|request_patch\/variants/);
-  assert.match(patchManager, /previewSourceRequestPatchMutation/);
-  assert.match(patchManager, /applySourceRequestPatchMutation/);
+  assert.match(patchService, /providerBase\(providerId\)\}\/preview/);
+  assert.match(patchService, /modelBase\(providerId, modelId\)\}\/apply/);
+  assert.doesNotMatch(patchService, /sources|request_patch/);
+  assert.match(patchManager, /previewProviderRequestPatchMutation/);
+  assert.match(patchManager, /applyModelRequestPatchMutation/);
   assert.match(patchManager, /preview\.classification === "DESTRUCTIVE"/);
+  assert.match(patchManager, /state_fingerprint: preview\.state_fingerprint/);
+  assert.match(patchManager, /accepted\.state_fingerprint/);
+  assert.match(patchManager, /@repreview="publicNameMutation\.repreview"/);
   assert.match(patchTypes, /"CREATE" \| "REPLACE" \| "DELETE"/);
   assert.match(patchTypes, /"FAMILY_UNCHANGED"[\s\S]*"PURE_ADDITION"[\s\S]*"DESTRUCTIVE"/);
+  assert.match(patchTypes, /request_contract: ApiRequestContractId/);
+  assert.doesNotMatch(patchTypes, /source_id|SourceBase|SourceSuffix|expected_revision/);
 });
 
 test("new operator copy exists in both locales", async () => {
@@ -115,8 +115,9 @@ test("new operator copy exists in both locales", async () => {
     assert.ok(messages.logicalModelPage.registry.title);
     assert.ok(messages.logicalModelPage.rename.title);
     assert.ok(messages.lifecycle.quickPublish.publicNameConflict);
-    assert.ok(messages.modelSourceConfig.impact.title);
     assert.ok(messages.requestPatchVariant.impact.title);
-    assert.ok(messages.providerEditPage.sources.deletePreviewInvalid);
+    assert.ok(messages.requestPatchVariant.contracts.RESPONSES);
+    assert.ok(messages.requestPatchVariant.applicability.UNSUPPORTED_REQUEST_CONTRACT);
+    assert.ok(messages.providerEditPage.tabs.patch);
   }
 });

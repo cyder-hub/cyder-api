@@ -3,12 +3,12 @@ use super::*;
 pub(in crate::transform) fn finalize_request_data(
     data: Value,
     upstream_protocol: UpstreamProtocol,
-    profile_type: &UpstreamProfileType,
+    channel_api: &ChannelApiIdentity,
     downstream_path: &str,
 ) -> Value {
     let adapter = upstream_adapter_for(upstream_protocol);
     let finalize = adapter.request.finalize.unwrap_or(noop_finalize_request);
-    finalize(data, profile_type, downstream_path)
+    finalize(data, channel_api, downstream_path)
 }
 
 pub(in crate::transform) fn transform_request_data(
@@ -20,7 +20,10 @@ pub(in crate::transform) fn transform_request_data(
 ) -> TransformResult<Value> {
     let (result, policy_summary) = capture_transform_diagnostics(|| {
         let mut data = data;
-        if upstream_protocol == UpstreamProtocol::Responses {
+        controls::validate_explicit_controls(downstream_protocol, &data)?;
+        if upstream_protocol == UpstreamProtocol::Responses
+            || downstream_protocol == DownstreamProtocol::Responses
+        {
             reject_responses_stateful_controls(&data)?;
         }
         if downstream_protocol == DownstreamProtocol::Responses
@@ -124,6 +127,7 @@ fn transform_request_data_inner(
     let source_adapter = downstream_adapter_for(downstream_protocol);
     let target_adapter = upstream_adapter_for(upstream_protocol);
 
+    controls::validate_cross_contract_envelope_controls(downstream_protocol, &data)?;
     let decoded = (source_adapter.request.decode)(data, context)?;
     let mut unified_request = decoded.value;
     unified_request.stream = is_stream;

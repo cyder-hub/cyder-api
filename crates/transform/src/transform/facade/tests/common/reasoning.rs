@@ -22,7 +22,7 @@ fn three_reasoning_controls_map_to_one_legal_gemini_thinking_form() {
             json!({"thinkingLevel":"high","includeThoughts":true}),
         ),
     ] {
-        let transformed = transform_request_data(
+        let result = transform_request_data(
             &crate::test_transform_context(),
             json!({
                 "model":"gpt-5","messages":[{"role":"user","content":"reason"}],
@@ -31,8 +31,26 @@ fn three_reasoning_controls_map_to_one_legal_gemini_thinking_form() {
             DownstreamProtocol::Openai,
             UpstreamProtocol::Gemini,
             false,
-        )
-        .expect("OpenAI reasoning effort must map to Gemini");
+        );
+        if effort == "xhigh" {
+            let failure =
+                result.expect_err("explicit xhigh must refuse instead of being clipped to high");
+            assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+            assert_eq!(
+                failure.reason_code,
+                TransformReasonCode::UnsupportedReasoning
+            );
+            assert!(
+                failure
+                    .summary
+                    .facts
+                    .iter()
+                    .any(|fact| fact.outcome == TransformOutcomeKind::ExplicitReject
+                        && fact.semantic_unit == TransformSemanticUnit::ReasoningContent)
+            );
+            continue;
+        }
+        let transformed = result.expect("supported OpenAI reasoning effort must map to Gemini");
         assert_eq!(
             transformed.value["generationConfig"]["thinkingConfig"], expected,
             "{effort}"
@@ -44,7 +62,7 @@ fn three_reasoning_controls_map_to_one_legal_gemini_thinking_form() {
                 && fact.action == TransformAction::Synthesize
                 && fact.safe_summary.is_none()
         });
-        assert_eq!(has_cap_fact, effort == "xhigh", "{effort}");
+        assert!(!has_cap_fact, "{effort}");
     }
 
     let responses = transform_request_data(
@@ -57,13 +75,15 @@ fn three_reasoning_controls_map_to_one_legal_gemini_thinking_form() {
         UpstreamProtocol::Gemini,
         false,
     )
-    .expect("Responses xhigh reasoning must map to Gemini high");
+    .expect_err("Responses xhigh must refuse instead of being clipped to high");
+    assert_eq!(responses.origin, TransformFailureOrigin::TargetCapability);
     assert_eq!(
-        responses.value["generationConfig"]["thinkingConfig"],
-        json!({"thinkingLevel":"high","includeThoughts":true})
+        responses.reason_code,
+        TransformReasonCode::UnsupportedReasoning
     );
     assert!(responses.summary.facts.iter().any(|fact| {
-        fact.reason_code == TransformReasonCode::ReasoningEffortClampedToHigh
+        fact.reason_code == TransformReasonCode::UnsupportedReasoning
+            && fact.outcome == TransformOutcomeKind::ExplicitReject
             && fact.safe_summary.is_none()
     }));
 
@@ -99,13 +119,15 @@ fn three_reasoning_controls_map_to_one_legal_gemini_thinking_form() {
             UpstreamProtocol::Gemini,
             false,
         )
-        .expect("Anthropic high-end effort must clamp to Gemini high");
+        .expect_err("Anthropic high-end effort must refuse instead of being clipped to high");
+        assert_eq!(anthropic.origin, TransformFailureOrigin::TargetCapability);
         assert_eq!(
-            anthropic.value["generationConfig"]["thinkingConfig"],
-            json!({"thinkingLevel":"high","includeThoughts":true})
+            anthropic.reason_code,
+            TransformReasonCode::UnsupportedReasoning
         );
         assert!(anthropic.summary.facts.iter().any(|fact| {
-            fact.reason_code == TransformReasonCode::ReasoningEffortClampedToHigh
+            fact.reason_code == TransformReasonCode::UnsupportedReasoning
+                && fact.outcome == TransformOutcomeKind::ExplicitReject
                 && fact.safe_summary.is_none()
         }));
     }

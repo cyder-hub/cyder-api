@@ -405,8 +405,6 @@ async fn assert_metered_terminal_settlement_applied(
 fn assert_openai_compatible_terminal_choice_usage(
     case_name: &'static str,
     terminal_data: Value,
-    reported_cost_profile: ReportedCostProfile,
-    expected_reported_state: ReportedCostState,
     expected_uncached_input: i64,
     expected_output: i64,
     expected_reasoning: i64,
@@ -415,7 +413,7 @@ fn assert_openai_compatible_terminal_choice_usage(
         .into_iter()
         .find(|(name, _)| *name == "openai")
         .expect("OpenAI direct execution fixture");
-    fixture.profile_type = UpstreamProfileType::OpenaiCompatible;
+    fixture.channel_type = ChannelType::OpenaiCompatible;
     fixture
         .stream
         .upstream_events
@@ -443,16 +441,6 @@ fn assert_openai_compatible_terminal_choice_usage(
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        if reported_cost_profile != ReportedCostProfile::None {
-            router
-                .update_source_operation(UpdateUpstreamSourceData {
-                    reported_cost_profile: Some(reported_cost_profile),
-                    updated_at: chrono::Utc::now().timestamp_millis(),
-                    ..UpdateUpstreamSourceData::test_defaults()
-                })
-                .await;
-        }
-
         let response = router
             .send(&fixture, true, &fixture.stream.downstream_request)
             .await;
@@ -470,8 +458,11 @@ fn assert_openai_compatible_terminal_choice_usage(
 
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(
-            log.source_profile_type,
-            Some(UpstreamProfileType::OpenaiCompatible)
+            log.target
+                .as_ref()
+                .and_then(|target| target.channel_api.as_ref())
+                .map(|api| api.identity.api().channel_type),
+            Some(ChannelType::OpenaiCompatible)
         );
         let usage_fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
@@ -500,8 +491,6 @@ fn assert_openai_compatible_terminal_choice_usage(
             &router.app_state,
             &log,
             RatingStatus::NotBillable,
-            reported_cost_profile,
-            expected_reported_state,
             case_name,
         )
         .await;
@@ -541,7 +530,7 @@ fn advanced_responses_cell_request(
         (DownstreamProtocol::Responses, ResponsesAdvancedCellCapability::Tools) => {
             request["input"] = json!([
                 {"type":"function_call","call_id":"call_lookup","name":"lookup","arguments":"{\"city\":\"Paris\"}"},
-                {"type":"function_call_output","call_id":"call_lookup","output":{"ok":true}}
+                {"type":"function_call_output","call_id":"call_lookup","output":"{\"ok\":true}"}
             ]);
             request["tools"] = json!([{
                 "type":"function","name":"lookup","parameters":{"type":"object"},"strict":true

@@ -6,7 +6,7 @@ use cyder_database::logical_model_lifecycle::{
 };
 use cyder_domain::logical_model::{
     LogicalModel,
-    lifecycle::{LifecycleStateFingerprint, LifecycleStateProjectionV2},
+    lifecycle::{LifecycleStateFingerprint, LifecycleStateProjectionV3},
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,7 @@ pub(super) struct LifecycleApplyRequest {
 
 #[derive(Debug, Serialize)]
 pub(super) struct LifecyclePreviewResponse {
-    projection: LifecycleStateProjectionV2,
+    projection: LifecycleStateProjectionV3,
     state_fingerprint: LifecycleStateFingerprint,
     requires_expanded_confirmation: bool,
 }

@@ -11,15 +11,11 @@ use {
             CreditAccountRepository, CreditAccountRepositoryError, PersistedCreditSettlement,
         },
         error::PersistenceError,
-        reported_cost_evidence::{
-            ReportedCostEvidenceRepository, ReportedCostEvidenceRepositoryError,
-        },
         request_record::{RequestRecordRepository, RequestUsdEvidence},
     },
     cyder_domain::cost::rating::{
-        AdjustmentMathV1, CostFactContextV1, CostFactIssue, CostFactLine, MoneyPicos, RatingStatus,
-        ReportedCostEvidence, ReportedCostProfile, ReportedCostState, SelectedBandV1,
-        StoredCostFactV1,
+        AdjustmentMathV1, CostFactContextV2, CostFactIssue, CostFactLine, MoneyPicos, RatingStatus,
+        SelectedBandV1, StoredCostFactV2,
     },
     cyder_domain::cost::{
         UsdCaptureSource, UsdCostCoverage, UsdFxSnapshot, UsdUnavailableReason, UsdValuation,
@@ -37,8 +33,6 @@ pub enum CostFactAdminError {
     #[error(transparent)]
     CostFactRepository(#[from] CostFactRepositoryError),
     #[error(transparent)]
-    ReportedRepository(#[from] ReportedCostEvidenceRepositoryError),
-    #[error(transparent)]
     CreditRepository(#[from] CreditAccountRepositoryError),
     #[error("CostFact request evidence read failed")]
     Database,
@@ -55,75 +49,6 @@ impl CostFactAdminError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReportedCostDetailsView {
-    pub json: String,
-    pub original_size_bytes: i64,
-    pub sha256: String,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReportedCostView {
-    pub profile: ReportedCostProfile,
-    pub state: ReportedCostState,
-    pub currency_code: Option<&'static str>,
-    pub amount_picos: Option<i64>,
-    pub raw_scalar: Option<String>,
-    pub json_path: Option<String>,
-    pub details: Option<ReportedCostDetailsView>,
-    pub error_code: Option<String>,
-    pub observed_at: i64,
-}
-
-impl From<&ReportedCostEvidence> for ReportedCostView {
-    fn from(evidence: &ReportedCostEvidence) -> Self {
-        Self {
-            profile: evidence.profile(),
-            state: evidence.state(),
-            currency_code: evidence.amount().map(|_| "USD"),
-            amount_picos: evidence.amount().map(|value| value.amount_picos()),
-            raw_scalar: evidence.raw_scalar().map(str::to_string),
-            json_path: evidence.json_path().map(str::to_string),
-            details: evidence.details().map(|details| ReportedCostDetailsView {
-                json: details.json().to_string(),
-                original_size_bytes: details.original_size_bytes(),
-                sha256: details.sha256().as_hex(),
-                truncated: details.truncated(),
-            }),
-            error_code: evidence.error_code().map(str::to_string),
-            observed_at: evidence.observed_at(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum CostComparisonState {
-    Comparable,
-    DifferenceOnly,
-    Incomparable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum CostComparisonReason {
-    LocalZero,
-    LocalNotRated,
-    ReportedEvidenceMissing,
-    ReportedAbsent,
-    ReportedInvalid,
-    CurrencyMismatch,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct CostComparison {
-    pub state: CostComparisonState,
-    pub difference_picos: Option<i64>,
-    pub difference_ratio: Option<String>,
-    pub reason: Option<CostComparisonReason>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LocalCostFactView {
     pub created_at: i64,
     pub fact: CostFactDetailView,
@@ -136,7 +61,7 @@ pub struct CostFactDetailView {
     pub billing_mode: BillingMode,
     pub non_billable_reason: Option<CostNonBillableReason>,
     pub status: RatingStatus,
-    pub context: Option<CostFactContextV1>,
+    pub context: Option<CostFactContextV2>,
     pub calculated: Option<MoneyPicos>,
     pub known_subtotal: Option<MoneyPicos>,
     pub selected_band: Option<SelectedBandV1>,
@@ -146,8 +71,8 @@ pub struct CostFactDetailView {
     pub input_fingerprint: String,
 }
 
-impl From<&StoredCostFactV1> for CostFactDetailView {
-    fn from(fact: &StoredCostFactV1) -> Self {
+impl From<&StoredCostFactV2> for CostFactDetailView {
+    fn from(fact: &StoredCostFactV2) -> Self {
         Self {
             schema_version: fact.schema_version(),
             engine_version: fact.engine_version(),
@@ -201,8 +126,6 @@ impl CreditSettlementView {
 pub struct CostFactView {
     pub request_id: String,
     pub local: Option<LocalCostFactView>,
-    pub reported: Option<ReportedCostView>,
-    pub comparison: CostComparison,
     pub settlement: Option<CreditSettlementView>,
     pub usd: UsdCostEvidenceView,
 }
@@ -429,13 +352,6 @@ impl CostFactAdminService {
                 created_at: persisted.created_at,
                 fact: CostFactDetailView::from(&persisted.fact),
             });
-        let reported = ReportedCostEvidenceRepository::load(
-            &self.mutation_runner.database(),
-            request_record_id,
-        )
-        .await?
-        .map(|persisted| ReportedCostView::from(&persisted.evidence));
-        let comparison = compare_costs(local.as_ref(), reported.as_ref());
         let settlement = CreditAccountRepository::load_settlement_by_request(
             &self.mutation_runner.database(),
             request_record_id,
@@ -445,8 +361,6 @@ impl CostFactAdminService {
         Ok(CostFactView {
             request_id: request_id.to_string(),
             local,
-            reported,
-            comparison,
             settlement,
             usd,
         })
@@ -460,69 +374,6 @@ fn map_request_read_error(error: PersistenceError, request_id: &str) -> CostFact
         },
         _ => CostFactAdminError::Database,
     }
-}
-
-fn compare_costs(
-    local: Option<&LocalCostFactView>,
-    reported: Option<&ReportedCostView>,
-) -> CostComparison {
-    let Some(local) = local.and_then(|value| value.fact.calculated.as_ref()) else {
-        return incomparable(CostComparisonReason::LocalNotRated);
-    };
-    let Some(reported) = reported else {
-        return incomparable(CostComparisonReason::ReportedEvidenceMissing);
-    };
-    let Some(reported_amount) = reported.amount_picos else {
-        return incomparable(match reported.state {
-            ReportedCostState::Absent => CostComparisonReason::ReportedAbsent,
-            ReportedCostState::Invalid => CostComparisonReason::ReportedInvalid,
-            ReportedCostState::Reported => CostComparisonReason::ReportedEvidenceMissing,
-        });
-    };
-    if local.currency.as_str() != reported.currency_code.unwrap_or("USD") {
-        return incomparable(CostComparisonReason::CurrencyMismatch);
-    }
-    let difference = reported_amount - local.amount_picos;
-    if local.amount_picos == 0 {
-        return CostComparison {
-            state: CostComparisonState::DifferenceOnly,
-            difference_picos: Some(difference),
-            difference_ratio: None,
-            reason: Some(CostComparisonReason::LocalZero),
-        };
-    }
-    CostComparison {
-        state: CostComparisonState::Comparable,
-        difference_picos: Some(difference),
-        difference_ratio: Some(decimal_ratio(difference, local.amount_picos)),
-        reason: None,
-    }
-}
-
-fn incomparable(reason: CostComparisonReason) -> CostComparison {
-    CostComparison {
-        state: CostComparisonState::Incomparable,
-        difference_picos: None,
-        difference_ratio: None,
-        reason: Some(reason),
-    }
-}
-
-fn decimal_ratio(numerator: i64, denominator: i64) -> String {
-    const SCALE: i128 = 1_000_000_000_000;
-    let numerator = i128::from(numerator);
-    let denominator = i128::from(denominator);
-    let negative = numerator < 0;
-    let absolute = numerator.abs();
-    let scaled = (absolute * SCALE + denominator / 2) / denominator;
-    let whole = scaled / SCALE;
-    let remainder = scaled % SCALE;
-    let sign = if negative && scaled != 0 { "-" } else { "" };
-    if remainder == 0 {
-        return format!("{sign}{whole}");
-    }
-    let fractional = format!("{remainder:012}");
-    format!("{sign}{whole}.{}", fractional.trim_end_matches('0'))
 }
 
 #[cfg(test)]

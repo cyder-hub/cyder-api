@@ -22,8 +22,11 @@ fn sample_input(real_model_name: Option<&str>) -> BootstrapProviderInput {
         provider_key: "openai-api-example-com".to_string(),
         name: "OpenAI api.example.com".to_string(),
         channel_type: ChannelType::Openai,
-        config_structure_version: 1,
+        config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
         channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                cyder_domain::channel::ChannelType::Openai,
+            ),
             base_url_override: Some("https://api.example.com/v1".into()),
             use_proxy: false,
         }),
@@ -97,7 +100,7 @@ async fn bootstrap_provider_creates_provider_key_and_model_atomically() {
     assert_eq!(result.provider.provider_key, "openai-api-example-com");
     assert_eq!(result.provider.name, "OpenAI api.example.com");
     assert_eq!(result.provider.channel_type, ChannelType::Openai);
-    assert_eq!(result.provider.config_structure_version, 1);
+    assert_eq!(result.provider.config_structure_version, 2);
     assert_eq!(
         result
             .provider
@@ -217,6 +220,9 @@ async fn bootstrap_rejects_incompatible_credential_form_before_writes() {
     let mut input = sample_input(Some("valid-model"));
     input.channel_type = ChannelType::VertexAi;
     input.channel_config = ChannelConfig::VertexAi(cyder_domain::channel::VertexChannelConfig {
+        generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+            cyder_domain::channel::ChannelType::VertexAi,
+        ),
         project: "fixture-project".into(),
         location: "global".into(),
         use_proxy: false,
@@ -242,6 +248,9 @@ fn bootstrap_debug_redacts_secret_hmac_and_unvalidated_config() {
     let mut input = sample_input(None);
     input.secret_hmac = "sentinel-private-hmac".into();
     input.channel_config = ChannelConfig::Openai(KnownApiRootConfig {
+        generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+            cyder_domain::channel::ChannelType::Openai,
+        ),
         base_url_override: Some("https://user:sentinel-private-url@example.com/v1".into()),
         use_proxy: false,
     });
@@ -256,8 +265,8 @@ fn provider_mutation_dtos_reject_retired_source_and_ignored_key_updates() {
     let current = serde_json::json!({
         "id": 1, "provider_key": "provider", "name": "Provider", "is_enabled": true,
         "created_at": 0, "updated_at": 0, "credential_selection_mode": "QUEUE",
-        "channel_type": "OPENAI", "config_structure_version": 1,
-        "channel_config": {"channel_type": "OPENAI", "config": {"base_url_override": null, "use_proxy": false}}
+        "channel_type": "OPENAI", "config_structure_version": 2,
+        "channel_config": {"channel_type": "OPENAI", "config": {"base_url_override": null, "use_proxy": false, "generation_api_policy": {"default_api":"responses","disabled_apis":[]}}}
     });
     assert!(serde_json::from_value::<NewProvider>(current.clone()).is_ok());
     for retired in ["source", "default_source_id", "provider_api_key_mode"] {
@@ -313,7 +322,7 @@ fn provider_detail_contract_uses_variant_fields() {
                 updated_at: 1,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: 1,
+                config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         },
@@ -354,7 +363,7 @@ async fn provider_aggregate_update_and_delete_keep_owned_model_state_atomic() {
             updated_at: 1,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )
@@ -380,6 +389,9 @@ async fn provider_aggregate_update_and_delete_keep_owned_model_state_atomic() {
             is_enabled: None,
             credential_selection_mode: None,
             channel_config: Some(ChannelConfig::Openai(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    cyder_domain::channel::ChannelType::Openai,
+                ),
                 base_url_override: Some("https://new.example.com/v1".into()),
                 use_proxy: true,
             })),
@@ -437,8 +449,10 @@ async fn channel_instance_has_one_typed_configuration_and_code_owned_generation_
             updated_at: 1,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Gemini,
-            config_structure_version: 1,
-            channel_config: ChannelConfig::Gemini(KnownApiRootConfig::default()),
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Gemini(KnownApiRootConfig::for_channel(
+                cyder_domain::channel::ChannelType::Gemini,
+            )),
         },
     )
     .await
@@ -483,7 +497,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
                 updated_at: 1,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: 1,
+                config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         )
@@ -500,7 +514,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
                 updated_at: 1,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: 1,
+                config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         )
@@ -758,7 +772,9 @@ async fn channel_type_changes_preserve_current_root_balance_config() {
         .unwrap();
     let mut changed = current_version_draft(&configured);
     changed.channel_type = ChannelType::Gemini;
-    changed.channel_config = ChannelConfig::Gemini(KnownApiRootConfig::default());
+    changed.channel_config = ChannelConfig::Gemini(KnownApiRootConfig::for_channel(
+        cyder_domain::channel::ChannelType::Gemini,
+    ));
     ProviderVersionedRepository::update_provider(
         &database,
         101,

@@ -14,12 +14,8 @@ export interface CheckOption {
   label: string;
 }
 
-export function formatCheckChannelEvidence(result: ProviderCheckResponse): string {
-  const credential =
-    result.provider_credential_id === null
-      ? "draft"
-      : `credential #${result.provider_credential_id}`;
-  return `${result.channel_api.channel_type} · ${result.channel_api.api_id} · ${credential}`;
+export function formatCheckChannelEvidence(_result: ProviderCheckResponse, labels: { channel: string; api: string; credential: string }): string {
+  return `${labels.channel} · ${labels.api} · ${labels.credential}`;
 }
 
 export function buildEnabledModelOptions(

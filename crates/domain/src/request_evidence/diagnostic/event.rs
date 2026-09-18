@@ -4,36 +4,36 @@ use crate::{enums::ExecutionStage, request_evidence::RequestRecordId};
 
 use super::{
     contract::{
-        DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4, DiagnosticEventKindV4, DiagnosticScopeV4,
-        DiagnosticSummaryV1, DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V4, invalid,
+        DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5, DiagnosticEventKindV5, DiagnosticScopeV5,
+        DiagnosticSummaryV1, DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V5, invalid,
     },
-    detail::DiagnosticDetailV4,
+    detail::DiagnosticDetailV5,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DiagnosticEventV4 {
+pub struct DiagnosticEventV5 {
     request_id: RequestRecordId,
     sequence: u16,
-    scope: DiagnosticScopeV4,
+    scope: DiagnosticScopeV5,
     stage: ExecutionStage,
-    kind: DiagnosticEventKindV4,
+    kind: DiagnosticEventKindV5,
     event_schema_version: u16,
     occurred_after_ms: i64,
     summary: DiagnosticSummaryV1,
-    detail: DiagnosticDetailV4,
+    detail: DiagnosticDetailV5,
 }
 
-impl DiagnosticEventV4 {
+impl DiagnosticEventV5 {
     pub(super) fn try_new(
         request_id: RequestRecordId,
         sequence: usize,
         stage: ExecutionStage,
         occurred_after_ms: i64,
-        detail: DiagnosticDetailV4,
+        detail: DiagnosticDetailV5,
     ) -> Result<Self, DiagnosticValidationError> {
         validate_request_id(&request_id)?;
-        if !(1..=MAX_DIAGNOSTIC_EVENTS_V4).contains(&sequence) {
+        if !(1..=MAX_DIAGNOSTIC_EVENTS_V5).contains(&sequence) {
             return Err(invalid("event.sequence", "must be in 1..=128"));
         }
         if occurred_after_ms < 0 {
@@ -49,7 +49,7 @@ impl DiagnosticEventV4 {
             scope,
             stage,
             kind,
-            event_schema_version: DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4,
+            event_schema_version: DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5,
             occurred_after_ms,
             summary,
             detail,
@@ -64,7 +64,7 @@ impl DiagnosticEventV4 {
         self.sequence
     }
 
-    pub const fn scope(&self) -> DiagnosticScopeV4 {
+    pub const fn scope(&self) -> DiagnosticScopeV5 {
         self.scope
     }
 
@@ -72,7 +72,7 @@ impl DiagnosticEventV4 {
         self.stage
     }
 
-    pub const fn kind(&self) -> DiagnosticEventKindV4 {
+    pub const fn kind(&self) -> DiagnosticEventKindV5 {
         self.kind
     }
 
@@ -88,7 +88,7 @@ impl DiagnosticEventV4 {
         &self.summary
     }
 
-    pub fn detail(&self) -> &DiagnosticDetailV4 {
+    pub fn detail(&self) -> &DiagnosticDetailV5 {
         &self.detail
     }
 
@@ -104,7 +104,7 @@ impl DiagnosticEventV4 {
         if usize::from(self.sequence) != expected_sequence {
             return Err(invalid("event.sequence", "must be contiguous from one"));
         }
-        if self.event_schema_version != DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4 {
+        if self.event_schema_version != DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5 {
             return Err(invalid("event.schema_version", "is unsupported"));
         }
         if self.occurred_after_ms < 0 {
@@ -134,7 +134,7 @@ impl DiagnosticEventV4 {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_scope_for_test(&mut self, scope: DiagnosticScopeV4) {
+    pub fn set_scope_for_test(&mut self, scope: DiagnosticScopeV5) {
         self.scope = scope;
     }
 

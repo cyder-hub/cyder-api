@@ -1,4 +1,4 @@
-use super::{EvidenceEnvelopeV15Input, EvidenceEnvelopeValidationError as Error};
+use super::{EvidenceEnvelopeV16Input, EvidenceEnvelopeValidationError as Error};
 use crate::{
     cost::{
         UsdCostCoverage,
@@ -14,7 +14,44 @@ use crate::{
     usage::{UsageBillability, UsageFact, UsageProducerProfile},
 };
 
-pub(super) fn validate_financial_parts(input: &EvidenceEnvelopeV15Input) -> Result<(), Error> {
+pub(super) fn validate_generation_selection(record: &RequestRecord) -> Result<(), Error> {
+    let Some(api) = record
+        .target()
+        .and_then(|target| target.channel_api.as_ref())
+    else {
+        return Ok(());
+    };
+    let identity = api.identity();
+    if identity.rules_version() != crate::channel::CHANNEL_RULES_VERSION {
+        return Err(Error::GenerationSelectionInvalid);
+    }
+    api.generation_api_policy()
+        .ok_or(Error::GenerationSelectionInvalid)?
+        .validate_target(identity)
+        .map_err(|_| Error::GenerationSelectionInvalid)?;
+    if record.operation() == crate::enums::RequestOperation::Generation {
+        let proof = api
+            .generation_selection()
+            .ok_or(Error::GenerationSelectionInvalid)?;
+        let reason = api
+            .selection_reason()
+            .try_into()
+            .map_err(|_| Error::GenerationSelectionInvalid)?;
+        proof
+            .validate_target(identity, record.downstream_protocol(), reason)
+            .map_err(|_| Error::GenerationSelectionInvalid)?;
+        if Some(proof.policy()) != api.generation_api_policy() {
+            return Err(Error::GenerationSelectionInvalid);
+        }
+    } else if api.generation_selection().is_some()
+        || api.selection_reason() != ChannelApiSelectionReason::OnlyLegalApi
+    {
+        return Err(Error::GenerationSelectionInvalid);
+    }
+    Ok(())
+}
+
+pub(super) fn validate_financial_parts(input: &EvidenceEnvelopeV16Input) -> Result<(), Error> {
     let record = &input.request_record;
     if (record.upstream_outcome() == UpstreamOutcome::NotDispatched) != input.usage_fact.is_none() {
         return Err(Error::UsageFactInvalid);
@@ -34,11 +71,8 @@ pub(super) fn validate_financial_parts(input: &EvidenceEnvelopeV15Input) -> Resu
         .target()
         .and_then(|target| target.channel_api.as_ref())
         .ok_or(Error::UsageFactInvalid)?;
-    let profile = UsageProducerProfile::for_request(
-        api.identity().request_contract().wire_protocol(),
-        record.operation(),
-    )
-    .map_err(|_| Error::UsageFactInvalid)?;
+    let profile = UsageProducerProfile::for_channel_api(&api.identity().api())
+        .map_err(|_| Error::UsageFactInvalid)?;
     usage
         .validate_for_profile(profile)
         .map_err(|_| Error::UsageFactInvalid)?;
@@ -156,7 +190,7 @@ pub fn rating_request_outcome(record: &RequestRecord) -> RatingRequestOutcome {
     }
 }
 
-fn validate_usd_capture(input: &EvidenceEnvelopeV15Input) -> Result<(), Error> {
+fn validate_usd_capture(input: &EvidenceEnvelopeV16Input) -> Result<(), Error> {
     let Some(capture) = &input.usd_initial_capture else {
         return Ok(());
     };
@@ -195,20 +229,34 @@ fn validate_usd_capture(input: &EvidenceEnvelopeV15Input) -> Result<(), Error> {
 
 pub(super) fn validate_diagnostic_identity(
     record: &RequestRecord,
-    timeline: &DiagnosticTimelineV2,
+    timeline: &DiagnosticTimelineV3,
 ) -> Result<(), Error> {
     let api = record
         .target()
         .and_then(|target| target.channel_api.as_ref());
     let patch = api.and_then(SelectedChannelApiSnapshot::request_patch);
     let invalid_patch_failure = timeline.events().iter().find_map(|event| {
-        let DiagnosticDetailV4::ChannelApiPlanningFailed(detail) = event.detail() else {
+        let DiagnosticDetailV5::ChannelApiPlanningFailed(detail) = event.detail() else {
             return None;
         };
-        (detail.failure == ChannelApiPlanningFailureV2::InvalidPatch).then_some(detail)
+        (detail.failure == ChannelApiPlanningFailureV2::InvalidPatch
+            || detail
+                .generation_planning_failure
+                .as_ref()
+                .is_some_and(|proof| {
+                    proof.candidates().iter().any(|candidate| {
+                        matches!(
+                            candidate.disposition,
+                            GenerationCandidateDisposition::Excluded {
+                                reason: GenerationCandidateExclusion::PatchContractMismatch
+                            }
+                        )
+                    })
+                }))
+        .then_some(detail)
     });
     let invalid_patch_evaluation = timeline.events().iter().find_map(|event| {
-        let DiagnosticDetailV4::PatchEvaluated(detail) = event.detail() else {
+        let DiagnosticDetailV5::PatchEvaluated(detail) = event.detail() else {
             return None;
         };
         (!detail.executable).then_some(detail)
@@ -222,6 +270,12 @@ pub(super) fn validate_diagnostic_identity(
                     && failure.channel_type.definition().apis.iter().any(|api| {
                         invalid_patch_evaluation.is_some_and(|evaluation| {
                             api.request_contract == evaluation.request_contract
+                                && failure.generation_planning_failure.as_ref().is_none_or(|proof|
+                                    proof.candidates().iter().any(|candidate| candidate.api_id == api.id
+                                        && matches!(candidate.disposition, GenerationCandidateDisposition::Excluded {
+                                            reason: GenerationCandidateExclusion::PatchContractMismatch
+                                        }))
+                                )
                         })
                     })
             }) && invalid_patch_evaluation.is_some_and(|evaluation| {
@@ -237,15 +291,29 @@ pub(super) fn validate_diagnostic_identity(
             return Err(Error::DiagnosticIdentityInvalid);
         }
         match event.detail() {
-            DiagnosticDetailV4::ChannelApiSelected(detail) => {
+            DiagnosticDetailV5::ChannelApiSelected(detail) => {
                 if api.is_none_or(|api| {
-                    api.identity() != detail.identity || api.selection_reason() != detail.reason
+                    api.identity() != detail.identity
+                        || api.selection_reason() != detail.reason
+                        || api.generation_selection() != detail.generation_selection.as_ref()
                 }) || detail.downstream_protocol != record.downstream_protocol()
                 {
                     return Err(Error::DiagnosticIdentityInvalid);
                 }
             }
-            DiagnosticDetailV4::ChannelApiPlanningFailed(detail) => {
+            DiagnosticDetailV5::ChannelApiPlanningFailed(detail) => {
+                if let Some(proof) = &detail.generation_planning_failure {
+                    let target = record.target().ok_or(Error::DiagnosticIdentityInvalid)?;
+                    proof
+                        .validate_target(
+                            target.provider.id,
+                            target.provider.version_id,
+                            target.model.id,
+                            target.model.version_id,
+                            record.downstream_protocol(),
+                        )
+                        .map_err(|_| Error::DiagnosticIdentityInvalid)?;
+                }
                 if record.upstream_outcome() != UpstreamOutcome::NotDispatched
                     || record.outcome().status == RequestRecordStatus::Success
                     || detail.downstream_protocol != record.downstream_protocol()
@@ -259,7 +327,7 @@ pub(super) fn validate_diagnostic_identity(
                     return Err(Error::DiagnosticIdentityInvalid);
                 }
             }
-            DiagnosticDetailV4::ProviderKeySelected(detail) => {
+            DiagnosticDetailV5::ProviderKeySelected(detail) => {
                 if api
                     .and_then(SelectedChannelApiSnapshot::provider_credential)
                     .is_none_or(|credential| credential.id() != detail.provider_key_id)
@@ -267,14 +335,14 @@ pub(super) fn validate_diagnostic_identity(
                     return Err(Error::DiagnosticIdentityInvalid);
                 }
             }
-            DiagnosticDetailV4::ProviderKeySelectionFailed(_) => {
+            DiagnosticDetailV5::ProviderKeySelectionFailed(_) => {
                 if record.upstream_outcome() != UpstreamOutcome::NotDispatched
                     || record.outcome().status == RequestRecordStatus::Success
                 {
                     return Err(Error::DiagnosticIdentityInvalid);
                 }
             }
-            DiagnosticDetailV4::PatchEvaluated(detail) => {
+            DiagnosticDetailV5::PatchEvaluated(detail) => {
                 let Some(patch) = patch else {
                     if !invalid_patch_context || Some(detail) != invalid_patch_evaluation {
                         return Err(Error::DiagnosticIdentityInvalid);
@@ -302,7 +370,7 @@ pub(super) fn validate_diagnostic_identity(
                     return Err(Error::DiagnosticIdentityInvalid);
                 }
             }
-            DiagnosticDetailV4::PatchLayer(detail) => {
+            DiagnosticDetailV5::PatchLayer(detail) => {
                 if patch.is_none() && invalid_patch_context {
                     continue;
                 }
@@ -322,13 +390,13 @@ pub(super) fn validate_diagnostic_identity(
                     return Err(Error::DiagnosticIdentityInvalid);
                 }
             }
-            DiagnosticDetailV4::PatchRuleApplied(detail) => {
+            DiagnosticDetailV5::PatchRuleApplied(detail) => {
                 if patch.is_none() && invalid_patch_context {
                     continue;
                 }
                 patch_variant(patch, detail.origin, detail.variant_id, detail.version_id)?;
             }
-            DiagnosticDetailV4::PatchRuleOverridden(detail) => {
+            DiagnosticDetailV5::PatchRuleOverridden(detail) => {
                 if patch.is_none() && invalid_patch_context {
                     continue;
                 }
@@ -349,7 +417,7 @@ pub(super) fn validate_diagnostic_identity(
                     return Err(Error::DiagnosticIdentityInvalid);
                 }
             }
-            DiagnosticDetailV4::PatchConflict(detail) => {
+            DiagnosticDetailV5::PatchConflict(detail) => {
                 if patch.is_none()
                     && invalid_patch_context
                     && invalid_patch_evaluation

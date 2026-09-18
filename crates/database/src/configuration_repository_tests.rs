@@ -71,7 +71,7 @@ fn initial_provider(id: i64, version_id: i64) -> ProviderCatalogAggregate {
             is_enabled: true,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             created_at: 0,
         },
@@ -112,7 +112,7 @@ fn draft(current: &ProviderVersion, config: ChannelConfig) -> ProviderVersionDra
         is_enabled: current.is_enabled,
         credential_selection_mode: current.credential_selection_mode.clone(),
         channel_type: config.channel_type(),
-        config_structure_version: 1,
+        config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
         channel_config: config,
     }
 }
@@ -160,6 +160,9 @@ async fn switch_and_credential_contract(database: &TestDatabase) {
         .plan_type_switch(
             ChannelType::VertexAi,
             Some(VertexChannelConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    cyder_domain::channel::ChannelType::VertexAi,
+                ),
                 project: "fixture-project".into(),
                 location: "global".into(),
                 use_proxy: false,

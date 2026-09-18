@@ -10,7 +10,7 @@ pub(crate) mod timing;
 pub(crate) mod test_support;
 
 use cyder_domain::request_evidence::{
-    BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticDetailV4,
+    BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticDetailV5,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -262,7 +262,7 @@ const fn billing_diagnostic_reason(kind: BillingPreflightFailureKind) -> Billing
 fn record_billing_diagnostic(evidence: &RequestEvidenceHandle, reason: BillingDiagnosticReasonV1) {
     if let Err(_error) = evidence.record_diagnostic(
         ExecutionStage::Governance,
-        DiagnosticDetailV4::BillingDecision(BillingDecisionDetailV1 { reason }),
+        DiagnosticDetailV5::BillingDecision(BillingDecisionDetailV1 { reason }),
     ) {
         crate::error_event!("billing.diagnostic_record_failed", reason = reason.as_str(),);
     }
@@ -317,6 +317,7 @@ pub(in crate::proxy) async fn send_materialized_request(
     input_image_count: i64,
     response_visibility: ResponseVisibilityTracker,
 ) -> Result<ProxyRequestOutcome, ProxyRequestFailure> {
+    let channel_api = billing_target.rating.channel_api.api();
     cancellation.set_stage(ExecutionStage::Connect);
     let coordinator = cancellation.coordinator();
     let mut api_key_request_lease = api_key_request_lease.with_coordinator(coordinator.clone());
@@ -684,6 +685,7 @@ pub(in crate::proxy) async fn send_materialized_request(
             cancellation.clone(),
             evidence_context.clone(),
             public_model_identity,
+            channel_api,
             response,
             &url,
             api_key_request_lease,
@@ -715,6 +717,7 @@ pub(in crate::proxy) async fn send_materialized_request(
             evidence_context,
             app_state.artifact_writer().as_ref(),
             public_model_identity.as_deref(),
+            channel_api,
             response,
             &url,
             api_key_request_lease,

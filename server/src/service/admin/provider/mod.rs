@@ -145,9 +145,19 @@ pub struct ChannelSwitchPatchImpact {
     pub enabled: bool,
     pub expose_in_models: bool,
     pub current_applicability: RequestPatchApplicability,
+    pub current_api_enabled: bool,
+    pub api_enabled: bool,
     pub applicability: RequestPatchApplicability,
     pub public_name_reserved: bool,
     pub directory_visibility_may_change: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelSwitchGenerationPolicyImpact {
+    pub policy: cyder_domain::channel::GenerationApiPolicy,
+    pub cleared_apis: Vec<cyder_domain::channel::ChannelApiId>,
+    pub default_reset: bool,
+    pub issues: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,6 +166,7 @@ pub struct ChannelSwitchPreview {
     pub current_channel_type: ChannelType,
     pub target_channel_type: ChannelType,
     pub proposed_config: ChannelConfig,
+    pub generation_policy_switch: ChannelSwitchGenerationPolicyImpact,
     pub cleared_fields: Vec<ClearedChannelField>,
     pub expected_credential_form: ChannelCredentialForm,
     pub incompatible_credential_ids: Vec<i64>,
@@ -351,6 +362,12 @@ impl ProviderAdminService {
             .map_err(|error| ProviderAdminError::InvalidInput(Some(error.to_string())))?;
         let target_channel_type = proposal.config.channel_type();
         let definition = target_channel_type.definition();
+        let policy_failure = proposal
+            .config
+            .generation_api_policy()
+            .validate_for(target_channel_type)
+            .err()
+            .map(|error| format!("generation_api_policy: {error}"));
         let incompatible_credential_ids =
             ProviderApiKeyRepository::list_summaries_by_provider_id(&database, provider_id)
                 .await?
@@ -374,13 +391,16 @@ impl ProviderAdminService {
                         operation,
                         model_enabled: model.is_enabled,
                         channel_compatible,
-                        executable: provider.is_enabled && model.is_enabled && channel_compatible,
+                        executable: provider.is_enabled
+                            && model.is_enabled
+                            && channel_compatible
+                            && policy_failure.is_none(),
                         failure_reason: if !provider.is_enabled {
                             Some("Provider is disabled".to_string())
                         } else if !model.is_enabled {
                             Some("Model is disabled".to_string())
                         } else {
-                            channel_failure
+                            policy_failure.clone().or(channel_failure)
                         },
                     }
                 })
@@ -392,6 +412,16 @@ impl ProviderAdminService {
             .map(|variant| {
                 let current_applicability = variant.applicability(provider.channel_type);
                 let applicability = variant.applicability(target_channel_type);
+                let api_enabled_for = |channel: ChannelType, config: &ChannelConfig| {
+                    channel.definition().apis.iter().any(|api| {
+                        api.request_contract == variant.request_contract
+                            && (api.operation != cyder_domain::enums::RequestOperation::Generation
+                                || config.generation_api_policy().is_enabled(channel, api.id))
+                    })
+                };
+                let current_api_enabled =
+                    api_enabled_for(provider.channel_type, &provider.channel_config);
+                let api_enabled = api_enabled_for(target_channel_type, &proposal.config);
                 ChannelSwitchPatchImpact {
                     variant_id: variant.id,
                     request_contract: variant.request_contract,
@@ -400,11 +430,14 @@ impl ProviderAdminService {
                     enabled: variant.enabled,
                     expose_in_models: variant.expose_in_models,
                     current_applicability,
+                    current_api_enabled,
+                    api_enabled,
                     applicability,
                     public_name_reserved: variant.suffix.is_some(),
                     directory_visibility_may_change: variant.enabled
                         && variant.expose_in_models
-                        && current_applicability != applicability,
+                        && (current_applicability != applicability
+                            || current_api_enabled != api_enabled),
                 }
             })
             .collect();
@@ -412,6 +445,17 @@ impl ProviderAdminService {
             provider_id,
             current_channel_type: provider.channel_type,
             target_channel_type,
+            generation_policy_switch: ChannelSwitchGenerationPolicyImpact {
+                policy: proposal.generation_policy_switch.policy,
+                cleared_apis: proposal.generation_policy_switch.cleared_apis,
+                default_reset: proposal.generation_policy_switch.default_reset,
+                issues: proposal
+                    .generation_policy_switch
+                    .issues
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            },
             proposed_config: proposal.config,
             cleared_fields: proposal.cleared_fields,
             expected_credential_form: definition.credential_form,
@@ -824,7 +868,27 @@ fn validate_provider_input(
     })?;
     channel_config
         .validate_version(channel_type, CHANNEL_CONFIG_STRUCTURE_VERSION)
-        .map_err(|error| ProviderAdminError::InvalidInput(Some(error.to_string())))
+        .map_err(|error| {
+            let field =
+                if let cyder_domain::channel::ChannelConfigError::InvalidGenerationApiPolicy(
+                    issue,
+                ) = &error
+                {
+                    use cyder_domain::channel::GenerationApiPolicyError as E;
+                    match issue {
+                        E::DefaultDisabled { .. } => "generation_api_policy.default_api",
+                        E::UnknownApi { api } | E::UtilityApi { api }
+                            if *api == channel_config.generation_api_policy().default_api() =>
+                        {
+                            "generation_api_policy.default_api"
+                        }
+                        _ => "generation_api_policy.disabled_apis",
+                    }
+                } else {
+                    "channel_config"
+                };
+            ProviderAdminError::InvalidInput(Some(format!("{field}: {error}")))
+        })
 }
 
 const fn model_operation(kind: ModelKind) -> RequestOperation {

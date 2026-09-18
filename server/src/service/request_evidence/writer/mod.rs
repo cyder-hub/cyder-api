@@ -26,7 +26,7 @@ use cyder_database::{
 };
 
 use super::{
-    EvidenceDrainReport, EvidenceEnvelopeV15, EvidenceErrorCategory, EvidenceFlushReport,
+    EvidenceDrainReport, EvidenceEnvelopeV16, EvidenceErrorCategory, EvidenceFlushReport,
     EvidenceGapReason, EvidenceGapSample, EvidenceSubmissionOutcome, EvidenceWriterLifecycle,
     EvidenceWriterSnapshot, RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence,
 };
@@ -336,7 +336,7 @@ impl EvidenceWriter {
     #[cfg(test)]
     pub(crate) async fn admit_envelope<E>(&self, envelope: E) -> EvidenceAdmissionResult
     where
-        E: Into<EvidenceEnvelopeV15>,
+        E: Into<EvidenceEnvelopeV16>,
     {
         let submission = EvidenceSubmission::new(self.next_sequence(), envelope);
         self.admit_submission(submission).await
@@ -345,7 +345,7 @@ impl EvidenceWriter {
     async fn admit(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV15,
+        envelope: EvidenceEnvelopeV16,
         resources: SubmissionResources,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
@@ -426,7 +426,7 @@ impl EvidenceWriter {
     fn admit_detached(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV15,
+        envelope: EvidenceEnvelopeV16,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
         let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {

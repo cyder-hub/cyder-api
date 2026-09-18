@@ -121,7 +121,7 @@ impl GenerationRequestAssessment {
 /// stream mode have reliable service-owned sources and are not guessed here.
 pub fn assess_generation_request(
     context: &crate::TransformContext,
-    data: Value,
+    mut data: Value,
     downstream_protocol: DownstreamProtocol,
     target_api: ChannelApiIdentity,
     upstream_model: &str,
@@ -162,6 +162,11 @@ pub fn assess_generation_request(
             None,
         ));
     }
+    if target_api.channel_type == cyder_domain::channel::ChannelType::Clinepass {
+        clinepass::validate_upstream_model(upstream_model)?;
+        super::controls::validate_explicit_controls(downstream_protocol, &data)?;
+        clinepass::validate_source(&data, downstream_protocol)?;
+    }
     let wire = definition.request_contract.wire_protocol();
     let strict_schema_required = match downstream_protocol {
         DownstreamProtocol::Openai => {
@@ -177,9 +182,79 @@ pub fn assess_generation_request(
         }
         DownstreamProtocol::Gemini => false, // Native same-contract extensions remain raw.
     };
-    let mut transformed =
-        transform_request_data(context, data, downstream_protocol, wire, is_stream)?;
+    let mut source_controls = None;
+    let reasoning_intent =
+        if target_api.channel_type == cyder_domain::channel::ChannelType::Deepseek {
+            deepseek::validate_source(&data, downstream_protocol)?;
+            source_controls = Some(deepseek::take_source_controls(
+                &mut data,
+                downstream_protocol,
+                definition.request_contract,
+            )?);
+            deepseek::take_reasoning_intent(&mut data, downstream_protocol)?
+        } else {
+            None
+        };
+    let transformed = if target_api.channel_type == cyder_domain::channel::ChannelType::Deepseek {
+        super::transform::transform_deepseek_request_data(
+            context,
+            data,
+            downstream_protocol,
+            wire,
+            is_stream,
+        )
+    } else if target_api.channel_type == cyder_domain::channel::ChannelType::Clinepass {
+        super::transform::transform_clinepass_request_data(
+            context,
+            data,
+            downstream_protocol,
+            wire,
+            is_stream,
+        )
+    } else {
+        transform_request_data(context, data, downstream_protocol, wire, is_stream)
+    };
+    let mut transformed = match transformed {
+        Ok(success) => success,
+        Err(mut failure) => {
+            if let Some(controls) = &source_controls {
+                failure.summary =
+                    merge_transform_summaries([controls.summary().clone(), failure.summary]);
+            }
+            return Err(failure);
+        }
+    };
+    if target_api.channel_type == cyder_domain::channel::ChannelType::Deepseek {
+        if let Some(controls) = source_controls {
+            let controls = controls.apply(&mut transformed.value, definition.request_contract);
+            transformed.summary = merge_transform_summaries([transformed.summary, controls]);
+        }
+        if let Some(intent) = reasoning_intent {
+            let reasoning = intent.apply(&mut transformed.value, definition.request_contract);
+            transformed.summary = merge_transform_summaries([transformed.summary, reasoning]);
+        }
+        let policy = deepseek::normalize_controls(
+            &mut transformed.value,
+            definition.request_contract,
+            downstream_protocol,
+        );
+        transformed.summary = merge_transform_summaries([transformed.summary, policy]);
+        if let Some(object) = transformed.value.as_object_mut() {
+            object.insert("stream".to_owned(), Value::Bool(is_stream));
+        }
+    }
     let mut gateway_facts = Vec::with_capacity(2);
+    if target_api.channel_type == cyder_domain::channel::ChannelType::Clinepass {
+        let object = transformed.value.as_object_mut().ok_or_else(rejected_api)?;
+        if object.get("stream") != Some(&Value::Bool(is_stream)) {
+            object.insert("stream".to_owned(), Value::Bool(is_stream));
+            gateway_facts.push(gateway_fact(
+                TransformSemanticUnit::RequestEnvelope,
+                TransformReasonCode::SyntheticEnvelope,
+            ));
+        }
+    }
+
     if wire != UpstreamProtocol::Gemini {
         let object = transformed.value.as_object_mut().ok_or_else(rejected_api)?;
         if object.get("model").and_then(Value::as_str) != Some(upstream_model) {
@@ -231,15 +306,48 @@ pub fn assess_generation_request(
     // Final validation applies supplier-specific constraints independently from
     // shared wire codecs. It cannot trigger a second transform or another API.
     // Keep already-applied gateway treatment facts even when this check refuses.
-    if validate_final_generation_request_for_downstream(
+    if let Err(error) = validate_final_generation_request_for_downstream(
         &transformed.value,
         Some(downstream_protocol),
         wire,
         &target_api,
-    )
-    .is_err()
-    {
-        let mut failure = rejected_api();
+    ) {
+        let (unit, reason) = match error.path {
+            "/response_format" | "/response_format/type" | "/output_config/format" => (
+                TransformSemanticUnit::StructuredOutput,
+                TransformReasonCode::StrictSchemaConstraintNotPortable,
+            ),
+            "/tools/*/strict" | "/tools/*/function/strict" => (
+                TransformSemanticUnit::ToolDefinitions,
+                TransformReasonCode::ToolStrictnessNotPortable,
+            ),
+            "/parallel_tool_calls" | "/tool_choice/disable_parallel_tool_use" => (
+                TransformSemanticUnit::ToolDefinitions,
+                TransformReasonCode::ParallelToolPolicyNotPortable,
+            ),
+            "/messages/*/reasoning_content"
+            | "/reasoning/effort"
+            | "/reasoning_effort"
+            | "/output_config/effort" => (
+                TransformSemanticUnit::ReasoningContent,
+                TransformReasonCode::UnsupportedReasoning,
+            ),
+            "/messages/*/content/*" | "/content/media" => (
+                TransformSemanticUnit::RequestEnvelope,
+                TransformReasonCode::UnsupportedContent,
+            ),
+            _ => (
+                TransformSemanticUnit::RequestEnvelope,
+                TransformReasonCode::InvalidProtocolShape,
+            ),
+        };
+        let mut failure = transform_failure(
+            TransformFailureOrigin::TargetCapability,
+            TransformPhase::RequestEncode,
+            unit,
+            reason,
+            None,
+        );
         failure.summary = merge_transform_summaries([transformed.summary, failure.summary]);
         return Err(failure);
     }

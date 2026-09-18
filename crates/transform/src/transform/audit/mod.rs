@@ -448,8 +448,13 @@ use gemini::*;
 use openai::*;
 pub(in crate::transform) use responses::normalize_same_wire_responses_tool_call_ids;
 use responses::*;
-pub(in crate::transform) use source::{validate_downstream_request, validate_upstream_response};
-pub(in crate::transform) use target::{audit_target_request, audit_target_response};
+pub(in crate::transform) use source::{
+    validate_deepseek_request, validate_downstream_request,
+    validate_plain_thought_anthropic_request, validate_upstream_response,
+};
+pub(in crate::transform) use target::{
+    audit_deepseek_chat_request, audit_target_request, audit_target_response,
+};
 
 #[cfg(test)]
 mod tests;

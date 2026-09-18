@@ -39,6 +39,9 @@ async fn seed_provider(database: &cyder_database::runtime::DatabaseRuntime, id: 
             channel_type: ChannelType::Openai,
             config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    cyder_domain::channel::ChannelType::Openai,
+                ),
                 base_url_override: Some("https://api.example.com/v1".to_string()),
                 use_proxy: false,
             }),

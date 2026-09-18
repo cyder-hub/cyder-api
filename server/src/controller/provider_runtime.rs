@@ -135,12 +135,11 @@ mod tests {
         enums::{DownstreamProtocol, ProviderApiKeyMode},
         provider::ProviderCredentialSummary,
         request_evidence::{
-            ChannelApiSelectionReason, DiagnosticCollectorV4, DiagnosticDetailV4,
-            EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, FrozenRequestPatchSnapshot,
-            ModelSnapshot, ProviderSnapshot, RequestRecord, SelectedChannelApiSnapshot,
-            TargetSnapshot, TransformAction, TransformIssueDetailV3, TransformOutcomeKind,
-            TransformPhase, TransformReasonCode, TransformSegmentSummaryDetailV3,
-            TransformSegmentV3, TransformSemanticUnit,
+            DiagnosticCollectorV5, DiagnosticDetailV5, EvidenceEnvelopeV16,
+            EvidenceEnvelopeV16Input, FrozenRequestPatchSnapshot, ModelSnapshot, ProviderSnapshot,
+            RequestRecord, SelectedChannelApiSnapshot, TargetSnapshot, TransformAction,
+            TransformIssueDetailV3, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+            TransformSegmentSummaryDetailV3, TransformSegmentV3, TransformSemanticUnit,
         },
         request_patch::evaluate_request_patch_variants_for_channel,
     };
@@ -209,6 +208,9 @@ mod tests {
                 channel_type: ChannelType::Openai,
                 config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                    generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                        cyder_domain::channel::ChannelType::Openai,
+                    ),
                     base_url_override: Some("https://example.com/v1".to_string()),
                     use_proxy: false,
                 }),
@@ -270,6 +272,9 @@ mod tests {
                 channel_type: ChannelType::Openai,
                 config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                    generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                        cyder_domain::channel::ChannelType::Openai,
+                    ),
                     base_url_override: Some("https://example.com/v1".to_string()),
                     use_proxy: false,
                 }),
@@ -381,9 +386,9 @@ mod tests {
                 model_kind: model.root.model_kind,
             },
             channel_api: Some(
-                SelectedChannelApiSnapshot::try_new(
+                SelectedChannelApiSnapshot::current_for_test(
                     identity,
-                    ChannelApiSelectionReason::LowestLoss,
+                    input.downstream_protocol,
                     Some(&credential),
                     Some(patch),
                 )
@@ -393,14 +398,14 @@ mod tests {
         let record = RequestRecord::try_new(input)
             .expect("provider runtime RequestRecord fixture should be valid");
         let diagnostics = if with_attention {
-            let mut diagnostics = DiagnosticCollectorV4::new(record.request_id().clone());
+            let mut diagnostics = DiagnosticCollectorV5::new(record.request_id().clone());
             diagnostics
                 .record_transform_segment(
                     cyder_domain::enums::ExecutionStage::UpstreamResponse,
                     5,
                     TransformSegmentV3::NonStreamResponse,
                     vec![
-                        DiagnosticDetailV4::TransformIssueGrouped(TransformIssueDetailV3 {
+                        DiagnosticDetailV5::TransformIssueGrouped(TransformIssueDetailV3 {
                             segment: TransformSegmentV3::NonStreamResponse,
                             phase: TransformPhase::ResponseDecode,
                             semantic_unit: TransformSemanticUnit::ResponseEnvelope,
@@ -411,7 +416,7 @@ mod tests {
                             first_internal_sequence: 1,
                             failure_origin: None,
                         }),
-                        DiagnosticDetailV4::TransformSegmentSummarized(
+                        DiagnosticDetailV5::TransformSegmentSummarized(
                             TransformSegmentSummaryDetailV3 {
                                 segment: TransformSegmentV3::NonStreamResponse,
                                 total_fact_count: 1,
@@ -438,13 +443,13 @@ mod tests {
                 .expect("provider runtime transform attention fixture should be valid");
             diagnostics.into_events()
         } else if with_diagnostics {
-            let mut diagnostics = DiagnosticCollectorV4::new(record.request_id().clone());
+            let mut diagnostics = DiagnosticCollectorV5::new(record.request_id().clone());
             diagnostics
                 .record_transform_segment(
                     cyder_domain::enums::ExecutionStage::UpstreamResponse,
                     5,
                     TransformSegmentV3::NonStreamResponse,
-                    vec![DiagnosticDetailV4::TransformSegmentSummarized(
+                    vec![DiagnosticDetailV5::TransformSegmentSummarized(
                         TransformSegmentSummaryDetailV3 {
                             segment: TransformSegmentV3::NonStreamResponse,
                             total_fact_count: 1,
@@ -474,7 +479,7 @@ mod tests {
         };
         let base = cyder_database::request_record::terminal_envelope_fixture(record.clone())
             .expect("provider runtime base envelope should be valid");
-        let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
             request_record: record,
             usage_fact: base.usage_fact().cloned(),
             billing_context: base.billing_context().cloned(),
@@ -562,6 +567,61 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_counts_instance_enabled_apis_and_keeps_disabled_rows() {
+        let context = TestDatabase::new_sqlite_default("provider-runtime-policy.sqlite").await;
+        insert_provider(&context, 1, true).await;
+        let app_state = create_test_app_state(context.clone()).await;
+        let provider = cyder_database::provider::ProviderRepository::get_by_id(&context, 1)
+            .await
+            .unwrap();
+        let mut config = provider.channel_config.clone();
+        config
+            .set_generation_api_policy(
+                cyder_domain::channel::GenerationApiPolicy::try_new(
+                    ChannelType::Openai,
+                    ChannelApiId::Responses,
+                    [ChannelApiId::ChatCompletions],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        app_state
+            .admin()
+            .provider
+            .update_provider(
+                1,
+                crate::service::admin::provider::ProviderUpdateInput {
+                    expected_revision: provider.revision,
+                    name: provider.name.clone(),
+                    is_enabled: true,
+                    credential_selection_mode: provider.credential_selection_mode.clone(),
+                    channel_type: ChannelType::Openai,
+                    channel_config: config,
+                    balance_query_config: None,
+                },
+            )
+            .await
+            .unwrap();
+        let response = send(&app_state, "/provider/runtime/snapshot").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["data"]["summary"]["total_channel_api_count"], 3);
+        assert_eq!(body["data"]["summary"]["enabled_channel_api_count"], 2);
+        let items = body["data"]["items"].as_array().unwrap();
+        let chat = items
+            .iter()
+            .find(|item| item["channel_api"]["api_id"] == "chat_completions")
+            .unwrap();
+        assert_eq!(chat["api_is_enabled"], false);
+        assert!(
+            items
+                .iter()
+                .filter(|item| item["channel_api"]["api_id"] != "chat_completions")
+                .all(|item| item["api_is_enabled"] == true)
+        );
     }
 
     #[tokio::test]

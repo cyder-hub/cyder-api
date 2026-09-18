@@ -350,6 +350,8 @@ db_enum_mapping!(
         ResponsesCompatible => "RESPONSES_COMPATIBLE",
         AnthropicCompatible => "ANTHROPIC_COMPATIBLE",
         GeminiCompatible => "GEMINI_COMPATIBLE",
+        Deepseek => "DEEPSEEK",
+        Clinepass => "CLINEPASS",
     ]
 );
 db_enum_mapping!(
@@ -700,6 +702,8 @@ mod tests {
             ChannelType::ResponsesCompatible,
             ChannelType::AnthropicCompatible,
             ChannelType::GeminiCompatible,
+            ChannelType::Deepseek,
+            ChannelType::Clinepass,
         ] {
             let row = diesel::sql_query("SELECT ? AS value")
                 .bind::<diesel::sql_types::Text, _>(DbChannelType::from(channel))

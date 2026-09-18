@@ -1211,7 +1211,7 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                     &log,
                     runtime_provider_key_id,
                     runtime_source_id,
-                    cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi,
+                    cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch,
                 );
                 assert_eq!(log.channel_type_for_test(), Some(channel_type));
                 assert_gemini_usage_fact(&router, &log, is_stream, &case_name).await;

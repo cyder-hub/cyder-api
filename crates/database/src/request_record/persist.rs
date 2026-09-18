@@ -3,7 +3,7 @@ use cyder_domain::{
     api_key::ApiKeyQuotaWindowKind,
     canonical::ContentDigest,
     request_evidence::{
-        DiagnosticDetailV4, DiagnosticTimelineV2, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V15,
+        DiagnosticDetailV5, DiagnosticTimelineV3, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16,
     },
     request_patch::{REQUEST_PATCH_RULES_SCHEMA_VERSION, RequestPatchRulesPayload},
 };
@@ -11,6 +11,44 @@ use cyder_domain::{
 use super::{credit::*, error::*, *};
 
 const REQUEST_EVIDENCE_LOCK_NAMESPACE: i64 = 0x4556_4944_454E_0000;
+
+#[derive(diesel::QueryableByName)]
+struct GenerationPolicySourceRow {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    provider_id: i64,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    channel_type: String,
+    #[diesel(sql_type = diesel::sql_types::Integer)]
+    config_structure_version: i32,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    config_json: String,
+}
+
+impl GenerationPolicySourceRow {
+    fn validate(
+        self,
+        frozen: &cyder_domain::request_evidence::FrozenGenerationApiPolicy,
+    ) -> Result<(), EvidenceTransactionError> {
+        let invalid = || EvidenceTransactionError::InvalidGenerationPolicySource;
+        let channel = serde_json::from_value::<cyder_domain::channel::ChannelType>(
+            serde_json::Value::String(self.channel_type),
+        )
+        .map_err(|_| invalid())?;
+        let config = cyder_domain::channel::ChannelConfig::from_json(
+            channel,
+            u32::try_from(self.config_structure_version).map_err(|_| invalid())?,
+            &self.config_json,
+        )
+        .map_err(|_| invalid())?;
+        if self.provider_id != frozen.provider_id()
+            || channel != frozen.channel_type()
+            || config.generation_api_policy() != frozen.policy()
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PersistEnvelopeFailpoint {
@@ -62,7 +100,8 @@ fn permanent(category: EvidenceErrorCategory) -> EvidencePersistenceError {
 }
 
 pub(super) fn is_supported_evidence_schema(schema_version: i32) -> bool {
-    i32::try_from(EVIDENCE_ENVELOPE_SCHEMA_VERSION_V15) == Ok(schema_version)
+    schema_version == 15
+        || i32::try_from(EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16) == Ok(schema_version)
 }
 
 fn request_advisory_key(request_id: &RequestRecordId) -> i64 {
@@ -124,27 +163,27 @@ fn include_patch_reference(
 }
 
 fn collect_patch_references(
-    timeline: &DiagnosticTimelineV2,
+    timeline: &DiagnosticTimelineV3,
     record: &DomainRequestRecord,
 ) -> Result<BTreeMap<(i64, i64), PatchReferenceRequirement>, EvidencePersistenceError> {
     let mut references = BTreeMap::new();
     for event in timeline.events() {
         match event.detail() {
-            DiagnosticDetailV4::PatchLayer(detail) => include_patch_reference(
+            DiagnosticDetailV5::PatchLayer(detail) => include_patch_reference(
                 &mut references,
                 detail.variant_id,
                 detail.version_id,
                 None,
                 Some(detail.rule_count),
             )?,
-            DiagnosticDetailV4::PatchRuleApplied(detail) => include_patch_reference(
+            DiagnosticDetailV5::PatchRuleApplied(detail) => include_patch_reference(
                 &mut references,
                 detail.variant_id,
                 detail.version_id,
                 Some(detail.rule_ordinal),
                 None,
             )?,
-            DiagnosticDetailV4::PatchRuleOverridden(detail) => {
+            DiagnosticDetailV5::PatchRuleOverridden(detail) => {
                 include_patch_reference(
                     &mut references,
                     detail.variant_id,
@@ -160,7 +199,7 @@ fn collect_patch_references(
                     None,
                 )?;
             }
-            DiagnosticDetailV4::PatchConflict(detail) => {
+            DiagnosticDetailV5::PatchConflict(detail) => {
                 include_patch_reference(
                     &mut references,
                     detail.lower_variant_id,
@@ -297,7 +336,7 @@ impl RequestRecordRepository {
         }
         let schema_version = i32::try_from(envelope.schema_version())
             .map_err(|_| permanent(EvidenceErrorCategory::Encoding))?;
-        if !is_supported_evidence_schema(schema_version) {
+        if i32::try_from(EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16) != Ok(schema_version) {
             return Err(permanent(EvidenceErrorCategory::Encoding));
         }
         let record_id = database.id_generator().generate_id();
@@ -319,8 +358,23 @@ impl RequestRecordRepository {
         .map_err(|_| permanent(EvidenceErrorCategory::Validation))?;
         let patch_references =
             collect_patch_references(&diagnostic_timeline, envelope.request_record())?;
+        // A failed plan has no selected-API row. Bind its proof to the same
+        // immutable configuration source inside the evidence transaction.
+        let failed_generation_policies = diagnostic_timeline
+            .events()
+            .iter()
+            .filter_map(|event| {
+                let DiagnosticDetailV5::ChannelApiPlanningFailed(detail) = event.detail() else {
+                    return None;
+                };
+                detail
+                    .generation_planning_failure
+                    .as_ref()
+                    .map(|proof| proof.policy().clone())
+            })
+            .collect::<Vec<_>>();
         let failed_patch_contract = diagnostic_timeline.events().iter().find_map(|event| {
-            let DiagnosticDetailV4::PatchEvaluated(detail) = event.detail() else {
+            let DiagnosticDetailV5::PatchEvaluated(detail) = event.detail() else {
                 return None;
             };
             if detail.executable {
@@ -482,6 +536,15 @@ impl RequestRecordRepository {
                                             &mut *conn,
                                         )
                                         .await?;
+                                    }
+
+                                    for policy in failed_generation_policies {
+                                        let source = diesel_async::RunQueryDsl::get_result::<GenerationPolicySourceRow>(
+                                            diesel::sql_query("SELECT provider_id, channel_type, config_structure_version, config_json FROM provider_version WHERE id = $1")
+                                                .bind::<diesel::sql_types::BigInt, _>(policy.provider_version_id()),
+                                            &mut *conn,
+                                        ).await.optional()?.ok_or(EvidenceTransactionError::InvalidGenerationPolicySource)?;
+                                        source.validate(&policy)?;
                                     }
 
                                     if !patch_references.is_empty() {

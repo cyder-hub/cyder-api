@@ -1,8 +1,8 @@
 {
-  "catalog_format_version": 1,
+  "catalog_format_version": 2,
   "empty_sha256": "f9da3ff0eb7caee22c22eb769ba23ac93e400d922e831da626a064d86091ce53",
   "marker_sha256": "82fcd68d38844919e7faa7bd9d4e69c6a307d4cd1be6f204699e0d6bb5a012d8",
-  "current_sha256": "f9c773a4f30e18f7df54d4f1728a39c3b9003344ec3c0ee04e227126557fea48",
+  "current_sha256": "d40c54d9a29cc02131b0668567590a6a139820557a5a4436b1c6499a7978bffd",
   "legacy": [
     {
       "versions": [
@@ -44,5 +44,6 @@
       ],
       "sha256": "7ad7c825cfe1d3219326febc8e024d3c2a3e0705cd9dbd46399eb56598bed834"
     }
-  ]
+  ],
+  "channel_baseline_sha256": "f9c773a4f30e18f7df54d4f1728a39c3b9003344ec3c0ee04e227126557fea48"
 }

@@ -138,7 +138,7 @@ async fn insert_rated_cost_fact(
         },
         enums::ModelKind,
         request_evidence::{
-            EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, build_initial_cost_fact,
+            EvidenceEnvelopeV16, EvidenceEnvelopeV16Input, build_initial_cost_fact,
         },
         usage::{UsageFact, UsageFinality, UsageMeter, UsageObservation, UsageProducerProfile},
     };
@@ -231,7 +231,7 @@ async fn insert_rated_cost_fact(
         amount_picos
     );
     assert_eq!(cost.calculated().is_none(), partial);
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact: Some(usage),
         billing_context: None,
@@ -271,7 +271,7 @@ async fn persist_backfill_source_fixture(
     database: &TestDatabase,
     record_id: i64,
     cost_created_at: i64,
-    envelope: cyder_domain::request_evidence::EvidenceEnvelopeV15,
+    envelope: cyder_domain::request_evidence::EvidenceEnvelopeV16,
 ) {
     use crate::runtime::{DatabaseWorkload, db_execute as async_db_execute};
     mod _postgres_model {

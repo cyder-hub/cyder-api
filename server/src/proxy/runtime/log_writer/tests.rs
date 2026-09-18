@@ -243,6 +243,9 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
         channel_type: ChannelType::Openai,
         config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
         channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                cyder_domain::channel::ChannelType::Openai,
+            ),
             base_url_override: Some("https://example.com/v1".to_string()),
             use_proxy: false,
         }),
@@ -314,9 +317,9 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
     ));
     assert!(
         evidence.record_channel_api(
-            SelectedChannelApiSnapshot::try_new(
+            SelectedChannelApiSnapshot::current_for_test(
                 target.frozen_channel_api,
-                target.channel_api.selection_reason(),
+                cyder_domain::enums::DownstreamProtocol::Openai,
                 Some(&target.selected_credential.evidence_summary()),
                 target
                     .channel_api
@@ -328,7 +331,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
                         )
                     })
                     .transpose()
-                    .expect("planned Patch snapshot should freeze"),
+                    .expect("planned Patch snapshot should freeze")
             )
             .expect("selected API snapshot should be valid"),
         )

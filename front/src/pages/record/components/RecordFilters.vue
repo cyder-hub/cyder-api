@@ -236,7 +236,7 @@ const syncAdvanced = (open: boolean) => {
 const statusOptions = computed(() => rawOptions(["SUCCESS", "ERROR", "CANCELLED"]));
 const operationOptions = computed(() => rawOptions(["GENERATION", "EMBEDDING", "RERANK", "COUNT_TOKENS", "MODELS_LIST"]));
 const protocolOptions = computed(() => rawOptions(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]));
-const channelTypeOptions = computed(() => rawOptions(["OPENAI", "ANTHROPIC", "GEMINI", "VERTEX_AI", "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE"]));
+const channelTypeOptions = computed(() => rawOptions(["OPENAI", "ANTHROPIC", "GEMINI", "DEEPSEEK", "CLINEPASS", "VERTEX_AI", "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE"]));
 const channelApiOptions = computed(() => rawOptions(["responses", "chat_completions", "embeddings", "messages", "generate_content", "count_tokens", "openai_chat", "openai_embeddings", "rerank"]));
 const upstreamProtocolOptions = computed(() => [
   ...protocolOptions.value,

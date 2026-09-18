@@ -94,11 +94,7 @@ fn anthropic_qualitative_reasoning_maps_to_openai_without_injecting_cot() {
         ),
         (json!({"type": "adaptive"}), json!(null), "high"),
         (json!({"type": "disabled"}), json!(null), "none"),
-        (
-            json!({"type": "adaptive"}),
-            json!({"effort": "max"}),
-            "xhigh",
-        ),
+        (json!({"type": "adaptive"}), json!({"effort": "max"}), "max"),
     ] {
         let transformed = transform_request_data(
             &crate::test_transform_context(),

@@ -32,10 +32,13 @@ import type { EditingProviderData } from "../types";
 import type { ProviderDraftChannel } from "../composables/useProviderCheck";
 import ProviderBalanceQueryForm from "./ProviderBalanceQueryForm.vue";
 import ProviderChannelConfigFields from "./ProviderChannelConfigFields.vue";
+import { formatCheckChannelEvidence } from "../composables/providerCheckViewModel";
 import {
   buildChannelConfig,
+  cloneGenerationApiPolicy,
   switchChannelConfigDraft,
   validateChannelConfigDraft,
+  validateGenerationApiPolicy,
   type ChannelConfigValidationIssue,
 } from "../composables/channelContract";
 import {
@@ -104,16 +107,26 @@ const isChannelTypeChange = computed(
 const channelConfigFingerprint = computed(() =>
   JSON.stringify(buildChannelConfig(quickStart, selectedDefinition.value)),
 );
+const channelConnectionFingerprint = computed(() => {
+  const config = buildChannelConfig(quickStart, selectedDefinition.value);
+  return JSON.stringify({ ...config, config: { ...config.config, generation_api_policy: undefined } });
+});
 const channelSwitchPreviewCurrent = computed(
   () =>
     channelSwitchPreview.value !== null &&
-    channelSwitchPreviewFingerprint.value === channelConfigFingerprint.value,
+    channelSwitchPreviewFingerprint.value === channelConnectionFingerprint.value,
 );
 const preview = computed(() =>
   buildProviderBootstrapPreview(quickStart, editingData.value.id ? null : undefined),
 );
 const incompatibleModelImpacts = computed(
-  () => channelSwitchPreview.value?.models.filter((model) => !model.executable) ?? [],
+  () => channelSwitchPreview.value?.models.filter((model) =>
+    !model.executable && (
+      !model.channel_compatible || !model.model_enabled || !editingData.value.is_enabled ||
+      !channelSwitchPreview.value?.generation_policy_switch.issues.length ||
+      !!validateGenerationApiPolicy(quickStart.generation_api_policy, selectedDefinition.value)
+    ),
+  ) ?? [],
 );
 const expectedCredentialLabel = computed(() =>
   t(`providerEditPage.channel.credentials.${selectedDefinition.value.credential_form}`),
@@ -128,7 +141,7 @@ function invalidateChannelPreview(): void {
 
 function handleChannelChange(channelType: ChannelType): void {
   const nextDefinition = requireDefinition(channelType);
-  Object.assign(quickStart, switchChannelConfigDraft(quickStart, nextDefinition));
+  Object.assign(quickStart, switchChannelConfigDraft(quickStart, nextDefinition, selectedDefinition.value));
   invalidateChannelPreview();
 }
 
@@ -140,12 +153,9 @@ watch(
 watch(
   channelConfigFingerprint,
   () => {
-    const issue = validateChannelConfigDraft(quickStart, selectedDefinition.value);
     emit(
       "draftChannelChange",
-      issue
-        ? null
-        : {
+      {
             channel_type: selectedDefinition.value.channel_type,
             channel_config: buildChannelConfig(quickStart, selectedDefinition.value),
           },
@@ -169,13 +179,15 @@ watch(
 async function previewChannelSwitch(): Promise<void> {
   const data = editingData.value;
   if (!data.id || channelSwitchPreviewLoading.value) return;
-  const issue = validateChannelConfigDraft(quickStart, selectedDefinition.value);
+  const issue = validateChannelConfigDraft(quickStart, selectedDefinition.value, false);
   channelValidationIssue.value = issue;
   if (issue) {
     toastController.warn(t(`providerEditPage.channel.validation.${issue.code}`));
     return;
   }
-  const fingerprint = channelConfigFingerprint.value;
+  const fingerprint = channelConnectionFingerprint.value;
+  const requestDraftFingerprint = channelConfigFingerprint.value;
+  const requestRevision = data.revision;
   channelSwitchPreviewLoading.value = true;
   channelSwitchPreviewError.value = null;
   try {
@@ -183,7 +195,8 @@ async function previewChannelSwitch(): Promise<void> {
       data.id,
       buildChannelConfig(quickStart, selectedDefinition.value),
     );
-    if (fingerprint !== channelConfigFingerprint.value) return;
+    if (fingerprint !== channelConnectionFingerprint.value || requestDraftFingerprint !== channelConfigFingerprint.value || requestRevision !== editingData.value.revision) return;
+    quickStart.generation_api_policy = cloneGenerationApiPolicy(result.generation_policy_switch.policy);
     channelSwitchPreview.value = result;
     channelSwitchPreviewFingerprint.value = fingerprint;
   } catch (caught) {
@@ -194,6 +207,11 @@ async function previewChannelSwitch(): Promise<void> {
   } finally {
     channelSwitchPreviewLoading.value = false;
   }
+}
+
+function resetChannelDraft(): void {
+  syncProviderBootstrapFormState(quickStart, requireDefinition(editingData.value.channel_type), editingData.value);
+  invalidateChannelPreview();
 }
 
 watch(
@@ -311,6 +329,11 @@ async function handleBootstrap(saveAndTest: boolean): Promise<void> {
             ? "providerEditPage.alert.bootstrapSaveAndTestSuccess"
             : "providerEditPage.alert.bootstrapSaveSuccess",
         ),
+        response.check_result ? formatCheckChannelEvidence(response.check_result, {
+          channel: t(`providerEditPage.channel.types.${response.check_result.channel_api.channel_type}`),
+          api: t(`providerEditPage.channel.apis.${response.check_result.channel_api.api_id}`),
+          credential: response.created_credential.description || response.created_credential.key_last4,
+        }) : undefined,
       );
     }
   } catch (caught) {
@@ -519,6 +542,13 @@ onBeforeUnmount(() => {
         {{ t("providerEditPage.channel.previewFailed", { error: channelSwitchPreviewError }) }}
       </p>
       <div v-if="channelSwitchPreviewCurrent && channelSwitchPreview" class="space-y-3 border-t border-gray-100 pt-3">
+        <p v-if="channelSwitchPreview.generation_policy_switch.issues.length && validateChannelConfigDraft(quickStart, selectedDefinition)" role="status" class="text-sm text-gray-700">
+          {{ t("providerEditPage.channel.policyConflict") }}
+        </p>
+        <p v-if="channelSwitchPreview.generation_policy_switch.default_reset" class="text-xs text-gray-600">{{ t("providerEditPage.channel.defaultReset") }}</p>
+        <p v-if="channelSwitchPreview.generation_policy_switch.cleared_apis.length" class="text-xs text-gray-600">
+          {{ t("providerEditPage.channel.clearedApis", { apis: channelSwitchPreview.generation_policy_switch.cleared_apis.map((id) => t(`providerEditPage.channel.apis.${id}`)).join(", ") }) }}
+        </p>
         <div class="flex flex-wrap gap-2">
           <Badge variant="secondary">{{ t("providerEditPage.channel.modelsPreserved", { count: channelSwitchPreview.models.length }) }}</Badge>
           <Badge variant="secondary">{{ t("providerEditPage.channel.credentialsPreserved", { count: editingData.provider_credentials.length }) }}</Badge>
@@ -610,6 +640,7 @@ onBeforeUnmount(() => {
     </dl>
 
     <div class="flex flex-col gap-2 border-t border-gray-100 pt-4 sm:flex-row sm:justify-end">
+      <Button v-if="editingData.id" variant="ghost" class="w-full sm:w-auto" :disabled="isSubmitting" @click="resetChannelDraft">{{ t("common.cancel") }}</Button>
       <Button
         v-if="editingData.id"
         class="w-full sm:w-auto"

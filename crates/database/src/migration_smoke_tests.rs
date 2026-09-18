@@ -94,7 +94,7 @@ fn empty_sqlite_target_installs_only_the_channel_baseline_and_restarts() {
             &mut connection,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
         ),
-        1
+        2
     );
     assert_eq!(
         count(
@@ -118,7 +118,7 @@ fn empty_sqlite_target_installs_only_the_channel_baseline_and_restarts() {
             &mut connection,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
         ),
-        1
+        2
     );
 }
 
@@ -317,7 +317,7 @@ fn sqlite_complete_terminal_legacy_schema_upgrades_in_place_and_preserves_unrela
             &mut connection,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
         ),
-        1
+        2
     );
     for (table, expected) in [
         ("api_key", 2),
@@ -502,7 +502,7 @@ fn postgres_channel_loader_installs_restarts_and_preserves_financial_schema() {
         .get_result::<CountRow>(&mut connection)
         .unwrap()
         .count;
-    assert_eq!(count, 1);
+    assert_eq!(count, 2);
     let usd_columns = diesel::sql_query(
         "SELECT COUNT(*) AS count FROM information_schema.columns WHERE table_schema=current_schema()
          AND table_name='cost_analysis_measure_projection'
@@ -570,7 +570,7 @@ fn postgres_complete_terminal_legacy_schema_upgrades_in_place_and_preserves_unre
             &mut connection,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations"
         ),
-        1
+        2
     );
     for (table, expected) in [
         ("api_key", 2),
@@ -675,4 +675,101 @@ fn postgres_missing_constraints_or_disabled_fk_triggers_are_refused() {
         drop(connection);
         TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_schema_test", "postgres");
     }
+}
+
+#[test]
+fn sqlite_increment_foreign_key_failure_rolls_back_schema_markers_and_all_old_values() {
+    #[derive(QueryableByName)]
+    struct TextRow {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        value: String,
+    }
+    let file = |name: &str| {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/r103_upgrade")
+                .join(name),
+        )
+        .unwrap()
+    };
+    let (_temporary, mut connection) = open_test_sqlite_connection("failed-r103-upgrade.sqlite");
+    let preserved_rows = |connection: &mut SqliteConnection, layout: &serde_json::Value| {
+        layout["tables"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(table, entry)| {
+                let columns = entry["columns"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(|column| format!("\"{column}\""))
+                    .collect::<Vec<_>>();
+                let expression = columns
+                    .iter()
+                    .map(|column| format!("quote({column})"))
+                    .collect::<Vec<_>>()
+                    .join(" || ',' || ");
+                let sql = format!(
+                    "SELECT {expression} AS value FROM \"{table}\" ORDER BY {}",
+                    columns.join(",")
+                );
+                (
+                    table.clone(),
+                    diesel::sql_query(sql)
+                        .load::<TextRow>(connection)
+                        .unwrap()
+                        .into_iter()
+                        .map(|row| row.value)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    connection.batch_execute(&file("sqlite_r101.sql")).unwrap();
+    connection.batch_execute("CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP); INSERT INTO __diesel_schema_migrations(version) VALUES('20260916090000');").unwrap();
+    connection
+        .batch_execute(&file("sqlite_success.sql"))
+        .unwrap();
+    // A structurally exact admitted database may still contain a broken old
+    // reference left by an external writer with foreign_keys disabled.
+    connection.batch_execute("PRAGMA foreign_keys=OFF; INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at) VALUES(991,990,1,1,'orphan','orphan',TRUE,TRUE,1); PRAGMA foreign_keys=ON;").unwrap();
+    let layout: serde_json::Value = serde_json::from_str(&file("r101_layout.json")).unwrap();
+    let old_values = preserved_rows(&mut connection, &layout);
+    let catalog = |connection: &mut SqliteConnection| {
+        diesel::sql_query("SELECT type || ':' || name || ':' || coalesce(sql,'') AS value FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name")
+            .load::<TextRow>(connection).unwrap().into_iter().map(|row| row.value).collect::<Vec<_>>()
+    };
+    let old_catalog = catalog(&mut connection);
+    assert!(run_sqlite_migrations(&mut connection).is_err());
+    assert_eq!(
+        old_catalog,
+        catalog(&mut connection),
+        "failed increment must restore the exact original schema"
+    );
+    assert_eq!(
+        old_values,
+        preserved_rows(&mut connection, &layout),
+        "failed increment must not partially rewrite old business facts"
+    );
+    let versions = diesel::sql_query(
+        "SELECT version AS value FROM __diesel_schema_migrations ORDER BY version",
+    )
+    .load::<TextRow>(&mut connection)
+    .unwrap();
+    assert_eq!(
+        versions
+            .iter()
+            .map(|row| row.value.as_str())
+            .collect::<Vec<_>>(),
+        ["20260916090000"]
+    );
+    let foreign_keys =
+        diesel::sql_query("SELECT CAST(foreign_keys AS TEXT) AS value FROM pragma_foreign_keys")
+            .get_result::<TextRow>(&mut connection)
+            .unwrap();
+    assert_eq!(
+        foreign_keys.value, "1",
+        "foreign key enforcement must be restored even after rollback"
+    );
 }

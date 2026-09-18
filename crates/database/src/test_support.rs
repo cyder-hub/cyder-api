@@ -13,7 +13,7 @@ use crate::request_diagnostic::{
 };
 use cyder_domain::{
     enums::{DownstreamProtocol, ExecutionStage, RequestPatchOperation, RequestPatchPlacement},
-    request_evidence::{DiagnosticDetailV4, DiagnosticTimelineError, DiagnosticTimelineV2},
+    request_evidence::{DiagnosticDetailV5, DiagnosticTimelineError, DiagnosticTimelineV3},
 };
 
 use super::{
@@ -286,7 +286,7 @@ impl TestRequestDiagnosticRows {
     pub(crate) fn try_from_terminal_store(
         diagnostic: TestRequestDiagnostic,
     ) -> Result<Self, DiagnosticTimelineError> {
-        let timeline = DiagnosticTimelineV2::decode(
+        let timeline = DiagnosticTimelineV3::decode(
             u32::try_from(diagnostic.payload_schema_version)
                 .map_err(|_| DiagnosticTimelineError::UnsupportedSchemaVersion)?,
             &diagnostic.timeline_payload,
@@ -333,10 +333,10 @@ impl TestRequestDiagnosticRows {
     fn push_detail(
         &mut self,
         event_id: i64,
-        detail: &DiagnosticDetailV4,
+        detail: &DiagnosticDetailV5,
     ) -> Result<(), DiagnosticTimelineError> {
         match detail {
-            DiagnosticDetailV4::ChannelApiSelected(detail) => {
+            DiagnosticDetailV5::ChannelApiSelected(detail) => {
                 self.channel_apis.push(TestRequestDiagnosticChannelApi {
                     event_id,
                     selected: true,
@@ -352,7 +352,7 @@ impl TestRequestDiagnosticRows {
                     protocol_match_count: i64::from(detail.protocol_match_count),
                 });
             }
-            DiagnosticDetailV4::ChannelApiPlanningFailed(detail) => {
+            DiagnosticDetailV5::ChannelApiPlanningFailed(detail) => {
                 self.channel_apis.push(TestRequestDiagnosticChannelApi {
                     event_id,
                     selected: false,
@@ -368,7 +368,7 @@ impl TestRequestDiagnosticRows {
                     protocol_match_count: i64::from(detail.protocol_match_count),
                 });
             }
-            DiagnosticDetailV4::AclAllowed(detail) | DiagnosticDetailV4::AclDenied(detail) => {
+            DiagnosticDetailV5::AclAllowed(detail) | DiagnosticDetailV5::AclDenied(detail) => {
                 self.acls.push(TestRequestDiagnosticAcl {
                     event_id,
                     allowed: matches!(
@@ -381,7 +381,7 @@ impl TestRequestDiagnosticRows {
                     rule_scope: detail.rule_scope.map(|scope| scope.as_str().to_string()),
                 });
             }
-            DiagnosticDetailV4::GovernanceAdmitted => {
+            DiagnosticDetailV5::GovernanceAdmitted => {
                 self.governance.push(TestRequestDiagnosticGovernance {
                     event_id,
                     decision: "ADMITTED".to_string(),
@@ -392,7 +392,7 @@ impl TestRequestDiagnosticRows {
                     failure_kind: None,
                 });
             }
-            DiagnosticDetailV4::GovernanceRejected(detail) => {
+            DiagnosticDetailV5::GovernanceRejected(detail) => {
                 self.governance.push(TestRequestDiagnosticGovernance {
                     event_id,
                     decision: "REJECTED".to_string(),
@@ -403,7 +403,7 @@ impl TestRequestDiagnosticRows {
                     failure_kind: None,
                 });
             }
-            DiagnosticDetailV4::GovernanceFailed(detail) => {
+            DiagnosticDetailV5::GovernanceFailed(detail) => {
                 self.governance.push(TestRequestDiagnosticGovernance {
                     event_id,
                     decision: "FAILED".to_string(),
@@ -414,20 +414,20 @@ impl TestRequestDiagnosticRows {
                     failure_kind: Some(detail.failure.as_str().to_string()),
                 });
             }
-            DiagnosticDetailV4::UsageObservationDegraded(detail) => {
+            DiagnosticDetailV5::UsageObservationDegraded(detail) => {
                 self.usage.push(TestRequestDiagnosticUsage {
                     event_id,
                     reason: detail.reason.as_str().to_string(),
                     affected_fields: i64::from(detail.affected_fields.bits()),
                 });
             }
-            DiagnosticDetailV4::BillingDecision(detail) => {
+            DiagnosticDetailV5::BillingDecision(detail) => {
                 self.billing.push(TestRequestDiagnosticBilling {
                     event_id,
                     reason: detail.reason.as_str().to_string(),
                 });
             }
-            DiagnosticDetailV4::ProviderKeySelected(detail) => {
+            DiagnosticDetailV5::ProviderKeySelected(detail) => {
                 self.provider_keys.push(TestRequestDiagnosticProviderKey {
                     event_id,
                     selected: true,
@@ -437,7 +437,7 @@ impl TestRequestDiagnosticRows {
                     failure_kind: None,
                 });
             }
-            DiagnosticDetailV4::ProviderKeySelectionFailed(detail) => {
+            DiagnosticDetailV5::ProviderKeySelectionFailed(detail) => {
                 self.provider_keys.push(TestRequestDiagnosticProviderKey {
                     event_id,
                     selected: false,
@@ -447,7 +447,7 @@ impl TestRequestDiagnosticRows {
                     failure_kind: Some(detail.failure.as_str().to_string()),
                 });
             }
-            DiagnosticDetailV4::PatchEvaluated(detail) => {
+            DiagnosticDetailV5::PatchEvaluated(detail) => {
                 let (suffix, suffix_truncated, suffix_original_bytes) =
                     optional_text(&detail.suffix)?;
                 self.patch_evaluations
@@ -467,7 +467,7 @@ impl TestRequestDiagnosticRows {
                         failure_kind: detail.failure.map(|failure| failure.as_str().to_string()),
                     });
             }
-            DiagnosticDetailV4::PatchLayer(detail) => {
+            DiagnosticDetailV5::PatchLayer(detail) => {
                 self.patch_layers.push(TestRequestDiagnosticPatchLayer {
                     event_id,
                     variant_id: detail.variant_id,
@@ -479,7 +479,7 @@ impl TestRequestDiagnosticRows {
                     tombstone: detail.tombstone,
                 });
             }
-            DiagnosticDetailV4::PatchRuleApplied(detail) => {
+            DiagnosticDetailV5::PatchRuleApplied(detail) => {
                 self.patch_rules.push(TestRequestDiagnosticPatchRule {
                     event_id,
                     disposition: "APPLIED".to_string(),
@@ -498,7 +498,7 @@ impl TestRequestDiagnosticRows {
                     effective_rule_ordinal: None,
                 });
             }
-            DiagnosticDetailV4::PatchRuleOverridden(detail) => {
+            DiagnosticDetailV5::PatchRuleOverridden(detail) => {
                 self.patch_rules.push(TestRequestDiagnosticPatchRule {
                     event_id,
                     disposition: "OVERRIDDEN".to_string(),
@@ -517,7 +517,7 @@ impl TestRequestDiagnosticRows {
                     effective_rule_ordinal: Some(detail.effective_rule_ordinal),
                 });
             }
-            DiagnosticDetailV4::PatchConflict(detail) => {
+            DiagnosticDetailV5::PatchConflict(detail) => {
                 self.patch_conflicts
                     .push(TestRequestDiagnosticPatchConflict {
                         event_id,
@@ -543,7 +543,7 @@ impl TestRequestDiagnosticRows {
                         target_relation: detail.target_relation.as_str().to_string(),
                     });
             }
-            DiagnosticDetailV4::TransformSegmentSummarized(detail) => {
+            DiagnosticDetailV5::TransformSegmentSummarized(detail) => {
                 self.transform_segments
                     .push(TestRequestDiagnosticTransformSegment {
                         event_id,
@@ -577,7 +577,7 @@ impl TestRequestDiagnosticRows {
                         highest_outcome: evidence_enum(detail.highest_outcome.as_str()),
                     });
             }
-            DiagnosticDetailV4::TransformIssueGrouped(detail) => {
+            DiagnosticDetailV5::TransformIssueGrouped(detail) => {
                 self.transform_issues
                     .push(TestRequestDiagnosticTransformIssue {
                         event_id,
@@ -594,7 +594,7 @@ impl TestRequestDiagnosticRows {
                             .map(|origin| evidence_enum(origin.as_str())),
                     });
             }
-            DiagnosticDetailV4::CollectionTruncated(detail) => {
+            DiagnosticDetailV5::CollectionTruncated(detail) => {
                 self.truncations.push(TestRequestDiagnosticTruncation {
                     event_id,
                     event_limit: i64::from(detail.limit),
@@ -1340,27 +1340,27 @@ mod current_diagnostic_view_tests {
     use super::*;
     use cyder_domain::{
         channel::{ApiRequestContractId, ChannelApiId, ChannelType},
-        request_evidence::{DiagnosticCollectorV4, RequestRecordId},
+        request_evidence::{DiagnosticCollectorV5, RequestRecordId},
     };
 
     #[test]
-    fn timeline2_views_preserve_frozen_channel_and_patch_contract_without_source() {
+    fn timeline3_views_preserve_frozen_channel_and_patch_contract_without_source() {
         let id = RequestRecordId::parse("cbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c").unwrap();
-        let timeline = DiagnosticTimelineV2::from_final_events(
+        let timeline = DiagnosticTimelineV3::from_final_events(
             id.clone(),
-            DiagnosticCollectorV4::full_contract_for_test(id, "safe.target").into_events(),
+            DiagnosticCollectorV5::full_contract_for_test(id, "safe.target").into_events(),
         )
         .unwrap();
         let rows = TestRequestDiagnosticRows::try_from_terminal_store(TestRequestDiagnostic {
             request_record_id: 7,
-            payload_schema_version: 2,
+            payload_schema_version: 3,
             timeline_payload: timeline.canonical_payload().to_owned(),
         })
         .unwrap();
         assert!(
             rows.events
                 .iter()
-                .all(|event| event.event_schema_version == 4)
+                .all(|event| event.event_schema_version == 5)
         );
         let selected = rows.channel_apis.iter().find(|api| api.selected).unwrap();
         let identity = selected.identity.unwrap();
@@ -1382,31 +1382,36 @@ mod current_diagnostic_view_tests {
     fn failed_api_plan_view_has_no_invented_selected_identity() {
         use cyder_domain::{
             enums::RequestOperation,
-            request_evidence::{ChannelApiPlanningFailedDetailV2, ChannelApiPlanningFailureV2},
+            request_evidence::{ChannelApiPlanningFailedDetailV3, ChannelApiPlanningFailureV2},
         };
         let id = RequestRecordId::parse("dbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c").unwrap();
-        let mut collector = DiagnosticCollectorV4::new(id.clone());
+        let mut collector = DiagnosticCollectorV5::new(id.clone());
         collector
             .try_record(
                 ExecutionStage::Capability,
                 1,
-                DiagnosticDetailV4::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV2 {
+                DiagnosticDetailV5::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV3 {
+                    generation_planning_failure: Some(cyder_domain::request_evidence::FrozenGenerationPlanningFailure::try_from(cyder_domain::request_evidence::FrozenGenerationPlanningFailureInput {
+                        policy: cyder_domain::request_evidence::FrozenGenerationApiPolicy::capture(1, 11, ChannelType::Openai, cyder_domain::channel::GenerationApiPolicy::initial(ChannelType::Openai)).unwrap(),
+                        model_id: 2, model_version_id: 22, downstream_protocol: DownstreamProtocol::Openai,
+                        candidates: ChannelType::Openai.generation_api_priority().iter().map(|&api_id| cyder_domain::request_evidence::GenerationCandidateEvidence { api_id, disposition: cyder_domain::request_evidence::GenerationCandidateDisposition::Excluded { reason: cyder_domain::request_evidence::GenerationCandidateExclusion::SemanticRejected } }).collect(),
+                    }).unwrap()),
                     provider_id: 1,
                     channel_type: ChannelType::Openai,
                     operation: RequestOperation::Generation,
                     downstream_protocol: DownstreamProtocol::Openai,
                     failure: ChannelApiPlanningFailureV2::NoLegalApi,
-                    total_count: 3,
+                    total_count: 2,
                     eligible_count: 0,
                     protocol_match_count: 0,
                 }),
             )
             .unwrap();
         let timeline =
-            DiagnosticTimelineV2::from_final_events(id, collector.into_events()).unwrap();
+            DiagnosticTimelineV3::from_final_events(id, collector.into_events()).unwrap();
         let rows = TestRequestDiagnosticRows::try_from_terminal_store(TestRequestDiagnostic {
             request_record_id: 7,
-            payload_schema_version: 2,
+            payload_schema_version: 3,
             timeline_payload: timeline.canonical_payload().to_owned(),
         })
         .unwrap();

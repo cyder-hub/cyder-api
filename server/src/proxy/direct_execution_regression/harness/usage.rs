@@ -196,6 +196,29 @@ async fn configure_metered_ready_router_with_fixtures(
     fx_base_currency: &str,
     fx_quote_currency: &str,
 ) -> cyder_database::credit_account::CreditAccountSnapshot {
+    configure_metered_ready_router_with_request_price(
+        router, rate_currency, fx_base_currency, fx_quote_currency, None,
+    ).await
+}
+
+async fn configure_metered_ready_router_with_request_price(
+    router: &RouterFixture,
+    rate_currency: &str,
+    fx_base_currency: &str,
+    fx_quote_currency: &str,
+    request_price_picos: Option<i64>,
+) -> cyder_database::credit_account::CreditAccountSnapshot {
+    configure_metered_ready_router_with_image_price(router, rate_currency, fx_base_currency, fx_quote_currency, request_price_picos, None).await
+}
+
+async fn configure_metered_ready_router_with_image_price(
+    router: &RouterFixture,
+    rate_currency: &str,
+    fx_base_currency: &str,
+    fx_quote_currency: &str,
+    request_price_picos: Option<i64>,
+    image_price_picos: Option<i64>,
+) -> cyder_database::credit_account::CreditAccountSnapshot {
     let account = CreditAccountRepository::load_by_api_key(
         &router.app_state.database(),
         router.downstream_api_key_id,
@@ -266,6 +289,18 @@ async fn configure_metered_ready_router_with_fixtures(
                             pricing_quantity: 1,
                             charge_trigger: None,
                         })
+                        .chain(request_price_picos.map(|amount_picos| PriceItemV1 {
+                            meter: UsageMeter::RequestCount,
+                            amount_picos,
+                            pricing_quantity: 1,
+                            charge_trigger: Some(cyder_domain::cost::rate_card::ChargeTrigger::UpstreamSuccess),
+                        }))
+                        .chain(image_price_picos.map(|amount_picos| PriceItemV1 {
+                            meter: UsageMeter::ImageInputCount,
+                            amount_picos,
+                            pricing_quantity: 1,
+                            charge_trigger: None,
+                        }))
                         .collect(),
                     },
                     tiers: Vec::new(),
@@ -569,7 +604,7 @@ fn advanced_responses_cell_request(
         }
         (DownstreamProtocol::Anthropic, ResponsesAdvancedCellCapability::Reasoning) => {
             request["thinking"] = json!({"type":"adaptive"});
-            request["output_config"] = json!({"effort":"max"});
+            request["output_config"] = json!({"effort":"high"});
         }
         (DownstreamProtocol::Gemini, ResponsesAdvancedCellCapability::Reasoning) => {
             request["generationConfig"]["thinkingConfig"] =
@@ -679,11 +714,11 @@ fn assert_responses_advanced_cell(
         );
 
         let response = router.send(&fixture, false, &request).await;
-        assert_eq!(
-            response.status(),
-            StatusCode::OK,
-            "{protocol:?}/{capability:?}"
-        );
+        if response.status() != StatusCode::OK {
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            panic!("{protocol:?}/{capability:?}: HTTP {status}: {}", String::from_utf8_lossy(&body));
+        }
         assert_no_public_transform_diagnostics(&response);
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await

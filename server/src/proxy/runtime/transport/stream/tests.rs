@@ -1,5 +1,5 @@
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ArtifactFailureCodeV4, DiagnosticDetailV4, TransformOutcomeKind,
+    ApiKeySnapshot, ArtifactFailureCodeV4, DiagnosticDetailV5, TransformOutcomeKind,
     TransformReasonCode, TransformSegmentV3, normalize_url,
 };
 use std::{cell::Cell, sync::Arc, time::Duration};
@@ -383,7 +383,7 @@ fn terminal_failure_snapshot_adds_missing_control_once_and_never_double_counts_a
         )
         .expect("generated terminal failure should project")
         .iter()
-        .any(|detail| matches!(detail, DiagnosticDetailV4::TransformIssueGrouped(_)))
+        .any(|detail| matches!(detail, DiagnosticDetailV5::TransformIssueGrouped(_)))
     );
 
     let mut absorbed = StreamTransformer::new(
@@ -450,7 +450,7 @@ fn late_stream_control_fact_survives_internal_fact_limit_without_recount() {
     assert_eq!(details.len(), 2, "frame count must not determine row count");
     assert!(details.iter().any(|detail| matches!(
         detail,
-        DiagnosticDetailV4::TransformIssueGrouped(issue)
+        DiagnosticDetailV5::TransformIssueGrouped(issue)
             if issue.failure_origin == Some(aggregate.origin)
     )));
 }

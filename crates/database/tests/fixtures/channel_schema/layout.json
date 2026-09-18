@@ -1,8 +1,8 @@
 {
-  "schema_contract_version": 1,
+  "schema_contract_version": 2,
   "baseline": "2026-09-16-090000_r101_channel_baseline",
   "table_count": 50,
-  "column_count": 589,
+  "column_count": 595,
   "max_columns": 31,
   "tables": {
     "api_key": {
@@ -774,7 +774,13 @@
         "actual_upstream_method": "Nullable<Text>",
         "actual_upstream_url": "Nullable<Text>",
         "actual_upstream_url_truncated": "Nullable<Bool>",
-        "actual_upstream_url_original_bytes": "Nullable<Int8>"
+        "actual_upstream_url_original_bytes": "Nullable<Int8>",
+        "generation_api_policy_schema_version": "Nullable<Int4>",
+        "generation_api_policy_payload": "Nullable<Text>",
+        "generation_api_policy_sha256": "Nullable<Binary>",
+        "generation_selection_schema_version": "Nullable<Int4>",
+        "generation_selection_payload": "Nullable<Text>",
+        "generation_selection_sha256": "Nullable<Binary>"
       }
     },
     "request_diagnostic": {
@@ -958,5 +964,8 @@
         "known_token_lower_bound": "Int8"
       }
     }
-  }
+  },
+  "increments": [
+    "2026-09-18-090000_r103_channel_policy"
+  ]
 }

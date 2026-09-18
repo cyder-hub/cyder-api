@@ -28,8 +28,8 @@ use cyder_domain::usage::{
 use cyder_transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
-    ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV4,
-    DiagnosticDetailV4, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeValidationError,
+    ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV5,
+    DiagnosticDetailV5, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeValidationError,
     EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
     FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot, PatchConflictDetailV2,
     PatchEvaluatedDetailV2, PatchLayerDetailV2, PatchRuleAppliedDetailV2,
@@ -114,7 +114,7 @@ struct RequestEvidenceDraft {
     usd_dispatch_frozen: bool,
     usd_fx: Option<UsdFxSnapshot>,
     usd_fx_lookup_failed: bool,
-    diagnostics: DiagnosticCollectorV4,
+    diagnostics: DiagnosticCollectorV5,
 }
 
 fn build_usd_initial_capture(
@@ -282,7 +282,7 @@ impl RequestEvidenceHandle {
     ) -> Result<Self, RequestRecordValidationError> {
         debug_assert_eq!(start.request_id, start.observation.request_id());
         let request_id = RequestRecordId::parse(start.request_id)?;
-        let diagnostics = DiagnosticCollectorV4::new(request_id.clone());
+        let diagnostics = DiagnosticCollectorV5::new(request_id.clone());
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
                 terminal: AtomicBool::new(false),
@@ -613,11 +613,7 @@ impl RequestEvidenceHandle {
             .as_ref()
             .and_then(|target| target.channel_api.as_ref())
             .and_then(|channel_api| {
-                UsageProducerProfile::for_request(
-                    channel_api.identity().request_contract().wire_protocol(),
-                    draft.operation,
-                )
-                .ok()
+                UsageProducerProfile::for_channel_api(&channel_api.identity().api()).ok()
             });
         if expected_profile != Some(profile) {
             return Ok(false);
@@ -721,64 +717,7 @@ impl RequestEvidenceHandle {
         &self,
         observed: &UsageObservation,
     ) -> Result<bool, UsageDomainError> {
-        let replace_snapshot = matches!(
-            observed.profile(),
-            UsageProducerProfile::ResponsesGeneration
-                | UsageProducerProfile::AnthropicGeneration
-                | UsageProducerProfile::GeminiGeneration
-        );
-        self.mutate_usage_observation(|current| {
-            if current.profile() != observed.profile() {
-                return Err(UsageDomainError::ProducerProfileMismatch {
-                    expected: current.profile(),
-                    observed: observed.profile(),
-                });
-            }
-            for meter in UsageMeter::ALL {
-                if let UsageValue::Known { quantity, source } = observed.meters().get(meter) {
-                    if replace_snapshot {
-                        replace_snapshot_field(
-                            current,
-                            UsageField::Meter(meter),
-                            quantity.get(),
-                            source,
-                        )?;
-                    } else {
-                        merge_observed_field(
-                            current,
-                            UsageField::Meter(meter),
-                            quantity.get(),
-                            source,
-                        )?;
-                    }
-                }
-            }
-            for detail in UsageDetail::ALL {
-                if let UsageValue::Known { quantity, source } = observed.details().get(detail) {
-                    if replace_snapshot {
-                        replace_snapshot_field(
-                            current,
-                            UsageField::Detail(detail),
-                            quantity.get(),
-                            source,
-                        )?;
-                    } else {
-                        merge_observed_field(
-                            current,
-                            UsageField::Detail(detail),
-                            quantity.get(),
-                            source,
-                        )?;
-                    }
-                }
-            }
-            for issue in observed.issues() {
-                for field in issue.affected_fields.fields() {
-                    current.degrade(field, issue.reason)?;
-                }
-            }
-            Ok(())
-        })
+        self.mutate_usage_observation(|current| merge_usage_observation(current, observed))
     }
 
     fn mutate_usage_observation(
@@ -852,7 +791,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn record_diagnostic(
         &self,
         stage: ExecutionStage,
-        detail: DiagnosticDetailV4,
+        detail: DiagnosticDetailV5,
     ) -> Result<bool, DiagnosticValidationError> {
         if self.is_terminal() {
             return Ok(false);
@@ -900,13 +839,13 @@ impl RequestEvidenceHandle {
         draft.diagnostics.try_record(
             ExecutionStage::Patch,
             occurred_after_ms,
-            DiagnosticDetailV4::PatchEvaluated(evaluation),
+            DiagnosticDetailV5::PatchEvaluated(evaluation),
         )?;
         for layer in layers {
             draft.diagnostics.try_record(
                 ExecutionStage::Patch,
                 occurred_after_ms,
-                DiagnosticDetailV4::PatchLayer(layer),
+                DiagnosticDetailV5::PatchLayer(layer),
             )?;
         }
         draft.diagnostics.record_patch_details(
@@ -1198,7 +1137,7 @@ impl RequestEvidenceHandle {
                         .try_record(
                             terminal_stage,
                             total_duration_ms,
-                            DiagnosticDetailV4::UsageObservationDegraded(
+                            DiagnosticDetailV5::UsageObservationDegraded(
                                 super::UsageObservationDegradedDetailV1 {
                                     reason: issue.reason,
                                     affected_fields: issue.affected_fields,
@@ -1244,7 +1183,7 @@ impl RequestEvidenceHandle {
                 .try_record(
                     terminal_stage,
                     total_duration_ms,
-                    DiagnosticDetailV4::BillingDecision(BillingDecisionDetailV1 {
+                    DiagnosticDetailV5::BillingDecision(BillingDecisionDetailV1 {
                         reason: BillingDiagnosticReasonV1::SettlementUnknown,
                     }),
                 )
@@ -1448,6 +1387,57 @@ fn evidence_upstream_protocol(
         .as_ref()
         .and_then(|target| target.channel_api.as_ref())
         .map(|channel_api| channel_api.identity().request_contract().wire_protocol())
+}
+
+fn merge_usage_observation(
+    current: &mut UsageObservation,
+    observed: &UsageObservation,
+) -> Result<(), UsageDomainError> {
+    let replace_snapshot = matches!(
+        observed.profile(),
+        UsageProducerProfile::ResponsesGeneration
+            | UsageProducerProfile::AnthropicGeneration
+            | UsageProducerProfile::GeminiGeneration
+            | UsageProducerProfile::DeepseekChatGeneration
+            | UsageProducerProfile::DeepseekResponsesGeneration
+            | UsageProducerProfile::DeepseekMessagesGeneration
+            | UsageProducerProfile::ClinepassChatGeneration
+    );
+    if current.profile() != observed.profile() {
+        return Err(UsageDomainError::ProducerProfileMismatch {
+            expected: current.profile(),
+            observed: observed.profile(),
+        });
+    }
+    for meter in UsageMeter::ALL {
+        if let UsageValue::Known { quantity, source } = observed.meters().get(meter) {
+            if replace_snapshot {
+                replace_snapshot_field(current, UsageField::Meter(meter), quantity.get(), source)?;
+            } else {
+                merge_observed_field(current, UsageField::Meter(meter), quantity.get(), source)?;
+            }
+        }
+    }
+    for detail in UsageDetail::ALL {
+        if let UsageValue::Known { quantity, source } = observed.details().get(detail) {
+            if replace_snapshot {
+                replace_snapshot_field(
+                    current,
+                    UsageField::Detail(detail),
+                    quantity.get(),
+                    source,
+                )?;
+            } else {
+                merge_observed_field(current, UsageField::Detail(detail), quantity.get(), source)?;
+            }
+        }
+    }
+    for issue in observed.issues() {
+        for field in issue.affected_fields.fields() {
+            current.degrade(field, issue.reason)?;
+        }
+    }
+    Ok(())
 }
 
 fn merge_observed_field(

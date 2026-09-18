@@ -185,10 +185,13 @@ pub(in crate::proxy) async fn materialize_generation_request(
         .map_err(|error| patch_validation_error(error.path, error.reason))?;
     apply_upstream_accept_encoding(&mut headers, is_stream);
     let upstream_protocol = channel_target.upstream_protocol();
-    let input_image_count = materialized_input_image_count(upstream_protocol, &body)?;
-    let usage_profile =
-        UsageProducerProfile::for_request(upstream_protocol, RequestOperation::Generation)
-            .map_err(|error| usage_profile_error(error.to_string()))?;
+    let input_image_count = cyder_transform::materialized_channel_input_image_count(
+        &body,
+        &target.channel_api.identity(),
+    )
+    .map_err(|error| usage_profile_error(error.to_string()))?;
+    let usage_profile = UsageProducerProfile::for_channel_api(&target.channel_api.identity())
+        .map_err(|error| usage_profile_error(error.to_string()))?;
     Ok(MaterializedRequest {
         final_url: url.to_string(),
         final_headers: headers,
@@ -254,9 +257,8 @@ pub(in crate::proxy) async fn materialize_utility_request(
     );
     apply_upstream_accept_encoding(&mut headers, false);
     let upstream_protocol = channel_target.upstream_protocol();
-    let usage_profile =
-        UsageProducerProfile::for_request(upstream_protocol, operation.request_operation)
-            .map_err(|error| usage_profile_error(error.to_string()))?;
+    let usage_profile = UsageProducerProfile::for_channel_api(&target.channel_api.identity())
+        .map_err(|error| usage_profile_error(error.to_string()))?;
     let input_image_count = materialized_input_image_count(upstream_protocol, &data)?;
     Ok(MaterializedRequest {
         final_url: channel_target.url().to_string(),

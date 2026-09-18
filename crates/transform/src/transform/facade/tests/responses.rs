@@ -30,7 +30,7 @@ fn qualitative_reasoning_controls_from_all_public_wires_reach_responses_with_exp
             "high",
         ),
         (json!({"type":"disabled"}), json!(null), "none"),
-        (json!({"type":"adaptive"}), json!({"effort":"max"}), "xhigh"),
+        (json!({"type":"adaptive"}), json!({"effort":"max"}), "max"),
     ] {
         let anthropic = transform_request_data(
             &crate::test_transform_context(),

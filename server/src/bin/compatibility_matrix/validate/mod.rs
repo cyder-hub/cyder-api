@@ -36,6 +36,7 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_transform_runtime_contract(&matrix.transform_runtime_contract, &evidence)?;
     validate_channel_contract(&matrix.channel_contract, &evidence)?;
     validate_channels(&matrix.channels)?;
+    validate_r103_contract(&matrix.r103_contract, &matrix.channel_generation_cells, &evidence)?;
     validate_usage_fact_contract(&matrix.usage_fact_contract, &evidence)?;
     validate_routes(&matrix.routes)?;
     validate_generation_cells(&matrix.generation_cells, &evidence)?;
@@ -190,3 +191,5 @@ include!("evidence.rs");
 include!("contracts.rs");
 include!("generation.rs");
 include!("utilities.rs");
+
+include!("r103.rs");

@@ -97,6 +97,9 @@ const fieldValue = (detailField: DiagnosticFieldPresentation) => {
   if (detailField.enumValue) {
     return t(`recordPage.diagnostics.enum.${detailField.value}`);
   }
+  if (detailField.enumValues && Array.isArray(detailField.value)) {
+    return detailField.value.map((value) => t(`recordPage.diagnostics.enum.${value}`)).join(", ");
+  }
   return String(detailField.value);
 };
 </script>

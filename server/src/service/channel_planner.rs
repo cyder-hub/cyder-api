@@ -2,7 +2,10 @@ use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiIdentity, ChannelRulesVersion},
     enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
     request_evidence::{
-        ChannelApiPlanningFailureV2, ChannelApiSelectionReason, TransformFailureOrigin,
+        ChannelApiPlanningFailureV2, ChannelApiSelectionReason, FrozenGenerationApiPolicy,
+        FrozenGenerationPlanningFailure, FrozenGenerationPlanningFailureInput,
+        FrozenGenerationSelection, GenerationCandidateDisposition, GenerationCandidateEvidence,
+        GenerationCandidateExclusion, GenerationCandidateLoss, TransformFailureOrigin,
         TransformReasonCode, TransformSemanticUnit,
     },
     request_patch::RequestPatchEvaluation,
@@ -75,6 +78,8 @@ pub struct ChannelPlanningCounts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelCandidateDisposition {
     Eligible,
+    Disabled,
+    StreamingUnsupported,
     UnsupportedOperation,
     CredentialUnavailable,
     InvalidPatch,
@@ -99,13 +104,12 @@ pub struct ChannelPlanningError {
     pub trace: Vec<ChannelCandidateTrace>,
     pub transform_failure: Option<(ChannelApiIdentity, TransformFailure)>,
     pub request_patch_failure: Option<RequestPatchEvaluation>,
+    pub generation_planning_failure: Option<FrozenGenerationPlanningFailure>,
 }
 
 struct EligibleCandidate {
     identity: ChannelApiIdentity,
     request_contract: ApiRequestContractId,
-    loss_level: GenerationLossLevel,
-    is_default_generation: bool,
     request_patch: Option<RequestPatchEvaluation>,
     generation_assessment: Option<GenerationRequestAssessment>,
     generation_summary: Option<TransformOutcomeSummary>,
@@ -113,7 +117,7 @@ struct EligibleCandidate {
 
 /// A body-independent answer to “which channel APIs could serve this operation?”.
 /// It deliberately carries no winner: request-aware planning must still prove
-/// semantic legality and rank loss before selecting one API.
+/// semantic legality before selecting one API from the frozen instance policy.
 #[derive(Debug, Clone)]
 pub struct StaticChannelApiCandidate {
     pub identity: ChannelApiIdentity,
@@ -205,7 +209,22 @@ pub fn evaluate_static_channel_apis(
     let mut saw_invalid_patch = false;
     let mut request_patch_failure: Option<RequestPatchEvaluation> = None;
     for (index, api) in definition.apis.iter().enumerate() {
-        if api.operation != input.operation || (input.is_stream && !api.supports_streaming) {
+        if api.operation != input.operation {
+            continue;
+        }
+        if api.operation == RequestOperation::Generation
+            && input
+                .provider
+                .channel_config
+                .generation_api_policy()
+                .disabled_apis()
+                .contains(&api.id)
+        {
+            trace[index].disposition = ChannelCandidateDisposition::Disabled;
+            continue;
+        }
+        if input.is_stream && !api.supports_streaming {
+            trace[index].disposition = ChannelCandidateDisposition::StreamingUnsupported;
             continue;
         }
         let identity = ChannelApiIdentity {
@@ -277,6 +296,8 @@ pub fn evaluate_static_channel_apis(
 /// Immutable request-aware API choice. It contains the one transform proof and
 /// one Patch plan for the selected API, never the rejected candidate bodies.
 pub struct ChannelApiPlan {
+    generation_api_policy: FrozenGenerationApiPolicy,
+    generation_selection: Option<FrozenGenerationSelection>,
     identity: ChannelApiIdentity,
     request_contract: ApiRequestContractId,
     rules_version: ChannelRulesVersion,
@@ -305,6 +326,13 @@ impl std::fmt::Debug for ChannelApiPlan {
 }
 
 impl ChannelApiPlan {
+    pub fn generation_api_policy(&self) -> &FrozenGenerationApiPolicy {
+        &self.generation_api_policy
+    }
+    pub fn generation_selection(&self) -> Option<&FrozenGenerationSelection> {
+        self.generation_selection.as_ref()
+    }
+
     pub const fn identity(&self) -> ChannelApiIdentity {
         self.identity
     }
@@ -364,7 +392,15 @@ pub fn plan_channel_api(
     input: ChannelPlanningInput<'_>,
 ) -> Result<ChannelApiPlan, ChannelPlanningError> {
     let definition = input.provider.channel_type.definition();
-    let total_count = count(definition.apis.len());
+    let total_count = count(if input.operation == RequestOperation::Generation {
+        definition
+            .apis
+            .iter()
+            .filter(|api| api.operation == RequestOperation::Generation)
+            .count()
+    } else {
+        definition.apis.len()
+    });
     let fail = |failure,
                 trace: Vec<ChannelCandidateTrace>,
                 eligible_count,
@@ -372,7 +408,48 @@ pub fn plan_channel_api(
                 credentials,
                 transform_failure,
                 request_patch_failure| {
+        let generation_planning_failure = if input.operation == RequestOperation::Generation
+            && matches!(
+                failure,
+                ChannelPlanningFailure::NoLegalApi
+                    | ChannelPlanningFailure::InvalidPatch
+                    | ChannelPlanningFailure::UnsupportedControlField
+                    | ChannelPlanningFailure::CriticalSemanticMismatch
+                    | ChannelPlanningFailure::UnsupportedRequestContract
+            )
+            && trace
+                .iter()
+                .filter(|candidate| {
+                    candidate.request_contract.operation() == RequestOperation::Generation
+                })
+                .all(|candidate| candidate.disposition != ChannelCandidateDisposition::Eligible)
+        {
+            FrozenGenerationApiPolicy::capture(
+                input.provider.id,
+                input.provider.version_id,
+                input.provider.channel_type,
+                input
+                    .provider
+                    .channel_config
+                    .generation_api_policy()
+                    .clone(),
+            )
+            .ok()
+            .and_then(|policy| {
+                FrozenGenerationPlanningFailure::try_from(FrozenGenerationPlanningFailureInput {
+                    policy,
+                    model_id: input.model.id,
+                    model_version_id: input.model.version_id,
+                    downstream_protocol: input.downstream_protocol,
+                    candidates: generation_candidates(&trace),
+                })
+                .ok()
+            })
+        } else {
+            None
+        };
         Err(ChannelPlanningError {
+            generation_planning_failure,
             failure,
             counts: ChannelPlanningCounts {
                 total_count,
@@ -489,12 +566,6 @@ pub fn plan_channel_api(
         eligible.push(EligibleCandidate {
             identity: candidate.identity,
             request_contract: candidate.request_contract,
-            loss_level,
-            is_default_generation: candidate
-                .identity
-                .definition()
-                .expect("static candidate definition is valid")
-                .is_default_generation,
             request_patch: candidate.request_patch,
             generation_assessment: assessment,
             generation_summary,
@@ -526,21 +597,70 @@ pub fn plan_channel_api(
             .filter(|candidate| candidate.request_contract.wire_protocol() == desired_wire)
             .count(),
     );
-    let (selected_index, selection_reason) =
-        select_candidate(&eligible, desired_wire).map_err(|_| ChannelPlanningError {
-            failure: ChannelPlanningFailure::AmbiguousApi,
-            counts: ChannelPlanningCounts {
-                total_count,
+    let invariant_error = || ChannelPlanningError {
+        generation_planning_failure: None,
+        failure: ChannelPlanningFailure::InstanceUnavailable,
+        counts: ChannelPlanningCounts {
+            total_count,
+            eligible_count,
+            protocol_match_count,
+            compatible_credential_count,
+        },
+        trace: trace.clone(),
+        transform_failure: None,
+        request_patch_failure: None,
+    };
+    let generation_api_policy = FrozenGenerationApiPolicy::capture(
+        input.provider.id,
+        input.provider.version_id,
+        input.provider.channel_type,
+        input
+            .provider
+            .channel_config
+            .generation_api_policy()
+            .clone(),
+    )
+    .map_err(|_| invariant_error())?;
+    let generation_selection = if input.operation == RequestOperation::Generation {
+        Some(
+            FrozenGenerationSelection::try_new(
+                generation_api_policy.clone(),
+                input.model.id,
+                input.model.version_id,
+                input.downstream_protocol,
+                generation_candidates(&trace),
+            )
+            .map_err(|_| invariant_error())?,
+        )
+    } else {
+        None
+    };
+    let (selected_index, selection_reason) = if let Some(proof) = &generation_selection {
+        (
+            eligible
+                .iter()
+                .position(|candidate| candidate.identity.api_id == proof.selected_api())
+                .ok_or_else(invariant_error)?,
+            proof.selection_reason().into(),
+        )
+    } else {
+        if eligible.len() != 1 {
+            return fail(
+                ChannelPlanningFailure::AmbiguousApi,
+                trace,
                 eligible_count,
                 protocol_match_count,
                 compatible_credential_count,
-            },
-            trace: trace.clone(),
-            transform_failure: None,
-            request_patch_failure: None,
-        })?;
+                None,
+                None,
+            );
+        }
+        (0, ChannelApiSelectionReason::OnlyLegalApi)
+    };
     let selected = eligible.swap_remove(selected_index);
     Ok(ChannelApiPlan {
+        generation_api_policy,
+        generation_selection,
         identity: selected.identity,
         request_contract: selected.request_contract,
         rules_version: static_set.rules_version,
@@ -558,51 +678,47 @@ pub fn plan_channel_api(
     })
 }
 
-fn select_candidate(
-    candidates: &[EligibleCandidate],
-    desired_wire: UpstreamProtocol,
-) -> Result<(usize, ChannelApiSelectionReason), ()> {
-    if candidates.len() == 1 {
-        return Ok((0, ChannelApiSelectionReason::OnlyLegalApi));
-    }
-    let best_loss = candidates
+fn generation_candidates(trace: &[ChannelCandidateTrace]) -> Vec<GenerationCandidateEvidence> {
+    trace
         .iter()
-        .map(|candidate| candidate.loss_level)
-        .min()
-        .ok_or(())?;
-    let loss_winners = candidates
-        .iter()
-        .enumerate()
-        .filter(|(_, candidate)| candidate.loss_level == best_loss)
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    if loss_winners.len() == 1 {
-        return Ok((loss_winners[0], ChannelApiSelectionReason::LowestLoss));
-    }
-    let protocol_winners = loss_winners
-        .iter()
-        .copied()
-        .filter(|index| candidates[*index].request_contract.wire_protocol() == desired_wire)
-        .collect::<Vec<_>>();
-    if protocol_winners.len() == 1 {
-        return Ok((
-            protocol_winners[0],
-            ChannelApiSelectionReason::ProtocolMatch,
-        ));
-    }
-    let finalists = if protocol_winners.is_empty() {
-        loss_winners
-    } else {
-        protocol_winners
-    };
-    let defaults = finalists
-        .into_iter()
-        .filter(|index| candidates[*index].is_default_generation)
-        .collect::<Vec<_>>();
-    match defaults.as_slice() {
-        [index] => Ok((*index, ChannelApiSelectionReason::ChannelDefault)),
-        _ => Err(()),
-    }
+        .filter(|candidate| candidate.request_contract.operation() == RequestOperation::Generation)
+        .map(|candidate| {
+            let disposition = match candidate.disposition {
+                ChannelCandidateDisposition::Eligible => GenerationCandidateDisposition::Eligible {
+                    loss: match candidate
+                        .loss_level
+                        .expect("generation eligibility requires assessment")
+                    {
+                        GenerationLossLevel::Lossless => GenerationCandidateLoss::Lossless,
+                        GenerationLossLevel::ControlledMinor => {
+                            GenerationCandidateLoss::ControlledMinor
+                        }
+                    },
+                },
+                other => GenerationCandidateDisposition::Excluded {
+                    reason: match other {
+                        ChannelCandidateDisposition::Disabled => {
+                            GenerationCandidateExclusion::Disabled
+                        }
+                        ChannelCandidateDisposition::StreamingUnsupported => {
+                            GenerationCandidateExclusion::StreamingUnsupported
+                        }
+                        ChannelCandidateDisposition::InvalidPatch => {
+                            GenerationCandidateExclusion::PatchContractMismatch
+                        }
+                        ChannelCandidateDisposition::SemanticRejected => {
+                            GenerationCandidateExclusion::SemanticRejected
+                        }
+                        _ => GenerationCandidateExclusion::UnsupportedOperation,
+                    },
+                },
+            };
+            GenerationCandidateEvidence {
+                api_id: candidate.api.api_id,
+                disposition,
+            }
+        })
+        .collect()
 }
 
 fn classify_transform_failures(failures: &[TransformFailure]) -> ChannelPlanningFailure {

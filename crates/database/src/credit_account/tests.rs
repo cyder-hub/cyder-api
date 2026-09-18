@@ -98,7 +98,7 @@ async fn insert_current_rated_request(
         },
         enums::ModelKind,
         request_evidence::{
-            EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, RequestRecord, RequestTiming,
+            EvidenceEnvelopeV16, EvidenceEnvelopeV16Input, RequestRecord, RequestTiming,
             RequestTimingInput, build_initial_cost_fact,
         },
         usage::{UsageFact, UsageFinality, UsageMeter, UsageObservation, UsageProducerProfile},
@@ -200,7 +200,7 @@ async fn insert_current_rated_request(
         cost.as_ref().unwrap().calculated().unwrap().amount_picos,
         amount_picos
     );
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact: Some(usage),
         billing_context: None,

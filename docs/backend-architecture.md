@@ -78,7 +78,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
 | `crates/database/src/cost_usd` | Immutable `cost_usd_fact` and `request_record_usd_initial` persistence, historical USD backfill run state, keyset-bounded batches, FX/CostFact identity checks, and dual-backend transaction boundaries |
-| `crates/database/migrations` | One R10.1 terminal development baseline for each of SQLite and PostgreSQL; startup accepts only an empty target or that exact baseline and rejects old, unknown, or partial histories before writes |
+| `crates/database/migrations` | Paired R10.1 terminal baselines and the ordered R10.3 policy increment; startup installs an empty target, upgrades the exact supported terminal legacy/R10.1 inputs transactionally, and refuses unknown or partial histories before writes |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -152,9 +152,9 @@ rejects old, unknown, or partial schemas before writing.
    remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
-   at most one `EvidenceEnvelopeV15` to the bounded writer. V15 carries the
-   selected Channel API snapshot, Diagnostic V4 events, Usage/Cost/Credit facts,
-   optional initial USD valuation, and Artifact V4 manifests. Frozen V11–V14
+   at most one `EvidenceEnvelopeV16` to the bounded writer. V16 carries the
+   selected Channel API snapshot, Diagnostic V5 events, Usage/Cost/Credit facts,
+   optional initial USD valuation, and Artifact V4 manifests. Frozen V11–V15
    remain historical readers only and cannot enter the current writer.
 6. `service/lifecycle` owns task registration, execution-state supervision,
    critical-fault notification, periodic workers, and the ordered drain of
@@ -346,7 +346,7 @@ from it by the `compatibility_matrix` binary.
 
 ## Historical Transform diagnostics read boundary
 
-The terminal schema exposes immutable RequestRecord and Diagnostic V4
+The terminal schema exposes immutable RequestRecord and Diagnostic V5
 Transform facts as one historical read contract. `cyder-domain` owns the closed
 read outcome, segment status, explicit severity, and pure request/segment
 classifier. Atomic Evidence persistence writes the typed Diagnostic payload and
@@ -411,14 +411,48 @@ and exposes a JSON number only as a non-authoritative convenience field. See
 [`docs/provider-balance.md`](provider-balance.md) for the operator contract and
 the two OpenAPI documents.
 
+## Channel generation policy and dedicated profiles
+
+The current catalog contains ten channels and four upstream wire families.
+DeepSeek owns Chat Completions, Responses and Messages; ClinePass owns Chat
+Completions. Provider Config V2 requires an instance generation policy with a
+valid enabled default and a unique disabled generation-API set. At least one
+generation API remains enabled. Utility APIs are independent. Historical
+Provider V1 projects its original initial policy only for reading.
+
+Within one physical model, the planner excludes disabled and semantically
+invalid candidates before ranking. It chooses a legal same-protocol API, then
+the instance default, then the remaining minimum-loss candidate using explicit
+channel priority to break ties. It freezes Rules V2, the policy and complete
+candidate proof before one dispatch; final validation or a remote failure
+cannot trigger another API, model, channel or request. Type-switch preview
+retains policy by request contract, reports cleared/default changes and requires
+conflicts to be corrected before saving. Disabled APIs retain their Patch and
+historical runtime rows.
+
+DeepSeek's three APIs and ClinePass Chat have dedicated request constraints,
+response validation and Usage producers. Ordinary channel wire behavior remains
+unchanged. ClinePass non-streaming validates `{ "data": <completion>,
+"success": true }` and delivers the inner completion; its usage is observed
+from `data.usage`. Platform failure and malformed content cannot become success.
+Raw upstream Artifact includes the wrapper, while downstream Artifact contains
+actual delivery bytes. ClinePass streaming uses independent flat SSE and never
+runs the non-stream unwrap. Platform cost/routing metadata is not a pricing or
+identity authority. Rate Card, CostFact and Credit keep their existing ownership.
+
+See [DeepSeek and ClinePass](deepseek-clinepass.md) and the generated
+[compatibility matrix](protocol-compatibility.md) for tested support, refusal,
+historical-read and manual-account boundaries. Manager default detection remains
+one simple non-streaming call to the instance's effective default API.
+
 ## Current evidence and cost boundary
 
-`EvidenceEnvelopeV15` is the sole current immutable write contract. It owns the
+`EvidenceEnvelopeV16` is the sole current immutable write contract. It owns the
 RequestRecord and frozen Channel API identity, optional UsageFact,
 billing/rating context, deterministic CostFact, terminal credit drafts,
-optional initial USD valuation, ordered Diagnostic Event V4 timeline, and up to
-four initial Artifact V4 manifests. Receipt schema v15 and all relational facts
-commit atomically. The independent V11–V14 codecs remain closed and byte-stable
+optional initial USD valuation, ordered Diagnostic Event V5 / Timeline V3, and up to
+four initial Artifact V4 manifests. Receipt schema v16 and all relational facts
+commit atomically. The independent V11–V15 codecs remain closed and byte-stable
 for historical verification and cannot be adapted into current writer input.
 
 The USD ownership and operational rules are maintained in
@@ -474,7 +508,7 @@ name, base identity, suffix, physical target, selected Channel API, and evaluate
 Patch plan. Logical ACL applies once to the family; Provider/Model ACL is not
 stacked onto it. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
-retain the full public identity and Evidence V15 records both public
+retain the full public identity and Evidence V16 records both public
 and physical facts.
 
 R5.4 preserves requested Logical identity as immutable request-time evidence:

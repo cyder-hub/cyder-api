@@ -35,9 +35,17 @@ fn check_message_shapes(source: DownstreamProtocol, field: &str, invalid: &[Valu
                     if source != DownstreamProtocol::Gemini {
                         payload["stream"] = json!(stream);
                     }
-                    let positive = assess(payload, source, target, stream)
-                        .expect("native future message parts remain opaque");
-                    assert_eq!(&positive.value.payload()[field], &future);
+                    let result = assess(payload, source, target, stream);
+                    let positive = if channel_type == ChannelType::Deepseek {
+                        result.expect_err("DeepSeek has no declared future content extension");
+                        let mut baseline = text_request(source);
+                        baseline["stream"] = json!(stream);
+                        assess(baseline, source, target, stream).unwrap()
+                    } else {
+                        let positive = result.expect("native future message parts remain opaque");
+                        assert_eq!(&positive.value.payload()[field], &future);
+                        positive
+                    };
                     positive
                         .value
                         .validate_after_patch(positive.value.payload())
@@ -56,7 +64,7 @@ fn check_message_shapes(source: DownstreamProtocol, field: &str, invalid: &[Valu
             }
         }
     }
-    assert_eq!(cells, 20 * invalid.len());
+    assert_eq!(cells, 28 * invalid.len());
 }
 
 #[test]

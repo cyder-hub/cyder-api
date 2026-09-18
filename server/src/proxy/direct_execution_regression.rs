@@ -274,6 +274,14 @@ fn fixture_request_contract(fixture: &DirectExecutionFixture) -> ApiRequestContr
         ChannelType::Openai | ChannelType::OpenaiCompatible => {
             ApiRequestContractId::ChatCompletions
         }
+        ChannelType::Deepseek => match fixture.protocol {
+            DownstreamProtocol::Openai | DownstreamProtocol::Gemini => {
+                ApiRequestContractId::ChatCompletions
+            }
+            DownstreamProtocol::Responses => ApiRequestContractId::Responses,
+            DownstreamProtocol::Anthropic => ApiRequestContractId::AnthropicMessages,
+        },
+        ChannelType::Clinepass => ApiRequestContractId::ChatCompletions,
         ChannelType::ResponsesCompatible => ApiRequestContractId::Responses,
         ChannelType::Anthropic | ChannelType::AnthropicCompatible => {
             ApiRequestContractId::AnthropicMessages
@@ -298,25 +306,10 @@ fn fixture_selection_reason(
             DownstreamProtocol::Anthropic => UpstreamProtocol::Anthropic,
             DownstreamProtocol::Gemini => UpstreamProtocol::Gemini,
         };
-    match fixture.channel_type {
-        ChannelType::Openai if same_wire => {
-            cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
-        }
-        ChannelType::Openai => {
-            cyder_domain::request_evidence::ChannelApiSelectionReason::ChannelDefault
-        }
-        ChannelType::Gemini if same_wire => {
-            cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
-        }
-        ChannelType::Anthropic
-        | ChannelType::Gemini
-        | ChannelType::VertexAi
-        | ChannelType::OpenaiCompatible
-        | ChannelType::ResponsesCompatible
-        | ChannelType::AnthropicCompatible
-        | ChannelType::GeminiCompatible => {
-            cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi
-        }
+    if same_wire {
+        cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
+    } else {
+        cyder_domain::request_evidence::ChannelApiSelectionReason::InstanceDefault
     }
 }
 

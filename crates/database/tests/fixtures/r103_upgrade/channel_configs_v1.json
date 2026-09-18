@@ -1,0 +1,50 @@
+[
+  {
+    "channel_type": "OPENAI",
+    "structure_version": 1,
+    "config_json": "{\"base_url_override\":null,\"use_proxy\":false}",
+    "default_api": "responses"
+  },
+  {
+    "channel_type": "ANTHROPIC",
+    "structure_version": 1,
+    "config_json": "{\"base_url_override\":null,\"use_proxy\":false}",
+    "default_api": "messages"
+  },
+  {
+    "channel_type": "GEMINI",
+    "structure_version": 1,
+    "config_json": "{\"base_url_override\":null,\"use_proxy\":false}",
+    "default_api": "generate_content"
+  },
+  {
+    "channel_type": "VERTEX_AI",
+    "structure_version": 1,
+    "config_json": "{\"project\":\"synthetic-project\",\"location\":\"global\",\"use_proxy\":false}",
+    "default_api": "generate_content"
+  },
+  {
+    "channel_type": "OPENAI_COMPATIBLE",
+    "structure_version": 1,
+    "config_json": "{\"base_url\":\"https://synthetic.invalid/prefix\",\"use_proxy\":false}",
+    "default_api": "chat_completions"
+  },
+  {
+    "channel_type": "RESPONSES_COMPATIBLE",
+    "structure_version": 1,
+    "config_json": "{\"base_url\":\"https://synthetic.invalid/prefix\",\"use_proxy\":false}",
+    "default_api": "responses"
+  },
+  {
+    "channel_type": "ANTHROPIC_COMPATIBLE",
+    "structure_version": 1,
+    "config_json": "{\"base_url\":\"https://synthetic.invalid/prefix\",\"use_proxy\":false}",
+    "default_api": "messages"
+  },
+  {
+    "channel_type": "GEMINI_COMPATIBLE",
+    "structure_version": 1,
+    "config_json": "{\"base_url\":\"https://synthetic.invalid/prefix\",\"use_proxy\":false}",
+    "default_api": "generate_content"
+  }
+]

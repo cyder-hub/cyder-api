@@ -406,7 +406,7 @@ components:
       enum: [EXECUTABLE, BLOCKED, NOT_APPLICABLE]
     ChannelType:
       type: string
-      enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE]
+      enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS]
     ChannelApiId:
       type: string
       enum: [responses, chat_completions, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank]

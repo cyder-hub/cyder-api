@@ -99,6 +99,7 @@ pub(in crate::transform::providers::responses) fn function_output_payload_to_uni
                     } => UnifiedToolResultPart::Image {
                         image_url,
                         file_url,
+                        detail: None,
                     },
                     FunctionCallOutputContent::Unknown(value) => {
                         UnifiedToolResultPart::Json { value }
@@ -128,9 +129,12 @@ pub(in crate::transform::providers::responses) fn unified_tool_result_to_functio
                     UnifiedToolResultPart::Image {
                         image_url,
                         file_url,
-                    } => FunctionCallOutputContent::Image {
-                        image_url,
-                        file_url,
+                        detail,
+                    } => match detail {
+                        None => FunctionCallOutputContent::Image { image_url, file_url },
+                        Some(detail) => FunctionCallOutputContent::Unknown(serde_json::json!({
+                            "type":"image", "image_url":image_url, "file_url":file_url, "detail":detail,
+                        })),
                     },
                     UnifiedToolResultPart::Json { value } => {
                         FunctionCallOutputContent::Unknown(value)

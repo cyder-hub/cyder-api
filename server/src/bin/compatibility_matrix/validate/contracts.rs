@@ -275,16 +275,18 @@ fn validate_channel_contract(
         "r10-1-generation-matrix",
         "r10-1-in-place-upgrade",
     ];
-    if contract.owner != "R10.1"
+    if contract.owner != "R10.3"
         || contract.instance_owner != "provider_version"
         || contract.api_owner != "code_owned_channel_definition"
         || contract.api_mutability != "none"
         || contract.selection_order
             != [
+                "instance_enabled".to_string(),
                 "request_semantics".to_string(),
-                "lowest_controlled_loss".to_string(),
                 "same_protocol".to_string(),
-                "channel_default".to_string(),
+                "instance_default".to_string(),
+                "lowest_controlled_loss".to_string(),
+                "explicit_priority".to_string(),
             ]
         || !contract.no_retry_or_fallback
         || contract.credential_scope != "provider"
@@ -295,7 +297,7 @@ fn validate_channel_contract(
         || contract.evidence != REQUIRED_EVIDENCE
     {
         return Err(
-            "channel_contract must pin the R10.1 Provider instance, code-owned API, selection, credential, model, Patch, and Portable boundaries"
+            "channel_contract must pin the R10.3 Provider instance, code-owned API, selection, credential, model, Patch, and Portable boundaries"
                 .to_string(),
         );
     }
@@ -355,7 +357,7 @@ fn validate_channels(channels: &[ChannelCompatibilityContract]) -> Result<(), St
     let expected = expected_channels();
     if channels != expected {
         return Err(
-            "channels must exactly mirror all eight code-owned ChannelType definitions and their 17 APIs"
+            "channels must exactly mirror all ten code-owned ChannelType definitions and their 21 APIs"
                 .to_string(),
         );
     }

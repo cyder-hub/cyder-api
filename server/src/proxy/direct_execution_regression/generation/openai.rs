@@ -583,3 +583,356 @@ fn direct_execution_openai_done_closes_upstream_and_finalizes_once() {
         upstream.shutdown().await;
     });
 }
+
+#[test]
+fn clinepass_non_stream_transport_and_writer_keep_inner_usage_for_success_and_failure() {
+    for success in [true, false] {
+        let mut fixture = fixtures()
+            .into_iter()
+            .find(|(name, _)| *name == "openai")
+            .unwrap()
+            .1;
+        fixture.channel_type = ChannelType::Clinepass;
+        let name = format!("clinepass-production-envelope-{success}");
+        run_case(&name, move |context| async move {
+            let completion = json!({
+                "id":"gen_sample", "object":"chat.completion", "created":1, "model":"vendor/deepseek",
+                "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Hello!"}}],
+                "usage":{"prompt_tokens":38,"completion_tokens":42,"total_tokens":80,
+                    "prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":32}}
+            });
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                json!({"data":completion,"success":success}),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            router
+                .update_model_upstream_name("cline-pass/test-model".into())
+                .await
+                .unwrap();
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+            assert_eq!(response.status().is_success(), success);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            if success {
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    body.pointer("/choices/0/message/content"),
+                    Some(&json!("Hello!"))
+                );
+                assert_eq!(body.pointer("/usage/completion_tokens"), Some(&json!(42)));
+                assert!(body.get("data").is_none());
+                assert!(body.get("success").is_none());
+            }
+            let log = router
+                .wait_for_record(if success {
+                    RequestRecordStatus::Success
+                } else {
+                    RequestRecordStatus::Error
+                })
+                .await;
+            assert_eq!(
+                log.upstream_outcome,
+                if success {
+                    UpstreamOutcome::Succeeded
+                } else {
+                    UpstreamOutcome::Failed
+                }
+            );
+            assert_eq!(log.channel_type_for_test(), Some(ChannelType::Clinepass));
+            assert_eq!(
+                log.channel_api_selection_reason_for_test(),
+                Some(cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch)
+            );
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database(),
+                log.internal_record_id(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            fact.validate_for_profile(UsageProducerProfile::ClinepassChatGeneration)
+                .unwrap();
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenOutput).quantity(),
+                Some(42)
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenUncachedInput).quantity(),
+                Some(38)
+            );
+            assert_eq!(
+                fact.details()
+                    .get(UsageDetail::ReasoningOutputTokens)
+                    .quantity(),
+                Some(32)
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::ImageOutputCount),
+                UsageValue::NotApplicable
+            );
+            let requests = upstream.requests().await;
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].path, "/api/v1/chat/completions");
+            let sent: Value = serde_json::from_slice(&requests[0].body).unwrap();
+            assert_eq!(sent["model"], "cline-pass/test-model");
+            router.wait_for_api_key_lease_release().await;
+            assert_eq!(router.request_records().await.len(), 1);
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
+fn deepseek_three_production_apis_persist_their_dedicated_usage_profiles() {
+    for (name, mut fixture) in fixtures()
+        .into_iter()
+        .filter(|(_, fixture)| fixture.protocol != DownstreamProtocol::Gemini)
+    {
+        let native_fixtures = match fixture.protocol {
+            DownstreamProtocol::Openai => openai_target_fixtures(),
+            DownstreamProtocol::Responses => responses_target_fixtures(),
+            DownstreamProtocol::Anthropic => anthropic_target_fixtures(),
+            DownstreamProtocol::Gemini => unreachable!(),
+        };
+        fixture.non_stream.upstream_response = native_fixtures
+            .into_iter()
+            .find(|(_, native)| native.protocol == fixture.protocol)
+            .unwrap()
+            .1
+            .non_stream
+            .upstream_response;
+        fixture.channel_type = ChannelType::Deepseek;
+        let case = format!("deepseek-production-{name}");
+        run_case(&case, move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_eq!(log.channel_type_for_test(), Some(ChannelType::Deepseek));
+            let (profile, path) = match fixture.protocol {
+                DownstreamProtocol::Openai => (
+                    UsageProducerProfile::DeepseekChatGeneration,
+                    "/chat/completions",
+                ),
+                DownstreamProtocol::Responses => (
+                    UsageProducerProfile::DeepseekResponsesGeneration,
+                    "/responses",
+                ),
+                DownstreamProtocol::Anthropic => (
+                    UsageProducerProfile::DeepseekMessagesGeneration,
+                    "/anthropic/v1/messages",
+                ),
+                DownstreamProtocol::Gemini => unreachable!(),
+            };
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database(),
+                log.internal_record_id(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            fact.validate_for_profile(profile).unwrap();
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenOutput).quantity(),
+                Some(7)
+            );
+            let requests = upstream.requests().await;
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].path, path);
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
+fn generation_policy_mutation_keeps_inflight_and_historical_selection_and_disables_dispatch() {
+    let mut fixture = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .unwrap()
+        .1;
+    fixture.channel_type = ChannelType::Openai;
+    run_case(
+        "generation-policy-inflight-freeze",
+        move |context| async move {
+            let (old_upstream, gate) = TestUpstream::spawn_gated_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let next_upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                responses_target_golden().non_stream_response,
+            )
+            .await;
+            let router =
+                Arc::new(RouterFixture::new(context, &fixture, &old_upstream.base_url).await);
+            let provider = cyder_database::provider::ProviderVersionedRepository::get(
+                &router.app_state.database(),
+                router.provider_id,
+            )
+            .await
+            .unwrap();
+            let old_version = provider.current.id;
+            let old_policy = provider
+                .current
+                .channel_config
+                .generation_api_policy()
+                .clone();
+            let pending_router = Arc::clone(&router);
+            let pending_fixture = fixture.clone();
+            let pending = tokio::spawn(async move {
+                let response = pending_router
+                    .send(&pending_fixture, false, &pending_fixture.request.downstream)
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let id = assert_downstream_request_identity(&response);
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                id
+            });
+            gate.wait_arrived().await;
+            let policy = cyder_domain::channel::GenerationApiPolicy::try_new(
+                ChannelType::Openai,
+                cyder_domain::channel::ChannelApiId::Responses,
+                [cyder_domain::channel::ChannelApiId::ChatCompletions],
+            )
+            .unwrap();
+            let mut config =
+                RouterFixture::channel_config(ChannelType::Openai, &next_upstream.base_url, false);
+            config.set_generation_api_policy(policy.clone()).unwrap();
+            router
+                .app_state
+                .admin()
+                .provider
+                .update_provider(
+                    router.provider_id,
+                    ProviderUpdateInput {
+                        expected_revision: provider.root.revision,
+                        name: provider.current.name,
+                        is_enabled: true,
+                        credential_selection_mode: provider.current.credential_selection_mode,
+                        channel_type: ChannelType::Openai,
+                        channel_config: config,
+                        balance_query_config: None,
+                    },
+                )
+                .await
+                .unwrap();
+            gate.release();
+            let old_request = pending.await.unwrap();
+            router.wait_for_record(RequestRecordStatus::Success).await;
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let next_request = assert_downstream_request_identity(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            router.wait_for_record(RequestRecordStatus::Success).await;
+            router.app_state.flush_request_records().await;
+            let old = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &old_request,
+            )
+            .await
+            .unwrap();
+            let next = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &next_request,
+            )
+            .await
+            .unwrap();
+            let old_api = old.target.as_ref().unwrap().channel_api.as_ref().unwrap();
+            let next_api = next.target.as_ref().unwrap().channel_api.as_ref().unwrap();
+            assert_eq!(old_api.identity.provider_version_id(), old_version);
+            assert_ne!(next_api.identity.provider_version_id(), old_version);
+            assert_eq!(
+                old_api.generation_api_policy.as_ref().unwrap().policy(),
+                &old_policy
+            );
+            assert_eq!(
+                next_api.generation_api_policy.as_ref().unwrap().policy(),
+                &policy
+            );
+            assert_eq!(
+                old_api.identity.api().api_id,
+                cyder_domain::channel::ChannelApiId::ChatCompletions
+            );
+            assert_eq!(
+                next_api.identity.api().api_id,
+                cyder_domain::channel::ChannelApiId::Responses
+            );
+            // Manager projections must retain each request's frozen policy after the update.
+            for (request_id, historical_api) in [(&old_request, old_api), (&next_request, next_api)]
+            {
+                let detail = router
+                    .app_state
+                    .admin()
+                    .request_record
+                    .get(request_id)
+                    .await
+                    .unwrap();
+                let detail = serde_json::to_value(detail).unwrap();
+                assert_eq!(
+                    detail["target"]["channel_api"],
+                    serde_json::to_value(historical_api).unwrap()
+                );
+                let timeline = router
+                    .app_state
+                    .admin()
+                    .request_record
+                    .diagnostics(request_id)
+                    .await
+                    .unwrap();
+                let timeline = serde_json::to_value(timeline).unwrap();
+                let selected = timeline["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|event| event["kind"] == "CHANNEL_API_SELECTED")
+                    .unwrap();
+                assert!(selected["detail"]["generation_selection"].is_object());
+            }
+            assert_eq!(old_upstream.requests().await.len(), 1);
+            assert_eq!(next_upstream.requests().await.len(), 1);
+            assert_eq!(
+                old_upstream.requests().await[0].path,
+                "/v1/chat/completions"
+            );
+            assert_eq!(next_upstream.requests().await[0].path, "/v1/responses");
+            let mut chat_only = fixture.request.downstream.clone();
+            chat_only["messages"][0]["name"] = json!("caller-name");
+            let rejected = router.send(&fixture, false, &chat_only).await;
+            assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+            axum::body::to_bytes(rejected.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let failure = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(failure.upstream_outcome, UpstreamOutcome::NotDispatched);
+            assert_eq!(old_upstream.requests().await.len(), 1);
+            assert_eq!(next_upstream.requests().await.len(), 1);
+            router.wait_for_api_key_lease_release().await;
+            old_upstream.shutdown().await;
+            next_upstream.shutdown().await;
+        },
+    );
+}

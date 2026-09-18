@@ -1,5 +1,5 @@
 import type { ModelKind } from "./models";
-import type { ChannelApiId, ChannelType } from "./providers";
+import type { ChannelApiId, ChannelType, GenerationApiPolicy } from "./providers";
 import type { ApiRequestContractId, RequestPatchApplicability, RequestPatchExplainStatus } from "./requestPatch";
 import type {
   RequestUsageFact,
@@ -102,13 +102,41 @@ export type ChannelApiSelectionReason =
   | "LOWEST_LOSS"
   | "PROTOCOL_MATCH"
   | "CHANNEL_DEFAULT";
+export type CurrentGenerationSelectionReason = "PROTOCOL_MATCH" | "INSTANCE_DEFAULT" | "REMAINING_LOWEST_LOSS" | "REMAINING_PRIORITY";
+
+export interface FrozenGenerationApiPolicy {
+  schema_version: 1;
+  provider_id: number;
+  provider_version_id: number;
+  channel_type: ChannelType;
+  rules_version: 2;
+  policy: GenerationApiPolicy;
+}
+export interface GenerationCandidateEvidence {
+  api_id: ChannelApiId;
+  disposition: { eligibility: "ELIGIBLE"; loss: "LOSSLESS" | "CONTROLLED_MINOR" }
+    | { eligibility: "EXCLUDED"; reason: "DISABLED" | "UNSUPPORTED_OPERATION" | "STREAMING_UNSUPPORTED" | "PATCH_CONTRACT_MISMATCH" | "SEMANTIC_REJECTED" };
+}
+export interface FrozenGenerationPlanningFailure {
+  policy: FrozenGenerationApiPolicy;
+  model_id: number;
+  model_version_id: number;
+  downstream_protocol: DownstreamProtocol;
+  candidates: GenerationCandidateEvidence[];
+}
+export interface FrozenGenerationSelection extends FrozenGenerationPlanningFailure {
+  selected_api: ChannelApiId;
+  selection_reason: CurrentGenerationSelectionReason;
+}
 
 export interface HistoricalChannelApiSummary {
   identity: FrozenChannelApiIdentity;
-  selection_reason: ChannelApiSelectionReason;
+  selection_reason: ChannelApiSelectionReason | CurrentGenerationSelectionReason;
 }
 
 export interface HistoricalChannelApi extends HistoricalChannelApiSummary {
+  generation_api_policy?: FrozenGenerationApiPolicy | null;
+  generation_selection?: FrozenGenerationSelection | null;
   provider_credential: HistoricalProviderCredential | null;
   request_patch: {
     provider_id: number;
@@ -300,7 +328,7 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 12;
+  evidence_schema_version: 16;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;
@@ -458,7 +486,7 @@ export interface RequestDiagnosticEventCommon {
   sequence: number;
   scope: DiagnosticScope;
   stage: ExecutionStage;
-  event_schema_version: 4;
+  event_schema_version: 4 | 5;
   occurred_after_ms: number;
   summary: string;
   summary_truncated: boolean;
@@ -484,15 +512,17 @@ export type ChannelApiPlanningFailure =
   | "CRITICAL_SEMANTIC_MISMATCH";
 
 export interface ChannelApiSelectedDiagnosticDetail {
+  generation_selection?: FrozenGenerationSelection | null;
   identity: FrozenChannelApiIdentity;
   downstream_protocol: DownstreamProtocol;
-  reason: ChannelApiSelectionReason;
+  reason: ChannelApiSelectionReason | CurrentGenerationSelectionReason;
   total_count: number;
   eligible_count: number;
   protocol_match_count: number;
 }
 
 export interface ChannelApiPlanningFailedDiagnosticDetail {
+  generation_planning_failure?: FrozenGenerationPlanningFailure | null;
   provider_id: number;
   channel_type: ChannelType;
   operation: RequestOperation;

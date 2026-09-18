@@ -63,6 +63,8 @@ pub(crate) enum ReasoningEffort {
     High,
     #[serde(rename = "xhigh")]
     Xhigh,
+    #[serde(rename = "max")]
+    Max,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

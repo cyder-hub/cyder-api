@@ -8,8 +8,8 @@ use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, UpstreamProtocol,
 };
 use cyder_domain::request_evidence::{
-    DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2, DiagnosticDetailV4, DiagnosticEventV4,
-    DiagnosticScopeV4, DiagnosticTimelineError, DiagnosticTimelineV2,
+    DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V3, DiagnosticDetailV5, DiagnosticEventV5,
+    DiagnosticScopeV5, DiagnosticTimelineError, DiagnosticTimelineV3,
 };
 
 use crate::db_object_no_default;
@@ -94,6 +94,10 @@ pub enum RequestDiagnosticMappingError {
     InvalidRequestRecordId,
     #[error("Diagnostic Timeline cannot be mapped")]
     Timeline(#[from] DiagnosticTimelineError),
+    #[error("historical Diagnostic Timeline cannot be mapped")]
+    HistoricalTimeline(
+        #[from] cyder_domain::request_evidence::history::channel_v15::DiagnosticTimelineError,
+    ),
     #[error("Diagnostic Timeline projection value exceeds database range")]
     NumericOverflow,
     #[error("Diagnostic Timeline request identity does not match the selected request")]
@@ -120,18 +124,18 @@ pub struct RequestDiagnosticTimeline {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconstructedRequestDiagnosticEvent {
     pub sequence: u16,
-    pub scope: DiagnosticScopeV4,
+    pub scope: DiagnosticScopeV5,
     pub stage: ExecutionStage,
     pub event_schema_version: u16,
     pub occurred_after_ms: i64,
     pub summary: String,
     pub summary_truncated: bool,
     pub summary_original_bytes: u64,
-    pub detail: DiagnosticDetailV4,
+    pub detail: DiagnosticDetailV5,
 }
 
-impl From<&DiagnosticEventV4> for ReconstructedRequestDiagnosticEvent {
-    fn from(event: &DiagnosticEventV4) -> Self {
+impl From<&DiagnosticEventV5> for ReconstructedRequestDiagnosticEvent {
+    fn from(event: &DiagnosticEventV5) -> Self {
         Self {
             sequence: event.sequence(),
             scope: event.scope(),
@@ -149,7 +153,7 @@ impl From<&DiagnosticEventV4> for ReconstructedRequestDiagnosticEvent {
 impl MappedRequestDiagnostic {
     pub(crate) fn try_from_timeline(
         request_record_id: i64,
-        timeline: &DiagnosticTimelineV2,
+        timeline: &DiagnosticTimelineV3,
     ) -> Result<Self, RequestDiagnosticMappingError> {
         if request_record_id <= 0 {
             return Err(RequestDiagnosticMappingError::InvalidRequestRecordId);
@@ -198,16 +202,19 @@ impl MappedRequestDiagnostic {
 }
 
 impl RequestDiagnosticRow {
-    pub fn decode_timeline(&self) -> Result<DiagnosticTimelineV2, RequestDiagnosticMappingError> {
+    pub fn decode_timeline(&self) -> Result<DiagnosticTimelineV3, RequestDiagnosticMappingError> {
         let schema_version = u32::try_from(self.payload_schema_version)
             .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?;
-        DiagnosticTimelineV2::decode(schema_version, &self.timeline_payload).map_err(Into::into)
+        DiagnosticTimelineV3::decode(schema_version, &self.timeline_payload).map_err(Into::into)
     }
 
     pub fn requires_supported_decoder(&self) -> Result<(), RequestDiagnosticMappingError> {
-        if self.payload_schema_version
-            != i32::try_from(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2)
-                .expect("Timeline schema version fits i32")
+        if ![
+            2,
+            i32::try_from(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V3)
+                .expect("Timeline schema version fits i32"),
+        ]
+        .contains(&self.payload_schema_version)
         {
             return Err(RequestDiagnosticMappingError::Timeline(
                 DiagnosticTimelineError::UnsupportedSchemaVersion,
@@ -223,6 +230,10 @@ impl RequestDiagnosticTimeline {
         record_context: RequestDiagnosticRecordContext,
         row: &RequestDiagnosticRow,
     ) -> Result<Self, RequestDiagnosticMappingError> {
+        row.requires_supported_decoder()?;
+        if row.payload_schema_version == 2 {
+            return Self::try_from_v15_row(selected_request_id, record_context, row);
+        }
         let timeline = row.decode_timeline()?;
         if timeline.request_id().as_str() != selected_request_id {
             return Err(RequestDiagnosticMappingError::RequestIdentityMismatch);
@@ -230,11 +241,74 @@ impl RequestDiagnosticTimeline {
         let has_truncation = timeline
             .events()
             .iter()
-            .any(|event| matches!(event.detail(), DiagnosticDetailV4::CollectionTruncated(_)));
+            .any(|event| matches!(event.detail(), DiagnosticDetailV5::CollectionTruncated(_)));
         Ok(Self {
             request_id: selected_request_id.to_string(),
             record_context,
             events: timeline.events().iter().map(Into::into).collect(),
+            has_truncation,
+        })
+    }
+
+    fn try_from_v15_row(
+        selected_request_id: &str,
+        record_context: RequestDiagnosticRecordContext,
+        row: &RequestDiagnosticRow,
+    ) -> Result<Self, RequestDiagnosticMappingError> {
+        use cyder_domain::request_evidence::history::channel_v15 as historical;
+        let timeline = historical::DiagnosticTimelineV2::decode(2, &row.timeline_payload)?;
+        if timeline.request_id().as_str() != selected_request_id {
+            return Err(RequestDiagnosticMappingError::RequestIdentityMismatch);
+        }
+        let has_truncation = timeline.events().iter().any(|event| {
+            matches!(
+                event.detail(),
+                historical::DiagnosticDetailV4::CollectionTruncated(_)
+            )
+        });
+        // This is an operator read projection, not an Event V5 or Timeline V3.
+        // The preserved event version stays 4. No current event constructor is
+        // called, and this DTO cannot enter the sealed current Writer surface.
+        let events = timeline
+            .events()
+            .iter()
+            .map(|event| {
+                let mut detail = serde_json::to_value(event.detail())
+                    .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?;
+                if matches!(
+                    event.detail(),
+                    historical::DiagnosticDetailV4::ChannelApiSelected(_)
+                ) {
+                    detail["detail"]["generation_selection"] = serde_json::Value::Null;
+                }
+                if matches!(
+                    event.detail(),
+                    historical::DiagnosticDetailV4::ChannelApiPlanningFailed(_)
+                ) {
+                    detail["detail"]["generation_planning_failure"] = serde_json::Value::Null;
+                }
+                Ok(ReconstructedRequestDiagnosticEvent {
+                    sequence: event.sequence(),
+                    scope: serde_json::from_value(
+                        serde_json::to_value(event.scope())
+                            .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?,
+                    )
+                    .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?,
+                    stage: event.stage(),
+                    event_schema_version: event.event_schema_version(),
+                    occurred_after_ms: event.occurred_after_ms(),
+                    summary: event.summary().value().to_string(),
+                    summary_truncated: event.summary().truncated(),
+                    summary_original_bytes: event.summary().original_bytes() as u64,
+                    detail: serde_json::from_value(detail)
+                        .map_err(|_| RequestDiagnosticMappingError::NumericOverflow)?,
+                })
+            })
+            .collect::<Result<Vec<_>, RequestDiagnosticMappingError>>()?;
+        Ok(Self {
+            request_id: selected_request_id.to_string(),
+            record_context,
+            events,
             has_truncation,
         })
     }

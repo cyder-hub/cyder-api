@@ -6,42 +6,60 @@ impl RouterFixture {
     fn channel_config(channel_type: ChannelType, base_url: &str, use_proxy: bool) -> ChannelConfig {
         match channel_type {
             ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(cyder_domain::channel::ChannelType::Openai),
                 base_url_override: Some(format!("{base_url}/v1")),
                 use_proxy,
             }),
+            ChannelType::Clinepass => ChannelConfig::Clinepass(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(ChannelType::Clinepass),
+                base_url_override: Some(format!("{base_url}/api/v1")),
+                use_proxy,
+            }),
+            ChannelType::Deepseek => ChannelConfig::Deepseek(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(ChannelType::Deepseek),
+                base_url_override: Some(base_url.to_owned()),
+                use_proxy,
+            }),
             ChannelType::Anthropic => ChannelConfig::Anthropic(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(cyder_domain::channel::ChannelType::Anthropic),
                 base_url_override: Some(format!("{base_url}/v1")),
                 use_proxy,
             }),
             ChannelType::Gemini => ChannelConfig::Gemini(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(cyder_domain::channel::ChannelType::Gemini),
                 base_url_override: Some(format!("{base_url}/v1beta")),
                 use_proxy,
             }),
             ChannelType::VertexAi => ChannelConfig::VertexAi(VertexChannelConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(cyder_domain::channel::ChannelType::VertexAi),
                 project: "project-fixture".to_string(),
                 location: "us-central1".to_string(),
                 use_proxy,
             }),
             ChannelType::OpenaiCompatible => {
                 ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+                    generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(cyder_domain::channel::ChannelType::OpenaiCompatible),
                     base_url: format!("{base_url}/v1"),
                     use_proxy,
                 })
             }
             ChannelType::ResponsesCompatible => {
                 ChannelConfig::ResponsesCompatible(CompatibleApiRootConfig {
+                    generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(cyder_domain::channel::ChannelType::ResponsesCompatible),
                     base_url: format!("{base_url}/v1"),
                     use_proxy,
                 })
             }
             ChannelType::AnthropicCompatible => {
                 ChannelConfig::AnthropicCompatible(CompatibleApiRootConfig {
+                    generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(cyder_domain::channel::ChannelType::AnthropicCompatible),
                     base_url: format!("{base_url}/v1"),
                     use_proxy,
                 })
             }
             ChannelType::GeminiCompatible => {
                 ChannelConfig::GeminiCompatible(CompatibleApiRootConfig {
+                    generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(cyder_domain::channel::ChannelType::GeminiCompatible),
                     base_url: format!("{base_url}/v1beta"),
                     use_proxy,
                 })
@@ -416,6 +434,16 @@ impl RouterFixture {
                 value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
                 ChannelConfig::Openai(value)
             }
+            ChannelConfig::Clinepass(mut value) => {
+                value.base_url_override = base_url.or(value.base_url_override);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::Clinepass(value)
+            }
+            ChannelConfig::Deepseek(mut value) => {
+                value.base_url_override = base_url.or(value.base_url_override);
+                value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
+                ChannelConfig::Deepseek(value)
+            }
             ChannelConfig::Anthropic(mut value) => {
                 value.base_url_override = base_url.or(value.base_url_override);
                 value.use_proxy = use_proxy.unwrap_or(value.use_proxy);
@@ -479,7 +507,7 @@ impl RouterFixture {
         .await
         .expect("Provider aggregate should load for invalid fixture");
         let config = match &provider.current.channel_config {
-            ChannelConfig::Openai(_) | ChannelConfig::Anthropic(_) | ChannelConfig::Gemini(_) => {
+            ChannelConfig::Openai(_) | ChannelConfig::Anthropic(_) | ChannelConfig::Gemini(_) | ChannelConfig::Deepseek(_) | ChannelConfig::Clinepass(_) => {
                 serde_json::json!({
                     "base_url_override": base_url.as_ref(),
                     "use_proxy": false
@@ -498,6 +526,8 @@ impl RouterFixture {
                 "use_proxy": false
             }),
         };
+        let mut config = config;
+        config["generation_api_policy"] = serde_json::to_value(provider.current.channel_config.generation_api_policy()).unwrap();
         let config = config.to_string();
         self.context
             .replace_provider_version_config_json_for_test(provider.current.id, &config)
@@ -1372,15 +1402,17 @@ impl RouterFixture {
                         assert!(record.actual_upstream_url_for_test().is_some());
                     }
                     if record.channel_type_for_test().is_some() {
-                        assert!(matches!(
-                            record.channel_api_selection_reason_for_test(),
-                            Some(
-                                cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi
-                                    | cyder_domain::request_evidence::ChannelApiSelectionReason::LowestLoss
-                                    | cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
-                                    | cyder_domain::request_evidence::ChannelApiSelectionReason::ChannelDefault
-                            )
-                        ));
+                        let reason = record.channel_api_selection_reason_for_test();
+                        if record.operation == RequestOperation::Generation {
+                            assert!(matches!(reason, Some(
+                                cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
+                                | cyder_domain::request_evidence::ChannelApiSelectionReason::InstanceDefault
+                                | cyder_domain::request_evidence::ChannelApiSelectionReason::RemainingLowestLoss
+                                | cyder_domain::request_evidence::ChannelApiSelectionReason::RemainingPriority
+                            )));
+                        } else {
+                            assert_eq!(reason, Some(cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi));
+                        }
                     } else {
                         assert!(record.channel_api_selection_reason_for_test().is_none());
                     }

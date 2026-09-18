@@ -16,3 +16,5 @@ pub use transformer::StreamTransformer;
 
 #[cfg(test)]
 mod tests;
+
+mod deepseek;

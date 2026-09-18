@@ -503,16 +503,44 @@ const providerDetails = providers.map((provider, index) => ({
     created_at: now,
     updated_at: now,
     credential_selection_mode: "QUEUE",
-    config_structure_version: 1,
+    config_structure_version: 2,
     channel_config: {
       channel_type: "OPENAI_COMPATIBLE",
-      config: { base_url: "https://provider.example.test/v1", use_proxy: false },
+      config: { base_url: "https://provider.example.test/v1", use_proxy: false, generation_api_policy: { default_api: "chat_completions", disabled_apis: [] } },
     },
   },
   models: [],
   provider_credentials: [],
   request_patch_variants: [],
 }));
+
+const currentChannelIdentity = { ...records[1].target.channel_api.identity, rules_version: 2, api: { channel_type: "DEEPSEEK", api_id: "responses" }, request_contract: "RESPONSES" };
+const currentFrozenPolicy = { schema_version: 1, provider_id: provider.id, provider_version_id: provider.version_id, channel_type: "DEEPSEEK", rules_version: 2, policy: { default_api: "responses", disabled_apis: ["chat_completions"] } };
+const currentSelection = { policy: currentFrozenPolicy, model_id: model.id, model_version_id: model.version_id, downstream_protocol: "OPENAI", selected_api: "responses", selection_reason: "INSTANCE_DEFAULT", candidates: [
+  { api_id: "chat_completions", disposition: { eligibility: "EXCLUDED", reason: "DISABLED" } },
+  { api_id: "responses", disposition: { eligibility: "ELIGIBLE", loss: "LOSSLESS" } },
+  { api_id: "messages", disposition: { eligibility: "EXCLUDED", reason: "SEMANTIC_REJECTED" } },
+] };
+const currentRecordDetail = { ...recordDetail, identity: records[1].identity, evidence: { schema_version: 16 }, target: { ...recordDetail.target, channel_api: { identity: currentChannelIdentity, selection_reason: "INSTANCE_DEFAULT", generation_api_policy: currentFrozenPolicy, generation_selection: currentSelection, provider_credential: null, request_patch: null, actual_upstream_method: "POST", actual_upstream_url: "https://provider.example.test/responses" } } };
+const currentRecordDiagnostics = { diagnostics_schema_version: 4, request_id: "request-2", event_count: 1, has_truncation: false, transform_context: { downstream_protocol: "OPENAI", upstream_protocol: "RESPONSES", request_segment: { segment: "REQUEST", status: "OBSERVED" }, response_segment: { segment: "NON_STREAM_RESPONSE", status: "OBSERVED" } }, events: [{ sequence: 1, scope: "CHANNEL_API", stage: "connect", kind: "CHANNEL_API_SELECTED", event_schema_version: 5, occurred_after_ms: 100, summary: "frozen instance default selected", summary_truncated: false, summary_original_bytes: 32, detail: { identity: currentChannelIdentity, downstream_protocol: "OPENAI", reason: "INSTANCE_DEFAULT", total_count: 3, eligible_count: 1, protocol_match_count: 0, generation_selection: currentSelection } }] };
+
+const providerWrites = [];
+const providerPreviews = [];
+const channelDefinitions = ["OPENAI", "ANTHROPIC", "GEMINI", "DEEPSEEK", "CLINEPASS", "VERTEX_AI", "OPENAI_COMPATIBLE", "RESPONSES_COMPATIBLE", "ANTHROPIC_COMPATIBLE", "GEMINI_COMPATIBLE"].map((channel_type) => {
+  const compatible = channel_type.endsWith("_COMPATIBLE");
+  const vertex = channel_type === "VERTEX_AI";
+  const ids = channel_type === "OPENAI" ? ["responses", "chat_completions"]
+    : channel_type === "DEEPSEEK" ? ["chat_completions", "responses", "messages"]
+    : channel_type === "CLINEPASS" || channel_type === "OPENAI_COMPATIBLE" ? ["chat_completions"]
+    : channel_type.startsWith("ANTHROPIC") ? ["messages"]
+    : channel_type.startsWith("GEMINI") || vertex ? ["generate_content"] : ["responses"];
+  return { config_structure_version: 2, rules_version: 2, channel_type,
+    credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
+    config_shape: vertex ? "VERTEX_DEPLOYMENT" : compatible ? "COMPATIBLE_API_ROOT" : "KNOWN_API_ROOT",
+    default_base_url: compatible || vertex ? null : "https://provider.example.test/v1", allows_base_url_override: !vertex,
+    apis: ids.map((id, index) => ({ id, request_contract: id === "generate_content" ? "GEMINI_GENERATE_CONTENT" : id.toUpperCase(), operation: "GENERATION", supports_streaming: true, is_default_generation: index === 0, auth: "BEARER_API_KEY", endpoint: `/${id}`, constraint_policy: channel_type, response_adapter: id.toUpperCase() })),
+  };
+});
 
 const channelSummary = (providerId) => ({
   provider_id: providerId,
@@ -1056,7 +1084,7 @@ function currentProjectionMode() {
   return projectionMode;
 }
 
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const path = url.pathname;
 
@@ -1111,27 +1139,28 @@ const server = createServer((req, res) => {
   if (path === "/ai/manager/api/rate-card/2") return json(res, 200, rateCardDetailWithLifecycle);
   if (path === "/ai/manager/api/rate-card/3") return json(res, 200, rateCardDetailWithoutVersion);
   if (path === "/ai/manager/api/provider/summary/list") return json(res, 200, providers);
-  if (path === "/ai/manager/api/provider/channel-definitions") {
-    return json(res, 200, [{
-      config_structure_version: 1,
-      channel_type: "OPENAI_COMPATIBLE",
-      rules_version: 1,
-      credential_form: "API_KEY",
-      config_shape: "COMPATIBLE_API_ROOT",
-      default_base_url: null,
-      allows_base_url_override: true,
-      apis: [{
-        id: "chat_completions",
-        request_contract: "CHAT_COMPLETIONS",
-        operation: "GENERATION",
-        supports_streaming: true,
-        is_default_generation: true,
-        auth: "BEARER",
-        endpoint: "/chat/completions",
-        constraint_policy: "OPENAI_COMPATIBLE",
-        response_adapter: "OPENAI_CHAT",
-      }],
-    }]);
+  if (path === "/ai/manager/api/provider/channel-definitions") return json(res, 200, channelDefinitions);
+  if (path === "/__smoke/provider-writes") return json(res, 200, providerWrites);
+  if (path === "/ai/manager/api/provider/1" && req.method === "PUT") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString());
+    providerWrites.push(payload);
+    Object.assign(providerDetails[0].provider, payload, { revision: providerDetails[0].provider.revision + 1 });
+    return json(res, 200, providerDetails[0].provider);
+  }
+  if (path === "/ai/manager/api/provider/1/channel-switch/preview") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { target_channel_config } = JSON.parse(Buffer.concat(chunks).toString());
+    providerPreviews.push(target_channel_config);
+    const config = structuredClone(target_channel_config);
+    config.config.generation_api_policy = { default_api: "chat_completions", disabled_apis: [] };
+    return json(res, 200, {
+      provider_id: 1, current_channel_type: "OPENAI_COMPATIBLE", target_channel_type: config.channel_type,
+      proposed_config: config, generation_policy_switch: { policy: config.config.generation_api_policy, cleared_apis: [], default_reset: false, issues: [] },
+      cleared_fields: [], expected_credential_form: "API_KEY", incompatible_credential_ids: [], models: [], patches: [],
+    });
   }
   if (path === "/ai/manager/api/provider/detail/list") return json(res, 200, providerDetails);
   if (path === "/ai/manager/api/provider/1/detail") return json(res, 200, providerDetails[0]);
@@ -1322,6 +1351,8 @@ const server = createServer((req, res) => {
       snapshot_at: now,
     });
   }
+  if (path === "/ai/manager/api/request-records/request-2") return json(res, 200, currentRecordDetail);
+  if (path === "/ai/manager/api/request-records/request-2/diagnostics") return json(res, 200, currentRecordDiagnostics);
   if (path === "/ai/manager/api/request-records/request-1") return json(res, 200, recordDetail);
   if (path === "/ai/manager/api/request-records/request-1/cost-facts") return json(res, 200, recordCostView);
   if (path === "/ai/manager/api/request-records/request-1/diagnostics") return json(res, 200, recordDiagnostics);
@@ -1459,7 +1490,7 @@ try {
       awaitPromise: true,
       returnByValue: true,
     });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text ?? "browser evaluation failed");
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text ?? "browser evaluation failed");
     return result.result.value;
   }
 
@@ -1488,7 +1519,14 @@ try {
 
   async function navigate(path, width, height, mobile) {
     await setViewport(width, height, mobile);
-    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/ai/manager/ui/${path}` });
+    const previousDocument = `${path}:${Date.now()}`;
+    await evaluate(`window.__cyderSmokePreviousDocument = ${JSON.stringify(previousDocument)}`);
+    const navigation = await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/ai/manager/ui/${path}` });
+    if (navigation.loaderId) {
+      await waitFor(`window.__cyderSmokePreviousDocument !== ${JSON.stringify(previousDocument)} && document.readyState === 'complete'`, "new page document");
+    } else {
+      await waitFor("document.readyState === 'complete'", "same document navigation");
+    }
   }
 
   async function typeInto(selector, value) {
@@ -1780,6 +1818,101 @@ try {
     assert.equal(state.truncationCardCount, 1, `Truncation should render one event card: ${JSON.stringify(state)}`);
     assert.equal(state.separateTruncationWarning, 0, "A retained truncation event should suppress the duplicate warning");
     return state;
+  }
+
+  async function pressKey(key) {
+    const virtualKey = { Enter: 13, Home: 36, ArrowDown: 40, ArrowUp: 38, " ": 32 }[key];
+    const event = { key, code: key === " " ? "Space" : key, windowsVirtualKeyCode: virtualKey, nativeVirtualKeyCode: virtualKey };
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...event, ...(key === "Enter" ? { text: "\r" } : key === " " ? { text: " " } : {}) });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+  }
+
+  async function policyClick(selector, mobile, text = null) {
+    const point = await evaluate(`(() => {
+      const nodes = [...document.querySelectorAll(${JSON.stringify(selector)})];
+      const node = ${text === null ? 'nodes[0]' : `nodes.find((node) => node.textContent?.trim() === ${JSON.stringify(text)})`};
+      node?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const rect = node?.getBoundingClientRect();
+      if (!rect) return null;
+      const point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      if (!node.contains(document.elementFromPoint(point.x, point.y))) throw Error('Policy control obscured: ' + node.textContent + ' by ' + document.elementFromPoint(point.x, point.y)?.outerHTML.slice(0, 500));
+      return point;
+    })()`);
+    assert.ok(point, `Missing policy control ${selector} ${text ?? ''}`);
+    if (mobile) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } else {
+      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
+    }
+  }
+
+  async function assertProviderGenerationPolicy() {
+    await navigate("provider/edit/1?tab=basic", 1440, 900, false);
+    await waitFor("Boolean(document.querySelector('#channel-type'))", "saved policy form");
+    await evaluate("document.querySelector('#channel-type').focus()");
+    await pressKey("Enter");
+    await waitFor("Boolean(document.querySelector('[role=option]'))", "keyboard channel options");
+    await pressKey("Home");
+    await waitFor("document.activeElement?.getAttribute('role') === 'option' && document.activeElement?.textContent.trim() === 'OpenAI'", "Home focuses the first channel option");
+    await pressKey("Enter");
+    await waitFor("!document.querySelector('[role=listbox]')", "channel popup closed");
+    await waitFor("Boolean(document.querySelector('#channel-default-api'))", "multi API keyboard selection");
+    await policyClick("button", false, "Preview switch");
+    await waitFor("document.body.innerText.includes('models preserved')", "policy switch preview");
+    await policyClick("#channel-api-chat_completions", false);
+    await policyClick("button", false, "Update Provider Base Info");
+    await waitFor("document.querySelector('#channel-policy-error')?.textContent.includes('default API must be enabled')", "default disabled field error");
+    await policyClick("#channel-api-responses", false);
+    await policyClick("button", false, "Update Provider Base Info");
+    await waitFor("document.querySelector('#channel-policy-error')?.textContent.includes('at least one generation API')", "all disabled field error");
+    assert.equal(providerWrites.length, 0, "invalid policies must not write");
+    await evaluate("[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Cancel').focus()");
+    await pressKey(" ");
+    await waitFor("!document.querySelector('#channel-default-api')", "cancel restores saved single API");
+    assert.equal(providerDetails[0].provider.channel_type, "OPENAI_COMPATIBLE");
+    assert.equal(providerWrites.length, 0, "cancel must not write a draft");
+
+    await navigate("provider/edit/1?tab=basic", 390, 844, true);
+    await waitFor("Boolean(document.querySelector('#channel-type'))", "mobile policy form");
+    await policyClick("#channel-type", true);
+    await waitFor("Boolean(document.querySelector('[role=option]'))", "touch channel options");
+    await policyClick("[role=option]", true, "OpenAI");
+    await waitFor("!document.querySelector('[role=listbox]')", "touch channel popup closed");
+    await waitFor("Boolean(document.querySelector('#channel-default-api'))", "touch multi API selection");
+    await policyClick("button", true, "Preview switch");
+    await waitFor("document.body.innerText.includes('models preserved')", "mobile policy preview");
+    await evaluate("document.querySelector('#channel-default-api').focus()");
+    await pressKey("Enter");
+    await waitFor("Boolean(document.querySelector('[role=option]'))", "default API options");
+    await pressKey("Home");
+    await waitFor("document.activeElement?.getAttribute('role') === 'option' && document.activeElement?.textContent.includes('Responses')", "Home focuses the default API option");
+    await pressKey("Enter");
+    await waitFor("!document.querySelector('[role=listbox]')", "default API popup closed");
+    await policyClick("#channel-api-chat_completions", true);
+    const mobile = await evaluate(`({ documentWidth: document.documentElement.scrollWidth, viewportWidth: innerWidth, disabled: document.querySelector('#channel-api-chat_completions')?.getAttribute('aria-checked') })`);
+    assert.equal(mobile.disabled, "false");
+    assert.ok(mobile.documentWidth <= mobile.viewportWidth + 1, "policy form must fit 390px");
+    await policyClick("button", true, "Update Provider Base Info");
+    await waitFor("document.body.innerText.includes('Provider base information updated')", "valid policy saved");
+    assert.equal(providerWrites.length, 1);
+    assert.deepEqual(providerWrites[0].channel_config.config.generation_api_policy, { default_api: "responses", disabled_apis: ["chat_completions"] });
+    return { keyboard: true, touch: true, invalidWrites: 0, cancelWrites: 0, validWrites: 1, mobile };
+  }
+
+  async function assertCurrentFrozenPolicy() {
+    const evidence = [];
+    for (const [width, height, mobile] of [[1440, 900, false], [390, 844, true]]) {
+      await navigate("record?request_id=request-2&record_tab=diagnostics", width, height, mobile);
+      await waitFor("document.querySelector('[data-diagnostic-event-sequence=\"1\"]')?.innerText.includes('Instance default')", "current frozen policy diagnostic");
+      const state = await evaluate(`({ text: document.querySelector('[data-diagnostic-event-sequence="1"]')?.innerText, documentWidth: document.documentElement.scrollWidth, viewportWidth: innerWidth })`);
+      assert.ok(state.text.includes('DeepSeek') && state.text.includes('Default generation API') && state.text.includes('Disabled generation APIs') && state.text.includes('Chat Completions'), `Frozen policy should render translated values: ${state.text}`);
+      assert.ok(!state.text.includes('INSTANCE_DEFAULT') && !state.text.includes('recordPage.'), "policy view must not expose translation keys");
+      assert.ok(state.documentWidth <= state.viewportWidth + 1, "historical policy must fit viewport");
+      evidence.push(state);
+    }
+    return evidence;
   }
 
   async function assertRecordPayload() {
@@ -2559,6 +2692,11 @@ try {
   await evaluate("document.querySelector('form button[type=submit]')?.click()");
   await waitFor("document.body?.innerText.includes('Top spend')", "TOTP login completion");
 
+  if (process.argv.includes("--r103-only")) {
+    projectionMode = "READY";
+    projectionReadyAt = null;
+    console.log(JSON.stringify({ providerGenerationPolicy: await assertProviderGenerationPolicy(), currentFrozenPolicy: await assertCurrentFrozenPolicy() }, null, 2));
+  } else {
   const costAnalysisRecoveryEvidence = await assertManualCostAnalysisRecovery();
 
   await setMode("ready");
@@ -2676,6 +2814,8 @@ try {
       assert.ok(mobile.documentWidth <= mobile.viewportWidth + 1, `Provider Channel mobile form must fit: ${JSON.stringify(mobile)}`);
       return { desktop, mobile };
     })(),
+    providerGenerationPolicy: await assertProviderGenerationPolicy(),
+    currentFrozenPolicy: await assertCurrentFrozenPolicy(),
     providerModels: await assertEmbeddedTables("provider/edit/1?tab=models", "Provider Model", { minimumRows: 44 }),
     providerCredentials: await assertProviderCredentials(),
     rateCard: await assertRateCardEmbeddedTables(),
@@ -2724,8 +2864,10 @@ try {
     otpEvidence,
     localeEvidence,
   }, null, 2));
+  }
 } catch (error) {
   console.error(error);
+  console.error("Provider fixture requests", JSON.stringify({ writes: providerWrites, previews: providerPreviews }));
   if (chromeStderr) console.error(chromeStderr.slice(-4_000));
   process.exitCode = 1;
 } finally {

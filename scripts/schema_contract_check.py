@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the current R10.1 native schema matrix; historical R9.9 evidence is frozen."""
+"""Run the R10.1 baseline plus R10.3 increment; historical inputs stay frozen."""
 from __future__ import annotations
 
 import sqlite3

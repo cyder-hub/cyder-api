@@ -539,8 +539,8 @@ fn all_public_downstream_reasoning_controls_reach_the_responses_target() {
                 }
                 DownstreamProtocol::Anthropic => {
                     request["thinking"] = json!({"type":"adaptive","display":"summarized"});
-                    request["output_config"] = json!({"effort":"max"});
-                    "xhigh"
+                    request["output_config"] = json!({"effort":"high"});
+                    "high"
                 }
                 DownstreamProtocol::Gemini => {
                     request["generationConfig"]["thinkingConfig"] = json!({
@@ -551,7 +551,13 @@ fn all_public_downstream_reasoning_controls_reach_the_responses_target() {
             };
 
             let response = router.send(&fixture, false, &request).await;
-            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            if response.status() != StatusCode::OK {
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                panic!("{name}: HTTP {status}: {}", String::from_utf8_lossy(&body));
+            }
             assert_no_public_transform_diagnostics(&response);
             let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -971,4 +977,44 @@ fn all_public_downstream_portable_tool_lifecycles_reach_the_responses_target() {
             upstream.shutdown().await;
         });
     }
+}
+
+#[test]
+fn anthropic_max_effort_is_refused_before_an_ordinary_responses_dispatch() {
+    let (_, fixture) = responses_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Anthropic)
+        .unwrap();
+    run_case(
+        "anthropic-max-responses-refusal",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            let mut request = fixture.request.downstream.clone();
+            request["thinking"] = json!({"type":"adaptive"});
+            request["output_config"] = json!({"effort":"max"});
+            let response = router.send(&fixture, false, &request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.upstream_outcome, UpstreamOutcome::NotDispatched);
+            assert!(upstream.requests().await.is_empty());
+            assert!(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database(),
+                    log.internal_record_id(),
+                )
+                .await
+                .unwrap()
+                .is_none()
+            );
+            upstream.shutdown().await;
+        },
+    );
 }

@@ -36,7 +36,7 @@ fn r99_current_workload_retains_distribution_and_deterministic_financial_evidenc
         let case = (ordinal * 7 + workload::SEED) % 10;
         counts[case as usize] += 1;
         let envelope = workload::envelope(ordinal);
-        assert_eq!(envelope.schema_version(), 15);
+        assert_eq!(envelope.schema_version(), 16);
         assert_eq!(
             envelope.canonical_bytes(),
             workload::envelope(ordinal).canonical_bytes()

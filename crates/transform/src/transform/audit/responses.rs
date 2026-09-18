@@ -99,6 +99,14 @@ pub(super) fn validate_responses_items(
     items: &[Value],
     phase: TransformPhase,
 ) -> Result<(), SourceSemanticError> {
+    validate_responses_items_profile(items, phase, false)
+}
+
+pub(super) fn validate_responses_items_profile(
+    items: &[Value],
+    phase: TransformPhase,
+    deepseek: bool,
+) -> Result<(), SourceSemanticError> {
     let status_supported = |status: &str| {
         status == "completed" || (phase == TransformPhase::ResponseDecode && status == "incomplete")
     };
@@ -157,6 +165,7 @@ pub(super) fn validate_responses_items(
                                 || part.get("detail").is_some_and(|detail| {
                                     !detail.is_null()
                                         && !matches!(detail.as_str(), Some("auto" | "low" | "high"))
+                                        && !(deepseek && detail.as_str() == Some("original"))
                                 })
                             {
                                 return Err(SourceSemanticError::invalid(

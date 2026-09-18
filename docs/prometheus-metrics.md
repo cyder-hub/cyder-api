@@ -275,3 +275,16 @@ Database probe and Evidence Writer `OPEN`, not queue depth, counters, Artifact
 state, Metrics reconciliation, or Redis status. R8.4 owns the remaining
 Transform diagnostics operations projection and navigation work; it must not
 replay persistent facts into the current-process Counters documented here.
+
+## R10.3 channel labels and history
+
+Current `channel_type` labels include `DEEPSEEK` and `CLINEPASS` alongside the
+eight existing channels. DeepSeek generation APIs are `chat_completions`,
+`responses` and `messages`; ClinePass has `chat_completions`. They reuse the
+four existing wire families and the existing bounded Provider/API series
+budget. Instance generation-API disablement changes current executable
+capability, while historical traffic retains its frozen API identity. Scrapes
+still describe the current process only and do not replay database history or
+platform routing attempts. Cost values come from internal immutable CostFacts,
+not ClinePass platform-reported prices. See the
+[channel guide](deepseek-clinepass.md) for local verification boundaries.

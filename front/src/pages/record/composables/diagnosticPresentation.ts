@@ -9,7 +9,8 @@ import type {
 
 export interface DiagnosticFieldPresentation {
   label: string;
-  value: string | number | boolean | null;
+  value: string | number | boolean | string[] | null;
+  enumValues?: boolean;
   enumValue?: boolean;
   mono?: boolean;
 }
@@ -17,13 +18,18 @@ export interface DiagnosticFieldPresentation {
 const field = (
   label: string,
   value: DiagnosticFieldPresentation["value"],
-  options: Pick<DiagnosticFieldPresentation, "enumValue" | "mono"> = {},
+  options: Pick<DiagnosticFieldPresentation, "enumValue" | "enumValues" | "mono"> = {},
 ): DiagnosticFieldPresentation => ({ label, value, ...options });
 
 const enumField = (label: string, value: string | null) =>
   field(label, value, { enumValue: true, mono: true });
 const idField = (label: string, value: number | null) =>
   field(label, value, { mono: true });
+
+const generationPolicyFields = (policy: import("@/services/types").GenerationApiPolicy): DiagnosticFieldPresentation[] => [
+  enumField("defaultApi", policy.default_api),
+  ...(policy.disabled_apis.length ? [field("disabledApis", policy.disabled_apis, { enumValues: true })] : []),
+];
 
 const unreachableEvent = (event: never): never => {
   throw new Error(`Unsupported diagnostic event: ${String(event)}`);
@@ -79,6 +85,7 @@ export const diagnosticFields = (
         field("totalCount", event.detail.total_count),
         field("eligibleCount", event.detail.eligible_count),
         field("protocolMatchCount", event.detail.protocol_match_count),
+        ...(event.detail.generation_selection ? generationPolicyFields(event.detail.generation_selection.policy.policy) : []),
       ];
     case "CHANNEL_API_PLANNING_FAILED":
       return [
@@ -90,6 +97,7 @@ export const diagnosticFields = (
         field("totalCount", event.detail.total_count),
         field("eligibleCount", event.detail.eligible_count),
         field("protocolMatchCount", event.detail.protocol_match_count),
+        ...(event.detail.generation_planning_failure ? generationPolicyFields(event.detail.generation_planning_failure.policy.policy) : []),
       ];
     case "ACL_ALLOWED":
     case "ACL_DENIED":

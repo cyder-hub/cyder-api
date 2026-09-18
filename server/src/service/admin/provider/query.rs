@@ -210,12 +210,20 @@ impl ProviderAdminService {
             provider.provider.channel_type = draft.channel_type;
             provider.provider.channel_config = draft.channel_config;
         }
+        super::validate_provider_input(provider.channel_type, &provider.channel_config)?;
         let definition = provider.channel_type.definition();
-        let default_api = definition.default_generation_api().map_err(|error| {
-            ProviderAdminError::Invariant(Some(format!(
-                "Channel default generation API is invalid: {error}"
-            )))
-        })?;
+        let default_api = definition
+            .api(
+                provider
+                    .channel_config
+                    .generation_api_policy()
+                    .default_api(),
+            )
+            .map_err(|error| {
+                ProviderAdminError::Invariant(Some(format!(
+                    "Provider generation_api_policy.default_api is invalid: {error}"
+                )))
+            })?;
         let (cache_model, upstream_model_name) = match (input.model_id, input.draft_model) {
             (Some(model_id), None) => {
                 let model =

@@ -16,6 +16,19 @@ import {
 } from "../src/pages/record/composables/diagnosticPresentation.ts";
 
 const ROOT = new URL("../", import.meta.url);
+
+test("current policy fields come from frozen selected/failed proof; old events stay readable", () => {
+  const old = { kind: "CHANNEL_API_SELECTED", detail: { identity: { provider_id: 7, model_id: 12, api: { channel_type: "OPENAI", api_id: "chat_completions" }, request_contract: "CHAT_COMPLETIONS" }, downstream_protocol: "OPENAI", reason: "PROTOCOL_MATCH", total_count: 2, eligible_count: 1, protocol_match_count: 1 } };
+  assert.ok(!diagnosticFields(old).some((field) => field.label === "defaultApi"));
+  const frozen = { policy: { default_api: "responses", disabled_apis: ["chat_completions"] } };
+  const current = { ...old, detail: { ...old.detail, reason: "INSTANCE_DEFAULT", generation_selection: { policy: frozen } } };
+  const fields = diagnosticFields(current);
+  assert.equal(fields.find((field) => field.label === "defaultApi").value, "responses");
+  assert.deepEqual(fields.find((field) => field.label === "disabledApis").value, ["chat_completions"]);
+  assert.equal(fields.find((field) => field.label === "reason").value, "INSTANCE_DEFAULT");
+  const failed = { kind: "CHANNEL_API_PLANNING_FAILED", detail: { provider_id: 7, channel_type: "OPENAI", operation: "GENERATION", downstream_protocol: "OPENAI", failure: "NO_LEGAL_API", total_count: 2, eligible_count: 0, protocol_match_count: 0, generation_planning_failure: { policy: frozen } } };
+  assert.deepEqual(diagnosticFields(failed).find((field) => field.label === "disabledApis").value, ["chat_completions"]);
+});
 const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
 
 const common = (

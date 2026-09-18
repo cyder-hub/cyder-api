@@ -12,9 +12,9 @@ use crate::{
 };
 
 use super::contract::{
-    DiagnosticEventKindV4, DiagnosticScopeV4, DiagnosticSummaryV1, DiagnosticTextV1,
-    DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V4, MAX_PATCH_LAYER_EVENTS_V4,
-    MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V4, invalid,
+    DiagnosticEventKindV5, DiagnosticScopeV5, DiagnosticSummaryV1, DiagnosticTextV1,
+    DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V5, MAX_PATCH_LAYER_EVENTS_V5,
+    MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5, invalid,
 };
 
 use crate::channel::{ApiRequestContractId, ChannelType, FrozenChannelApiIdentity};
@@ -36,18 +36,77 @@ pub enum ChannelApiPlanningFailureV2 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChannelApiSelectedDetailV2 {
+pub struct ChannelApiSelectedDetailV3 {
     pub identity: FrozenChannelApiIdentity,
     pub downstream_protocol: DownstreamProtocol,
     pub reason: ChannelApiSelectionReason,
     pub total_count: u32,
     pub eligible_count: u32,
     pub protocol_match_count: u32,
+    pub generation_selection: Option<crate::request_evidence::FrozenGenerationSelection>,
+}
+
+impl ChannelApiSelectedDetailV3 {
+    pub fn capture(
+        snapshot: &crate::request_evidence::SelectedChannelApiSnapshot,
+        downstream_protocol: DownstreamProtocol,
+    ) -> Result<Self, DiagnosticValidationError> {
+        use crate::request_evidence::GenerationCandidateDisposition;
+        let selection = snapshot.generation_selection();
+        let desired = match downstream_protocol {
+            DownstreamProtocol::Openai => crate::enums::UpstreamProtocol::Openai,
+            DownstreamProtocol::Responses => crate::enums::UpstreamProtocol::Responses,
+            DownstreamProtocol::Anthropic => crate::enums::UpstreamProtocol::Anthropic,
+            DownstreamProtocol::Gemini => crate::enums::UpstreamProtocol::Gemini,
+        };
+        let definition = snapshot.identity().api().channel_type.definition();
+        let (total_count, eligible_count, protocol_match_count) = if let Some(proof) = selection {
+            let eligible: Vec<_> = proof
+                .candidates()
+                .iter()
+                .filter(|candidate| {
+                    matches!(
+                        candidate.disposition,
+                        GenerationCandidateDisposition::Eligible { .. }
+                    )
+                })
+                .collect();
+            (
+                proof.candidates().len() as u32,
+                eligible.len() as u32,
+                eligible
+                    .iter()
+                    .filter(|candidate| {
+                        definition
+                            .api(candidate.api_id)
+                            .is_ok_and(|api| api.request_contract.wire_protocol() == desired)
+                    })
+                    .count() as u32,
+            )
+        } else {
+            (
+                1,
+                1,
+                u32::from(snapshot.identity().request_contract().wire_protocol() == desired),
+            )
+        };
+        let result = Self {
+            identity: snapshot.identity(),
+            downstream_protocol,
+            reason: snapshot.selection_reason(),
+            total_count,
+            eligible_count,
+            protocol_match_count,
+            generation_selection: selection.cloned(),
+        };
+        DiagnosticDetailV5::ChannelApiSelected(result.clone()).validate()?;
+        Ok(result)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChannelApiPlanningFailedDetailV2 {
+pub struct ChannelApiPlanningFailedDetailV3 {
     pub provider_id: i64,
     pub channel_type: ChannelType,
     pub operation: crate::enums::RequestOperation,
@@ -56,6 +115,8 @@ pub struct ChannelApiPlanningFailedDetailV2 {
     pub total_count: u32,
     pub eligible_count: u32,
     pub protocol_match_count: u32,
+    pub generation_planning_failure:
+        Option<crate::request_evidence::FrozenGenerationPlanningFailure>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,7 +511,7 @@ impl TransformSegmentSummaryDetailV3 {
                 "must describe the bounded raw diagnostic window",
             ));
         }
-        if self.issue_group_retained_count as usize > MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V4 {
+        if self.issue_group_retained_count as usize > MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5 {
             return Err(invalid(
                 "transform.issue_group_retained_count",
                 "cannot exceed the per-segment Issue limit",
@@ -641,9 +702,9 @@ pub struct BillingDecisionDetailV1 {
     rename_all = "SCREAMING_SNAKE_CASE",
     deny_unknown_fields
 )]
-pub enum DiagnosticDetailV4 {
-    ChannelApiSelected(ChannelApiSelectedDetailV2),
-    ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV2),
+pub enum DiagnosticDetailV5 {
+    ChannelApiSelected(ChannelApiSelectedDetailV3),
+    ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV3),
     AclAllowed(AclDecisionDetailV1),
     AclDenied(AclDecisionDetailV1),
     GovernanceAdmitted,
@@ -663,64 +724,113 @@ pub enum DiagnosticDetailV4 {
     CollectionTruncated(CollectionTruncatedDetailV1),
 }
 
-impl DiagnosticDetailV4 {
-    pub const fn scope(&self) -> DiagnosticScopeV4 {
+impl DiagnosticDetailV5 {
+    pub const fn scope(&self) -> DiagnosticScopeV5 {
         match self {
             Self::ChannelApiSelected(_) | Self::ChannelApiPlanningFailed(_) => {
-                DiagnosticScopeV4::ChannelApi
+                DiagnosticScopeV5::ChannelApi
             }
-            Self::AclAllowed(_) | Self::AclDenied(_) => DiagnosticScopeV4::ApiKeyAcl,
+            Self::AclAllowed(_) | Self::AclDenied(_) => DiagnosticScopeV5::ApiKeyAcl,
             Self::GovernanceAdmitted | Self::GovernanceRejected(_) | Self::GovernanceFailed(_) => {
-                DiagnosticScopeV4::ApiKeyGovernance
+                DiagnosticScopeV5::ApiKeyGovernance
             }
             Self::ProviderKeySelected(_) | Self::ProviderKeySelectionFailed(_) => {
-                DiagnosticScopeV4::ProviderKey
+                DiagnosticScopeV5::ProviderKey
             }
             Self::PatchEvaluated(_)
             | Self::PatchLayer(_)
             | Self::PatchRuleApplied(_)
             | Self::PatchRuleOverridden(_)
-            | Self::PatchConflict(_) => DiagnosticScopeV4::RequestPatch,
+            | Self::PatchConflict(_) => DiagnosticScopeV5::RequestPatch,
             Self::TransformSegmentSummarized(_) | Self::TransformIssueGrouped(_) => {
-                DiagnosticScopeV4::Transform
+                DiagnosticScopeV5::Transform
             }
-            Self::UsageObservationDegraded(_) => DiagnosticScopeV4::Usage,
-            Self::BillingDecision(_) => DiagnosticScopeV4::Billing,
-            Self::CollectionTruncated(_) => DiagnosticScopeV4::Evidence,
+            Self::UsageObservationDegraded(_) => DiagnosticScopeV5::Usage,
+            Self::BillingDecision(_) => DiagnosticScopeV5::Billing,
+            Self::CollectionTruncated(_) => DiagnosticScopeV5::Evidence,
         }
     }
 
-    pub const fn kind(&self) -> DiagnosticEventKindV4 {
+    pub const fn kind(&self) -> DiagnosticEventKindV5 {
         match self {
-            Self::ChannelApiSelected(_) => DiagnosticEventKindV4::ChannelApiSelected,
-            Self::ChannelApiPlanningFailed(_) => DiagnosticEventKindV4::ChannelApiPlanningFailed,
-            Self::AclAllowed(_) => DiagnosticEventKindV4::AclAllowed,
-            Self::AclDenied(_) => DiagnosticEventKindV4::AclDenied,
-            Self::GovernanceAdmitted => DiagnosticEventKindV4::GovernanceAdmitted,
-            Self::GovernanceRejected(_) => DiagnosticEventKindV4::GovernanceRejected,
-            Self::GovernanceFailed(_) => DiagnosticEventKindV4::GovernanceFailed,
-            Self::ProviderKeySelected(_) => DiagnosticEventKindV4::ProviderKeySelected,
+            Self::ChannelApiSelected(_) => DiagnosticEventKindV5::ChannelApiSelected,
+            Self::ChannelApiPlanningFailed(_) => DiagnosticEventKindV5::ChannelApiPlanningFailed,
+            Self::AclAllowed(_) => DiagnosticEventKindV5::AclAllowed,
+            Self::AclDenied(_) => DiagnosticEventKindV5::AclDenied,
+            Self::GovernanceAdmitted => DiagnosticEventKindV5::GovernanceAdmitted,
+            Self::GovernanceRejected(_) => DiagnosticEventKindV5::GovernanceRejected,
+            Self::GovernanceFailed(_) => DiagnosticEventKindV5::GovernanceFailed,
+            Self::ProviderKeySelected(_) => DiagnosticEventKindV5::ProviderKeySelected,
             Self::ProviderKeySelectionFailed(_) => {
-                DiagnosticEventKindV4::ProviderKeySelectionFailed
+                DiagnosticEventKindV5::ProviderKeySelectionFailed
             }
-            Self::PatchEvaluated(_) => DiagnosticEventKindV4::PatchEvaluated,
-            Self::PatchLayer(_) => DiagnosticEventKindV4::PatchLayer,
-            Self::PatchRuleApplied(_) => DiagnosticEventKindV4::PatchRuleApplied,
-            Self::PatchRuleOverridden(_) => DiagnosticEventKindV4::PatchRuleOverridden,
-            Self::PatchConflict(_) => DiagnosticEventKindV4::PatchConflict,
+            Self::PatchEvaluated(_) => DiagnosticEventKindV5::PatchEvaluated,
+            Self::PatchLayer(_) => DiagnosticEventKindV5::PatchLayer,
+            Self::PatchRuleApplied(_) => DiagnosticEventKindV5::PatchRuleApplied,
+            Self::PatchRuleOverridden(_) => DiagnosticEventKindV5::PatchRuleOverridden,
+            Self::PatchConflict(_) => DiagnosticEventKindV5::PatchConflict,
             Self::TransformSegmentSummarized(_) => {
-                DiagnosticEventKindV4::TransformSegmentSummarized
+                DiagnosticEventKindV5::TransformSegmentSummarized
             }
-            Self::TransformIssueGrouped(_) => DiagnosticEventKindV4::TransformIssueGrouped,
-            Self::UsageObservationDegraded(_) => DiagnosticEventKindV4::UsageObservationDegraded,
-            Self::BillingDecision(_) => DiagnosticEventKindV4::BillingDecision,
-            Self::CollectionTruncated(_) => DiagnosticEventKindV4::CollectionTruncated,
+            Self::TransformIssueGrouped(_) => DiagnosticEventKindV5::TransformIssueGrouped,
+            Self::UsageObservationDegraded(_) => DiagnosticEventKindV5::UsageObservationDegraded,
+            Self::BillingDecision(_) => DiagnosticEventKindV5::BillingDecision,
+            Self::CollectionTruncated(_) => DiagnosticEventKindV5::CollectionTruncated,
         }
     }
 
     pub fn validate(&self) -> Result<(), DiagnosticValidationError> {
         match self {
             Self::ChannelApiSelected(detail) => {
+                if detail.identity.rules_version() != crate::channel::CHANNEL_RULES_VERSION {
+                    return Err(invalid("channel.identity", "requires current rules"));
+                }
+                if detail.identity.request_contract().operation()
+                    == crate::enums::RequestOperation::Generation
+                {
+                    let proof = detail.generation_selection.as_ref().ok_or_else(|| {
+                        invalid("channel.selection", "generation proof is required")
+                    })?;
+                    proof
+                        .validate_target(
+                            detail.identity,
+                            detail.downstream_protocol,
+                            detail.reason.try_into().map_err(|_| {
+                                invalid("channel.reason", "requires a current generation reason")
+                            })?,
+                        )
+                        .map_err(|_| invalid("channel.selection", "must match frozen selection"))?;
+                    let eligible_count = proof.candidates().iter().filter(|candidate| matches!(candidate.disposition, crate::request_evidence::GenerationCandidateDisposition::Eligible { .. })).count();
+                    let protocol_match_count = proof.candidates().iter().filter(|candidate| {
+                        matches!(candidate.disposition, crate::request_evidence::GenerationCandidateDisposition::Eligible { .. })
+                            && detail.identity.api().channel_type.definition().api(candidate.api_id).is_ok_and(|api| {
+                                let desired = match detail.downstream_protocol {
+                                    DownstreamProtocol::Openai => crate::enums::UpstreamProtocol::Openai,
+                                    DownstreamProtocol::Responses => crate::enums::UpstreamProtocol::Responses,
+                                    DownstreamProtocol::Anthropic => crate::enums::UpstreamProtocol::Anthropic,
+                                    DownstreamProtocol::Gemini => crate::enums::UpstreamProtocol::Gemini,
+                                };
+                                api.request_contract.wire_protocol() == desired
+                            })
+                    }).count();
+                    if usize::try_from(detail.total_count).ok() != Some(proof.candidates().len())
+                        || usize::try_from(detail.eligible_count).ok() != Some(eligible_count)
+                        || usize::try_from(detail.protocol_match_count).ok()
+                            != Some(protocol_match_count)
+                    {
+                        return Err(invalid(
+                            "channel.counts",
+                            "must match the complete frozen candidate proof",
+                        ));
+                    }
+                } else if detail.generation_selection.is_some()
+                    || detail.reason != ChannelApiSelectionReason::OnlyLegalApi
+                {
+                    return Err(invalid(
+                        "channel.selection",
+                        "utility requires ONLY_LEGAL_API without generation proof",
+                    ));
+                }
                 validate_channel_counts(
                     detail.identity.api().channel_type,
                     detail.total_count,
@@ -736,14 +846,14 @@ impl DiagnosticDetailV4 {
                 if (detail.reason == ChannelApiSelectionReason::OnlyLegalApi
                     && detail.eligible_count != 1)
                     || (detail.reason == ChannelApiSelectionReason::ChannelDefault
-                        && !detail
+                        && detail
                             .identity
-                            .api()
-                            .definition()
+                            .rules_definition()
                             .map_err(|_| {
                                 invalid("channel.identity", "must identify a declared API")
                             })?
-                            .is_default_generation)
+                            .initial_default_api()
+                            != detail.identity.api().api_id)
                 {
                     return Err(invalid(
                         "channel.reason",
@@ -769,6 +879,30 @@ impl DiagnosticDetailV4 {
                 Ok(())
             }
             Self::ChannelApiPlanningFailed(detail) => {
+                if let Some(proof) = &detail.generation_planning_failure {
+                    if detail.failure != ChannelApiPlanningFailureV2::NoLegalApi
+                        || detail.operation != crate::enums::RequestOperation::Generation
+                        || proof.policy().provider_id() != detail.provider_id
+                        || proof.policy().channel_type() != detail.channel_type
+                        || proof.downstream_protocol() != detail.downstream_protocol
+                        || usize::try_from(detail.total_count).ok()
+                            != Some(proof.candidates().len())
+                        || detail.eligible_count != 0
+                        || detail.protocol_match_count != 0
+                    {
+                        return Err(invalid(
+                            "channel.planning_failure",
+                            "must match the frozen no-legal candidate proof",
+                        ));
+                    }
+                } else if detail.failure == ChannelApiPlanningFailureV2::NoLegalApi
+                    && detail.operation == crate::enums::RequestOperation::Generation
+                {
+                    return Err(invalid(
+                        "channel.planning_failure",
+                        "no-legal generation requires the frozen policy and exclusions",
+                    ));
+                }
                 positive_id("channel.provider_id", detail.provider_id)?;
                 if (detail.failure == ChannelApiPlanningFailureV2::NoLegalApi
                     && detail.eligible_count != 0)
@@ -999,9 +1133,14 @@ fn validate_channel_counts(
     eligible_count: u32,
     protocol_match_count: u32,
 ) -> Result<(), DiagnosticValidationError> {
+    let frozen = crate::channel::channel_rules_definition(
+        channel_type,
+        crate::channel::CHANNEL_RULES_VERSION,
+    )
+    .map_err(|_| invalid("channel.channel_type", "requires a historical V1 channel"))?;
     if usize::try_from(total_count)
         .ok()
-        .is_none_or(|count| count > channel_type.definition().apis.len())
+        .is_none_or(|count| count > frozen.apis().len())
     {
         return Err(invalid(
             "channel.total_count",
@@ -1080,7 +1219,7 @@ fn validate_patch_evaluation(
     if let Some(model_id) = detail.model_id {
         positive_id("patch.model_id", model_id)?;
     }
-    if detail.relevant_layer_count as usize > MAX_PATCH_LAYER_EVENTS_V4 {
+    if detail.relevant_layer_count as usize > MAX_PATCH_LAYER_EVENTS_V5 {
         return Err(invalid("patch.relevant_layer_count", "cannot exceed four"));
     }
     if detail.executable == detail.failure.is_some() {
@@ -1129,10 +1268,10 @@ fn validate_patch_layer(detail: &PatchLayerDetailV2) -> Result<(), DiagnosticVal
 fn validate_truncation(
     detail: &CollectionTruncatedDetailV1,
 ) -> Result<(), DiagnosticValidationError> {
-    if detail.limit as usize != MAX_DIAGNOSTIC_EVENTS_V4 {
-        return Err(invalid("truncation.limit", "must equal the V4 event cap"));
+    if detail.limit as usize != MAX_DIAGNOSTIC_EVENTS_V5 {
+        return Err(invalid("truncation.limit", "must equal the V5 event cap"));
     }
-    if detail.recorded as usize >= MAX_DIAGNOSTIC_EVENTS_V4
+    if detail.recorded as usize >= MAX_DIAGNOSTIC_EVENTS_V5
         || u64::from(detail.recorded).checked_add(detail.omitted) != Some(detail.observed)
     {
         return Err(invalid(

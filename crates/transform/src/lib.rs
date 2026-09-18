@@ -12,7 +12,8 @@ pub use transform::diagnostics::{
 };
 pub use transform::facade::{
     ResponseApplicationOutcome, ResponseTransformValue, finalize_request_data,
-    transform_request_data, transform_result, transform_result_with_public_model_identity,
+    transform_request_data, transform_result, transform_result_for_channel_api,
+    transform_result_for_channel_api_bytes, transform_result_with_public_model_identity,
     transform_result_with_usage, transform_result_with_usage_and_public_model_identity,
     validate_final_generation_request, validate_final_generation_request_for_downstream,
 };
@@ -46,3 +47,9 @@ pub(crate) fn test_transform_context() -> TransformContext {
 
     TransformContext::new(Arc::new(cyder_domain::id::IdGenerator::new(0)))
 }
+
+pub use transform::channel_usage::{
+    ChannelUsageError, observe_channel_generation_usage_bytes,
+    observe_channel_non_stream_generation_usage_bytes,
+};
+pub use transform::input_images::materialized_channel_input_image_count;

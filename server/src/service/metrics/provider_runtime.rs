@@ -149,6 +149,7 @@ pub struct ProviderRuntimeItem {
     pub provider_key: String,
     pub provider_name: String,
     pub provider_is_enabled: bool,
+    pub api_is_enabled: bool,
     pub channel_api: ChannelApiIdentity,
     pub channel_api_root: String,
     pub channel_use_proxy: bool,
@@ -497,6 +498,12 @@ impl MetricsService {
                     provider_key: provider_key.clone(),
                     provider_name: provider_name.clone(),
                     provider_is_enabled,
+                    api_is_enabled: api.operation
+                        != cyder_domain::enums::RequestOperation::Generation
+                        || provider
+                            .channel_config
+                            .generation_api_policy()
+                            .is_enabled(provider.channel_type, api.id),
                     channel_api,
                     channel_api_root: channel_api_root.clone(),
                     channel_use_proxy: provider.channel_config.use_proxy(),
@@ -571,8 +578,10 @@ impl MetricsService {
                 .filter(|provider| provider.is_enabled)
                 .count() as i64,
             total_channel_api_count: items.len() as i64,
-            enabled_channel_api_count: items.iter().filter(|item| item.provider_is_enabled).count()
-                as i64,
+            enabled_channel_api_count: items
+                .iter()
+                .filter(|item| item.provider_is_enabled && item.api_is_enabled)
+                .count() as i64,
             healthy_count: 0,
             degraded_count: 0,
             no_traffic_count: 0,

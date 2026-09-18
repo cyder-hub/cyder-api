@@ -102,7 +102,7 @@ async fn persist(
     request_id_value: &str,
     manifests: Vec<ArtifactInitialManifestV4>,
 ) {
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
         usage_fact: None,
         billing_context: None,

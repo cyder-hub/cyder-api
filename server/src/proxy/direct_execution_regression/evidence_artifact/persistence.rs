@@ -1331,7 +1331,7 @@ fn direct_execution_model_default_selection_reason_is_persisted_after_flush() {
             .await;
         assert_eq!(
             log.channel_api_selection_reason_for_test(),
-            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi)
+            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::InstanceDefault)
         );
         upstream.shutdown().await;
     });

@@ -103,5 +103,38 @@ pub fn transform_result_with_usage_and_public_model_identity(
     )
 }
 
+pub fn transform_result_for_channel_api(
+    context: &crate::TransformContext,
+    data: Value,
+    channel_api: &ChannelApiIdentity,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
+) -> TransformResult<ResponseTransformValue> {
+    response::transform_result_for_channel_api(
+        context,
+        data,
+        channel_api,
+        downstream_protocol,
+        public_model_identity,
+    )
+}
+
 #[cfg(test)]
 mod tests;
+
+/// Observes original response bytes before JSON object parsing can erase duplicate usage keys.
+pub fn transform_result_for_channel_api_bytes(
+    context: &crate::TransformContext,
+    raw: &[u8],
+    channel_api: &cyder_domain::channel::ChannelApiIdentity,
+    downstream_protocol: cyder_domain::enums::DownstreamProtocol,
+    public_model_identity: Option<&str>,
+) -> crate::TransformResult<ResponseTransformValue> {
+    response::transform_result_for_channel_api_bytes(
+        context,
+        raw,
+        channel_api,
+        downstream_protocol,
+        public_model_identity,
+    )
+}

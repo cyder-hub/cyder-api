@@ -127,6 +127,7 @@ pub enum ReasoningEffort {
     Medium,
     High,
     Xhigh,
+    Max,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

@@ -76,7 +76,7 @@ async fn fixture(name: &str, request_id_value: &str, body: Bytes) -> ReaderFixtu
         .await
         .unwrap();
     let record = models_list_record_fixture(request_id_value, 1_700_000_000_000);
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact: None,
         billing_context: None,
@@ -208,7 +208,7 @@ async fn s3_fixture_with_faults(
         .resolve()
         .await
         .unwrap();
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
         usage_fact: None,
         billing_context: None,
@@ -387,7 +387,7 @@ async fn all_four_kinds_share_safe_open_missing_and_corrupt_lifecycle_contracts(
         bodies.push(body);
         manifests.push(manifest);
     }
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
         usage_fact: None,
         billing_context: None,
@@ -611,7 +611,7 @@ async fn in_memory_test_support_covers_artifact_finite_stream_reader_integrity_e
     stream.finish(ArtifactStreamFinalOutcomeV4::Complete);
     let streamed = stream_handle.resolve().await.unwrap();
 
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: models_list_record_fixture(request_id_value, 1_700_000_000_000),
         usage_fact: None,
         billing_context: None,

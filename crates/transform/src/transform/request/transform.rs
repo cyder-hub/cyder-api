@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum RequestProfile {
+    Standard,
+    Deepseek,
+    Clinepass,
+}
+
 pub(in crate::transform) fn finalize_request_data(
     data: Value,
     upstream_protocol: UpstreamProtocol,
@@ -18,9 +25,66 @@ pub(in crate::transform) fn transform_request_data(
     upstream_protocol: UpstreamProtocol,
     is_stream: bool,
 ) -> TransformResult<Value> {
+    transform_request_data_profile(
+        context,
+        data,
+        downstream_protocol,
+        upstream_protocol,
+        is_stream,
+        RequestProfile::Standard,
+    )
+}
+
+pub(super) fn transform_deepseek_request_data(
+    context: &crate::TransformContext,
+    data: Value,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    is_stream: bool,
+) -> TransformResult<Value> {
+    transform_request_data_profile(
+        context,
+        data,
+        downstream_protocol,
+        upstream_protocol,
+        is_stream,
+        RequestProfile::Deepseek,
+    )
+}
+
+pub(super) fn transform_clinepass_request_data(
+    context: &crate::TransformContext,
+    data: Value,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    is_stream: bool,
+) -> TransformResult<Value> {
+    transform_request_data_profile(
+        context,
+        data,
+        downstream_protocol,
+        upstream_protocol,
+        is_stream,
+        RequestProfile::Clinepass,
+    )
+}
+
+fn transform_request_data_profile(
+    context: &crate::TransformContext,
+    data: Value,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    is_stream: bool,
+    profile: RequestProfile,
+) -> TransformResult<Value> {
+    let deepseek = matches!(profile, RequestProfile::Deepseek);
     let (result, policy_summary) = capture_transform_diagnostics(|| {
         let mut data = data;
-        controls::validate_explicit_controls(downstream_protocol, &data)?;
+        if deepseek {
+            controls::validate_deepseek_explicit_controls(downstream_protocol, &data)?;
+        } else {
+            controls::validate_explicit_controls(downstream_protocol, &data)?;
+        }
         if upstream_protocol == UpstreamProtocol::Responses
             || downstream_protocol == DownstreamProtocol::Responses
         {
@@ -50,6 +114,7 @@ pub(in crate::transform) fn transform_request_data(
                 downstream_protocol,
                 upstream_protocol,
                 is_stream,
+                profile,
             )
         };
 
@@ -110,7 +175,9 @@ fn transform_request_data_inner(
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
     is_stream: bool,
+    profile: RequestProfile,
 ) -> TransformResult<Value> {
+    let deepseek = matches!(profile, RequestProfile::Deepseek);
     if let Some(conflict) =
         registered_request_conflict(downstream_protocol, upstream_protocol, &data)
     {
@@ -127,12 +194,63 @@ fn transform_request_data_inner(
     let source_adapter = downstream_adapter_for(downstream_protocol);
     let target_adapter = upstream_adapter_for(upstream_protocol);
 
-    controls::validate_cross_contract_envelope_controls(downstream_protocol, &data)?;
-    let decoded = (source_adapter.request.decode)(data, context)?;
+    if deepseek {
+        controls::validate_deepseek_cross_contract_envelope_controls(downstream_protocol, &data)?;
+    } else {
+        controls::validate_cross_contract_envelope_controls(downstream_protocol, &data)?;
+    }
+    let decoded = if deepseek {
+        match downstream_protocol {
+            DownstreamProtocol::Anthropic => {
+                crate::transform::adapter::decode_plain_thought_anthropic_request(data, context)?
+            }
+            DownstreamProtocol::Openai => {
+                crate::transform::adapter::decode_deepseek_openai_request(data, context)?
+            }
+            DownstreamProtocol::Responses => {
+                crate::transform::adapter::decode_deepseek_responses_request(data, context)?
+            }
+            DownstreamProtocol::Gemini => (source_adapter.request.decode)(data, context)?,
+        }
+    } else if matches!(profile, RequestProfile::Clinepass)
+        && downstream_protocol == DownstreamProtocol::Anthropic
+    {
+        crate::transform::adapter::decode_plain_thought_anthropic_request(data, context)?
+    } else {
+        (source_adapter.request.decode)(data, context)?
+    };
     let mut unified_request = decoded.value;
     unified_request.stream = is_stream;
+    if !matches!(profile, RequestProfile::Standard)
+        && downstream_protocol == DownstreamProtocol::Responses
+    {
+        // Responses represents one assistant turn as adjacent reasoning,
+        // message and function-call items. Preserve that turn when encoding
+        // a message-based request; never copy thought across a tool/user turn.
+        let mut messages: Vec<crate::transform::unified::UnifiedMessage> = Vec::new();
+        for message in std::mem::take(&mut unified_request.messages) {
+            if message.role == crate::transform::unified::UnifiedRole::Assistant
+                && let Some(previous) = messages.last_mut()
+                && previous.role == crate::transform::unified::UnifiedRole::Assistant
+            {
+                previous.content.extend(message.content);
+            } else {
+                messages.push(message);
+            }
+        }
+        unified_request.messages = messages;
+    }
 
-    match (target_adapter.request.encode)(unified_request, context) {
+    let encode = if deepseek && upstream_protocol == UpstreamProtocol::Openai {
+        crate::transform::adapter::encode_deepseek_chat_request
+    } else if deepseek && upstream_protocol == UpstreamProtocol::Responses {
+        crate::transform::adapter::encode_deepseek_responses_request
+    } else if deepseek && upstream_protocol == UpstreamProtocol::Anthropic {
+        crate::transform::adapter::encode_deepseek_messages_request
+    } else {
+        target_adapter.request.encode
+    };
+    match encode(unified_request, context) {
         Ok(mut encoded) => {
             encoded.summary = merge_transform_summaries([decoded.summary, encoded.summary]);
             Ok(encoded)

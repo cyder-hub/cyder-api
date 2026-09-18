@@ -7,6 +7,7 @@ pub(super) async fn run_guarded_stream_worker(
     coordinator: ProxyTerminationCoordinator,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     public_model_identity: Option<String>,
+    channel_api: cyder_domain::channel::ChannelApiIdentity,
     response: reqwest::Response,
     url: String,
     status_code: StatusCode,
@@ -29,6 +30,7 @@ pub(super) async fn run_guarded_stream_worker(
         coordinator,
         evidence_context,
         public_model_identity,
+        channel_api,
         response,
         url,
         status_code,
@@ -62,6 +64,7 @@ async fn run_guarded_stream_worker_body(
     coordinator: ProxyTerminationCoordinator,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     public_model_identity: Option<String>,
+    channel_api: cyder_domain::channel::ChannelApiIdentity,
     response: reqwest::Response,
     url: String,
     status_code: StatusCode,
@@ -98,12 +101,25 @@ async fn run_guarded_stream_worker_body(
     );
 
     let mut stream = response.bytes_stream();
-    let mut transformer = StreamTransformer::new_with_public_model_identity(
-        app_state.transform_context(),
-        upstream_protocol,
-        downstream_protocol,
-        public_model_identity.as_deref(),
-    );
+    let mut transformer = if channel_api
+        .definition()
+        .is_ok_and(|api| api.operation == cyder_domain::enums::RequestOperation::Generation)
+    {
+        StreamTransformer::new_for_channel_api(
+            app_state.transform_context(),
+            &channel_api,
+            downstream_protocol,
+            public_model_identity.as_deref(),
+        )
+        .expect("materialized generation API has a validated stream usage profile")
+    } else {
+        StreamTransformer::new_with_public_model_identity(
+            app_state.transform_context(),
+            upstream_protocol,
+            downstream_protocol,
+            public_model_identity.as_deref(),
+        )
+    };
     let mut parser = SseParser::new(sse_response_limits.clone());
     let mut upstream_body_limit =
         SseBodyLimitCounter::new(sse_response_limits.upstream_body_limit_bytes);

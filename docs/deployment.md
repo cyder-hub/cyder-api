@@ -403,6 +403,32 @@ Rollback requires stopping R10.1 and restoring the pre-upgrade database with
 the matching old image and configuration; the migration is not downgraded in
 place.
 
+## R10.3 preserving upgrade and channel setup
+
+R10.3 applies one paired SQLite/PostgreSQL increment to the exact supported
+R10.1 schema. It preserves Provider V1 configuration, old RequestRecord,
+Evidence V15, Diagnostic V4 / Timeline V2, Usage/Cost/USD/Credit facts and
+original digests, plus Manager and downstream API-key state. New Provider
+versions use Config V2; new evidence uses V16 / Event V5 / Timeline V3 and
+Rules V2. Unknown, incomplete or forged schema histories fail before upgrade.
+The R10.1 terminal legacy cutover above is a separate input classification;
+its retired-graph removal must not be confused with the preserving R10.3 path.
+
+Stop application writers and back up the database, service configuration and
+Artifact namespace before upgrading. Startup performs the increment within
+its database transaction; no migration CLI or new clearing endpoint is needed.
+Rollback uses the matching pre-upgrade database/image/configuration/Artifact
+backup rather than in-place downgrade. Ordinary Portable Config remains
+unavailable and old packages must not be used to migrate these policies.
+
+Configure the new channel and model explicitly in Provider management, select
+its enabled default generation API, and supply an internal Rate Card and Credit
+readiness as required by the API key. Channel settings are versioned management
+data, not new process YAML or environment variables. Process configuration
+retains exactly its documented three layers and six field overrides. The
+[DeepSeek/ClinePass guide](deepseek-clinepass.md) documents response wrappers,
+local tested boundaries and manual account validation.
+
 ## Data and backup responsibility
 
 | Data | Owner and backup boundary |

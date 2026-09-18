@@ -201,6 +201,12 @@ db_object_no_default! {
         pub(crate) actual_upstream_url: Option<String>,
         pub(crate) actual_upstream_url_truncated: Option<bool>,
         pub(crate) actual_upstream_url_original_bytes: Option<i64>,
+        pub(crate) generation_api_policy_schema_version: Option<i32>,
+        pub(crate) generation_api_policy_payload: Option<String>,
+        pub(crate) generation_api_policy_sha256: Option<Vec<u8>>,
+        pub(crate) generation_selection_schema_version: Option<i32>,
+        pub(crate) generation_selection_payload: Option<String>,
+        pub(crate) generation_selection_sha256: Option<Vec<u8>>,
     }
 }
 

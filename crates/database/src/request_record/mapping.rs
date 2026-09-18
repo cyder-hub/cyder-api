@@ -13,6 +13,34 @@ use super::*;
 pub(super) const PATCH_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 pub(super) const PATCH_SNAPSHOT_DIGEST_DOMAIN: &str = "request_record.patch_snapshot";
 pub(super) const PATCH_SNAPSHOT_MAX_BYTES: usize = 4096;
+pub(super) const GENERATION_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub(super) const GENERATION_POLICY_DIGEST_DOMAIN: &str = "request_record.generation_api_policy";
+pub(super) const GENERATION_SELECTION_DIGEST_DOMAIN: &str = "request_record.generation_selection";
+pub(super) const GENERATION_SNAPSHOT_MAX_BYTES: usize = 4096;
+
+fn encode_generation_snapshot<T: serde::Serialize>(
+    value: Option<&T>,
+    domain: &str,
+) -> Result<Option<(String, Vec<u8>)>, PersistenceError> {
+    value
+        .map(|value| {
+            let codec = CanonicalJsonCodec::try_new(
+                GENERATION_SNAPSHOT_MAX_BYTES,
+                MAX_CANONICAL_JSON_DEPTH,
+            )
+            .map_err(|_| invalid_mapping("generation snapshot codec"))?;
+            let canonical = codec
+                .encode(value)
+                .map_err(|_| invalid_mapping("generation snapshot payload"))?;
+            let digest =
+                ContentDigest::compute(domain, GENERATION_SNAPSHOT_SCHEMA_VERSION, &canonical)
+                    .map_err(|_| invalid_mapping("generation snapshot digest"))?;
+            let payload = String::from_utf8(canonical.into_vec())
+                .map_err(|_| invalid_mapping("generation snapshot UTF-8"))?;
+            Ok((payload, digest.as_bytes().to_vec()))
+        })
+        .transpose()
+}
 
 impl NewTerminalRequestRecordAggregate {
     pub(crate) fn try_from_envelope<E>(
@@ -139,6 +167,14 @@ impl NewTerminalRequestRecordAggregate {
         let channel_api = selected_api
             .map(|api| {
                 let identity = api.identity();
+                let policy = encode_generation_snapshot(
+                    api.generation_api_policy(),
+                    GENERATION_POLICY_DIGEST_DOMAIN,
+                )?;
+                let selection = encode_generation_snapshot(
+                    api.generation_selection(),
+                    GENERATION_SELECTION_DIGEST_DOMAIN,
+                )?;
                 let patch = api
                     .request_patch()
                     .map(|patch| {
@@ -199,6 +235,20 @@ impl NewTerminalRequestRecordAggregate {
                     actual_upstream_url_original_bytes: url
                         .map(|url| checked_i64(url.original_bytes(), "actual upstream URL"))
                         .transpose()?,
+                    generation_api_policy_schema_version: policy
+                        .as_ref()
+                        .map(|_| GENERATION_SNAPSHOT_SCHEMA_VERSION as i32),
+                    generation_api_policy_payload: policy
+                        .as_ref()
+                        .map(|(payload, _)| payload.clone()),
+                    generation_api_policy_sha256: policy.map(|(_, digest)| digest),
+                    generation_selection_schema_version: selection
+                        .as_ref()
+                        .map(|_| GENERATION_SNAPSHOT_SCHEMA_VERSION as i32),
+                    generation_selection_payload: selection
+                        .as_ref()
+                        .map(|(payload, _)| payload.clone()),
+                    generation_selection_sha256: selection.map(|(_, digest)| digest),
                 })
             })
             .transpose()?;
@@ -337,9 +387,9 @@ fn invalid_mapping(field: &'static str) -> PersistenceError {
 mod tests {
     use super::*;
     use crate::request_record::{models_list_record_fixture, success_record_fixture};
-    use cyder_domain::request_evidence::EvidenceEnvelopeV15;
+    use cyder_domain::request_evidence::EvidenceEnvelopeV16;
 
-    fn envelope(record: DomainRequestRecord) -> EvidenceEnvelopeV15 {
+    fn envelope(record: DomainRequestRecord) -> EvidenceEnvelopeV16 {
         super::super::fixtures::terminal_envelope_fixture(record).unwrap()
     }
 
@@ -365,7 +415,7 @@ mod tests {
             Some(UpstreamProtocol::Openai)
         );
         assert_eq!(mapped.detail.request_record_id, 71);
-        assert_eq!(mapped.detail.evidence_schema_version, 15);
+        assert_eq!(mapped.detail.evidence_schema_version, 16);
         assert_eq!(mapped.detail.evidence_content_sha256.len(), 32);
         assert_eq!(mapped.detail.downstream_route_id, "OPENAI_CHAT_COMPLETIONS");
         assert_eq!(
@@ -378,7 +428,7 @@ mod tests {
         assert_eq!(snapshot.channel_type, "OPENAI");
         assert_eq!(snapshot.api_id, "chat_completions");
         assert_eq!(snapshot.request_contract, "CHAT_COMPLETIONS");
-        assert_eq!(snapshot.rules_version, 1);
+        assert_eq!(snapshot.rules_version, 2);
         assert_eq!(snapshot.selection_reason, "PROTOCOL_MATCH");
         assert_eq!(snapshot.credential_form.as_deref(), Some("API_KEY"));
         assert_eq!(snapshot.credential_key_prefix.as_deref(), Some("sk-test"));
@@ -411,6 +461,97 @@ mod tests {
         let request_target = snapshot.actual_upstream_url.unwrap();
         assert!(request_target.starts_with("https://upstream.example/v1/chat/completions?"));
         assert!(!request_target.contains("secret"));
+    }
+
+    #[test]
+    fn generation_history_rejects_corrupted_or_cross_bound_snapshots() {
+        let envelope = envelope(success_record_fixture(
+            "00000000-0000-4000-8000-000000000074",
+            1_788_206_400_000,
+        ));
+        let snapshot =
+            NewTerminalRequestRecordAggregate::try_from_envelope(74, 1_788_206_400_051, &envelope)
+                .unwrap()
+                .channel_api
+                .unwrap();
+        let decoded =
+            super::super::channel_read::decode_channel_snapshot(snapshot.clone()).unwrap();
+        assert_eq!(
+            decoded.generation_api_policy.as_ref(),
+            envelope
+                .request_record()
+                .target()
+                .unwrap()
+                .channel_api
+                .as_ref()
+                .unwrap()
+                .generation_api_policy()
+        );
+        assert_eq!(
+            decoded.generation_selection.as_ref(),
+            envelope
+                .request_record()
+                .target()
+                .unwrap()
+                .channel_api
+                .as_ref()
+                .unwrap()
+                .generation_selection()
+        );
+
+        let mut invalid_rows = Vec::new();
+        let mut changed = snapshot.clone();
+        changed.generation_api_policy_sha256.as_mut().unwrap()[0] ^= 1;
+        invalid_rows.push(changed);
+        let mut changed = snapshot.clone();
+        changed.generation_selection_sha256.as_mut().unwrap()[0] ^= 1;
+        invalid_rows.push(changed);
+        let mut changed = snapshot.clone();
+        changed.generation_api_policy_schema_version = Some(2);
+        invalid_rows.push(changed);
+        let mut changed = snapshot.clone();
+        changed.generation_selection_payload = None;
+        invalid_rows.push(changed);
+        let mut changed = snapshot.clone();
+        changed
+            .generation_api_policy_payload
+            .as_mut()
+            .unwrap()
+            .push(' ');
+        invalid_rows.push(changed);
+        let mut changed = snapshot.clone();
+        changed.rules_version = 1;
+        invalid_rows.push(changed);
+        let mut changed = snapshot.clone();
+        changed.selection_reason = "CHANNEL_DEFAULT".into();
+        invalid_rows.push(changed);
+
+        // Recompute a valid digest so typed owner/candidate validation must
+        // reject the forgery independently of byte integrity.
+        for (field, replacement) in [
+            ("model_id", serde_json::json!(999)),
+            ("selected_api", serde_json::json!("responses")),
+            ("candidates", serde_json::json!([])),
+        ] {
+            let mut changed = snapshot.clone();
+            let mut value: serde_json::Value =
+                serde_json::from_str(changed.generation_selection_payload.as_ref().unwrap())
+                    .unwrap();
+            value[field] = replacement;
+            let (payload, digest) =
+                encode_generation_snapshot(Some(&value), GENERATION_SELECTION_DIGEST_DOMAIN)
+                    .unwrap()
+                    .unwrap();
+            changed.generation_selection_payload = Some(payload);
+            changed.generation_selection_sha256 = Some(digest);
+            invalid_rows.push(changed);
+        }
+        for (index, row) in invalid_rows.into_iter().enumerate() {
+            assert!(
+                super::super::channel_read::decode_channel_snapshot(row).is_err(),
+                "corruption case {index} must not produce readable evidence"
+            );
+        }
     }
 
     #[test]

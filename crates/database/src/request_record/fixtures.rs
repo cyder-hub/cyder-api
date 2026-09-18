@@ -1,10 +1,9 @@
 use super::*;
 use cyder_domain::enums::{ActualResponseMode, UpstreamOutcome};
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ChannelApiSelectionReason, ErrorFacts, FrozenRequestPatchSnapshot,
-    ModelSnapshot, ProviderSnapshot, RequestRecordId, RequestRecordInput, RequestTiming,
-    RequestTimingInput, SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome,
-    UpstreamSnapshot, normalize_url,
+    ApiKeySnapshot, ErrorFacts, FrozenRequestPatchSnapshot, ModelSnapshot, ProviderSnapshot,
+    RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput,
+    SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
 };
 use cyder_domain::{
     channel::{
@@ -22,13 +21,13 @@ use cyder_domain::{
 pub fn terminal_envelope_fixture(
     record: DomainRequestRecord,
 ) -> Result<
-    cyder_domain::request_evidence::EvidenceEnvelopeV15,
+    cyder_domain::request_evidence::EvidenceEnvelopeV16,
     cyder_domain::request_evidence::EvidenceEnvelopeValidationError,
 > {
     use cyder_domain::{
         enums::BillingMode,
         request_evidence::{
-            EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, build_initial_cost_fact,
+            EvidenceEnvelopeV16, EvidenceEnvelopeV16Input, build_initial_cost_fact,
         },
         usage::{UsageFinality, UsageObservation, UsageProducerProfile},
     };
@@ -60,7 +59,7 @@ pub fn terminal_envelope_fixture(
                 .expect("validated dispatch timestamp is a valid free billing fixture")
         });
     let cost = build_initial_cost_fact(&record, usage.as_ref(), billing.as_ref(), None)?;
-    EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact: usage,
         billing_context: billing,
@@ -148,9 +147,9 @@ pub fn success_record_fixture(request_id: &str, received_at: i64) -> DomainReque
                 model_kind: ModelKind::Chat,
             },
             channel_api: Some(
-                SelectedChannelApiSnapshot::try_new(
+                SelectedChannelApiSnapshot::current_for_test(
                     identity,
-                    ChannelApiSelectionReason::ProtocolMatch,
+                    cyder_domain::enums::DownstreamProtocol::Openai,
                     Some(&ProviderCredentialSummary {
                         id: 501,
                         provider_id: 201,

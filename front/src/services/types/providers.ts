@@ -88,6 +88,8 @@ export type ChannelType =
   | "OPENAI"
   | "ANTHROPIC"
   | "GEMINI"
+  | "DEEPSEEK"
+  | "CLINEPASS"
   | "VERTEX_AI"
   | "OPENAI_COMPATIBLE"
   | "RESPONSES_COMPATIBLE"
@@ -138,23 +140,33 @@ export interface ChannelDefinition {
   apis: ChannelApiDefinition[];
 }
 
+export interface GenerationApiPolicy {
+  default_api: ChannelApiId;
+  disabled_apis: ChannelApiId[];
+}
+
 export interface KnownApiRootConfig {
+  generation_api_policy: GenerationApiPolicy;
   base_url_override: string | null;
   use_proxy: boolean;
 }
 
 export interface CompatibleApiRootConfig {
+  generation_api_policy: GenerationApiPolicy;
   base_url: string;
   use_proxy: boolean;
 }
 
 export interface VertexChannelConfig {
+  generation_api_policy: GenerationApiPolicy;
   project: string;
   location: string;
   use_proxy: boolean;
 }
 
 export type ChannelConfig =
+  | { channel_type: "DEEPSEEK"; config: KnownApiRootConfig }
+  | { channel_type: "CLINEPASS"; config: KnownApiRootConfig }
   | { channel_type: "OPENAI"; config: KnownApiRootConfig }
   | { channel_type: "ANTHROPIC"; config: KnownApiRootConfig }
   | { channel_type: "GEMINI"; config: KnownApiRootConfig }
@@ -232,6 +244,8 @@ export interface ChannelSwitchModelImpact {
 }
 
 export interface ChannelSwitchPatchImpact {
+  current_api_enabled: boolean;
+  api_enabled: boolean;
   variant_id: number;
   request_contract: string;
   model_id: number | null;
@@ -245,6 +259,12 @@ export interface ChannelSwitchPatchImpact {
 }
 
 export interface ChannelSwitchPreview {
+  generation_policy_switch: {
+    policy: GenerationApiPolicy;
+    cleared_apis: ChannelApiId[];
+    default_reset: boolean;
+    issues: string[];
+  };
   provider_id: number;
   current_channel_type: ChannelType;
   target_channel_type: ChannelType;

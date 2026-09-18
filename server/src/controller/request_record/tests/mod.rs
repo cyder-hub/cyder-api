@@ -1,9 +1,9 @@
 use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
     ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectStateV4, ArtifactPartialReasonV4,
-    ArtifactStorageBackendV4, DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4, DiagnosticCollectorV4,
-    DiagnosticEventV4, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, EvidenceErrorCategory,
-    EvidenceGapReason, FailedArtifactManifestInputV4, MAX_DIAGNOSTIC_EVENTS_V4, RequestRecord,
+    ArtifactStorageBackendV4, DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5, DiagnosticCollectorV5,
+    DiagnosticEventV5, EvidenceEnvelopeV16, EvidenceEnvelopeV16Input, EvidenceErrorCategory,
+    EvidenceGapReason, FailedArtifactManifestInputV4, MAX_DIAGNOSTIC_EVENTS_V5, RequestRecord,
     RequestRecordId, TransformSegmentV3, build_initial_cost_fact,
 };
 use std::{fs, io::Read, path::PathBuf, sync::Arc};
@@ -67,10 +67,10 @@ use {
 
 fn current_envelope(
     record: RequestRecord,
-    diagnostic_events: Vec<DiagnosticEventV4>,
+    diagnostic_events: Vec<DiagnosticEventV5>,
     artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
     usage_fact: Option<UsageFact>,
-) -> EvidenceEnvelopeV15 {
+) -> EvidenceEnvelopeV16 {
     let base = terminal_envelope_fixture(record.clone())
         .expect("Request Record test fixture should form a valid current Envelope");
     let usage_fact = usage_fact.or_else(|| base.usage_fact().cloned());
@@ -78,7 +78,7 @@ fn current_envelope(
     let initial_cost_fact =
         build_initial_cost_fact(&record, usage_fact.as_ref(), billing_context.as_ref(), None)
             .expect("Request Record test CostFact should follow current admission");
-    EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact,
         billing_context,

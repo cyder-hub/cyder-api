@@ -45,6 +45,7 @@ pub(super) fn clear_current_message_item(state: &mut StreamTransformContext<'_>)
     state.responses_mut().current_item_id = None;
     state.responses_mut().current_item_role = None;
     state.responses_mut().output_text.clear();
+    state.responses_mut().output_text_parts.clear();
 }
 
 pub(super) fn complete_current_message_item(
@@ -54,8 +55,22 @@ pub(super) fn complete_current_message_item(
     let item_id = state.responses().current_item_id.clone()?;
     let role = state.responses().current_item_role.clone()?;
     let output_text = state.responses().output_text.clone();
-    let item =
+    let mut item =
         build_formal_responses_message_item(&item_id, role, &output_text, MessageStatus::Completed);
+    if let ItemField::Message(message) = &mut item {
+        if !state.responses().output_text_parts.is_empty() {
+            message.content = state
+                .responses()
+                .output_text_parts
+                .values()
+                .map(|text| ItemContentPart::OutputText {
+                    text: text.clone(),
+                    annotations: Vec::new(),
+                    logprobs: None,
+                })
+                .collect();
+        }
+    }
     state
         .responses_mut()
         .completed_output
@@ -236,7 +251,6 @@ pub(super) fn encode_formal_responses_stream_event(
     state: &mut StreamTransformContext<'_>,
 ) -> Vec<Value> {
     let mut frames = Vec::new();
-
     match event {
         UnifiedStreamEvent::ItemAdded {
             item_index,
@@ -373,6 +387,7 @@ pub(super) fn encode_formal_responses_stream_event(
                 .output_item_ids
                 .insert(output_index, item_id.clone());
             state.responses_mut().output_text.clear();
+            state.responses_mut().output_text_parts.clear();
             state.responses_mut().completion_pending = false;
 
             frames.push(json!({
@@ -447,6 +462,12 @@ pub(super) fn encode_formal_responses_stream_event(
                 let content_index = part_index
                     .or(state.current_content_part_index())
                     .unwrap_or(index);
+                state
+                    .responses_mut()
+                    .output_text_parts
+                    .entry(content_index)
+                    .or_default()
+                    .push_str(&text);
                 frames.push(json!({
                     "type": "response.output_text.delta",
                     "item_id": item_id,
@@ -500,6 +521,11 @@ pub(super) fn encode_formal_responses_stream_event(
                 })
                 .or_else(|| state.responses_mut().current_item_id.clone());
             if let Some(item_id) = item_id {
+                state
+                    .responses_mut()
+                    .output_text_parts
+                    .entry(part_index)
+                    .or_default();
                 let part = part
                     .map(|part| {
                         serde_json::to_value(part)
@@ -531,12 +557,18 @@ pub(super) fn encode_formal_responses_stream_event(
                 })
                 .or_else(|| state.responses_mut().current_item_id.clone());
             if let Some(item_id) = item_id {
+                let text = state
+                    .responses()
+                    .output_text_parts
+                    .get(&part_index)
+                    .cloned()
+                    .unwrap_or_default();
                 frames.push(json!({
                     "type": "response.content_part.done",
                     "item_id": item_id,
                     "output_index": output_index,
                     "content_index": part_index,
-                    "part": default_text_output_part(state.responses_mut().output_text.clone())
+                    "part": default_text_output_part(text)
                 }));
             }
         }

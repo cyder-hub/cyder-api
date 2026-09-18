@@ -102,7 +102,7 @@ struct HistoryRows {
     logical_roots: Vec<(i64, Option<i64>)>,
     logical_versions: Vec<(i64, i64, i64, String)>,
     provider_roots: Vec<(i64, String)>,
-    provider_versions: Vec<(i64, i64, i64, String)>,
+    provider_versions: Vec<(i64, i64, i64, String, String, i32, String)>,
     model_roots: Vec<(i64, i64, DbModelKind)>,
     model_versions: Vec<(i64, i64, i64, i64, String, String)>,
     channel_snapshots: Vec<RequestChannelApiSnapshotRow>,
@@ -169,7 +169,7 @@ impl RequestRecordRepository {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn insert_record_without_detail_for_test(
+    pub async fn insert_record_without_child_facts_for_test(
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<TerminalRequestRecordRow> {
@@ -202,6 +202,17 @@ impl RequestRecordRepository {
                                 )
                                 .await
                                 .map_err(map_insert_error)?;
+                                // The current snapshot FK/trigger requires its immutable detail first.
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::insert_into(request_record_detail::table).values(
+                                        NewTerminalRequestRecordDetailRowDb::to_db(
+                                            &new_record.detail,
+                                        ),
+                                    ),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(map_insert_error)?;
                                 if let Some(snapshot) = new_record.channel_api.as_ref() {
                                     diesel_async::RunQueryDsl::execute(
                                         diesel::insert_into(request_channel_api_snapshot::table)
@@ -222,43 +233,6 @@ impl RequestRecordRepository {
             })
             .await?;
         Self::get_terminal_parent_by_request_id(database, &request_id).await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn insert_record_without_child_facts_for_test(
-        database: &DatabaseRuntime,
-        record: &DomainRequestRecord,
-    ) -> DbResult<TerminalRequestRecordRow> {
-        let row = Self::insert_record_without_detail_for_test(database, record).await?;
-        let envelope = super::fixtures::terminal_envelope_fixture(record.clone())
-            .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
-        let new_record = NewTerminalRequestRecordAggregate::try_from_envelope(
-            row.record_id,
-            row.persisted_at,
-            &envelope,
-        )?;
-        database
-            .run_db(DatabaseWorkload::Background, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(
-                        connection as conn,
-                        models(terminal_postgres_model, terminal_sqlite_model),
-                        {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::insert_into(request_record_detail::table).values(
-                                    NewTerminalRequestRecordDetailRowDb::to_db(&new_record.detail),
-                                ),
-                                &mut **conn,
-                            )
-                            .await
-                            .map_err(map_insert_error)?;
-                            Ok::<_, PersistenceError>(())
-                        }
-                    )
-                })
-            })
-            .await?;
-        Ok(row)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -520,7 +494,14 @@ fn assemble_histories(
     let provider_versions = rows
         .provider_versions
         .into_iter()
-        .map(|(id, root_id, version_no, name)| (id, (root_id, version_no, name)))
+        .map(
+            |(id, root_id, version_no, name, channel, config_version, config)| {
+                (
+                    id,
+                    (root_id, version_no, name, channel, config_version, config),
+                )
+            },
+        )
         .collect::<BTreeMap<_, _>>();
     let model_roots = rows
         .model_roots
@@ -594,7 +575,7 @@ fn assemble_histories(
                     let provider_key = provider_roots
                         .get(&provider_id)
                         .ok_or_else(|| inconsistent_history("missing Provider Root"))?;
-                    let (provider_owner, provider_version_no, provider_name) = provider_versions
+                    let (provider_owner, provider_version_no, provider_name, provider_channel, provider_config_version, provider_config_json) = provider_versions
                         .get(&provider_version_id)
                         .ok_or_else(|| inconsistent_history("missing Provider Version"))?;
                     let (model_provider_id, model_kind) = model_roots
@@ -640,6 +621,16 @@ fn assemble_histories(
                                 .ok_or_else(|| inconsistent_history("missing channel API snapshot"))?;
                             let api = super::channel_read::decode_channel_snapshot(snapshot.clone())?;
                             let identity = api.identity;
+                            if let Some(policy) = &api.generation_api_policy {
+                                // Validate the already-frozen policy against its exact immutable
+                                // version source; never infer a historical policy from the live root.
+                                let channel: cyder_domain::channel::ChannelType = serde_json::from_value(serde_json::Value::String(provider_channel.clone())).map_err(|_| inconsistent_history("invalid Provider Version channel"))?;
+                                let config = cyder_domain::channel::ChannelConfig::from_json(channel, u32::try_from(*provider_config_version).map_err(|_| inconsistent_history("invalid Provider Config version"))?, provider_config_json).map_err(|_| inconsistent_history("invalid frozen Provider Version config"))?;
+                                if policy.policy() != config.generation_api_policy() || policy.channel_type() != channel {
+                                    return Err(inconsistent_history("generation policy differs from its immutable Provider Version"));
+                                }
+                            }
+
                             let wire = identity.request_contract().wire_protocol();
                             let downstream_wire = match reference.downstream_protocol {
                                 DownstreamProtocol::Openai => UpstreamProtocol::Openai,
@@ -655,6 +646,7 @@ fn assemble_histories(
                                 || api.provider_credential.as_ref().map(|credential| credential.id) != reference.provider_credential_id
                                 || api.selection_reason == cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch
                                     && wire != downstream_wire
+                                || api.generation_selection.as_ref().is_some_and(|proof| proof.downstream_protocol() != reference.downstream_protocol)
                                 || reference.upstream_protocol.is_some_and(|actual| actual != wire)
                                 || reference.dispatched && (api.provider_credential.is_none()
                                     || api.actual_upstream_method.is_none() || api.actual_upstream_url.is_none()
@@ -1585,21 +1577,29 @@ impl RequestRecordRepository {
                                 &mut **conn,
                             )
                             .await?;
-                            let provider_versions =
-                                diesel_async::RunQueryDsl::load::<(i64, i64, i64, String)>(
-                                    provider_version::table
-                                        .filter(
-                                            provider_version::dsl::id.eq_any(provider_version_ids),
-                                        )
-                                        .select((
-                                            provider_version::dsl::id,
-                                            provider_version::dsl::provider_id,
-                                            provider_version::dsl::version_no,
-                                            provider_version::dsl::name,
-                                        )),
-                                    &mut **conn,
-                                )
-                                .await?;
+                            let provider_versions = diesel_async::RunQueryDsl::load::<(
+                                i64,
+                                i64,
+                                i64,
+                                String,
+                                String,
+                                i32,
+                                String,
+                            )>(
+                                provider_version::table
+                                    .filter(provider_version::dsl::id.eq_any(provider_version_ids))
+                                    .select((
+                                        provider_version::dsl::id,
+                                        provider_version::dsl::provider_id,
+                                        provider_version::dsl::version_no,
+                                        provider_version::dsl::name,
+                                        provider_version::dsl::channel_type,
+                                        provider_version::dsl::config_structure_version,
+                                        provider_version::dsl::config_json,
+                                    )),
+                                &mut **conn,
+                            )
+                            .await?;
                             let model_roots =
                                 diesel_async::RunQueryDsl::load::<(i64, i64, DbModelKind)>(
                                     model::table

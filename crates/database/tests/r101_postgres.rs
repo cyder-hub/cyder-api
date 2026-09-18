@@ -83,7 +83,7 @@ fn r101_postgres() {
         .expect("native PostgreSQL checker must be available");
     assert!(
         gate.status.success()
-            && String::from_utf8_lossy(&gate.stdout).contains("cases=202 status=passed"),
+            && String::from_utf8_lossy(&gate.stdout).contains("cases=292 status=passed"),
         "current native PG gate failed\n{}\n{}",
         String::from_utf8_lossy(&gate.stdout),
         String::from_utf8_lossy(&gate.stderr)
@@ -110,7 +110,16 @@ fn r101_postgres() {
         run_one(&["--lib"], name);
     }
     run_one(
+        &["--test", "account_balance_postgres"],
+        "account_balance_identity_and_projection_share_one_postgres_snapshot",
+    );
+    run_one(
         &["--test", "provider_balance_postgres"],
         "provider_balance_root_cas_and_target_filter_match_postgres",
     );
+    run_one(
+        &["--test", "r99_postgres"],
+        "r99_postgres_terminal_schema_contract",
+    );
+    run_one(&["--test", "r99_capacity"], "r99_capacity");
 }

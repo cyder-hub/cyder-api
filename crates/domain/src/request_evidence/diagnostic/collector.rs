@@ -19,22 +19,22 @@ use crate::{
 
 use super::{
     contract::{
-        DiagnosticScopeV4, DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V4,
-        MAX_PATCH_DETAIL_EVENTS_V4, MAX_PATCH_LAYER_EVENTS_V4, MAX_RECORDED_DECISION_EVENTS_V4,
-        MAX_TRANSFORM_EVENTS_PER_SEGMENT_V4, MAX_TRANSFORM_EVENTS_V4, invalid,
+        DiagnosticScopeV5, DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V5,
+        MAX_PATCH_DETAIL_EVENTS_V5, MAX_PATCH_LAYER_EVENTS_V5, MAX_RECORDED_DECISION_EVENTS_V5,
+        MAX_TRANSFORM_EVENTS_PER_SEGMENT_V5, MAX_TRANSFORM_EVENTS_V5, invalid,
     },
     detail::{
-        CollectionTruncatedDetailV1, DiagnosticDetailV4, PatchConflictDetailV2,
+        CollectionTruncatedDetailV1, DiagnosticDetailV5, PatchConflictDetailV2,
         PatchRuleAppliedDetailV2, PatchRuleOverriddenDetailV2, TransformSegmentV3,
     },
-    event::DiagnosticEventV4,
+    event::DiagnosticEventV5,
 };
 
 #[cfg(any(test, feature = "test-support"))]
 use super::{
-    contract::{DiagnosticTextV1, MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V4},
+    contract::{DiagnosticTextV1, MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5},
     detail::{
-        AclDecisionDetailV1, AclEffectV1, ChannelApiSelectedDetailV2, PatchEvaluatedDetailV2,
+        AclDecisionDetailV1, AclEffectV1, ChannelApiSelectedDetailV3, PatchEvaluatedDetailV2,
         PatchLayerDetailV2, PatchLayerStatusV1, PatchTargetRelationV1, PatchVariantOriginV2,
         ProviderKeySelectedDetailV1, ProviderKeySelectionStrategyV1, TransformIssueDetailV3,
         TransformSegmentSummaryDetailV3, UsageObservationDegradedDetailV1,
@@ -49,7 +49,7 @@ enum PatchOmissionCategory {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct OmissionAccumulatorV4 {
+struct OmissionAccumulatorV5 {
     first_stage: Option<ExecutionStage>,
     first_occurred_after_ms: Option<i64>,
     omitted: u64,
@@ -58,7 +58,7 @@ struct OmissionAccumulatorV4 {
     omitted_conflict: u64,
 }
 
-impl OmissionAccumulatorV4 {
+impl OmissionAccumulatorV5 {
     fn omit(
         &mut self,
         stage: ExecutionStage,
@@ -85,9 +85,9 @@ impl OmissionAccumulatorV4 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiagnosticCollectorV4 {
+pub struct DiagnosticCollectorV5 {
     request_id: RequestRecordId,
-    events: Vec<DiagnosticEventV4>,
+    events: Vec<DiagnosticEventV5>,
     observed: u64,
     seen_channel: bool,
     seen_acl: bool,
@@ -101,14 +101,14 @@ pub struct DiagnosticCollectorV4 {
     transform_events: usize,
     seen_transform_segments: BTreeSet<TransformSegmentV3>,
     seen_usage_reasons: BTreeSet<UsageIssueReason>,
-    omissions: OmissionAccumulatorV4,
+    omissions: OmissionAccumulatorV5,
 }
 
-impl DiagnosticCollectorV4 {
+impl DiagnosticCollectorV5 {
     pub fn new(request_id: RequestRecordId) -> Self {
         Self {
             request_id,
-            events: Vec::with_capacity(MAX_DIAGNOSTIC_EVENTS_V4),
+            events: Vec::with_capacity(MAX_DIAGNOSTIC_EVENTS_V5),
             observed: 0,
             seen_channel: false,
             seen_acl: false,
@@ -122,7 +122,7 @@ impl DiagnosticCollectorV4 {
             transform_events: 0,
             seen_transform_segments: BTreeSet::new(),
             seen_usage_reasons: BTreeSet::new(),
-            omissions: OmissionAccumulatorV4::default(),
+            omissions: OmissionAccumulatorV5::default(),
         }
     }
 
@@ -130,13 +130,13 @@ impl DiagnosticCollectorV4 {
         &mut self,
         stage: ExecutionStage,
         occurred_after_ms: i64,
-        detail: DiagnosticDetailV4,
+        detail: DiagnosticDetailV5,
     ) -> Result<bool, DiagnosticValidationError> {
         if matches!(
             detail,
-            DiagnosticDetailV4::CollectionTruncated(_)
-                | DiagnosticDetailV4::TransformSegmentSummarized(_)
-                | DiagnosticDetailV4::TransformIssueGrouped(_)
+            DiagnosticDetailV5::CollectionTruncated(_)
+                | DiagnosticDetailV5::TransformSegmentSummarized(_)
+                | DiagnosticDetailV5::TransformIssueGrouped(_)
         ) {
             return Err(invalid(
                 "event.detail",
@@ -152,12 +152,12 @@ impl DiagnosticCollectorV4 {
         let within_domain_budget = self.reserve_domain_slot(&detail)?;
         self.observed = self.observed.saturating_add(1);
         let category = patch_omission_category(&detail);
-        if !within_domain_budget || self.events.len() >= MAX_RECORDED_DECISION_EVENTS_V4 {
+        if !within_domain_budget || self.events.len() >= MAX_RECORDED_DECISION_EVENTS_V5 {
             self.omissions.omit(stage, occurred_after_ms, category);
             return Ok(false);
         }
 
-        let event = DiagnosticEventV4::try_new(
+        let event = DiagnosticEventV5::try_new(
             self.request_id.clone(),
             self.events.len() + 1,
             stage,
@@ -173,7 +173,7 @@ impl DiagnosticCollectorV4 {
         stage: ExecutionStage,
         occurred_after_ms: i64,
         segment: TransformSegmentV3,
-        details: Vec<DiagnosticDetailV4>,
+        details: Vec<DiagnosticDetailV5>,
     ) -> Result<bool, DiagnosticValidationError> {
         validate_collection_input(&self.request_id, occurred_after_ms)?;
         validate_transform_batch(segment, &details)?;
@@ -192,13 +192,13 @@ impl DiagnosticCollectorV4 {
                 "NON_STREAM_RESPONSE and STREAM_RESPONSE are mutually exclusive",
             ));
         }
-        if self.transform_events.saturating_add(details.len()) > MAX_TRANSFORM_EVENTS_V4 {
+        if self.transform_events.saturating_add(details.len()) > MAX_TRANSFORM_EVENTS_V5 {
             return Err(invalid(
                 "transform.event_count",
                 "exceeds the Transform domain budget",
             ));
         }
-        if self.events.len().saturating_add(details.len()) > MAX_RECORDED_DECISION_EVENTS_V4 {
+        if self.events.len().saturating_add(details.len()) > MAX_RECORDED_DECISION_EVENTS_V5 {
             return Err(invalid(
                 "event.count",
                 "fixed domain budgets exceed the sealed event limit",
@@ -207,7 +207,7 @@ impl DiagnosticCollectorV4 {
 
         let mut projected = Vec::with_capacity(details.len());
         for detail in details {
-            projected.push(DiagnosticEventV4::try_new(
+            projected.push(DiagnosticEventV5::try_new(
                 self.request_id.clone(),
                 self.events.len() + projected.len() + 1,
                 stage,
@@ -239,33 +239,33 @@ impl DiagnosticCollectorV4 {
             self.try_record(
                 stage,
                 occurred_after_ms,
-                DiagnosticDetailV4::PatchConflict(detail),
+                DiagnosticDetailV5::PatchConflict(detail),
             )?;
         }
         for detail in applied {
             self.try_record(
                 stage,
                 occurred_after_ms,
-                DiagnosticDetailV4::PatchRuleApplied(detail),
+                DiagnosticDetailV5::PatchRuleApplied(detail),
             )?;
         }
         for detail in overridden {
             self.try_record(
                 stage,
                 occurred_after_ms,
-                DiagnosticDetailV4::PatchRuleOverridden(detail),
+                DiagnosticDetailV5::PatchRuleOverridden(detail),
             )?;
         }
         Ok(())
     }
 
-    pub fn into_events(mut self) -> Vec<DiagnosticEventV4> {
+    pub fn into_events(mut self) -> Vec<DiagnosticEventV5> {
         if self.omissions.omitted == 0 {
             return self.events;
         }
 
         let detail = CollectionTruncatedDetailV1 {
-            limit: MAX_DIAGNOSTIC_EVENTS_V4 as u32,
+            limit: MAX_DIAGNOSTIC_EVENTS_V5 as u32,
             observed: self.observed,
             recorded: self.events.len() as u32,
             omitted: self.omissions.omitted,
@@ -273,16 +273,16 @@ impl DiagnosticCollectorV4 {
             omitted_overridden: self.omissions.omitted_overridden,
             omitted_conflict: self.omissions.omitted_conflict,
         };
-        let event = DiagnosticEventV4::try_new(
+        let event = DiagnosticEventV5::try_new(
             self.request_id,
             self.events.len() + 1,
             self.omissions
                 .first_stage
                 .unwrap_or(ExecutionStage::Receive),
             self.omissions.first_occurred_after_ms.unwrap_or_default(),
-            DiagnosticDetailV4::CollectionTruncated(detail),
+            DiagnosticDetailV5::CollectionTruncated(detail),
         )
-        .expect("collector-owned truncation detail must satisfy the V4 contract");
+        .expect("collector-owned truncation detail must satisfy the V5 contract");
         self.events.push(event);
         self.events
     }
@@ -299,48 +299,53 @@ impl DiagnosticCollectorV4 {
             .try_record(
                 ExecutionStage::Authentication,
                 1,
-                DiagnosticDetailV4::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
+                DiagnosticDetailV5::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
             )
             .expect("ACL fixture should be valid");
         collector
             .try_record(
                 ExecutionStage::Capability,
                 2,
-                DiagnosticDetailV4::ChannelApiSelected(ChannelApiSelectedDetailV2 {
-                    identity: channel_identity_for_test(),
-                    downstream_protocol: DownstreamProtocol::Openai,
-                    reason: crate::request_evidence::ChannelApiSelectionReason::ChannelDefault,
-                    total_count: 3,
-                    eligible_count: 1,
-                    protocol_match_count: 0,
-                }),
+                DiagnosticDetailV5::ChannelApiSelected(
+                    ChannelApiSelectedDetailV3::capture(
+                        &crate::request_evidence::SelectedChannelApiSnapshot::current_for_test(
+                            channel_identity_for_test(),
+                            DownstreamProtocol::Openai,
+                            None,
+                            None,
+                        )
+                        .unwrap(),
+                        DownstreamProtocol::Openai,
+                    )
+                    .unwrap(),
+                ),
             )
             .expect("channel fixture should be valid");
         collector
             .try_record(
                 ExecutionStage::Patch,
                 3,
-                DiagnosticDetailV4::PatchEvaluated(PatchEvaluatedDetailV2 {
+                DiagnosticDetailV5::PatchEvaluated(PatchEvaluatedDetailV2 {
                     provider_id: 1,
                     request_contract: crate::channel::ApiRequestContractId::Responses,
                     applicability: crate::request_patch::RequestPatchApplicability::Applicable,
                     model_id: Some(2),
                     suffix: Some(DiagnosticTextV1::new(target)),
                     executable: false,
-                    relevant_layer_count: MAX_PATCH_LAYER_EVENTS_V4 as u32,
-                    applied_count: (MAX_PATCH_DETAIL_EVENTS_V4 - 2) as u32,
+                    relevant_layer_count: MAX_PATCH_LAYER_EVENTS_V5 as u32,
+                    applied_count: (MAX_PATCH_DETAIL_EVENTS_V5 - 2) as u32,
                     overridden_count: 2,
                     conflict_count: 1,
                     failure: Some(super::detail::PatchEvaluationFailureKindV2::Conflict),
                 }),
             )
             .expect("Patch evaluation fixture should be valid");
-        for variant_id in 1..=MAX_PATCH_LAYER_EVENTS_V4 as i64 {
+        for variant_id in 1..=MAX_PATCH_LAYER_EVENTS_V5 as i64 {
             collector
                 .try_record(
                     ExecutionStage::Patch,
                     3,
-                    DiagnosticDetailV4::PatchLayer(PatchLayerDetailV2 {
+                    DiagnosticDetailV5::PatchLayer(PatchLayerDetailV2 {
                         applicability: crate::request_patch::RequestPatchApplicability::Applicable,
                         variant_id,
                         version_id: variant_id + 1_000,
@@ -376,7 +381,7 @@ impl DiagnosticCollectorV4 {
                     higher_target: DiagnosticTextV1::new(target),
                     target_relation: PatchTargetRelationV1::Equal,
                 }],
-                (0..MAX_PATCH_DETAIL_EVENTS_V4 - 2).map(|index| PatchRuleAppliedDetailV2 {
+                (0..MAX_PATCH_DETAIL_EVENTS_V5 - 2).map(|index| PatchRuleAppliedDetailV2 {
                     variant_id: 1,
                     version_id: 101,
                     rule_ordinal: index as u16 + 1,
@@ -404,14 +409,14 @@ impl DiagnosticCollectorV4 {
             .try_record(
                 ExecutionStage::Governance,
                 4,
-                DiagnosticDetailV4::GovernanceAdmitted,
+                DiagnosticDetailV5::GovernanceAdmitted,
             )
             .expect("governance fixture should be valid");
         collector
             .try_record(
                 ExecutionStage::Materialize,
                 5,
-                DiagnosticDetailV4::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                DiagnosticDetailV5::ProviderKeySelected(ProviderKeySelectedDetailV1 {
                     strategy: ProviderKeySelectionStrategyV1::Queue,
                     eligible_count: 1,
                     provider_key_id: 1,
@@ -426,7 +431,7 @@ impl DiagnosticCollectorV4 {
                 .try_record(
                     ExecutionStage::UpstreamResponse,
                     5,
-                    DiagnosticDetailV4::UsageObservationDegraded(
+                    DiagnosticDetailV5::UsageObservationDegraded(
                         UsageObservationDegradedDetailV1 {
                             reason,
                             affected_fields: UsageFieldSet::from_field(field),
@@ -454,7 +459,7 @@ impl DiagnosticCollectorV4 {
         let mut collector = Self::full_contract_for_test(request_id, target);
         collector
             .events
-            .retain(|event| event.scope() != DiagnosticScopeV4::RequestPatch);
+            .retain(|event| event.scope() != DiagnosticScopeV5::RequestPatch);
         for (index, event) in collector.events.iter_mut().enumerate() {
             event.set_sequence_for_test(u16::try_from(index + 1).expect("event budget fits u16"));
         }
@@ -485,26 +490,16 @@ impl DiagnosticCollectorV4 {
             .into_iter()
             .filter_map(|event| {
                 let detail = match event.detail() {
-                    DiagnosticDetailV4::ChannelApiSelected(detail) => {
+                    DiagnosticDetailV5::ChannelApiSelected(_) => {
                         let api = api?;
-                        DiagnosticDetailV4::ChannelApiSelected(ChannelApiSelectedDetailV2 {
-                            identity: api.identity(),
-                            downstream_protocol: record.downstream_protocol(),
-                            reason: api.selection_reason(),
-                            total_count: detail.total_count,
-                            eligible_count: detail.eligible_count,
-                            protocol_match_count: if api.selection_reason()
-                                == crate::request_evidence::ChannelApiSelectionReason::ProtocolMatch
-                            {
-                                1
-                            } else {
-                                0
-                            },
-                        })
+                        DiagnosticDetailV5::ChannelApiSelected(
+                            ChannelApiSelectedDetailV3::capture(api, record.downstream_protocol())
+                                .unwrap(),
+                        )
                     }
-                    DiagnosticDetailV4::ProviderKeySelected(detail) => {
+                    DiagnosticDetailV5::ProviderKeySelected(detail) => {
                         let credential = api?.provider_credential()?;
-                        DiagnosticDetailV4::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                        DiagnosticDetailV5::ProviderKeySelected(ProviderKeySelectedDetailV1 {
                             provider_key_id: credential.id(),
                             strategy: detail.strategy,
                             eligible_count: detail.eligible_count,
@@ -516,7 +511,7 @@ impl DiagnosticCollectorV4 {
             })
             .enumerate()
             .map(|(index, (stage, offset, detail))| {
-                DiagnosticEventV4::try_new(
+                DiagnosticEventV5::try_new(
                     record.request_id().clone(),
                     index + 1,
                     stage,
@@ -534,22 +529,22 @@ impl DiagnosticCollectorV4 {
 
     fn reserve_domain_slot(
         &mut self,
-        detail: &DiagnosticDetailV4,
+        detail: &DiagnosticDetailV5,
     ) -> Result<bool, DiagnosticValidationError> {
         let duplicate = match detail.scope() {
-            DiagnosticScopeV4::ChannelApi => replace_true(&mut self.seen_channel),
-            DiagnosticScopeV4::ApiKeyAcl => replace_true(&mut self.seen_acl),
-            DiagnosticScopeV4::ApiKeyGovernance => replace_true(&mut self.seen_governance),
-            DiagnosticScopeV4::ProviderKey => replace_true(&mut self.seen_provider_key),
-            DiagnosticScopeV4::RequestPatch => false,
-            DiagnosticScopeV4::Transform => {
+            DiagnosticScopeV5::ChannelApi => replace_true(&mut self.seen_channel),
+            DiagnosticScopeV5::ApiKeyAcl => replace_true(&mut self.seen_acl),
+            DiagnosticScopeV5::ApiKeyGovernance => replace_true(&mut self.seen_governance),
+            DiagnosticScopeV5::ProviderKey => replace_true(&mut self.seen_provider_key),
+            DiagnosticScopeV5::RequestPatch => false,
+            DiagnosticScopeV5::Transform => {
                 return Err(invalid(
                     "transform.batch",
                     "Transform events must use record_transform_segment",
                 ));
             }
-            DiagnosticScopeV4::Usage => {
-                let DiagnosticDetailV4::UsageObservationDegraded(detail) = detail else {
+            DiagnosticScopeV5::Usage => {
+                let DiagnosticDetailV5::UsageObservationDegraded(detail) = detail else {
                     return Err(invalid("usage.detail", "must use the typed Usage detail"));
                 };
                 if !self.seen_usage_reasons.insert(detail.reason) {
@@ -560,8 +555,8 @@ impl DiagnosticCollectorV4 {
                 }
                 false
             }
-            DiagnosticScopeV4::Billing => replace_true(&mut self.seen_billing),
-            DiagnosticScopeV4::Evidence => unreachable!("manual truncation is rejected first"),
+            DiagnosticScopeV5::Billing => replace_true(&mut self.seen_billing),
+            DiagnosticScopeV5::Evidence => unreachable!("manual truncation is rejected first"),
         };
         if duplicate {
             return Err(invalid(
@@ -571,7 +566,7 @@ impl DiagnosticCollectorV4 {
         }
 
         match detail {
-            DiagnosticDetailV4::PatchEvaluated(_) => {
+            DiagnosticDetailV5::PatchEvaluated(_) => {
                 if replace_true(&mut self.seen_patch_evaluation) {
                     return Err(invalid(
                         "patch.evaluation",
@@ -579,8 +574,8 @@ impl DiagnosticCollectorV4 {
                     ));
                 }
             }
-            DiagnosticDetailV4::PatchLayer(detail) => {
-                if self.patch_layer_events >= MAX_PATCH_LAYER_EVENTS_V4 {
+            DiagnosticDetailV5::PatchLayer(detail) => {
+                if self.patch_layer_events >= MAX_PATCH_LAYER_EVENTS_V5 {
                     return Ok(false);
                 }
                 if !self.seen_patch_layer_origins.insert(detail.origin.as_str()) {
@@ -591,10 +586,10 @@ impl DiagnosticCollectorV4 {
                 }
                 self.patch_layer_events += 1;
             }
-            DiagnosticDetailV4::PatchRuleApplied(_)
-            | DiagnosticDetailV4::PatchRuleOverridden(_)
-            | DiagnosticDetailV4::PatchConflict(_) => {
-                if self.patch_detail_events >= MAX_PATCH_DETAIL_EVENTS_V4 {
+            DiagnosticDetailV5::PatchRuleApplied(_)
+            | DiagnosticDetailV5::PatchRuleOverridden(_)
+            | DiagnosticDetailV5::PatchConflict(_) => {
+                if self.patch_detail_events >= MAX_PATCH_DETAIL_EVENTS_V5 {
                     return Ok(false);
                 }
                 self.patch_detail_events += 1;
@@ -617,15 +612,15 @@ mod current_record_fixture_tests {
         enums::{BillingMode, RequestOperation, UpstreamOutcome},
         provider::ProviderCredentialSummary,
         request_evidence::{
-            ChannelApiSelectionReason, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input,
-            FrozenRequestPatchSnapshot, RequestRecord, RequestTiming, RequestTimingInput,
-            SelectedChannelApiSnapshot, build_initial_cost_fact,
+            EvidenceEnvelopeV16, EvidenceEnvelopeV16Input, FrozenRequestPatchSnapshot,
+            RequestRecord, RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot,
+            build_initial_cost_fact,
         },
         request_patch::evaluate_request_patch_variants_for_channel,
         usage::{UsageFact, UsageFinality, UsageObservation, UsageProducerProfile},
     };
 
-    fn admit(record: RequestRecord, events: Vec<DiagnosticEventV4>) -> EvidenceEnvelopeV15 {
+    fn admit(record: RequestRecord, events: Vec<DiagnosticEventV5>) -> EvidenceEnvelopeV16 {
         let usage = record.timing().upstream_request_sent_at.map(|_| {
             let contract = record
                 .target()
@@ -654,7 +649,7 @@ mod current_record_fixture_tests {
         });
         let cost =
             build_initial_cost_fact(&record, usage.as_ref(), billing.as_ref(), None).unwrap();
-        EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
             request_record: record,
             usage_fact: usage,
             billing_context: billing,
@@ -713,24 +708,24 @@ mod current_record_fixture_tests {
         target.model.id = 301;
         target.model.version_id = 302;
         target.channel_api = Some(
-            SelectedChannelApiSnapshot::try_new(
+            SelectedChannelApiSnapshot::current_for_test(
                 identity,
-                ChannelApiSelectionReason::ChannelDefault,
+                DownstreamProtocol::Openai,
                 Some(&credential),
                 Some(patch),
             )
             .unwrap(),
         );
         let record = RequestRecord::try_new(input).unwrap();
-        let events = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+        let events = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
             &record,
             "fixture-target",
         )
         .into_events();
         assert!(events.len() >= 32);
-        assert!(events.iter().any(|event| matches!(event.detail(), DiagnosticDetailV4::ChannelApiSelected(detail) if detail.identity == identity)));
-        assert!(events.iter().any(|event| matches!(event.detail(), DiagnosticDetailV4::ProviderKeySelected(detail) if detail.provider_key_id == 501)));
-        assert_eq!(admit(record, events).schema_version(), 15);
+        assert!(events.iter().any(|event| matches!(event.detail(), DiagnosticDetailV5::ChannelApiSelected(detail) if detail.identity == identity)));
+        assert!(events.iter().any(|event| matches!(event.detail(), DiagnosticDetailV5::ProviderKeySelected(detail) if detail.provider_key_id == 501)));
+        assert_eq!(admit(record, events).schema_version(), 16);
     }
 
     #[test]
@@ -755,7 +750,7 @@ mod current_record_fixture_tests {
         })
         .unwrap();
         let record = RequestRecord::try_new(input).unwrap();
-        let events = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+        let events = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
             &record,
             "fixture-target",
         )
@@ -763,7 +758,7 @@ mod current_record_fixture_tests {
         assert!(events.len() >= 32);
         assert!(!events.iter().any(|event| matches!(
             event.detail(),
-            DiagnosticDetailV4::ChannelApiSelected(_) | DiagnosticDetailV4::ProviderKeySelected(_)
+            DiagnosticDetailV5::ChannelApiSelected(_) | DiagnosticDetailV5::ProviderKeySelected(_)
         )));
         let envelope = admit(record, events);
         assert!(envelope.usage_fact().is_none());
@@ -775,7 +770,7 @@ mod current_record_fixture_tests {
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn full_transform_batch_for_test(
     segment: TransformSegmentV3,
-) -> Vec<DiagnosticDetailV4> {
+) -> Vec<DiagnosticDetailV5> {
     let phases = [
         TransformPhase::RequestDecode,
         TransformPhase::RequestEncode,
@@ -792,9 +787,9 @@ pub(super) fn full_transform_batch_for_test(
         TransformSemanticUnit::TopKParameter,
         TransformSemanticUnit::ToolDefinitions,
     ];
-    let mut details = (0..MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V4)
+    let mut details = (0..MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5)
         .map(|index| {
-            DiagnosticDetailV4::TransformIssueGrouped(TransformIssueDetailV3 {
+            DiagnosticDetailV5::TransformIssueGrouped(TransformIssueDetailV3 {
                 segment,
                 phase: phases[index % phases.len()],
                 semantic_unit: semantics[index / phases.len()],
@@ -807,7 +802,7 @@ pub(super) fn full_transform_batch_for_test(
             })
         })
         .collect::<Vec<_>>();
-    details.push(DiagnosticDetailV4::TransformSegmentSummarized(
+    details.push(DiagnosticDetailV5::TransformSegmentSummarized(
         TransformSegmentSummaryDetailV3 {
             segment,
             total_fact_count: 32,
@@ -836,23 +831,23 @@ fn replace_true(value: &mut bool) -> bool {
     std::mem::replace(value, true)
 }
 
-fn patch_omission_category(detail: &DiagnosticDetailV4) -> Option<PatchOmissionCategory> {
+fn patch_omission_category(detail: &DiagnosticDetailV5) -> Option<PatchOmissionCategory> {
     match detail {
-        DiagnosticDetailV4::PatchRuleApplied(_) => Some(PatchOmissionCategory::Applied),
-        DiagnosticDetailV4::PatchRuleOverridden(_) => Some(PatchOmissionCategory::Overridden),
-        DiagnosticDetailV4::PatchConflict(_) => Some(PatchOmissionCategory::Conflict),
+        DiagnosticDetailV5::PatchRuleApplied(_) => Some(PatchOmissionCategory::Applied),
+        DiagnosticDetailV5::PatchRuleOverridden(_) => Some(PatchOmissionCategory::Overridden),
+        DiagnosticDetailV5::PatchConflict(_) => Some(PatchOmissionCategory::Conflict),
         _ => None,
     }
 }
 
 pub(super) fn validate_transform_batch(
     segment: TransformSegmentV3,
-    details: &[DiagnosticDetailV4],
+    details: &[DiagnosticDetailV5],
 ) -> Result<(), DiagnosticValidationError> {
-    if details.is_empty() || details.len() > MAX_TRANSFORM_EVENTS_PER_SEGMENT_V4 {
+    if details.is_empty() || details.len() > MAX_TRANSFORM_EVENTS_PER_SEGMENT_V5 {
         return Err(invalid("transform.batch", "must contain one to 34 events"));
     }
-    let Some(DiagnosticDetailV4::TransformSegmentSummarized(summary)) = details.last() else {
+    let Some(DiagnosticDetailV5::TransformSegmentSummarized(summary)) = details.last() else {
         return Err(invalid(
             "transform.batch",
             "Segment Summary must be the final event",
@@ -870,7 +865,7 @@ pub(super) fn validate_transform_batch(
     let mut previous_sequence = None;
     let mut failure_origin_count = 0_usize;
     for detail in &details[..details.len() - 1] {
-        let DiagnosticDetailV4::TransformIssueGrouped(issue) = detail else {
+        let DiagnosticDetailV5::TransformIssueGrouped(issue) = detail else {
             return Err(invalid(
                 "transform.batch",
                 "only grouped Issues may precede Segment Summary",

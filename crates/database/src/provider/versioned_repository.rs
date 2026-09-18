@@ -258,7 +258,7 @@ impl ProviderVersionedRepository {
         database: &DatabaseRuntime,
         aggregate: ProviderCatalogAggregate,
     ) -> Result<VersionedWriteOutcome, ProviderVersionedRepositoryError> {
-        aggregate.validate()?;
+        aggregate.validate_for_create()?;
         let provider_id = aggregate.root.id;
         let version_id = aggregate.current.id;
         database

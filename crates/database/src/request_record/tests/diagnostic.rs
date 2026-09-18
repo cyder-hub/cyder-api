@@ -39,7 +39,7 @@ async fn sqlite_diagnostics_query_reconstructs_the_bounded_ordered_typed_union()
         .enumerate()
     {
         assert_eq!(usize::from(event.sequence), index + 1);
-        assert_eq!(event.event_schema_version, 4);
+        assert_eq!(event.event_schema_version, 5);
         assert_eq!(event.scope, event.detail.scope());
         assert_eq!(event.sequence, domain_event.sequence());
         assert_eq!(event.scope, domain_event.scope());

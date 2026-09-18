@@ -18,7 +18,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     .unwrap();
     writeln!(
         output,
-        "\nEvidence rows with R1—R9 release IDs are frozen historical labels. Source/Profile terminology inside those rows describes the contract proved at that release and is not a current configuration authority; current execution is owned by the R10.1 Channel contract below."
+        "\nEvidence rows with R1—R9 release IDs are frozen historical labels. Source/Profile terminology inside those rows describes the contract proved at that release and is not a current configuration authority; current execution is owned by the R10.3 Channel contract below."
     )
     .unwrap();
 
@@ -277,6 +277,18 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
         }
     }
 
+    let r103 = &matrix.r103_contract;
+    writeln!(output, "\n## R10.3 channel generation boundaries\n").unwrap();
+    writeln!(output, "Config V{} / Rules V{} are current; Rules V{} and Provider V1 remain historical readers. Instance policies configure the default and disabled generation APIs; Utility APIs remain independent. Selection above applies only after enabled and semantic eligibility checks. The code-owned default column is the initial policy default, not an immutable administrator setting.\n", r103.config_structure_version, r103.current_rules_version, r103.historical_rules_version).unwrap();
+    writeln!(output, "The R3.15 same-wire passthrough contract above applies to ordinary channels. DeepSeek and ClinePass use strict channel response validation. ClinePass non-streaming responses require boolean `success: true` and a valid completion in `data`; both content and usage come from `data`. Downstream receives the unwrapped completion. Streaming uses flat SSE. Upstream Artifact preserves original wrapper bytes; downstream Artifact preserves actual delivered bytes. Platform cost and routing metadata do not determine gateway pricing or dispatch identity.\n").unwrap();
+    writeln!(output, "This table covers local fixtures and mock dispatch, with SQLite and guarded PostgreSQL persistence. Model availability, image permissions, paid account behavior and external S3 have not been tested. Plain thought support does not imply support for vendor-signed or opaque cross-wire reasoning. Typed JSON history means the Gemini object-result fixture; text tool results remain governed by their own request contracts. JSON Schema coverage here is non-streaming.\n").unwrap();
+    writeln!(output, "| Channel | API | Downstream | Usage producer | Text + SSE | Thought + two tools | Typed JSON tool history | JSON Schema | URL + inline images | Audio/document | Error/EOF/cancel | Financial + four Artifacts |").unwrap();
+    writeln!(output, "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |").unwrap();
+    for cell in &matrix.channel_generation_cells {
+        writeln!(output, "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |", cell.channel_type.as_str(), cell.api_id.as_str(), downstream_label(cell.downstream), cell.producer_profile.as_str(), cell.text_and_stream, cell.thinking_and_two_tools, cell.typed_json_tool_history, cell.json_schema, cell.url_and_inline_images, cell.audio_and_documents, cell.failure_eof_cancel, cell.financial_artifacts).unwrap();
+    }
+    writeln!(output, "\nAutomated R10.3 feature evidence: {}.\n", r103.evidence.join(", ")).unwrap();
+
     let usage_contract = &matrix.usage_fact_contract;
     writeln!(output, "\n## UsageFact contract\n").unwrap();
     writeln!(
@@ -490,7 +502,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     writeln!(output, "\n## Evidence registry\n").unwrap();
     writeln!(
         output,
-        "R3–R9 IDs and test references are frozen historical release labels. Words such as `source` or `profile` inside those identifiers do not describe a current runtime authority; current routing and execution authority is the R10.1 Channel contract above.\n"
+        "R3–R9 IDs and test references are frozen historical release labels. Words such as `source` or `profile` inside those identifiers do not describe a current runtime authority; current routing and execution authority is the R10.3 Channel contract above.\n"
     )
     .unwrap();
     writeln!(output, "| ID | Kind | Reference | Summary |").unwrap();
@@ -613,6 +625,8 @@ const fn channel_label(value: ChannelType) -> &'static str {
         ChannelType::ResponsesCompatible => "ResponsesCompatible",
         ChannelType::AnthropicCompatible => "AnthropicCompatible",
         ChannelType::GeminiCompatible => "GeminiCompatible",
+        ChannelType::Deepseek => "Deepseek",
+        ChannelType::Clinepass => "Clinepass",
     }
 }
 

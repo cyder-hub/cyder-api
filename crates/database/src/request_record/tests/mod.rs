@@ -13,9 +13,9 @@ use cyder_domain::{
     request_evidence::{
         ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
         ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectKeyV1, ArtifactObjectStateV4,
-        ArtifactStorageBackendV4, CompleteArtifactManifestInputV4, DiagnosticCollectorV4,
-        EvidenceEnvelopeV15, EvidenceEnvelopeV15Input, FailedArtifactManifestInputV4,
-        LogicalModelSnapshot, MAX_DIAGNOSTIC_EVENTS_V4, RequestRecord, RequestRecordId,
+        ArtifactStorageBackendV4, CompleteArtifactManifestInputV4, DiagnosticCollectorV5,
+        EvidenceEnvelopeV16, EvidenceEnvelopeV16Input, FailedArtifactManifestInputV4,
+        LogicalModelSnapshot, MAX_DIAGNOSTIC_EVENTS_V5, RequestRecord, RequestRecordId,
     },
     usage::{
         UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
@@ -27,10 +27,10 @@ fn success_record(request_id: &str, received_at: i64) -> RequestRecord {
     success_record_fixture(request_id, received_at)
 }
 
-fn envelope_input(record: RequestRecord) -> EvidenceEnvelopeV15Input {
+fn envelope_input(record: RequestRecord) -> EvidenceEnvelopeV16Input {
     let base = super::fixtures::terminal_envelope_fixture(record)
         .expect("valid current fixture admission");
-    EvidenceEnvelopeV15Input {
+    EvidenceEnvelopeV16Input {
         request_record: base.request_record().clone(),
         usage_fact: base.usage_fact().cloned(),
         billing_context: base.billing_context().cloned(),
@@ -43,17 +43,17 @@ fn envelope_input(record: RequestRecord) -> EvidenceEnvelopeV15Input {
     }
 }
 
-fn envelope(record: RequestRecord) -> EvidenceEnvelopeV15 {
-    EvidenceEnvelopeV15::try_new(envelope_input(record))
+fn envelope(record: RequestRecord) -> EvidenceEnvelopeV16 {
+    EvidenceEnvelopeV16::try_new(envelope_input(record))
         .expect("current V15 fixture should validate")
 }
 
 fn envelope_with_usage_and_artifacts(
     record: RequestRecord,
     usage: UsageFact,
-    diagnostics: Vec<cyder_domain::request_evidence::DiagnosticEventV4>,
+    diagnostics: Vec<cyder_domain::request_evidence::DiagnosticEventV5>,
     artifacts: Vec<ArtifactInitialManifestV4>,
-) -> EvidenceEnvelopeV15 {
+) -> EvidenceEnvelopeV16 {
     let mut input = envelope_input(record);
     input.usage_fact = Some(usage);
     input.initial_cost_fact = cyder_domain::request_evidence::build_initial_cost_fact(
@@ -65,7 +65,7 @@ fn envelope_with_usage_and_artifacts(
     .unwrap();
     input.diagnostic_events = diagnostics;
     input.artifact_initial_manifests = artifacts;
-    EvidenceEnvelopeV15::try_new(input).expect("current observed-usage fixture should validate")
+    EvidenceEnvelopeV16::try_new(input).expect("current observed-usage fixture should validate")
 }
 
 fn usage_fact() -> UsageFact {
@@ -114,21 +114,21 @@ fn artifact_manifests(request_id: &RequestRecordId) -> Vec<ArtifactInitialManife
     ]
 }
 
-fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV15 {
-    let diagnostics = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV16 {
+    let diagnostics = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
         &record,
         &"diagnostic-target.".repeat(128),
     )
     .into_events();
     assert!(
-        (32..=MAX_DIAGNOSTIC_EVENTS_V4).contains(&diagnostics.len()),
+        (32..=MAX_DIAGNOSTIC_EVENTS_V5).contains(&diagnostics.len()),
         "non-Patch diagnostic fixture should cover the bounded typed union"
     );
     let artifacts = artifact_manifests(record.request_id());
     let mut input = envelope_input(record);
     input.diagnostic_events = diagnostics;
     input.artifact_initial_manifests = artifacts;
-    EvidenceEnvelopeV15::try_new(input).expect("current full diagnostics fixture should validate")
+    EvidenceEnvelopeV16::try_new(input).expect("current full diagnostics fixture should validate")
 }
 
 mod artifact;

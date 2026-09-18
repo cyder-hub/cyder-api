@@ -12,7 +12,7 @@ use super::{
     ProxyRequestFailure, ProxyRequestOutcome, ProxyResponseMode,
     client::{capture_error_response_with_deadline, read_complete_response_with_cancellation},
     response::{
-        build_response_headers, process_success_response_body_with_public_model_identity,
+        build_response_headers, process_success_response_body_for_channel_api,
         response_content_type,
     },
 };
@@ -51,10 +51,9 @@ use {
     cyder_transform::{
         ResponseApplicationOutcome, TransformContext, TransformDiagnosticCollector,
         TransformDiagnosticFact, TransformFailure, TransformOutcomeSummary, TransformSafeSummary,
-        materialized_response_output_image_count, observe_anthropic_response_usage_bytes,
-        observe_gemini_usage_bytes, observe_openai_embedding_usage_bytes,
-        observe_openai_rerank_usage_bytes, observe_openai_response_usage_bytes,
-        observe_responses_usage_bytes, protocols_share_wire_format,
+        materialized_response_output_image_count,
+        observe_channel_non_stream_generation_usage_bytes, observe_openai_embedding_usage_bytes,
+        observe_openai_rerank_usage_bytes, protocols_share_wire_format,
     },
 };
 
@@ -140,34 +139,26 @@ fn record_upstream_response_capture(
 fn observe_wire_usage(
     evidence: &RequestEvidenceHandle,
     response_mode: ProxyResponseMode,
+    channel_api: &cyder_domain::channel::ChannelApiIdentity,
     body: &[u8],
     usage_required: bool,
 ) {
     let observation = match response_mode {
-        ProxyResponseMode::Generation {
-            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Openai,
-            ..
-        } => observe_openai_response_usage_bytes(body, usage_required),
-        ProxyResponseMode::Generation {
-            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Responses,
-            ..
-        } => observe_responses_usage_bytes(body, usage_required),
-        ProxyResponseMode::Generation {
-            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Anthropic,
-            ..
-        } => observe_anthropic_response_usage_bytes(body, usage_required),
-        ProxyResponseMode::Generation {
-            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Gemini,
-            ..
-        } => observe_gemini_usage_bytes(body, usage_required),
+        ProxyResponseMode::Generation { .. } => {
+            observe_channel_non_stream_generation_usage_bytes(body, channel_api, usage_required)
+        }
         ProxyResponseMode::Utility {
             kind: UtilityResponseKind::Embeddings,
             ..
-        } => observe_openai_embedding_usage_bytes(body).map(Some),
+        } => observe_openai_embedding_usage_bytes(body)
+            .map(Some)
+            .map_err(Into::into),
         ProxyResponseMode::Utility {
             kind: UtilityResponseKind::Rerank,
             ..
-        } => observe_openai_rerank_usage_bytes(body).map(Some),
+        } => observe_openai_rerank_usage_bytes(body)
+            .map(Some)
+            .map_err(Into::into),
         ProxyResponseMode::Utility {
             kind: UtilityResponseKind::GeminiCountTokens,
             ..
@@ -289,6 +280,7 @@ pub(super) async fn handle_non_streaming_response(
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     artifact_store: &dyn ArtifactStore,
     public_model_identity: Option<&str>,
+    channel_api: cyder_domain::channel::ChannelApiIdentity,
     response: reqwest::Response,
     url: &str,
     mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
@@ -390,6 +382,15 @@ pub(super) async fn handle_non_streaming_response(
             content_encoding = complete_body.encoding.as_str(),
         );
         let output_image_count = match response_mode {
+            ProxyResponseMode::Generation { .. }
+                if matches!(
+                    channel_api.channel_type,
+                    cyder_domain::channel::ChannelType::Deepseek
+                        | cyder_domain::channel::ChannelType::Clinepass
+                ) =>
+            {
+                None
+            }
             ProxyResponseMode::Generation {
                 upstream_protocol, ..
             } => serde_json::from_slice::<serde_json::Value>(&decompressed_body)
@@ -410,7 +411,13 @@ pub(super) async fn handle_non_streaming_response(
         {
             let context = evidence_context.lock().await;
             record_upstream_response_capture(&context.evidence, upstream_response_capture);
-            observe_wire_usage(&context.evidence, response_mode, &decompressed_body, true);
+            observe_wire_usage(
+                &context.evidence,
+                response_mode,
+                &channel_api,
+                &decompressed_body,
+                true,
+            );
             observe_materialized_output_image_count(&context.evidence, output_image_count);
             observe_explicit_wire_outcome(&context.evidence, response_mode, &decompressed_body);
             context.evidence.mark_usage_final();
@@ -420,12 +427,12 @@ pub(super) async fn handle_non_streaming_response(
         let transformed = match response_mode {
             ProxyResponseMode::Generation {
                 downstream_protocol,
-                upstream_protocol,
-            } => process_success_response_body_with_public_model_identity(
+                ..
+            } => process_success_response_body_for_channel_api(
                 transform_context,
                 &decompressed_body,
                 downstream_protocol,
-                upstream_protocol,
+                &channel_api,
                 public_model_identity,
             ),
             ProxyResponseMode::Utility { kind, .. } => {
@@ -478,6 +485,11 @@ pub(super) async fn handle_non_streaming_response(
                     classify_transform_failure(&failure, response_visibility.current());
                 cancellation.try_terminate_error(&proxy_error);
                 let mut context = evidence_context.lock().await;
+                if failure.reason_code == TransformReasonCode::UpstreamApplicationFailed {
+                    context
+                        .evidence
+                        .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Failed);
+                }
                 context.request_url = Some(url.to_string());
                 context.llm_status = Some(status_code);
                 context.completed_at = Some(completed_at);
@@ -650,7 +662,13 @@ pub(super) async fn handle_non_streaming_response(
         record_upstream_response_capture(&context.evidence, artifact_capture);
         let complete_body_observed = complete_usage_body.is_some();
         if let Some(usage_body) = complete_usage_body {
-            observe_wire_usage(&context.evidence, response_mode, &usage_body, true);
+            observe_wire_usage(
+                &context.evidence,
+                response_mode,
+                &channel_api,
+                &usage_body,
+                true,
+            );
         }
         if complete_body_observed {
             context

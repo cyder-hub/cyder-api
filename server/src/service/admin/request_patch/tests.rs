@@ -31,7 +31,7 @@ async fn fixture(name: &str) -> (TestDatabase, RequestPatchAdminService, i64, i6
             updated_at: 1,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )
@@ -101,8 +101,11 @@ async fn manager_patch_view_preserves_rules_and_reports_current_applicability() 
             is_enabled: true,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::VertexAi,
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::VertexAi(VertexChannelConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    cyder_domain::channel::ChannelType::VertexAi,
+                ),
                 project: "project-a".to_string(),
                 location: "global".to_string(),
                 use_proxy: false,

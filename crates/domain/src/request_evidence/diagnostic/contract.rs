@@ -5,33 +5,33 @@ use crate::usage::UsageIssueReason;
 
 pub use crate::payload::MAX_DIAGNOSTIC_PAYLOAD_BYTES;
 
-pub const DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4: u16 = 4;
-pub const MAX_DIAGNOSTIC_EVENTS_V4: usize = 128;
+pub const DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5: u16 = 5;
+pub const MAX_DIAGNOSTIC_EVENTS_V5: usize = 128;
 pub const MAX_DIAGNOSTIC_SUMMARY_BYTES_V1: usize = 512;
 pub const MAX_DIAGNOSTIC_TEXT_BYTES_V1: usize = 1024;
-pub(crate) const MAX_CORE_DIAGNOSTIC_EVENTS_V4: usize = 4;
-pub(crate) const MAX_PATCH_EVALUATION_EVENTS_V4: usize = 1;
-pub(crate) const MAX_PATCH_LAYER_EVENTS_V4: usize = 4;
-pub(crate) const MAX_PATCH_DETAIL_EVENTS_V4: usize = 44;
-pub(crate) const MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V4: usize = 32;
-pub(crate) const MAX_TRANSFORM_EVENTS_PER_SEGMENT_V4: usize = 34;
-pub(crate) const MAX_TRANSFORM_SEGMENTS_V4: usize = 2;
-pub(crate) const MAX_TRANSFORM_EVENTS_V4: usize = 66;
-pub(crate) const MAX_USAGE_EVENTS_V4: usize = UsageIssueReason::ALL.len();
+pub(crate) const MAX_CORE_DIAGNOSTIC_EVENTS_V5: usize = 4;
+pub(crate) const MAX_PATCH_EVALUATION_EVENTS_V5: usize = 1;
+pub(crate) const MAX_PATCH_LAYER_EVENTS_V5: usize = 4;
+pub(crate) const MAX_PATCH_DETAIL_EVENTS_V5: usize = 44;
+pub(crate) const MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5: usize = 32;
+pub(crate) const MAX_TRANSFORM_EVENTS_PER_SEGMENT_V5: usize = 34;
+pub(crate) const MAX_TRANSFORM_SEGMENTS_V5: usize = 2;
+pub(crate) const MAX_TRANSFORM_EVENTS_V5: usize = 66;
+pub(crate) const MAX_USAGE_EVENTS_V5: usize = UsageIssueReason::ALL.len();
 
-pub(super) const MAX_RECORDED_DECISION_EVENTS_V4: usize = MAX_DIAGNOSTIC_EVENTS_V4 - 1;
+pub(super) const MAX_RECORDED_DECISION_EVENTS_V5: usize = MAX_DIAGNOSTIC_EVENTS_V5 - 1;
 const _: () = assert!(
-    MAX_CORE_DIAGNOSTIC_EVENTS_V4
-        + MAX_PATCH_EVALUATION_EVENTS_V4
-        + MAX_PATCH_LAYER_EVENTS_V4
-        + MAX_PATCH_DETAIL_EVENTS_V4
-        + MAX_TRANSFORM_EVENTS_V4
-        + MAX_USAGE_EVENTS_V4
+    MAX_CORE_DIAGNOSTIC_EVENTS_V5
+        + MAX_PATCH_EVALUATION_EVENTS_V5
+        + MAX_PATCH_LAYER_EVENTS_V5
+        + MAX_PATCH_DETAIL_EVENTS_V5
+        + MAX_TRANSFORM_EVENTS_V5
+        + MAX_USAGE_EVENTS_V5
         + 1
-        <= MAX_DIAGNOSTIC_EVENTS_V4
+        <= MAX_DIAGNOSTIC_EVENTS_V5
 );
-const _: [(); MAX_TRANSFORM_EVENTS_V4] =
-    [(); MAX_TRANSFORM_SEGMENTS_V4 * (MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V4 + 1)];
+const _: [(); MAX_TRANSFORM_EVENTS_V5] =
+    [(); MAX_TRANSFORM_SEGMENTS_V5 * (MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5 + 1)];
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid diagnostic field `{field}`: {reason}")]
@@ -189,7 +189,7 @@ impl DiagnosticSummaryV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DiagnosticScopeV4 {
+pub enum DiagnosticScopeV5 {
     ChannelApi,
     ApiKeyAcl,
     ApiKeyGovernance,
@@ -201,7 +201,7 @@ pub enum DiagnosticScopeV4 {
     Evidence,
 }
 
-impl DiagnosticScopeV4 {
+impl DiagnosticScopeV5 {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ChannelApi => "CHANNEL_API",
@@ -219,7 +219,7 @@ impl DiagnosticScopeV4 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DiagnosticEventKindV4 {
+pub enum DiagnosticEventKindV5 {
     ChannelApiSelected,
     ChannelApiPlanningFailed,
     AclAllowed,
@@ -241,7 +241,7 @@ pub enum DiagnosticEventKindV4 {
     CollectionTruncated,
 }
 
-impl DiagnosticEventKindV4 {
+impl DiagnosticEventKindV5 {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ChannelApiSelected => "CHANNEL_API_SELECTED",

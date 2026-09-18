@@ -372,6 +372,9 @@ mod channel_tests {
             ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig::default()),
             ChannelType::OpenaiCompatible => {
                 ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+                    generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                        cyder_domain::channel::ChannelType::OpenaiCompatible,
+                    ),
                     base_url: "https://upstream.example/v1".to_string(),
                     use_proxy: false,
                 })

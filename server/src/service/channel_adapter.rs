@@ -167,6 +167,7 @@ pub(crate) fn resolve_channel_request_target(
         E::ChatCompletions => append_segments(&mut url, &["chat", "completions"]),
         E::Embeddings => append_segments(&mut url, &["embeddings"]),
         E::Messages => append_segments(&mut url, &["messages"]),
+        E::DeepseekMessages => append_segments(&mut url, &["anthropic", "v1", "messages"]),
         E::GeminiGenerateContent | E::VertexGenerateContent => {
             append_model_action(&mut url, upstream_model, gemini_action(mode))?;
             if mode == ChannelRequestMode::Stream {
@@ -227,10 +228,16 @@ mod tests {
 
     fn config(channel_type: ChannelType) -> ChannelConfig {
         let known = || KnownApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                channel_type,
+            ),
             base_url_override: Some("https://gateway.example/root".to_string()),
             use_proxy: true,
         };
         let compatible = || CompatibleApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                channel_type,
+            ),
             base_url: "https://compatible.example/api/v9".to_string(),
             use_proxy: false,
         };
@@ -238,7 +245,12 @@ mod tests {
             ChannelType::Openai => ChannelConfig::Openai(known()),
             ChannelType::Anthropic => ChannelConfig::Anthropic(known()),
             ChannelType::Gemini => ChannelConfig::Gemini(known()),
+            ChannelType::Deepseek => ChannelConfig::Deepseek(known()),
+            ChannelType::Clinepass => ChannelConfig::Clinepass(known()),
             ChannelType::VertexAi => ChannelConfig::VertexAi(VertexChannelConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    cyder_domain::channel::ChannelType::VertexAi,
+                ),
                 project: "project-1".to_string(),
                 location: "us-central1".to_string(),
                 use_proxy: true,
@@ -392,17 +404,24 @@ mod tests {
                 "https://api.openai.com/v1/responses",
             ),
             (
-                ChannelConfig::Anthropic(KnownApiRootConfig::default()),
+                ChannelConfig::Anthropic(KnownApiRootConfig::for_channel(
+                    cyder_domain::channel::ChannelType::Anthropic,
+                )),
                 id(C::Anthropic, I::Messages),
                 "https://api.anthropic.com/v1/messages",
             ),
             (
-                ChannelConfig::Gemini(KnownApiRootConfig::default()),
+                ChannelConfig::Gemini(KnownApiRootConfig::for_channel(
+                    cyder_domain::channel::ChannelType::Gemini,
+                )),
                 id(C::Gemini, I::GenerateContent),
                 "https://generativelanguage.googleapis.com/v1beta/models/model-1:generateContent",
             ),
             (
                 ChannelConfig::VertexAi(VertexChannelConfig {
+                    generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                        cyder_domain::channel::ChannelType::VertexAi,
+                    ),
                     project: "project-1".to_string(),
                     location: "global".to_string(),
                     use_proxy: false,
@@ -609,6 +628,117 @@ mod tests {
                         .and_then(|value| value.to_str().ok()),
                     (api.auth == ChannelApiAuth::AnthropicApiKey).then_some(ANTHROPIC_VERSION),
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn deepseek_targets_preserve_service_prefix_and_select_per_api_auth() {
+        let credential = ProviderCredential::for_test(7, "synthetic-deepseek-key");
+        for (api, path, auth) in [
+            (
+                ChannelApiId::ChatCompletions,
+                "chat/completions",
+                ChannelApiAuth::BearerApiKey,
+            ),
+            (
+                ChannelApiId::Responses,
+                "responses",
+                ChannelApiAuth::BearerApiKey,
+            ),
+            (
+                ChannelApiId::Messages,
+                "anthropic/v1/messages",
+                ChannelApiAuth::AnthropicApiKey,
+            ),
+        ] {
+            for root in [
+                None,
+                Some("https://mock.example/service/nested/"),
+                Some("https://mock.example/service/nested"),
+            ] {
+                let mut config = KnownApiRootConfig::for_channel(ChannelType::Deepseek);
+                config.base_url_override = root.map(str::to_owned);
+                config.use_proxy = true;
+                for mode in [ChannelRequestMode::NonStream, ChannelRequestMode::Stream] {
+                    let target = resolve_channel_request_target(
+                        &ChannelConfig::Deepseek(config.clone()),
+                        id(ChannelType::Deepseek, api),
+                        "manual-model-without-brand-rewrite",
+                        mode,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        target.url().as_str(),
+                        format!(
+                            "{}/{path}",
+                            root.unwrap_or("https://api.deepseek.com")
+                                .trim_end_matches('/')
+                        )
+                    );
+                    assert_eq!(target.identity(), id(ChannelType::Deepseek, api));
+                    assert_eq!(target.mode(), mode);
+                    assert_eq!(target.auth(), auth);
+                    assert!(target.use_proxy());
+                    let mut headers = HeaderMap::new();
+                    headers.insert("authorization", HeaderValue::from_static("Bearer stale"));
+                    headers.insert("x-api-key", HeaderValue::from_static("stale"));
+                    headers.insert("x-goog-api-key", HeaderValue::from_static("stale"));
+                    apply_channel_request_authentication(&mut headers, &target, &credential)
+                        .unwrap();
+                    if auth == ChannelApiAuth::BearerApiKey {
+                        assert_eq!(headers["authorization"], "Bearer synthetic-deepseek-key");
+                        assert!(!headers.contains_key("x-api-key"));
+                    } else {
+                        assert_eq!(headers["x-api-key"], "synthetic-deepseek-key");
+                        assert!(!headers.contains_key("authorization"));
+                    }
+                    assert!(!headers.contains_key("x-goog-api-key"));
+                }
+            }
+        }
+    }
+    #[test]
+    fn clinepass_targets_use_exact_known_api_root_bearer_and_no_optional_client_headers() {
+        let credential = ProviderCredential::for_test(7, "synthetic-clinepass-key");
+        for root in [
+            None,
+            Some("https://mock.example/service/nested/"),
+            Some("https://mock.example/service/nested"),
+        ] {
+            let mut config = KnownApiRootConfig::for_channel(ChannelType::Clinepass);
+            config.base_url_override = root.map(str::to_owned);
+            config.use_proxy = true;
+            for mode in [ChannelRequestMode::NonStream, ChannelRequestMode::Stream] {
+                let target = resolve_channel_request_target(
+                    &ChannelConfig::Clinepass(config.clone()),
+                    id(ChannelType::Clinepass, ChannelApiId::ChatCompletions),
+                    "cline-pass/future-model",
+                    mode,
+                )
+                .unwrap();
+                assert_eq!(
+                    target.url().as_str(),
+                    format!(
+                        "{}/chat/completions",
+                        root.unwrap_or("https://api.cline.bot/api/v1")
+                            .trim_end_matches('/')
+                    )
+                );
+                assert_eq!(
+                    target.identity(),
+                    id(ChannelType::Clinepass, ChannelApiId::ChatCompletions)
+                );
+                assert_eq!(target.mode(), mode);
+                assert!(target.use_proxy());
+                let mut headers = HeaderMap::new();
+                headers.insert("x-api-key", HeaderValue::from_static("stale"));
+                headers.insert("x-goog-api-key", HeaderValue::from_static("stale"));
+                apply_channel_request_authentication(&mut headers, &target, &credential).unwrap();
+                assert_eq!(headers["authorization"], "Bearer synthetic-clinepass-key");
+                for name in ["x-api-key", "x-goog-api-key", "http-referer", "x-title"] {
+                    assert!(!headers.contains_key(name));
+                }
             }
         }
     }

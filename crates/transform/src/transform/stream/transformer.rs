@@ -1,3 +1,5 @@
+use cyder_domain::channel::ChannelApiIdentity;
+use cyder_domain::usage::UsageProfileError;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -32,6 +34,7 @@ pub struct StreamTransformer {
     usage_reducer: WireUsageStreamReducer,
     output_image_reducer: OutputImageStreamReducer,
     last_meaningful_output_observed: bool,
+    channel_chat_done_seen: bool,
     terminal_failure: Option<crate::transform::TransformFailure>,
     stream_summary: crate::transform::TransformDiagnosticCollector,
 }
@@ -202,6 +205,24 @@ impl StreamTransformer {
         )
     }
 
+    pub fn new_for_channel_api(
+        context: &TransformContext,
+        channel_api: &ChannelApiIdentity,
+        downstream_protocol: DownstreamProtocol,
+        public_model_identity: Option<&str>,
+    ) -> Result<Self, UsageProfileError> {
+        let usage_reducer = WireUsageStreamReducer::new_for_channel_api(channel_api)?;
+        let mut transformer = Self::new_with_public_model_identity(
+            context,
+            usage_reducer.protocol(),
+            downstream_protocol,
+            public_model_identity,
+        );
+        transformer.session.set_source_channel_api(*channel_api);
+        transformer.usage_reducer = usage_reducer;
+        Ok(transformer)
+    }
+
     pub fn new_with_public_model_identity(
         context: &TransformContext,
         upstream_protocol: UpstreamProtocol,
@@ -233,6 +254,7 @@ impl StreamTransformer {
             usage_reducer: WireUsageStreamReducer::new(upstream_protocol),
             output_image_reducer: OutputImageStreamReducer::new(upstream_protocol),
             last_meaningful_output_observed: false,
+            channel_chat_done_seen: false,
             terminal_failure: None,
             stream_summary: Default::default(),
         }
@@ -356,6 +378,9 @@ impl StreamTransformer {
             UpstreamProtocol::Responses => self.session.responses_source_terminal_seen(),
             UpstreamProtocol::Anthropic => self.session.anthropic_source_terminal_seen(),
             UpstreamProtocol::Gemini => self.session.gemini_source_terminal_seen(),
+            UpstreamProtocol::Openai if self.usage_reducer.declared_channel_profile().is_some() => {
+                self.channel_chat_done_seen
+            }
             UpstreamProtocol::Openai => true,
         };
         if terminal_is_valid {
@@ -379,7 +404,15 @@ impl StreamTransformer {
     }
 
     pub fn source_termination(&self) -> Option<SourceStreamTermination> {
+        if self.terminal_failure.is_some()
+            && self.usage_reducer.declared_channel_profile().is_some()
+        {
+            return Some(SourceStreamTermination::Failed);
+        }
         match self.upstream_protocol {
+            UpstreamProtocol::Openai if self.channel_chat_done_seen => {
+                Some(SourceStreamTermination::Succeeded)
+            }
             UpstreamProtocol::Responses if self.session.responses_source_terminal_seen() => {
                 Some(if self.session.responses_source_failed() {
                     SourceStreamTermination::Failed
@@ -613,6 +646,185 @@ impl StreamTransformer {
         &mut self,
         mut stream_events: Vec<UnifiedStreamEvent>,
     ) -> TransformResult<Vec<SseEvent>> {
+        if self.downstream_protocol == DownstreamProtocol::Anthropic
+            && matches!(
+                self.usage_reducer.declared_channel_profile(),
+                Some(
+                    cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration
+                        | cyder_domain::usage::UsageProducerProfile::DeepseekChatGeneration
+                        | cyder_domain::usage::UsageProducerProfile::DeepseekResponsesGeneration
+                )
+            )
+        {
+            let mut context = self.stream_context();
+            let state = context.anthropic_session_mut();
+            for event in &mut stream_events {
+                let (kind, index) = match event {
+                    UnifiedStreamEvent::ContentBlockStart { index, .. }
+                    | UnifiedStreamEvent::ContentBlockDelta { index, .. }
+                    | UnifiedStreamEvent::ContentBlockStop { index } => {
+                        (super::session::ChatBlockKind::Text, index)
+                    }
+                    UnifiedStreamEvent::ReasoningStart { index }
+                    | UnifiedStreamEvent::ReasoningDelta { index, .. }
+                    | UnifiedStreamEvent::ReasoningStop { index } => {
+                        (super::session::ChatBlockKind::Reasoning, index)
+                    }
+                    UnifiedStreamEvent::ToolCallStart { index, .. }
+                    | UnifiedStreamEvent::ToolCallArgumentsDelta { index, .. }
+                    | UnifiedStreamEvent::ToolCallStop { index, .. } => {
+                        (super::session::ChatBlockKind::Tool, index)
+                    }
+                    _ => continue,
+                };
+                let key = (kind, *index);
+                let allocated = if let Some(known) = state.chat_block_indices.get(&key) {
+                    *known
+                } else {
+                    let next = state.clinepass_next_block_index;
+                    state.clinepass_next_block_index = next.checked_add(1).ok_or_else(|| {
+                        transform_failure(
+                            TransformFailureOrigin::TargetCapability,
+                            TransformPhase::StreamEncode,
+                            TransformSemanticUnit::Lifecycle,
+                            TransformReasonCode::InvalidProtocolShape,
+                            None,
+                        )
+                    })?;
+                    state.chat_block_indices.insert(key, next);
+                    next
+                };
+                *index = allocated;
+            }
+        }
+        if self.downstream_protocol == DownstreamProtocol::Responses
+            && matches!(
+                self.usage_reducer.declared_channel_profile(),
+                Some(
+                    cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration
+                        | cyder_domain::usage::UsageProducerProfile::DeepseekChatGeneration
+                        | cyder_domain::usage::UsageProducerProfile::DeepseekMessagesGeneration
+                )
+            )
+        {
+            if self.upstream_protocol == UpstreamProtocol::Anthropic {
+                // Native Messages blocks are projected by their semantic
+                // lifecycle. Generic item mirrors must not create duplicates
+                // or overwrite completed thought in the Responses snapshot.
+                stream_events.retain(|event| {
+                    !matches!(
+                        event,
+                        UnifiedStreamEvent::ItemAdded { .. } | UnifiedStreamEvent::ItemDone { .. }
+                    )
+                });
+            }
+            let invalid = || {
+                transform_failure(
+                    TransformFailureOrigin::TargetCapability,
+                    TransformPhase::StreamEncode,
+                    TransformSemanticUnit::Lifecycle,
+                    TransformReasonCode::InvalidProtocolShape,
+                    None,
+                )
+            };
+            let mut context = self.stream_context();
+            let state = context.responses_mut();
+            let last = state
+                .chat_tool_output_indices
+                .values()
+                .copied()
+                .chain(state.chat_reasoning_output_indices.values().copied())
+                .max();
+            // MessageStart owns index zero. Keep the codec cursor unchanged:
+            // its first event still has to materialize that message.
+            let mut next = state.next_output_index.max(1);
+            if let Some(last) = last {
+                next = next.max(last.checked_add(1).ok_or_else(invalid)?);
+            }
+            for event in &mut stream_events {
+                let (index, item_index, tool) = match event {
+                    UnifiedStreamEvent::ContentPartAdded {
+                        item_index,
+                        part_index,
+                        ..
+                    }
+                    | UnifiedStreamEvent::ContentPartDone {
+                        item_index,
+                        part_index,
+                        ..
+                    } => {
+                        let source_index = item_index.unwrap_or(*part_index);
+                        let next_part = u32::try_from(state.chat_text_part_indices.len())
+                            .map_err(|_| invalid())?;
+                        *part_index = *state
+                            .chat_text_part_indices
+                            .entry(source_index)
+                            .or_insert(next_part);
+                        *item_index = Some(0);
+                        continue;
+                    }
+                    UnifiedStreamEvent::ReasoningStart { index }
+                    | UnifiedStreamEvent::ReasoningStop { index } => (index, None, false),
+                    UnifiedStreamEvent::ReasoningDelta {
+                        index,
+                        item_index,
+                        part_index,
+                        ..
+                    } => {
+                        *part_index = Some(0);
+                        (index, Some(item_index), false)
+                    }
+                    UnifiedStreamEvent::ToolCallStart { index, .. }
+                    | UnifiedStreamEvent::ToolCallStop { index, .. } => (index, None, true),
+                    UnifiedStreamEvent::ToolCallArgumentsDelta {
+                        index, item_index, ..
+                    } => (index, Some(item_index), true),
+                    UnifiedStreamEvent::ContentBlockDelta {
+                        index,
+                        item_index,
+                        part_index,
+                        ..
+                    } => {
+                        let source_index = *index;
+                        let next_part = u32::try_from(state.chat_text_part_indices.len())
+                            .map_err(|_| invalid())?;
+                        let allocated = *state
+                            .chat_text_part_indices
+                            .entry(source_index)
+                            .or_insert(next_part);
+                        *index = 0;
+                        *item_index = Some(0);
+                        *part_index = Some(allocated);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let known = if tool {
+                    state.chat_tool_output_indices.get(index).copied()
+                } else {
+                    state.chat_reasoning_output_indices.get(index).copied()
+                };
+                let allocated = if let Some(known) = known {
+                    known
+                } else {
+                    let allocated = next;
+                    next = next.checked_add(1).ok_or_else(invalid)?;
+                    if tool {
+                        state.chat_tool_output_indices.insert(*index, allocated);
+                    } else {
+                        state
+                            .chat_reasoning_output_indices
+                            .insert(*index, allocated);
+                    }
+                    allocated
+                };
+                *index = allocated;
+                if let Some(item_index) = item_index {
+                    *item_index = Some(allocated);
+                }
+            }
+        }
+
         if let Some(error) = stream_events.iter().find_map(|event| match event {
             UnifiedStreamEvent::Error { error } => Some(error),
             _ => None,
@@ -642,11 +854,312 @@ impl StreamTransformer {
         (target_adapter.stream.encode_events)(stream_events, &mut context)
     }
 
+    /// Only codec scratch metadata is supplied for the platform's sparse SSE
+    /// frames. Native delivery and the original usage observer keep actual bytes.
+    fn prepare_clinepass_stream_frame(
+        &mut self,
+        body: &mut Value,
+    ) -> Result<(), crate::TransformFailure> {
+        let invalid = |reason| {
+            transform_failure(
+                TransformFailureOrigin::UpstreamPayload,
+                TransformPhase::StreamDecode,
+                TransformSemanticUnit::Lifecycle,
+                reason,
+                None,
+            )
+        };
+        let id = body
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| invalid(TransformReasonCode::InvalidProtocolShape))?;
+        if self
+            .session
+            .stream_id_clone()
+            .is_some_and(|known| known != id)
+        {
+            return Err(invalid(TransformReasonCode::IllegalUpstreamTerminal));
+        }
+        let choices = body
+            .get("choices")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid(TransformReasonCode::InvalidProtocolShape))?;
+        if self.session.finish_reason_cache().is_some() && !choices.is_empty() {
+            return Err(invalid(TransformReasonCode::IllegalUpstreamTerminal));
+        }
+        super::super::clinepass_response::prepare_stream_content(
+            body,
+            self.downstream_protocol != DownstreamProtocol::Openai,
+        )?;
+        let mut ids = std::collections::BTreeMap::new();
+        for (index, call) in self.stream_context().openai_source_tool_calls() {
+            if let Some(id) = call.id.as_ref() {
+                ids.insert(id.clone(), *index);
+            }
+        }
+        for choice in body
+            .get("choices")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            for call in choice
+                .pointer("/delta/tool_calls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let (Some(id), Some(index)) = (
+                    call.get("id").and_then(Value::as_str),
+                    call.get("index").and_then(Value::as_u64),
+                ) {
+                    let index = u32::try_from(index)
+                        .map_err(|_| invalid(TransformReasonCode::InvalidProtocolShape))?;
+                    if id.trim().is_empty()
+                        || ids
+                            .insert(id.to_owned(), index)
+                            .is_some_and(|known| known != index)
+                    {
+                        return Err(invalid(TransformReasonCode::InvalidProtocolShape));
+                    }
+                }
+            }
+        }
+        let source_model = self.session.stream_model_clone();
+        let first_frame = self.session.stream_id_clone().is_none();
+        let object = body
+            .as_object_mut()
+            .ok_or_else(|| invalid(TransformReasonCode::InvalidProtocolShape))?;
+        let mut synthetic = false;
+        for (field, value) in [
+            ("object", Value::String("chat.completion.chunk".into())),
+            ("created", Value::Number(0.into())),
+            (
+                "model",
+                Value::String(
+                    source_model
+                        .or_else(|| self.public_model_identity.clone())
+                        .unwrap_or_else(|| "unknown".into()),
+                ),
+            ),
+        ] {
+            if !object.contains_key(field) {
+                object.insert(field.into(), value);
+                synthetic = true;
+            }
+        }
+        if first_frame {
+            if let Some(choice) = object
+                .get_mut("choices")
+                .and_then(Value::as_array_mut)
+                .and_then(|choices| choices.first_mut())
+            {
+                if let Some(delta) = choice.get_mut("delta").and_then(Value::as_object_mut) {
+                    if !delta.contains_key("role") {
+                        delta.insert("role".into(), Value::String("assistant".into()));
+                        synthetic = true;
+                    }
+                }
+            }
+        }
+        if synthetic {
+            crate::transform::diagnostics::record_captured_transform_fact(
+                TransformDiagnosticFact {
+                    sequence: 0,
+                    phase: TransformPhase::StreamDecode,
+                    semantic_unit: TransformSemanticUnit::Metadata,
+                    outcome: TransformOutcomeKind::Lossless,
+                    action: TransformAction::Synthesize,
+                    reason_code: TransformReasonCode::SyntheticEnvelope,
+                    safe_summary: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn decode_source_frame(&mut self, raw: &str) -> TransformResult<DecodedSourceStreamFrame> {
+        let source_adapter = self.source_adapter();
+        if self.usage_reducer.declared_channel_profile().is_none() {
+            return (source_adapter.stream.decode_source)(raw, &mut self.stream_context());
+        }
+        let mut body: Value = serde_json::from_str(raw).map_err(|_| {
+            transform_failure(
+                TransformFailureOrigin::UpstreamPayload,
+                TransformPhase::StreamDecode,
+                TransformSemanticUnit::StreamFrame,
+                TransformReasonCode::InvalidProtocolShape,
+                None,
+            )
+        })?;
+        let usage_present = body.get("usage").is_some_and(|value| !value.is_null())
+            || ["response", "message", "delta"].iter().any(|container| {
+                body.get(container)
+                    .and_then(|value| value.get("usage"))
+                    .is_some_and(|value| !value.is_null())
+            });
+        if body.get("error").is_some_and(|error| !error.is_null())
+            || body.get("type").and_then(Value::as_str) == Some("error")
+            || body
+                .get("choices")
+                .and_then(Value::as_array)
+                .is_some_and(|choices| {
+                    choices
+                        .iter()
+                        .any(|choice| choice["finish_reason"] == "error")
+                })
+        {
+            return Err(transform_failure(
+                TransformFailureOrigin::UpstreamPayload,
+                TransformPhase::StreamDecode,
+                TransformSemanticUnit::StreamError,
+                if self.usage_reducer.declared_channel_profile()
+                    == Some(cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration)
+                {
+                    TransformReasonCode::UpstreamApplicationFailed
+                } else {
+                    TransformReasonCode::InvalidProtocolShape
+                },
+                None,
+            ));
+        }
+        if self.usage_reducer.declared_channel_profile()
+            == Some(cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration)
+        {
+            self.prepare_clinepass_stream_frame(&mut body)?;
+        }
+        if self.upstream_protocol == UpstreamProtocol::Anthropic
+            && self.downstream_protocol != DownstreamProtocol::Anthropic
+            && (body.get("content_block").is_some_and(|block| {
+                block["type"] == "thinking"
+                    && block.get("signature").is_some_and(|signature| {
+                        !signature.is_null() && signature.as_str() != Some("")
+                    })
+            }) || body
+                .get("delta")
+                .is_some_and(|delta| delta["type"] == "signature_delta"))
+        {
+            return Err(transform_failure(
+                TransformFailureOrigin::TargetCapability,
+                TransformPhase::StreamEncode,
+                TransformSemanticUnit::ReasoningContent,
+                TransformReasonCode::UnsupportedReasoning,
+                None,
+            ));
+        }
+        if self.upstream_protocol == UpstreamProtocol::Responses {
+            if self.downstream_protocol != DownstreamProtocol::Responses {
+                let opaque = |item: &Value| {
+                    item["type"] == "reasoning"
+                        && item
+                            .get("encrypted_content")
+                            .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+                };
+                if body.get("item").is_some_and(opaque)
+                    || body
+                        .get("response")
+                        .and_then(|response| response.get("output"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| items.iter().any(opaque))
+                {
+                    return Err(transform_failure(
+                        TransformFailureOrigin::TargetCapability,
+                        TransformPhase::StreamEncode,
+                        TransformSemanticUnit::ReasoningContent,
+                        TransformReasonCode::UnsupportedReasoning,
+                        None,
+                    ));
+                }
+            }
+            let downstream = self.downstream_protocol;
+            let native = super::deepseek::observe_custom_frame(
+                &mut body,
+                self.stream_context().responses_mut(),
+                downstream,
+            )?;
+            if let Some(meaningful_output) = native {
+                return Ok(transform_success(
+                    DecodedSourceStreamFrame::NativeSemantic { meaningful_output },
+                    TransformPhase::StreamDecode,
+                    TransformSemanticUnit::ToolCallDelta,
+                    TransformOutcomeKind::Passthrough,
+                    TransformAction::PassThrough,
+                    TransformReasonCode::SameWirePassthrough,
+                ));
+            }
+            if let Some(items) = body
+                .get_mut("response")
+                .and_then(|response| response.get_mut("output"))
+                .and_then(Value::as_array_mut)
+            {
+                for item in items {
+                    if item["type"] == "reasoning"
+                        && let Some(object) = item.as_object_mut()
+                    {
+                        object
+                            .entry("summary")
+                            .or_insert_with(|| serde_json::json!([]));
+                    }
+                }
+            }
+            if let Some(item) = body.get_mut("item").and_then(Value::as_object_mut) {
+                if item.get("type").is_some_and(|kind| kind == "reasoning") {
+                    item.entry("summary")
+                        .or_insert_with(|| serde_json::json!([]));
+                }
+            }
+        }
+        // Original frames have already entered the producer-specific observer.
+        // Content codecs receive a scratch copy without generic wire Usage DTOs.
+        // No normalization changes the original event delivered on the native wire.
+        if let Some(root) = body.as_object_mut() {
+            root.remove("usage");
+            for container in ["response", "message", "delta"] {
+                if let Some(object) = root.get_mut(container).and_then(Value::as_object_mut) {
+                    object.remove("usage");
+                }
+            }
+        }
+        let scratch = serde_json::to_string(&body).expect("JSON Value serialization");
+        let mut decoded =
+            (source_adapter.stream.decode_source)(&scratch, &mut self.stream_context())?;
+        let projected = self.usage_reducer.channel_projection();
+        match &mut decoded.value {
+            DecodedSourceStreamFrame::NativeSemantic { .. } => {}
+            DecodedSourceStreamFrame::Events(events) => {
+                events.retain(|event| !matches!(event, UnifiedStreamEvent::Usage { .. }));
+                if let Some(usage) = projected {
+                    self.session
+                        .merge_usage(usage.clone(), UsageMergeStrategy::Replace);
+                    // Emit Usage only on actual usage-bearing input frames. The
+                    // last trusted snapshot remains available to terminal codecs.
+                    if usage_present {
+                        events.push(UnifiedStreamEvent::Usage { usage });
+                    }
+                }
+            }
+            DecodedSourceStreamFrame::LegacyChunk(chunk) => chunk.usage = projected,
+        }
+        Ok(decoded)
+    }
+
     pub fn transform_event(&mut self, event: SseEvent) -> TransformResult<StreamTransformOutput> {
         if let Some(failure) = &self.terminal_failure {
             return Err(failure.clone());
         }
 
+        if self.channel_chat_done_seen && !event.data.is_empty() {
+            let failure = transform_failure(
+                TransformFailureOrigin::UpstreamPayload,
+                TransformPhase::StreamDecode,
+                TransformSemanticUnit::Lifecycle,
+                TransformReasonCode::IllegalUpstreamTerminal,
+                None,
+            );
+            self.terminal_failure = Some(failure.clone());
+            return Err(failure);
+        }
         self.output_image_reducer.observe_event(&event);
         let usage_frame = self.usage_reducer.observe_event(&event);
         if usage_frame.usage_observed {
@@ -739,11 +1252,52 @@ impl StreamTransformer {
             ));
         }
 
+        if self.upstream_protocol == UpstreamProtocol::Responses
+            && self.usage_reducer.declared_channel_profile().is_some()
+            && let Some(event_name) = event.event.as_deref()
+            && let Ok(body) = serde_json::from_str::<Value>(&event.data)
+            && body
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|payload_type| payload_type != event_name)
+        {
+            return Err(transform_failure(
+                TransformFailureOrigin::UpstreamPayload,
+                TransformPhase::StreamDecode,
+                TransformSemanticUnit::Lifecycle,
+                TransformReasonCode::StreamEventTypeMismatch,
+                None,
+            ));
+        }
+
         // Handle OpenAI-compatible stream termination before same-wire observation,
         // because `[DONE]` is a valid marker rather than a JSON source frame.
         if self.upstream_protocol == UpstreamProtocol::Openai && event.data == "[DONE]" {
+            if self.usage_reducer.declared_channel_profile().is_some() {
+                if self.session.finish_reason_cache().is_none() {
+                    return Err(transform_failure(
+                        TransformFailureOrigin::UpstreamPayload,
+                        TransformPhase::StreamDecode,
+                        TransformSemanticUnit::Lifecycle,
+                        TransformReasonCode::IllegalUpstreamTerminal,
+                        None,
+                    ));
+                }
+                self.channel_chat_done_seen = true;
+            }
             let transformed = match self.downstream_protocol {
                 DownstreamProtocol::Anthropic => {
+                    self.stream_events_to_target_events(vec![UnifiedStreamEvent::MessageStop])
+                }
+                DownstreamProtocol::Responses
+                    if matches!(
+                        self.usage_reducer.declared_channel_profile(),
+                        Some(
+                            cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration
+                                | cyder_domain::usage::UsageProducerProfile::DeepseekChatGeneration
+                        )
+                    ) =>
+                {
                     self.stream_events_to_target_events(vec![UnifiedStreamEvent::MessageStop])
                 }
                 DownstreamProtocol::Gemini => Ok(transform_success(
@@ -778,16 +1332,32 @@ impl StreamTransformer {
             // partially inferred lifecycle state, while the original frame remains
             // available for usage/diagnostic fallback.
             let observation_session_before = self.session.semantic_snapshot();
-            let source_adapter = self.source_adapter();
-            let decoded_frame = {
-                let mut context = self.stream_context();
-                (source_adapter.stream.decode_source)(&event.data, &mut context)
-            };
+            let decoded_frame = self.decode_source_frame(&event.data);
             let observation_summary = match decoded_frame {
                 Ok(success) => {
                     self.last_meaningful_output_observed =
                         success.value.meaningful_output_observed();
+                    if self.usage_reducer.declared_channel_profile()
+                        == Some(cyder_domain::usage::UsageProducerProfile::ClinepassChatGeneration)
+                        && serde_json::from_str::<Value>(&event.data)
+                            .ok()
+                            .is_some_and(|body| {
+                                body.get("choices").and_then(Value::as_array).is_some_and(
+                                    |choices| {
+                                        choices.iter().any(|choice| {
+                                            choice
+                                                .pointer("/delta/reasoning_details")
+                                                .and_then(Value::as_array)
+                                                .is_some_and(|details| !details.is_empty())
+                                        })
+                                    },
+                                )
+                            })
+                    {
+                        self.last_meaningful_output_observed = true;
+                    }
                     match success.value {
+                        DecodedSourceStreamFrame::NativeSemantic { .. } => {}
                         DecodedSourceStreamFrame::Events(stream_events) => {
                             self.update_session_from_stream_events(&stream_events);
                         }
@@ -798,6 +1368,9 @@ impl StreamTransformer {
                     success.summary
                 }
                 Err(failure) => {
+                    if self.usage_reducer.declared_channel_profile().is_some() {
+                        return Err(failure);
+                    }
                     let preserve_gemini_core = self.upstream_protocol == UpstreamProtocol::Gemini
                         && failure.semantic_unit == TransformSemanticUnit::Usage;
                     if !preserve_gemini_core {
@@ -863,18 +1436,20 @@ impl StreamTransformer {
             });
         }
 
-        let source_adapter = self.source_adapter();
         let target_adapter = self.target_adapter();
-
-        let decoded_frame = {
-            let mut context = self.stream_context();
-            (source_adapter.stream.decode_source)(&event.data, &mut context)
-        };
+        let decoded_frame = self.decode_source_frame(&event.data);
 
         let decoded = decoded_frame?;
         self.last_meaningful_output_observed = decoded.value.meaningful_output_observed();
         let decoded_summary = decoded.summary;
         let transformed = match decoded.value {
+            DecodedSourceStreamFrame::NativeSemantic { .. } => Err(transform_failure(
+                TransformFailureOrigin::TargetCapability,
+                TransformPhase::StreamEncode,
+                TransformSemanticUnit::ToolCall,
+                TransformReasonCode::UnsupportedContent,
+                None,
+            )),
             DecodedSourceStreamFrame::Events(stream_events) => {
                 self.update_session_from_stream_events(&stream_events);
                 self.stream_events_to_target_events(stream_events)

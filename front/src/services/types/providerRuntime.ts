@@ -34,6 +34,7 @@ export interface ProviderRuntimeItem {
   provider_key: string;
   provider_name: string;
   provider_is_enabled: boolean;
+  api_is_enabled: boolean;
   channel_api: { channel_type: ChannelType; api_id: ChannelApiId };
   channel_api_root: string;
   channel_use_proxy: boolean;

@@ -20,7 +20,7 @@ use {
             FrozenChannelApiIdentityInput,
         },
         provider::ProviderCredentialSummary,
-        request_evidence::{AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV4, normalize_url},
+        request_evidence::{AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV5, normalize_url},
         usage::{UsageBillability, UsageCompleteness},
     },
     cyder_transform::{TransformDiagnosticCollector, TransformDiagnosticFact, transform_failure},
@@ -81,6 +81,71 @@ fn regressed_cumulative_snapshot_field_cannot_be_rehydrated() {
         issue.reason == UsageIssueReason::SnapshotRegression
             && issue.affected_fields.contains(field)
     }));
+}
+
+#[test]
+fn r103_cumulative_usage_replaces_growth_and_permanently_degrades_regression() {
+    for profile in [
+        UsageProducerProfile::DeepseekChatGeneration,
+        UsageProducerProfile::DeepseekResponsesGeneration,
+        UsageProducerProfile::DeepseekMessagesGeneration,
+        UsageProducerProfile::ClinepassChatGeneration,
+    ] {
+        let mut current = UsageObservation::dispatched(profile);
+        for output in [0, 7] {
+            let mut snapshot = UsageObservation::dispatched(profile);
+            snapshot
+                .observe_meter(
+                    UsageMeter::TokenUncachedInput,
+                    5,
+                    UsageEvidenceSource::ProviderReported,
+                )
+                .unwrap();
+            snapshot
+                .observe_meter(
+                    UsageMeter::TokenOutput,
+                    output,
+                    UsageEvidenceSource::ProviderReported,
+                )
+                .unwrap();
+            merge_usage_observation(&mut current, &snapshot).unwrap();
+            assert_eq!(
+                current.meters().get(UsageMeter::TokenOutput).quantity(),
+                Some(output),
+                "{profile:?}: cumulative growth replaces rather than conflicts/sums"
+            );
+        }
+        for output in [6, 9] {
+            let mut snapshot = UsageObservation::dispatched(profile);
+            snapshot
+                .observe_meter(
+                    UsageMeter::TokenOutput,
+                    output,
+                    UsageEvidenceSource::ProviderReported,
+                )
+                .unwrap();
+            merge_usage_observation(&mut current, &snapshot).unwrap();
+            assert_eq!(
+                current.meters().get(UsageMeter::TokenOutput),
+                UsageValue::Unavailable,
+                "{profile:?}: regressed output never recovers false trust"
+            );
+            assert_eq!(
+                current
+                    .meters()
+                    .get(UsageMeter::TokenUncachedInput)
+                    .quantity(),
+                Some(5),
+                "{profile:?}: independent input survives output regression"
+            );
+            assert!(current.issues().iter().any(|issue| {
+                issue.reason == UsageIssueReason::SnapshotRegression
+                    && issue
+                        .affected_fields
+                        .contains(UsageField::Meter(UsageMeter::TokenOutput))
+            }));
+        }
+    }
 }
 
 fn start(request_id: &str) -> RequestEvidenceStart {
@@ -233,9 +298,18 @@ fn metered_target(
             model_kind,
         },
         channel_api: Some(
-            SelectedChannelApiSnapshot::try_new(
+            SelectedChannelApiSnapshot::current_for_test(
                 identity,
-                ChannelApiSelectionReason::ProtocolMatch,
+                match protocol {
+                    UpstreamProtocol::Openai => cyder_domain::enums::DownstreamProtocol::Openai,
+                    UpstreamProtocol::Responses => {
+                        cyder_domain::enums::DownstreamProtocol::Responses
+                    }
+                    UpstreamProtocol::Anthropic => {
+                        cyder_domain::enums::DownstreamProtocol::Anthropic
+                    }
+                    UpstreamProtocol::Gemini => cyder_domain::enums::DownstreamProtocol::Gemini,
+                },
                 Some(&credential),
                 request_patch,
             )
@@ -250,17 +324,21 @@ fn freeze_test_dispatch_cost(
     target_id: i64,
 ) {
     let (protocol, operation) = match profile {
-        UsageProducerProfile::OpenAiGeneration => {
+        UsageProducerProfile::OpenAiGeneration
+        | UsageProducerProfile::DeepseekChatGeneration
+        | UsageProducerProfile::ClinepassChatGeneration => {
             (UpstreamProtocol::Openai, RequestOperation::Generation)
         }
         UsageProducerProfile::OpenAiEmbedding => {
             (UpstreamProtocol::Openai, RequestOperation::Embedding)
         }
         UsageProducerProfile::OpenAiRerank => (UpstreamProtocol::Openai, RequestOperation::Rerank),
-        UsageProducerProfile::ResponsesGeneration => {
+        UsageProducerProfile::ResponsesGeneration
+        | UsageProducerProfile::DeepseekResponsesGeneration => {
             (UpstreamProtocol::Responses, RequestOperation::Generation)
         }
-        UsageProducerProfile::AnthropicGeneration => {
+        UsageProducerProfile::AnthropicGeneration
+        | UsageProducerProfile::DeepseekMessagesGeneration => {
             (UpstreamProtocol::Anthropic, RequestOperation::Generation)
         }
         UsageProducerProfile::GeminiGeneration => {
@@ -728,7 +806,7 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
         )
         .await
         .expect("production finalizer receipt should load"),
-        15
+        16
     );
     assert!(
         cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
@@ -859,7 +937,7 @@ async fn logical_snapshot_recording_is_validated_idempotent_and_never_overwritte
 }
 
 #[tokio::test]
-async fn logical_pre_dispatch_failure_persists_v12_snapshot_without_physical_target() {
+async fn logical_pre_dispatch_failure_persists_v16_snapshot_without_physical_target() {
     let request_id = "5e1cc9e5-12f7-45eb-a020-71a0b742fef5";
     let database =
         TestDatabase::new_sqlite_default("request-evidence-logical-pre-send.sqlite").await;
@@ -908,7 +986,7 @@ async fn logical_pre_dispatch_failure_persists_v12_snapshot_without_physical_tar
         RequestRecordRepository::evidence_schema_version_for_test(&database, request_id)
             .await
             .unwrap(),
-        15
+        16
     );
     writer.close_and_drain().await;
 }
@@ -1750,7 +1828,7 @@ async fn request_fatal_is_persisted_once_and_terminal_or_duplicate_mutation_is_i
         .await
         .expect("fatal request diagnostics should reconstruct");
     assert_eq!(timeline.events.len(), 2);
-    let DiagnosticDetailV4::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
+    let DiagnosticDetailV5::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
         panic!("fatal request should persist an Issue first");
     };
     assert_eq!(issue.segment, TransformSegmentV3::Request);
@@ -1762,7 +1840,7 @@ async fn request_fatal_is_persisted_once_and_terminal_or_duplicate_mutation_is_i
     );
     assert!(matches!(
         timeline.events[1].detail,
-        DiagnosticDetailV4::TransformSegmentSummarized(_)
+        DiagnosticDetailV5::TransformSegmentSummarized(_)
     ));
     writer.close_and_drain().await;
 }
@@ -1846,7 +1924,7 @@ async fn non_stream_loss_segment_is_persisted_once_and_frozen_at_terminal() {
         .events
         .iter()
         .filter_map(|event| match &event.detail {
-            DiagnosticDetailV4::TransformIssueGrouped(issue) => Some(issue),
+            DiagnosticDetailV5::TransformIssueGrouped(issue) => Some(issue),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -1864,7 +1942,7 @@ async fn non_stream_loss_segment_is_persisted_once_and_frozen_at_terminal() {
             .iter()
             .any(|issue| issue.outcome == TransformOutcomeKind::ControlledLossMajor)
     );
-    let DiagnosticDetailV4::TransformSegmentSummarized(segment) = &timeline.events[2].detail else {
+    let DiagnosticDetailV5::TransformSegmentSummarized(segment) = &timeline.events[2].detail else {
         panic!("non-stream response segment must end with a Summary")
     };
     assert_eq!(segment.segment, TransformSegmentV3::NonStreamResponse);
@@ -1939,7 +2017,7 @@ async fn non_stream_typed_fatal_origins_reconstruct_without_payload() {
                 .await
                 .expect("typed response failure diagnostics should reconstruct");
         assert_eq!(timeline.events.len(), 2);
-        let DiagnosticDetailV4::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
+        let DiagnosticDetailV5::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
             panic!("typed response failure must persist an Issue")
         };
         assert_eq!(issue.segment, TransformSegmentV3::NonStreamResponse);
@@ -2021,7 +2099,7 @@ async fn diagnostic_mutation_is_bounded_by_the_shared_terminal_freeze() {
         handle
             .record_diagnostic(
                 ExecutionStage::Authentication,
-                DiagnosticDetailV4::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow,)),
+                DiagnosticDetailV5::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow,)),
             )
             .expect("typed diagnostic should be valid")
     );
@@ -2036,7 +2114,7 @@ async fn diagnostic_mutation_is_bounded_by_the_shared_terminal_freeze() {
         !handle
             .record_diagnostic(
                 ExecutionStage::Governance,
-                DiagnosticDetailV4::GovernanceAdmitted,
+                DiagnosticDetailV5::GovernanceAdmitted,
             )
             .expect("post-terminal mutation should be a no-op")
     );
@@ -2045,7 +2123,7 @@ async fn diagnostic_mutation_is_bounded_by_the_shared_terminal_freeze() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].sequence(), 1);
     assert!(events[0].occurred_after_ms() >= 0);
-    assert_eq!(events[0].kind(), DiagnosticEventKindV4::AclAllowed);
+    assert_eq!(events[0].kind(), DiagnosticEventKindV5::AclAllowed);
     writer.close_and_drain().await;
 }
 
@@ -2170,7 +2248,7 @@ async fn invalid_diagnostic_envelope_becomes_a_typed_freeze_gap() {
         handle
             .record_diagnostic(
                 ExecutionStage::Authentication,
-                DiagnosticDetailV4::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow,)),
+                DiagnosticDetailV5::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow,)),
             )
             .expect("typed diagnostic should be valid")
     );

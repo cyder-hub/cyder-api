@@ -9,6 +9,8 @@ struct CompatibilityMatrix {
     transform_runtime_contract: TransformRuntimeContract,
     channel_contract: ChannelContract,
     channels: Vec<ChannelCompatibilityContract>,
+    r103_contract: R103Contract,
+    channel_generation_cells: Vec<ChannelGenerationCell>,
     usage_fact_contract: UsageFactCompatibilityContract,
     routes: Vec<RouteContract>,
     generation_cells: Vec<GenerationCell>,
@@ -491,4 +493,42 @@ impl UtilityVerificationStatus {
             Self::NotVerified => "not_verified",
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct R103Contract {
+    owner: String,
+    config_structure_version: u16,
+    historical_rules_version: u16,
+    current_rules_version: u16,
+    generation_policy: String,
+    utility_policy: String,
+    same_wire_scope: String,
+    strict_response_profiles: String,
+    clinepass_non_stream: String,
+    clinepass_stream: String,
+    upstream_artifact: String,
+    downstream_artifact: String,
+    platform_cost: String,
+    verification_scope: String,
+    evidence: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct ChannelGenerationCell {
+    channel_type: ChannelType,
+    api_id: ChannelApiId,
+    downstream: DownstreamProtocol,
+    producer_profile: UsageProducerProfile,
+    text_and_stream: String,
+    thinking_and_two_tools: String,
+    typed_json_tool_history: String,
+    json_schema: String,
+    url_and_inline_images: String,
+    audio_and_documents: String,
+    failure_eof_cancel: String,
+    financial_artifacts: String,
+    evidence: Vec<String>,
 }

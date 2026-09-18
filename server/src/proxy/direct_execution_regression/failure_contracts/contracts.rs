@@ -881,7 +881,7 @@ fn four_public_downstream_metered_missing_binding_fails_before_upstream_send() {
                 .expect("billing diagnostic should persist");
                 assert!(timeline.events.iter().any(|event| matches!(
                     &event.detail,
-                    cyder_domain::request_evidence::DiagnosticDetailV4::BillingDecision(
+                    cyder_domain::request_evidence::DiagnosticDetailV5::BillingDecision(
                         cyder_domain::request_evidence::BillingDecisionDetailV1 {
                             reason: cyder_domain::request_evidence::BillingDiagnosticReasonV1::RateCardNotReady,
                         }

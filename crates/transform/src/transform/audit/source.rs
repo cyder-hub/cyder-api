@@ -4,6 +4,27 @@ pub(in crate::transform) fn validate_downstream_request(
     protocol: DownstreamProtocol,
     data: &Value,
 ) -> Result<(), SourceSemanticError> {
+    validate_downstream_request_profile(protocol, data, false)
+}
+
+pub(in crate::transform) fn validate_plain_thought_anthropic_request(
+    data: &Value,
+) -> Result<(), SourceSemanticError> {
+    validate_downstream_request_profile(DownstreamProtocol::Anthropic, data, true)
+}
+
+pub(in crate::transform) fn validate_deepseek_request(
+    protocol: DownstreamProtocol,
+    data: &Value,
+) -> Result<(), SourceSemanticError> {
+    validate_downstream_request_profile(protocol, data, true)
+}
+
+fn validate_downstream_request_profile(
+    protocol: DownstreamProtocol,
+    data: &Value,
+    deepseek: bool,
+) -> Result<(), SourceSemanticError> {
     match protocol {
         DownstreamProtocol::Openai => {
             require_non_empty_string(data, "model", TransformSemanticUnit::Model)?;
@@ -144,9 +165,10 @@ pub(in crate::transform) fn validate_downstream_request(
                 })?;
                 validate_portable_function_definition(function, "name", "parameters")?;
             }
-            validate_openai_tool_calls(
+            validate_openai_tool_calls_profile(
                 object_array(data, "messages"),
                 TransformPhase::RequestDecode,
+                deepseek,
             )
         }
         DownstreamProtocol::Responses => {
@@ -237,7 +259,7 @@ pub(in crate::transform) fn validate_downstream_request(
                 }
             }
             if let Some(items) = data.get("input").and_then(Value::as_array) {
-                validate_responses_items(items, TransformPhase::RequestDecode)?;
+                validate_responses_items_profile(items, TransformPhase::RequestDecode, deepseek)?;
             }
             for tool in object_array(data, "tools") {
                 if tool.get("type").and_then(Value::as_str) != Some("function") {
@@ -407,7 +429,7 @@ pub(in crate::transform) fn validate_downstream_request(
             for tool in object_array(data, "tools") {
                 validate_portable_function_definition(tool, "name", "input_schema")?;
             }
-            validate_anthropic_messages(object_array(data, "messages"))
+            validate_anthropic_messages(object_array(data, "messages"), deepseek)
         }
         DownstreamProtocol::Gemini => {
             if let Some(tool_config) = data.get("toolConfig").filter(|value| !value.is_null()) {

@@ -1,7 +1,7 @@
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ChannelApiSelectionReason, ModelSnapshot, ProviderSnapshot, RequestRecord,
-    RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput,
-    SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
+    ApiKeySnapshot, ModelSnapshot, ProviderSnapshot, RequestRecord, RequestRecordId,
+    RequestRecordInput, RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot,
+    TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
 };
 use std::{env, sync::Arc, time::Duration};
 
@@ -243,6 +243,9 @@ async fn r3_22_postgres_async_boundary() {
             channel_type: ChannelType::Openai,
             config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    cyder_domain::channel::ChannelType::Openai,
+                ),
                 base_url_override: Some("https://example.test/v1".to_string()),
                 use_proxy: false,
             }),
@@ -314,9 +317,9 @@ async fn r3_22_postgres_async_boundary() {
         ),
     )
     .expect("empty current Patch evaluation should freeze");
-    let selected_channel_api = SelectedChannelApiSnapshot::try_new(
+    let selected_channel_api = SelectedChannelApiSnapshot::current_for_test(
         frozen_channel_api,
-        ChannelApiSelectionReason::ProtocolMatch,
+        cyder_domain::enums::DownstreamProtocol::Openai,
         Some(&provider.created_credential),
         Some(frozen_patch),
     )

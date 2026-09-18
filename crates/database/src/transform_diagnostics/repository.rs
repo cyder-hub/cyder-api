@@ -625,18 +625,18 @@ mod tests {
             RequestRecordRepository, models_list_record_fixture, success_record_fixture,
         };
         use cyder_domain::request_evidence::{
-            DiagnosticCollectorV4, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input,
+            DiagnosticCollectorV5, EvidenceEnvelopeV16, EvidenceEnvelopeV16Input,
         };
         let database = crate::TestDatabase::new_sqlite_default("transform-frozen-api.sqlite").await;
         database.seed_terminal_evidence_identity_fixture().await;
         let record = success_record_fixture("cbd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c", 1_000);
         let base = crate::request_record::terminal_envelope_fixture(record.clone()).unwrap();
-        let diagnostics = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+        let diagnostics = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
             &record,
             "diagnostic-target",
         )
         .into_events();
-        let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
             request_record: record,
             usage_fact: base.usage_fact().cloned(),
             billing_context: base.billing_context().cloned(),

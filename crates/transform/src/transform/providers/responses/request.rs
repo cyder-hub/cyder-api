@@ -17,6 +17,7 @@ impl From<ReasoningEffort> for UnifiedReasoningEffort {
             ReasoningEffort::Medium => Self::Medium,
             ReasoningEffort::High => Self::High,
             ReasoningEffort::Xhigh => Self::Xhigh,
+            ReasoningEffort::Max => Self::Max,
         }
     }
 }
@@ -30,6 +31,7 @@ impl From<UnifiedReasoningEffort> for ReasoningEffort {
             UnifiedReasoningEffort::Medium => Self::Medium,
             UnifiedReasoningEffort::High => Self::High,
             UnifiedReasoningEffort::Xhigh => Self::Xhigh,
+            UnifiedReasoningEffort::Max => Self::Max,
         }
     }
 }
@@ -129,6 +131,26 @@ pub(crate) fn responses_request_from_unified(
     unified_req: UnifiedRequest,
     context: &TransformContext,
 ) -> ResponsesRequestPayload {
+    responses_request_from_unified_profile(unified_req, context, false)
+}
+
+pub(crate) fn deepseek_responses_request_from_unified(
+    unified_req: UnifiedRequest,
+    context: &TransformContext,
+) -> ResponsesRequestPayload {
+    responses_request_from_unified_profile(unified_req, context, true)
+}
+
+fn responses_request_from_unified_profile(
+    unified_req: UnifiedRequest,
+    context: &TransformContext,
+    deepseek: bool,
+) -> ResponsesRequestPayload {
+    let message_to_items = if deepseek {
+        deepseek_message_to_responses_input_items
+    } else {
+        unified_message_to_responses_input_items
+    };
     let responses_extension = unified_req
         .responses_extension()
         .cloned()
@@ -184,7 +206,7 @@ pub(crate) fn responses_request_from_unified(
                         Vec::new()
                     }
                     UnifiedItem::Message(msg) => {
-                        unified_message_to_responses_input_items(context, UnifiedMessage {
+                        message_to_items(context, UnifiedMessage {
                             role: msg.role,
                             content: msg.content,
                         })
@@ -214,7 +236,7 @@ pub(crate) fn responses_request_from_unified(
                             _type: "function_call_output".to_string(),
                             id: format!("fco_{}", context.generate_id()),
                             call_id: output.tool_call_id,
-                            output: unified_tool_result_to_function_output_payload(output.output),
+                            output: if deepseek { super::deepseek::deepseek_function_output(output.output) } else { unified_tool_result_to_function_output_payload(output.output) },
                             status: MessageStatus::Completed,
                         },
                     )],
@@ -275,7 +297,7 @@ pub(crate) fn responses_request_from_unified(
                     inferred_instructions.push(text);
                 }
             } else {
-                items.extend(unified_message_to_responses_input_items(context, message));
+                items.extend(message_to_items(context, message));
             }
         }
         items

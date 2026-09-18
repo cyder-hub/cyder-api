@@ -10,10 +10,9 @@ use cyder_domain::enums::{
     RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility,
 };
 use cyder_domain::request_evidence::{
-    ApiKeySnapshot, ChannelApiSelectionReason, ErrorFacts, FrozenRequestPatchSnapshot,
-    ModelSnapshot, ProviderSnapshot, RequestRecord, RequestRecordId, RequestRecordInput,
-    RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome,
-    UpstreamSnapshot, normalize_url,
+    ApiKeySnapshot, ErrorFacts, FrozenRequestPatchSnapshot, ModelSnapshot, ProviderSnapshot,
+    RequestRecord, RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput,
+    SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
 };
 use cyder_domain::{
     provider::ProviderCredentialSummary, request_patch::evaluate_request_patch_variants_for_channel,
@@ -45,9 +44,9 @@ fn selected_api() -> SelectedChannelApiSnapshot {
         ),
     )
     .expect("metrics fixture Patch should be executable");
-    SelectedChannelApiSnapshot::try_new(
+    SelectedChannelApiSnapshot::current_for_test(
         identity,
-        ChannelApiSelectionReason::ProtocolMatch,
+        cyder_domain::enums::DownstreamProtocol::Openai,
         Some(&ProviderCredentialSummary {
             id: 501,
             provider_id: 201,

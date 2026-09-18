@@ -1,5 +1,5 @@
-//! R10.1 schema admission. Inspect catalogs before migration bookkeeping or
-//! persistent pragmas; legacy schemas are recognition-only, never upgraded.
+//! Exact ordered Channel schema admission before migration bookkeeping or
+//! persistent pragmas. Complete historical inputs upgrade transactionally.
 
 use std::{error::Error, fmt};
 
@@ -11,6 +11,11 @@ use sha2::{Digest, Sha256};
 mod legacy_upgrade;
 
 pub(crate) const CHANNEL_BASELINE_VERSION: &str = "20260916090000";
+pub(crate) const CHANNEL_POLICY_VERSION: &str = "20260918090000";
+pub(crate) const SQLITE_CHANNEL_POLICY_UP: &str =
+    include_str!("../../migrations/sqlite_channel/2026-09-18-090000_r103_channel_policy/up.sql");
+pub(crate) const POSTGRES_CHANNEL_POLICY_UP: &str =
+    include_str!("../../migrations/postgres_channel/2026-09-18-090000_r103_channel_policy/up.sql");
 pub(crate) const SQLITE_CHANNEL_MIGRATIONS: EmbeddedMigrations =
     embed_migrations!("migrations/sqlite_channel");
 pub(crate) const POSTGRES_CHANNEL_MIGRATIONS: EmbeddedMigrations =
@@ -48,6 +53,7 @@ struct CatalogFingerprints {
     empty_sha256: String,
     marker_sha256: String,
     current_sha256: String,
+    channel_baseline_sha256: String,
     legacy: Vec<LegacyFingerprint>,
 }
 
@@ -62,6 +68,7 @@ struct LegacyFingerprint {
 enum SchemaState {
     Empty,
     Current,
+    ChannelBaseline,
     LegacyComplete,
 }
 
@@ -83,10 +90,10 @@ impl fmt::Display for SchemaAdmissionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let explanation = match self.reason {
             SchemaRejection::UnknownOrPartial => {
-                "contains an unknown or partial schema/registration; R10.1 requires an empty target or the exact channel baseline"
+                "contains an unknown or partial schema/registration; R10.3 requires an empty target, the exact R10.1 channel baseline, or the complete current migration chain"
             }
             SchemaRejection::LegacyMigrationRequired => {
-                "uses an incomplete retired migration chain; R10.1 only upgrades the exact complete R9.9 terminal schema"
+                "uses an incomplete retired migration chain; R10.3 only upgrades the exact complete R9.9 terminal schema"
             }
             SchemaRejection::CatalogTooLarge => {
                 "schema catalog exceeds the bounded admission budget"
@@ -117,10 +124,11 @@ fn fingerprints(backend: &'static str) -> MigrationBootstrapResult<CatalogFinger
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     };
-    if expected.catalog_format_version != 1
+    if expected.catalog_format_version != 2
         || !valid_digest(&expected.empty_sha256)
         || !valid_digest(&expected.marker_sha256)
         || !valid_digest(&expected.current_sha256)
+        || !valid_digest(&expected.channel_baseline_sha256)
         || expected.legacy.len() != 5
         || expected
             .legacy
@@ -179,6 +187,7 @@ fn recognize_catalog(backend: &'static str, digest: &str) -> MigrationBootstrapR
     if digest == expected.empty_sha256
         || digest == expected.marker_sha256
         || digest == expected.current_sha256
+        || digest == expected.channel_baseline_sha256
         || expected.legacy.iter().any(|legacy| digest == legacy.sha256)
     {
         Ok(())
@@ -197,8 +206,13 @@ fn classify_schema(
     {
         return Ok(SchemaState::Empty);
     }
-    if digest == expected.current_sha256 && versions == [CHANNEL_BASELINE_VERSION] {
+    if digest == expected.current_sha256
+        && versions == [CHANNEL_BASELINE_VERSION, CHANNEL_POLICY_VERSION]
+    {
         return Ok(SchemaState::Current);
+    }
+    if digest == expected.channel_baseline_sha256 && versions == [CHANNEL_BASELINE_VERSION] {
+        return Ok(SchemaState::ChannelBaseline);
     }
     if expected
         .legacy
@@ -298,11 +312,12 @@ pub(crate) fn validate_sqlite_schema(
 
 pub(crate) fn run_sqlite_migrations(connection: &mut SqliteConnection) -> MigrationBootstrapResult {
     match sqlite_schema_state(connection)? {
-        SchemaState::Empty => connection.run_pending_migrations(SQLITE_CHANNEL_MIGRATIONS)?,
-        SchemaState::Current => Vec::new(),
+        SchemaState::Empty | SchemaState::ChannelBaseline => {
+            run_sqlite_channel_increment(connection)?;
+        }
+        SchemaState::Current => {}
         SchemaState::LegacyComplete => {
             legacy_upgrade::sqlite(connection)?;
-            Vec::new()
         }
     };
     if sqlite_schema_state(connection)? != SchemaState::Current {
@@ -312,16 +327,61 @@ pub(crate) fn run_sqlite_migrations(connection: &mut SqliteConnection) -> Migrat
 }
 
 pub(crate) fn run_postgres_migrations(connection: &mut PgConnection) -> MigrationBootstrapResult {
+    use diesel::Connection;
     match postgres_schema_state(connection)? {
-        SchemaState::Empty => connection.run_pending_migrations(POSTGRES_CHANNEL_MIGRATIONS)?,
-        SchemaState::Current => Vec::new(),
+        SchemaState::Empty | SchemaState::ChannelBaseline => {
+            connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
+                tx.run_pending_migrations(POSTGRES_CHANNEL_MIGRATIONS)?;
+                if postgres_schema_state(tx)? != SchemaState::Current {
+                    return Err(rejected("postgres", SchemaRejection::UnknownOrPartial));
+                }
+                Ok(())
+            })?;
+        }
+        SchemaState::Current => {}
         SchemaState::LegacyComplete => {
             legacy_upgrade::postgres(connection)?;
-            Vec::new()
         }
     };
     if postgres_schema_state(connection)? != SchemaState::Current {
         return Err(rejected("postgres", SchemaRejection::UnknownOrPartial));
+    }
+    Ok(())
+}
+
+fn run_sqlite_channel_increment(connection: &mut SqliteConnection) -> MigrationBootstrapResult {
+    use diesel::{Connection, connection::SimpleConnection};
+    // Catalog admission already completed. Rebuild and marker registration are
+    // inside one owned transaction; restore FK mode on either outcome.
+    connection.batch_execute("PRAGMA foreign_keys = OFF;")?;
+    let result = connection.transaction::<_, Box<dyn Error + Send + Sync>, _>(|tx| {
+        tx.run_pending_migrations(SQLITE_CHANNEL_MIGRATIONS)?;
+        validate_sqlite_foreign_keys(tx)?;
+        if sqlite_schema_state(tx)? != SchemaState::Current {
+            return Err(rejected("sqlite", SchemaRejection::UnknownOrPartial));
+        }
+        Ok(())
+    });
+    let restore = connection.batch_execute("PRAGMA foreign_keys = ON;");
+    result?;
+    restore?;
+    Ok(())
+}
+
+pub(super) fn validate_sqlite_foreign_keys(
+    connection: &mut SqliteConnection,
+) -> MigrationBootstrapResult {
+    #[derive(QueryableByName)]
+    struct Count {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        value: i64,
+    }
+    let count = diesel::sql_query("SELECT count(*) AS value FROM pragma_foreign_key_check")
+        .get_result::<Count>(connection)?;
+    if count.value != 0 {
+        return Err(
+            std::io::Error::other("Channel migration has inconsistent foreign keys").into(),
+        );
     }
     Ok(())
 }
@@ -368,12 +428,43 @@ mod tests {
                 classify_schema(
                     backend,
                     &manifest.current_sha256,
-                    &[CHANNEL_BASELINE_VERSION.into()]
+                    &[
+                        CHANNEL_BASELINE_VERSION.into(),
+                        CHANNEL_POLICY_VERSION.into()
+                    ]
                 )
                 .unwrap(),
                 SchemaState::Current
             );
             assert!(classify_schema(backend, &manifest.current_sha256, &[]).is_err());
+            assert_eq!(
+                classify_schema(
+                    backend,
+                    &manifest.channel_baseline_sha256,
+                    &[CHANNEL_BASELINE_VERSION.into()]
+                )
+                .unwrap(),
+                SchemaState::ChannelBaseline
+            );
+            assert!(
+                classify_schema(
+                    backend,
+                    &manifest.current_sha256,
+                    &[CHANNEL_BASELINE_VERSION.into()]
+                )
+                .is_err()
+            );
+            assert!(
+                classify_schema(
+                    backend,
+                    &manifest.channel_baseline_sha256,
+                    &[
+                        CHANNEL_BASELINE_VERSION.into(),
+                        CHANNEL_POLICY_VERSION.into()
+                    ]
+                )
+                .is_err()
+            );
             for legacy in manifest.legacy {
                 if legacy.versions == TERMINAL_LEGACY_VERSIONS {
                     assert_eq!(

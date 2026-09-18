@@ -195,6 +195,7 @@ impl ReducedField {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct AnthropicUsageReducer {
+    profile: Option<UsageProducerProfile>,
     uncached_input: ReducedField,
     cache_write: ReducedField,
     cache_read: ReducedField,
@@ -203,7 +204,44 @@ pub(crate) struct AnthropicUsageReducer {
 }
 
 impl AnthropicUsageReducer {
+    pub(crate) fn deepseek_messages() -> Self {
+        Self {
+            profile: Some(UsageProducerProfile::DeepseekMessagesGeneration),
+            ..Self::default()
+        }
+    }
     pub(crate) fn observe_event_bytes(&mut self, event: &str) -> bool {
+        if self.profile == Some(UsageProducerProfile::DeepseekMessagesGeneration) {
+            let conflicts = crate::transform::channel_usage::duplicate_fields(
+                UsageProducerProfile::DeepseekMessagesGeneration,
+                event.as_bytes(),
+            );
+            if !conflicts.is_empty()
+                && let Ok(value) = serde_json::from_str::<Value>(event)
+            {
+                // Preserve independent fields while making every ambiguous
+                // quantity unavailable before this reducer can be observed.
+                let normalized = serde_json::to_string(&value).expect("JSON Value serialization");
+                let observed = self.observe_wire_event_bytes(&normalized);
+                for field in conflicts {
+                    let reduced = match field {
+                        UsageField::Meter(UsageMeter::TokenUncachedInput) => {
+                            &mut self.uncached_input
+                        }
+                        UsageField::Meter(UsageMeter::TokenCacheRead) => &mut self.cache_read,
+                        UsageField::Meter(UsageMeter::TokenOutput) => &mut self.output,
+                        _ => continue,
+                    };
+                    reduced.quantity = None;
+                    reduced.issue = Some(UsageIssueReason::ComponentConflict);
+                }
+                return observed;
+            }
+        }
+        self.observe_wire_event_bytes(event)
+    }
+
+    fn observe_wire_event_bytes(&mut self, event: &str) -> bool {
         let parsed = match serde_json::from_str::<AnthropicStreamUsageEvent<'_>>(event) {
             Ok(parsed) => parsed,
             Err(_) => {
@@ -265,9 +303,14 @@ impl AnthropicUsageReducer {
         };
         self.saw_usage = true;
         self.uncached_input.observe_fixed(usage.input_tokens);
-        self.cache_write
-            .observe_fixed(usage.cache_creation_input_tokens);
+        if self.profile != Some(UsageProducerProfile::DeepseekMessagesGeneration) {
+            self.cache_write
+                .observe_fixed(usage.cache_creation_input_tokens);
+        }
         self.cache_read.observe_fixed(usage.cache_read_input_tokens);
+        if self.profile == Some(UsageProducerProfile::DeepseekMessagesGeneration) {
+            self.output.observe_cumulative(usage.output_tokens);
+        }
         true
     }
 
@@ -292,8 +335,10 @@ impl AnthropicUsageReducer {
         };
         self.uncached_input
             .observe_fixed(read_quantity(usage, "input_tokens"));
-        self.cache_write
-            .observe_fixed(read_quantity(usage, "cache_creation_input_tokens"));
+        if self.profile != Some(UsageProducerProfile::DeepseekMessagesGeneration) {
+            self.cache_write
+                .observe_fixed(read_quantity(usage, "cache_creation_input_tokens"));
+        }
         self.cache_read
             .observe_fixed(read_quantity(usage, "cache_read_input_tokens"));
         true
@@ -344,13 +389,19 @@ impl AnthropicUsageReducer {
         if !self.saw_usage && !usage_required {
             return Ok(None);
         }
-        let mut observation = anthropic_observation();
+        let profile = self
+            .profile
+            .unwrap_or(UsageProducerProfile::AnthropicGeneration);
+        let mut observation = UsageObservation::dispatched(profile);
         for (meter, field) in [
             (UsageMeter::TokenUncachedInput, self.uncached_input),
             (UsageMeter::TokenCacheWrite, self.cache_write),
             (UsageMeter::TokenCacheRead, self.cache_read),
             (UsageMeter::TokenOutput, self.output),
         ] {
+            if !profile.is_meter_applicable(meter) {
+                continue;
+            }
             match (field.quantity, field.issue) {
                 (_, Some(reason)) => observation.degrade(UsageField::Meter(meter), reason)?,
                 (Some(quantity), None) => observation.observe_meter(
@@ -363,6 +414,40 @@ impl AnthropicUsageReducer {
                     UsageIssueReason::ExpectedFieldMissing,
                 )?,
                 (None, None) => {}
+            }
+        }
+        if profile == UsageProducerProfile::DeepseekMessagesGeneration {
+            let known = |meter| match observation.meters().get(meter) {
+                cyder_domain::usage::UsageValue::Known { quantity, .. } => Some(quantity.get()),
+                _ => None,
+            };
+            if let (Some(input), Some(cached)) = (
+                known(UsageMeter::TokenUncachedInput),
+                known(UsageMeter::TokenCacheRead),
+            ) {
+                if let Some(total_input) = input.checked_add(cached) {
+                    if known(UsageMeter::TokenOutput)
+                        .is_some_and(|output| total_input.checked_add(output).is_none())
+                    {
+                        for meter in [
+                            UsageMeter::TokenUncachedInput,
+                            UsageMeter::TokenCacheRead,
+                            UsageMeter::TokenOutput,
+                        ] {
+                            observation.degrade(
+                                UsageField::Meter(meter),
+                                UsageIssueReason::ArithmeticOverflow,
+                            )?;
+                        }
+                    }
+                } else {
+                    for meter in [UsageMeter::TokenUncachedInput, UsageMeter::TokenCacheRead] {
+                        observation.degrade(
+                            UsageField::Meter(meter),
+                            UsageIssueReason::ArithmeticOverflow,
+                        )?;
+                    }
+                }
             }
         }
         Ok(Some(observation))

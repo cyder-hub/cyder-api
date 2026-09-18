@@ -678,6 +678,12 @@ diesel::table! {
         actual_upstream_url -> Nullable<Text>,
         actual_upstream_url_truncated -> Nullable<Bool>,
         actual_upstream_url_original_bytes -> Nullable<Int8>,
+        generation_api_policy_schema_version -> Nullable<Int4>,
+        generation_api_policy_payload -> Nullable<Text>,
+        generation_api_policy_sha256 -> Nullable<Binary>,
+        generation_selection_schema_version -> Nullable<Int4>,
+        generation_selection_payload -> Nullable<Text>,
+        generation_selection_sha256 -> Nullable<Binary>,
     }
 }
 

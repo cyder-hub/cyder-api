@@ -3,8 +3,8 @@ use cyder_database::request_record::{
 };
 use cyder_domain::{
     request_evidence::{
-        DiagnosticCollectorV4, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V15, EvidenceEnvelopeV15,
-        EvidenceEnvelopeV15Input,
+        DiagnosticCollectorV5, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16, EvidenceEnvelopeV16,
+        EvidenceEnvelopeV16Input,
     },
     usage::{UsageFact, UsageFinality, UsageObservation, UsageProducerProfile},
 };
@@ -12,11 +12,11 @@ use cyder_domain::{
 const REQUEST_ID: &str = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
 
 fn rebuild(
-    base: &EvidenceEnvelopeV15,
+    base: &EvidenceEnvelopeV16,
     usage_fact: Option<UsageFact>,
-    diagnostic_events: Vec<cyder_domain::request_evidence::DiagnosticEventV4>,
-) -> Result<EvidenceEnvelopeV15, cyder_domain::request_evidence::EvidenceEnvelopeValidationError> {
-    EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    diagnostic_events: Vec<cyder_domain::request_evidence::DiagnosticEventV5>,
+) -> Result<EvidenceEnvelopeV16, cyder_domain::request_evidence::EvidenceEnvelopeValidationError> {
+    EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: base.request_record().clone(),
         usage_fact,
         billing_context: base.billing_context().cloned(),
@@ -30,12 +30,12 @@ fn rebuild(
 }
 
 #[test]
-fn current_v15_canonical_bytes_size_and_digest_are_stable() {
+fn current_v16_canonical_bytes_size_and_digest_are_stable() {
     let record = success_record_fixture(REQUEST_ID, 1_700_000_000_000);
     let first = terminal_envelope_fixture(record.clone()).unwrap();
     let second = terminal_envelope_fixture(record).unwrap();
 
-    assert_eq!(first.schema_version(), EVIDENCE_ENVELOPE_SCHEMA_VERSION_V15);
+    assert_eq!(first.schema_version(), EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16);
     assert_eq!(first.request_id().as_str(), REQUEST_ID);
     assert_eq!(first.canonical_bytes(), second.canonical_bytes());
     assert_eq!(first.canonical_size_bytes(), first.canonical_bytes().len());
@@ -44,7 +44,7 @@ fn current_v15_canonical_bytes_size_and_digest_are_stable() {
     assert!(
         first
             .canonical_bytes()
-            .starts_with(b"{\"schema_version\":15")
+            .starts_with(b"{\"schema_version\":16")
     );
 }
 
@@ -71,7 +71,7 @@ fn current_v15_free_dispatch_retains_frozen_channel_api_and_financial_shape() {
 fn current_v15_diagnostics_are_owned_by_the_same_frozen_request() {
     let record = success_record_fixture(REQUEST_ID, 1_700_000_000_000);
     let diagnostics =
-        DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(&record, "safe.target")
+        DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(&record, "safe.target")
             .into_events();
     let expected_count = diagnostics.len();
     let base = terminal_envelope_fixture(record).unwrap();

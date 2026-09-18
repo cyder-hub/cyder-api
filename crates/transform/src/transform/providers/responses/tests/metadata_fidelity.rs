@@ -644,7 +644,7 @@ fn test_responses_response_to_unified_preserves_typed_function_call_output_item(
             )
             && matches!(
                 &parts[2],
-                UnifiedToolResultPart::Image { image_url, file_url }
+                UnifiedToolResultPart::Image { image_url, file_url, .. }
                 if image_url.as_deref() == Some("https://images.example.com/1.png")
                     && file_url.is_none()
             )

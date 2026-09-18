@@ -1282,3 +1282,51 @@ fn gemini_invalid_usage_is_same_wire_degraded_and_cross_wire_failed() {
         }));
     }
 }
+
+#[test]
+fn frozen_clinepass_transport_response_unwraps_only_its_non_stream_envelope() {
+    use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
+    let completion = serde_json::json!({
+        "id":"gen_sample", "object":"chat.completion", "created":1, "model":"returned-vendor-model",
+        "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Hello!"}}],
+        "usage":{"prompt_tokens":38,"completion_tokens":42,"total_tokens":80,
+            "prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":32}}
+    });
+    let api = ChannelApiIdentity {
+        channel_type: ChannelType::Clinepass,
+        api_id: ChannelApiId::ChatCompletions,
+    };
+    let wrapped = Bytes::from(
+        serde_json::to_vec(&serde_json::json!({"data":completion,"success":true})).unwrap(),
+    );
+    let (body, outcome, _) = process_success_response_body_for_channel_api(
+        &transform_context(),
+        &wrapped,
+        DownstreamProtocol::Openai,
+        &api,
+        None,
+    )
+    .unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), completion);
+    assert_eq!(
+        outcome,
+        cyder_transform::ResponseApplicationOutcome::Success
+    );
+    for invalid in [
+        completion.clone(),
+        serde_json::json!({"data":completion,"success":false}),
+        serde_json::json!({"data":completion,"success":"true"}),
+        serde_json::json!({"data":null,"success":true}),
+    ] {
+        assert!(
+            process_success_response_body_for_channel_api(
+                &transform_context(),
+                &Bytes::from(serde_json::to_vec(&invalid).unwrap()),
+                DownstreamProtocol::Openai,
+                &api,
+                None,
+            )
+            .is_err()
+        );
+    }
+}

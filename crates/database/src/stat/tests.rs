@@ -15,7 +15,7 @@ use chrono::TimeZone;
 use cyder_domain::{
     enums::{ExecutionStage, ProxyErrorCode, ResponseVisibility, UpstreamOutcome},
     request_evidence::{
-        BillingContextSnapshot, ErrorFacts, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input,
+        BillingContextSnapshot, ErrorFacts, EvidenceEnvelopeV16, EvidenceEnvelopeV16Input,
         RequestRecord, TerminalOutcome, build_initial_cost_fact,
     },
     usage::{
@@ -145,7 +145,7 @@ async fn persist_stat_record(
     let initial_cost_fact =
         build_initial_cost_fact(&record, usage_fact.as_ref(), billing_context.as_ref(), None)
             .unwrap();
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact,
         billing_context,

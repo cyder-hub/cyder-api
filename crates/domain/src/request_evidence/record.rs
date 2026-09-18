@@ -392,16 +392,13 @@ fn validate_target(input: &RequestRecordInput) -> Result<(), RequestRecordValida
             || identity.model_id() != target.model.id
             || identity.model_version_id() != target.model.version_id
             || identity.request_contract().operation() != input.operation
-            || identity
-                .api()
-                .channel_type
-                .definition()
-                .validate_model_operation(target.model.model_kind, input.operation)
-                .is_err()
+            || !identity.rules_definition().is_ok_and(|rules| {
+                rules.supports_model_operation(target.model.model_kind, input.operation)
+            })
             || (input.stream_mode == RequestStreamMode::Streaming
                 && !identity
-                    .api()
-                    .definition()
+                    .rules_definition()
+                    .and_then(|rules| rules.api(identity.api().api_id))
                     .map(|api| api.supports_streaming)
                     .unwrap_or(false))
         {

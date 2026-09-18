@@ -97,6 +97,7 @@ pub(super) enum EvidenceTransactionError {
     Diesel(diesel::result::Error),
     Injected,
     UnsupportedSchemaVersion,
+    InvalidGenerationPolicySource,
 }
 
 impl From<diesel::result::Error> for EvidenceTransactionError {
@@ -124,6 +125,11 @@ pub(super) fn classify_transaction_error(
         EvidenceTransactionError::Injected => EvidencePersistenceError::Permanent {
             category: EvidenceErrorCategory::Invariant,
         },
+        EvidenceTransactionError::InvalidGenerationPolicySource => {
+            EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::Validation,
+            }
+        }
         EvidenceTransactionError::UnsupportedSchemaVersion => EvidencePersistenceError::Permanent {
             category: EvidenceErrorCategory::Encoding,
         },

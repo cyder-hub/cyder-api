@@ -7,6 +7,7 @@ import {
   channelConfigConnectionSummary,
   createChannelConfigDraft,
   defaultGenerationApi,
+  validateGenerationApiPolicy,
   switchChannelConfigDraft,
   validateChannelConfigDraft,
 } from "../src/pages/provider-edit/composables/channelContract.ts";
@@ -28,6 +29,8 @@ const channelTypes = [
   "OPENAI",
   "ANTHROPIC",
   "GEMINI",
+  "DEEPSEEK",
+  "CLINEPASS",
   "VERTEX_AI",
   "OPENAI_COMPATIBLE",
   "RESPONSES_COMPATIBLE",
@@ -39,9 +42,9 @@ function definition(channelType) {
   const compatible = channelType.endsWith("_COMPATIBLE");
   const vertex = channelType === "VERTEX_AI";
   return {
-    config_structure_version: 1,
+    config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 1,
+    rules_version: 2,
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
       ? "VERTEX_DEPLOYMENT"
@@ -50,19 +53,17 @@ function definition(channelType) {
         : "KNOWN_API_ROOT",
     default_base_url: compatible || vertex ? null : `https://${channelType.toLowerCase()}.example/v1`,
     allows_base_url_override: !vertex,
-    apis: [
-      {
-        id: channelType === "GEMINI" || vertex ? "generate_content" : "responses",
-        request_contract: "GENERATION",
-        operation: "GENERATION",
-        supports_streaming: true,
-        is_default_generation: true,
+    apis: (channelType === "DEEPSEEK" ? ["chat_completions", "responses", "messages"]
+      : channelType === "CLINEPASS" || channelType === "OPENAI_COMPATIBLE" ? ["chat_completions"]
+      : channelType.startsWith("ANTHROPIC") ? ["messages"]
+      : channelType.startsWith("GEMINI") || vertex ? ["generate_content"]
+      : ["responses"]).map((id, index) => ({
+        id,
+        request_contract: id === "generate_content" ? "GEMINI_GENERATE_CONTENT" : id.toUpperCase(),
+        operation: "GENERATION", supports_streaming: true, is_default_generation: index === 0,
         auth: vertex ? "VERTEX_OAUTH_BEARER" : "BEARER_API_KEY",
-        endpoint: "RESPONSES",
-        constraint_policy: "OPENAI",
-        response_adapter: "RESPONSES",
-      },
-    ],
+        endpoint: `/${id}`, constraint_policy: channelType, response_adapter: id.toUpperCase(),
+      })),
   };
 }
 
@@ -81,7 +82,7 @@ function validDraft(item) {
   return draft;
 }
 
-test("all eight server definitions build their exact typed save payload", () => {
+test("all ten server definitions build their exact typed save payload", () => {
   assert.deepEqual(definitions.map((item) => item.channel_type), channelTypes);
   for (const item of definitions) {
     const draft = validDraft(item);
@@ -95,6 +96,7 @@ test("all eight server definitions build their exact typed save payload", () => 
         project: "project-a",
         location: "us-central1",
         use_proxy: true,
+        generation_api_policy: draft.generation_api_policy,
       });
       assert.equal("base_url" in config.config, false);
     } else if (item.config_shape === "COMPATIBLE_API_ROOT") {
@@ -209,7 +211,7 @@ test("bootstrap hydration preserves models and credential form without Source st
       updated_at: 1,
       credential_selection_mode: "QUEUE",
       channel_type: "OPENAI",
-      config_structure_version: 1,
+      config_structure_version: 2,
       channel_config: { channel_type: "OPENAI", config: { base_url_override: null, use_proxy: false } },
     },
     created_credential: {
@@ -270,8 +272,8 @@ test("simple-check options use enabled CHAT models and target credential form", 
       channel_api: { channel_type: "GEMINI", api_id: "generate_content" },
       request_contract: "GEMINI_GENERATE_CONTENT",
       provider_credential_id: 5,
-    }),
-    "GEMINI · generate_content · credential #5",
+    }, { channel: "Gemini", api: "GenerateContent", credential: "vertex" }),
+    "Gemini · GenerateContent · vertex",
   );
 });
 
@@ -315,4 +317,61 @@ test("channel labels, APIs, validation, and failure reasons exist in both locale
     assert.ok(locale.providerEditPage.channel.validation.BASE_URL_REQUIRED);
     assert.ok(locale.providerEditPage.modelChannel.failures.unsupported_operation);
   }
+});
+
+function multiApiDefinition() {
+  const item = definition("OPENAI");
+  item.apis = [
+    { ...item.apis[0], id: "responses", request_contract: "RESPONSES" },
+    { ...item.apis[0], id: "chat_completions", request_contract: "CHAT_COMPLETIONS", is_default_generation: false },
+    { ...item.apis[0], id: "embeddings", request_contract: "EMBEDDINGS", operation: "EMBEDDING", is_default_generation: false },
+  ];
+  return item;
+}
+
+test("policy errors locate default, all-disabled, utility and duplicate fields", () => {
+  const item = multiApiDefinition();
+  const check = (default_api, disabled_apis) => validateGenerationApiPolicy({ default_api, disabled_apis }, item);
+  assert.equal(check("chat_completions", []), null);
+  assert.deepEqual(check("embeddings", []), { field: "default_api", code: "DEFAULT_API_INVALID" });
+  assert.deepEqual(check("responses", ["responses"]), { field: "default_api", code: "DEFAULT_API_DISABLED" });
+  assert.deepEqual(check("responses", ["responses", "chat_completions"]), { field: "disabled_apis", code: "ALL_APIS_DISABLED" });
+  for (const ids of [["embeddings"], ["chat_completions", "chat_completions"], ["messages"]]) {
+    assert.deepEqual(check("responses", ids), { field: "disabled_apis", code: "DISABLED_API_INVALID" });
+  }
+});
+
+test("contract mapping preserves disabled aliases and exposes single-API conflicts", () => {
+  const source = multiApiDefinition();
+  const draft = validDraft(source);
+  draft.generation_api_policy.disabled_apis = ["chat_completions"];
+  const target = definition("GEMINI");
+  target.apis = [
+    { ...target.apis[0], id: "generate_content", request_contract: "GEMINI_GENERATE_CONTENT" },
+    { ...target.apis[0], id: "openai_chat", request_contract: "CHAT_COMPLETIONS", is_default_generation: false },
+  ];
+  const mapped = switchChannelConfigDraft(draft, target, source);
+  assert.deepEqual(mapped.generation_api_policy, { default_api: "generate_content", disabled_apis: ["openai_chat"] });
+  const single = definition("OPENAI_COMPATIBLE");
+  single.apis[0].id = "chat_completions";
+  single.apis[0].request_contract = "CHAT_COMPLETIONS";
+  const conflict = switchChannelConfigDraft(draft, single, source);
+  conflict.base_url = "https://example.test/v1";
+  assert.deepEqual(conflict.generation_api_policy, { default_api: "chat_completions", disabled_apis: ["chat_completions"] });
+  assert.equal(validateChannelConfigDraft(conflict, single)?.code, "ALL_APIS_DISABLED");
+  assert.equal(validateChannelConfigDraft(conflict, single, false), null);
+  assert.deepEqual(draft.generation_api_policy, { default_api: "responses", disabled_apis: ["chat_completions"] });
+});
+
+test("hydrated drafts and payloads never mutate the saved policy; checks use instance default", () => {
+  const item = multiApiDefinition();
+  const saved = { channel_type: "OPENAI", config: { base_url_override: null, use_proxy: false, generation_api_policy: { default_api: "chat_completions", disabled_apis: ["responses"] } } };
+  const draft = createChannelConfigDraft(item, saved);
+  assert.equal(defaultGenerationApi(item, draft.generation_api_policy)?.id, "chat_completions");
+  draft.generation_api_policy.disabled_apis.length = 0;
+  const payload = buildChannelConfig(draft, item);
+  payload.config.generation_api_policy.disabled_apis.push("responses");
+  assert.deepEqual(draft.generation_api_policy.disabled_apis, []);
+  assert.deepEqual(saved.config.generation_api_policy.disabled_apis, ["responses"]);
+  assert.deepEqual(createChannelConfigDraft(item, saved).generation_api_policy, saved.config.generation_api_policy);
 });

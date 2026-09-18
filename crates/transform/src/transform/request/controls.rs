@@ -19,6 +19,21 @@ pub(super) fn validate_explicit_controls(
     protocol: DownstreamProtocol,
     data: &Value,
 ) -> Result<(), TransformFailure> {
+    validate_explicit_controls_profile(protocol, data, false)
+}
+
+pub(super) fn validate_deepseek_explicit_controls(
+    protocol: DownstreamProtocol,
+    data: &Value,
+) -> Result<(), TransformFailure> {
+    validate_explicit_controls_profile(protocol, data, true)
+}
+
+fn validate_explicit_controls_profile(
+    protocol: DownstreamProtocol,
+    data: &Value,
+    deepseek_native: bool,
+) -> Result<(), TransformFailure> {
     if !data.is_object() {
         return Err(invalid_explicit_control(
             TransformSemanticUnit::RequestEnvelope,
@@ -64,10 +79,14 @@ pub(super) fn validate_explicit_controls(
                         return Err(invalid_explicit_control(TransformSemanticUnit::Text));
                     }
                     if let Some(content) = message.get("content") {
-                        crate::transform::providers::openai::validate_known_content(content)
-                            .map_err(|_| {
-                                invalid_explicit_control(TransformSemanticUnit::RequestEnvelope)
-                            })?;
+                        let validate = if deepseek_native {
+                            crate::transform::providers::openai::validate_deepseek_known_content
+                        } else {
+                            crate::transform::providers::openai::validate_known_content
+                        };
+                        validate(content).map_err(|_| {
+                            invalid_explicit_control(TransformSemanticUnit::RequestEnvelope)
+                        })?;
                     }
                 }
             }
@@ -209,6 +228,21 @@ pub(super) fn validate_cross_contract_envelope_controls(
     protocol: DownstreamProtocol,
     data: &Value,
 ) -> Result<(), TransformFailure> {
+    validate_cross_contract_envelope_controls_profile(protocol, data, false)
+}
+
+pub(super) fn validate_deepseek_cross_contract_envelope_controls(
+    protocol: DownstreamProtocol,
+    data: &Value,
+) -> Result<(), TransformFailure> {
+    validate_cross_contract_envelope_controls_profile(protocol, data, true)
+}
+
+fn validate_cross_contract_envelope_controls_profile(
+    protocol: DownstreamProtocol,
+    data: &Value,
+    deepseek: bool,
+) -> Result<(), TransformFailure> {
     let fields: &[&str] = match protocol {
         DownstreamProtocol::Openai => &[
             "model",
@@ -307,7 +341,7 @@ pub(super) fn validate_cross_contract_envelope_controls(
     }
     match protocol {
         DownstreamProtocol::Openai => openai::validate(data),
-        DownstreamProtocol::Responses => responses::validate(data),
+        DownstreamProtocol::Responses => responses::validate_profile(data, deepseek),
         DownstreamProtocol::Anthropic => anthropic::validate(data),
         DownstreamProtocol::Gemini => gemini::validate(data),
     }

@@ -16,30 +16,31 @@ const REQUEST_ID: &str = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
 fn request_id() -> RequestRecordId {
     RequestRecordId::parse(REQUEST_ID).unwrap()
 }
-fn collector() -> DiagnosticCollectorV4 {
-    DiagnosticCollectorV4::new(request_id())
+fn collector() -> DiagnosticCollectorV5 {
+    DiagnosticCollectorV5::new(request_id())
 }
-fn selected() -> ChannelApiSelectedDetailV2 {
-    ChannelApiSelectedDetailV2 {
-        identity: FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
-            provider_id: 1,
-            provider_version_id: 11,
-            model_id: 2,
-            model_version_id: 22,
-            api: ChannelApiIdentity {
-                channel_type: ChannelType::Openai,
-                api_id: ChannelApiId::Responses,
-            },
-            request_contract: ApiRequestContractId::Responses,
-            rules_version: CHANNEL_RULES_VERSION,
-        })
-        .unwrap(),
-        downstream_protocol: DownstreamProtocol::Openai,
-        reason: ChannelApiSelectionReason::ChannelDefault,
-        total_count: 3,
-        eligible_count: 1,
-        protocol_match_count: 0,
-    }
+fn selected() -> ChannelApiSelectedDetailV3 {
+    let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+        provider_id: 1,
+        provider_version_id: 11,
+        model_id: 2,
+        model_version_id: 22,
+        api: ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::Responses,
+        },
+        request_contract: ApiRequestContractId::Responses,
+        rules_version: CHANNEL_RULES_VERSION,
+    })
+    .unwrap();
+    let snapshot = crate::request_evidence::SelectedChannelApiSnapshot::current_for_test(
+        identity,
+        DownstreamProtocol::Openai,
+        None,
+        None,
+    )
+    .unwrap();
+    ChannelApiSelectedDetailV3::capture(&snapshot, DownstreamProtocol::Openai).unwrap()
 }
 fn applied(index: usize) -> PatchRuleAppliedDetailV2 {
     PatchRuleAppliedDetailV2 {
@@ -68,8 +69,8 @@ fn patch_evaluated() -> PatchEvaluatedDetailV2 {
         failure: None,
     }
 }
-fn event(sequence: usize, detail: DiagnosticDetailV4) -> DiagnosticEventV4 {
-    super::event::DiagnosticEventV4::try_new(
+fn event(sequence: usize, detail: DiagnosticDetailV5) -> DiagnosticEventV5 {
+    super::event::DiagnosticEventV5::try_new(
         request_id(),
         sequence,
         ExecutionStage::Capability,
@@ -79,18 +80,18 @@ fn event(sequence: usize, detail: DiagnosticDetailV4) -> DiagnosticEventV4 {
     .unwrap()
 }
 fn timeline(
-    events: Vec<DiagnosticEventV4>,
-) -> Result<DiagnosticTimelineV2, DiagnosticTimelineError> {
-    DiagnosticTimelineV2::from_final_events(request_id(), events)
+    events: Vec<DiagnosticEventV5>,
+) -> Result<DiagnosticTimelineV3, DiagnosticTimelineError> {
+    DiagnosticTimelineV3::from_final_events(request_id(), events)
 }
 fn decode_value(
     value: &serde_json::Value,
-) -> Result<DiagnosticTimelineV2, DiagnosticTimelineError> {
+) -> Result<DiagnosticTimelineV3, DiagnosticTimelineError> {
     let bytes = CanonicalJsonCodec::try_new(MAX_DIAGNOSTIC_PAYLOAD_BYTES, 32)
         .unwrap()
         .encode(value)
         .unwrap();
-    DiagnosticTimelineV2::decode(2, std::str::from_utf8(bytes.as_slice()).unwrap())
+    DiagnosticTimelineV3::decode(3, std::str::from_utf8(bytes.as_slice()).unwrap())
 }
 
 #[test]
@@ -100,18 +101,18 @@ fn channel_timeline_has_independent_canonical_golden_and_domain_separated_digest
         .try_record(
             ExecutionStage::Capability,
             2,
-            DiagnosticDetailV4::ChannelApiSelected(selected()),
+            DiagnosticDetailV5::ChannelApiSelected(selected()),
         )
         .unwrap();
     let timeline = timeline(collector.into_events()).unwrap();
-    let golden = include_str!("fixtures/channel_timeline_v2.json").trim_end();
+    let golden = include_str!("fixtures/channel_timeline_v3.json").trim_end();
     assert_eq!(timeline.canonical_payload(), golden);
-    assert_eq!(golden.len(), 792);
+    assert_eq!(golden.len(), 1316);
     assert_eq!(
         timeline.digest().to_hex(),
-        "e5a362591e96b5fcdf9598d9495c16fa2265c61f90601bdbc6473f308ebe7216"
+        "7280c42f63bf7974c8dc63ad6fc97c7721f32a257ca059e7af2a419a270e1405"
     );
-    assert_eq!(DiagnosticTimelineV2::decode(2, golden).unwrap(), timeline);
+    assert_eq!(DiagnosticTimelineV3::decode(3, golden).unwrap(), timeline);
     for forbidden in [
         "source_id",
         "source_version_id",
@@ -127,7 +128,7 @@ fn channel_timeline_has_independent_canonical_golden_and_domain_separated_digest
 #[test]
 fn channel_selection_counts_are_bounded_by_the_code_owned_api_set() {
     assert!(
-        DiagnosticDetailV4::ChannelApiSelected(selected())
+        DiagnosticDetailV5::ChannelApiSelected(selected())
             .validate()
             .is_ok()
     );
@@ -138,7 +139,7 @@ fn channel_selection_counts_are_bounded_by_the_code_owned_api_set() {
         detail.eligible_count = eligible;
         detail.protocol_match_count = matches;
         assert!(
-            DiagnosticDetailV4::ChannelApiSelected(detail)
+            DiagnosticDetailV5::ChannelApiSelected(detail)
                 .validate()
                 .is_err()
         );
@@ -151,26 +152,34 @@ fn channel_reason_cannot_claim_a_protocol_match_or_unique_api_that_does_not_exis
     detail.reason = ChannelApiSelectionReason::ProtocolMatch;
     detail.protocol_match_count = 1;
     assert!(
-        DiagnosticDetailV4::ChannelApiSelected(detail.clone())
+        DiagnosticDetailV5::ChannelApiSelected(detail.clone())
             .validate()
             .is_err()
     );
     detail.downstream_protocol = DownstreamProtocol::Responses;
+    let snapshot = crate::request_evidence::SelectedChannelApiSnapshot::current_for_test(
+        detail.identity,
+        detail.downstream_protocol,
+        None,
+        None,
+    )
+    .unwrap();
+    detail.generation_selection = snapshot.generation_selection().cloned();
     assert!(
-        DiagnosticDetailV4::ChannelApiSelected(detail.clone())
+        DiagnosticDetailV5::ChannelApiSelected(detail.clone())
             .validate()
             .is_ok()
     );
     detail.protocol_match_count = 0;
     assert!(
-        DiagnosticDetailV4::ChannelApiSelected(detail.clone())
+        DiagnosticDetailV5::ChannelApiSelected(detail.clone())
             .validate()
             .is_err()
     );
     detail.reason = ChannelApiSelectionReason::OnlyLegalApi;
     detail.eligible_count = 2;
     assert!(
-        DiagnosticDetailV4::ChannelApiSelected(detail)
+        DiagnosticDetailV5::ChannelApiSelected(detail)
             .validate()
             .is_err()
     );
@@ -178,42 +187,50 @@ fn channel_reason_cannot_claim_a_protocol_match_or_unique_api_that_does_not_exis
 
 #[test]
 fn planning_failure_is_static_and_does_not_fabricate_a_selected_identity() {
-    let mut detail = ChannelApiPlanningFailedDetailV2 {
+    let mut detail = ChannelApiPlanningFailedDetailV3 {
+generation_planning_failure: Some(crate::request_evidence::FrozenGenerationPlanningFailure::try_from(crate::request_evidence::FrozenGenerationPlanningFailureInput {
+            policy: crate::request_evidence::FrozenGenerationApiPolicy::capture(1, 11, ChannelType::Openai, crate::channel::GenerationApiPolicy::initial(ChannelType::Openai)).unwrap(),
+            model_id: 2, model_version_id: 22, downstream_protocol: DownstreamProtocol::Anthropic,
+            candidates: ChannelType::Openai.generation_api_priority().iter().map(|&api_id| crate::request_evidence::GenerationCandidateEvidence {
+                api_id, disposition: crate::request_evidence::GenerationCandidateDisposition::Excluded { reason: crate::request_evidence::GenerationCandidateExclusion::SemanticRejected },
+            }).collect(),
+        }).unwrap()),
         provider_id: 1,
         channel_type: ChannelType::Openai,
         operation: crate::enums::RequestOperation::Generation,
         downstream_protocol: DownstreamProtocol::Anthropic,
         failure: ChannelApiPlanningFailureV2::NoLegalApi,
-        total_count: 3,
+        total_count: 2,
         eligible_count: 0,
         protocol_match_count: 0,
     };
-    let failed = DiagnosticDetailV4::ChannelApiPlanningFailed(detail.clone());
+    let failed = DiagnosticDetailV5::ChannelApiPlanningFailed(detail.clone());
     assert!(failed.validate().is_ok());
     let json = serde_json::to_string(&failed).unwrap();
     assert!(!json.contains("identity"));
-    assert!(!json.contains("model_version_id"));
+    assert!(!json.contains("selected_api"));
     detail.eligible_count = 1;
     assert!(
-        DiagnosticDetailV4::ChannelApiPlanningFailed(detail.clone())
+        DiagnosticDetailV5::ChannelApiPlanningFailed(detail.clone())
             .validate()
             .is_err()
     );
     detail.failure = ChannelApiPlanningFailureV2::AmbiguousApi;
     assert!(
-        DiagnosticDetailV4::ChannelApiPlanningFailed(detail.clone())
+        DiagnosticDetailV5::ChannelApiPlanningFailed(detail.clone())
             .validate()
             .is_err()
     );
     detail.eligible_count = 2;
+    detail.generation_planning_failure = None;
     assert!(
-        DiagnosticDetailV4::ChannelApiPlanningFailed(detail.clone())
+        DiagnosticDetailV5::ChannelApiPlanningFailed(detail.clone())
             .validate()
             .is_ok()
     );
     detail.provider_id = 0;
     assert!(
-        DiagnosticDetailV4::ChannelApiPlanningFailed(detail)
+        DiagnosticDetailV5::ChannelApiPlanningFailed(detail)
             .validate()
             .is_err()
     );
@@ -222,7 +239,7 @@ fn planning_failure_is_static_and_does_not_fabricate_a_selected_identity() {
 #[test]
 fn current_decoders_reject_historical_source_fields_and_old_versions() {
     let baseline: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/channel_timeline_v2.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/channel_timeline_v3.json")).unwrap();
     for field in [
         "source_id",
         "source_version_id",
@@ -288,7 +305,7 @@ fn patch_contract_applicability_and_conflicts_cannot_claim_executability() {
         let mut detail = patch_evaluated();
         detail.applicability = applicability;
         assert!(
-            DiagnosticDetailV4::PatchEvaluated(detail)
+            DiagnosticDetailV5::PatchEvaluated(detail)
                 .validate()
                 .is_err()
         );
@@ -296,27 +313,27 @@ fn patch_contract_applicability_and_conflicts_cannot_claim_executability() {
     let mut detail = patch_evaluated();
     detail.request_contract = ApiRequestContractId::OpenaiEmbeddings;
     assert!(
-        DiagnosticDetailV4::PatchEvaluated(detail)
+        DiagnosticDetailV5::PatchEvaluated(detail)
             .validate()
             .is_err()
     );
     let mut detail = patch_evaluated();
     detail.conflict_count = 1;
     assert!(
-        DiagnosticDetailV4::PatchEvaluated(detail.clone())
+        DiagnosticDetailV5::PatchEvaluated(detail.clone())
             .validate()
             .is_err()
     );
     detail.executable = false;
     detail.failure = Some(PatchEvaluationFailureKindV2::Conflict);
     assert!(
-        DiagnosticDetailV4::PatchEvaluated(detail.clone())
+        DiagnosticDetailV5::PatchEvaluated(detail.clone())
             .validate()
             .is_ok()
     );
     detail.conflict_count = 0;
     assert!(
-        DiagnosticDetailV4::PatchEvaluated(detail)
+        DiagnosticDetailV5::PatchEvaluated(detail)
             .validate()
             .is_err()
     );
@@ -335,31 +352,31 @@ fn disabled_layers_preserve_applicability_and_model_suffix_tombstone_state() {
         tombstone: false,
     };
     assert!(
-        DiagnosticDetailV4::PatchLayer(detail.clone())
+        DiagnosticDetailV5::PatchLayer(detail.clone())
             .validate()
             .is_ok()
     );
     detail.status = PatchLayerStatusV1::Effective;
     assert!(
-        DiagnosticDetailV4::PatchLayer(detail.clone())
+        DiagnosticDetailV5::PatchLayer(detail.clone())
             .validate()
             .is_err()
     );
     detail.status = PatchLayerStatusV1::Masked;
     detail.tombstone = true;
     assert!(
-        DiagnosticDetailV4::PatchLayer(detail.clone())
+        DiagnosticDetailV5::PatchLayer(detail.clone())
             .validate()
             .is_err()
     );
     detail.origin = PatchVariantOriginV2::ModelSuffix;
     assert!(
-        DiagnosticDetailV4::PatchLayer(detail.clone())
+        DiagnosticDetailV5::PatchLayer(detail.clone())
             .validate()
             .is_ok()
     );
     detail.enabled = true;
-    assert!(DiagnosticDetailV4::PatchLayer(detail).validate().is_err());
+    assert!(DiagnosticDetailV5::PatchLayer(detail).validate().is_err());
 }
 
 #[test]
@@ -371,7 +388,7 @@ fn rejected_collector_input_does_not_change_observed_events_or_omissions() {
             .try_record(
                 ExecutionStage::Capability,
                 -1,
-                DiagnosticDetailV4::ChannelApiSelected(selected())
+                DiagnosticDetailV5::ChannelApiSelected(selected())
             )
             .is_err()
     );
@@ -383,7 +400,7 @@ fn rejected_collector_input_does_not_change_observed_events_or_omissions() {
             .try_record(
                 ExecutionStage::Capability,
                 1,
-                DiagnosticDetailV4::ChannelApiSelected(invalid)
+                DiagnosticDetailV5::ChannelApiSelected(invalid)
             )
             .is_err()
     );
@@ -392,7 +409,7 @@ fn rejected_collector_input_does_not_change_observed_events_or_omissions() {
         .try_record(
             ExecutionStage::Capability,
             1,
-            DiagnosticDetailV4::ChannelApiSelected(selected()),
+            DiagnosticDetailV5::ChannelApiSelected(selected()),
         )
         .unwrap();
     let before = collector.clone();
@@ -401,7 +418,7 @@ fn rejected_collector_input_does_not_change_observed_events_or_omissions() {
             .try_record(
                 ExecutionStage::Capability,
                 2,
-                DiagnosticDetailV4::ChannelApiSelected(selected())
+                DiagnosticDetailV5::ChannelApiSelected(selected())
             )
             .is_err()
     );
@@ -412,38 +429,38 @@ fn rejected_collector_input_does_not_change_observed_events_or_omissions() {
 #[test]
 fn untrusted_uuid_cannot_mutate_collection_or_enter_even_an_empty_timeline() {
     let invalid: RequestRecordId = serde_json::from_value(serde_json::json!("not-a-uuid")).unwrap();
-    let mut collector = DiagnosticCollectorV4::new(invalid.clone());
+    let mut collector = DiagnosticCollectorV5::new(invalid.clone());
     let before = collector.clone();
     assert!(
         collector
             .try_record(
                 ExecutionStage::Governance,
                 0,
-                DiagnosticDetailV4::GovernanceAdmitted
+                DiagnosticDetailV5::GovernanceAdmitted
             )
             .is_err()
     );
     assert_eq!(collector, before);
-    assert!(DiagnosticTimelineV2::from_final_events(invalid, vec![]).is_err());
+    assert!(DiagnosticTimelineV3::from_final_events(invalid, vec![]).is_err());
     assert!(timeline(vec![]).unwrap().events().is_empty());
 }
 
 #[test]
 fn timeline_revalidates_singleton_and_usage_domain_budgets_without_the_collector() {
     for detail in [
-        DiagnosticDetailV4::ChannelApiSelected(selected()),
-        DiagnosticDetailV4::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
-        DiagnosticDetailV4::GovernanceAdmitted,
-        DiagnosticDetailV4::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+        DiagnosticDetailV5::ChannelApiSelected(selected()),
+        DiagnosticDetailV5::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
+        DiagnosticDetailV5::GovernanceAdmitted,
+        DiagnosticDetailV5::ProviderKeySelected(ProviderKeySelectedDetailV1 {
             strategy: ProviderKeySelectionStrategyV1::Queue,
             eligible_count: 1,
             provider_key_id: 1,
         }),
-        DiagnosticDetailV4::BillingDecision(BillingDecisionDetailV1 {
+        DiagnosticDetailV5::BillingDecision(BillingDecisionDetailV1 {
             reason: BillingDiagnosticReasonV1::ModelFree,
         }),
-        DiagnosticDetailV4::PatchEvaluated(patch_evaluated()),
-        DiagnosticDetailV4::UsageObservationDegraded(UsageObservationDegradedDetailV1 {
+        DiagnosticDetailV5::PatchEvaluated(patch_evaluated()),
+        DiagnosticDetailV5::UsageObservationDegraded(UsageObservationDegradedDetailV1 {
             reason: UsageIssueReason::ALL[0],
             affected_fields: UsageFieldSet::from_field(UsageField::ALL[0]),
         }),
@@ -456,7 +473,7 @@ fn timeline_revalidates_singleton_and_usage_domain_budgets_without_the_collector
         );
         assert!(
             decode_value(
-                &serde_json::json!({"schema_version":2,"request_id":REQUEST_ID,"events":events})
+                &serde_json::json!({"schema_version":3,"request_id":REQUEST_ID,"events":events})
             )
             .is_err()
         );
@@ -469,7 +486,7 @@ fn timeline_rejects_patch_detail_overflow_even_under_the_global_event_cap() {
         .map(|index| {
             event(
                 index + 1,
-                DiagnosticDetailV4::PatchRuleApplied(applied(index)),
+                DiagnosticDetailV5::PatchRuleApplied(applied(index)),
             )
         })
         .collect();
@@ -506,9 +523,9 @@ fn patch_budget_keeps_conflict_priority_and_exact_omission_categories() {
         )
         .unwrap();
     let events = collector.into_events();
-    assert_eq!(events.len(), MAX_PATCH_DETAIL_EVENTS_V4 + 1);
-    assert_eq!(events[0].kind(), DiagnosticEventKindV4::PatchConflict);
-    let DiagnosticDetailV4::CollectionTruncated(truncated) = events.last().unwrap().detail() else {
+    assert_eq!(events.len(), MAX_PATCH_DETAIL_EVENTS_V5 + 1);
+    assert_eq!(events[0].kind(), DiagnosticEventKindV5::PatchConflict);
+    let DiagnosticDetailV5::CollectionTruncated(truncated) = events.last().unwrap().detail() else {
         panic!("missing truncation")
     };
     assert_eq!(truncated.recorded, 44);
@@ -523,7 +540,7 @@ fn patch_budget_keeps_conflict_priority_and_exact_omission_categories() {
 #[test]
 fn timeline_requires_one_final_truncation_event_with_the_actual_recorded_count() {
     let truncated = |recorded, observed| {
-        DiagnosticDetailV4::CollectionTruncated(CollectionTruncatedDetailV1 {
+        DiagnosticDetailV5::CollectionTruncated(CollectionTruncatedDetailV1 {
             limit: 128,
             recorded,
             observed,
@@ -541,11 +558,11 @@ fn timeline_requires_one_final_truncation_event_with_the_actual_recorded_count()
     assert_eq!(
         timeline(vec![
             event(1, truncated(0, 1)),
-            event(2, DiagnosticDetailV4::GovernanceAdmitted)
+            event(2, DiagnosticDetailV5::GovernanceAdmitted)
         ]),
         Err(DiagnosticTimelineError::InvalidCollection)
     );
-    let overflow = DiagnosticDetailV4::CollectionTruncated(CollectionTruncatedDetailV1 {
+    let overflow = DiagnosticDetailV5::CollectionTruncated(CollectionTruncatedDetailV1 {
         limit: 128,
         recorded: 1,
         observed: u64::MAX,
@@ -562,7 +579,7 @@ fn transform_batch_validation_is_atomic_and_response_segments_are_exclusive() {
     let mut collector = collector();
     let before = collector.clone();
     let mut invalid = full_transform_batch_for_test(TransformSegmentV3::Request);
-    let DiagnosticDetailV4::TransformSegmentSummarized(summary) = invalid.last_mut().unwrap()
+    let DiagnosticDetailV5::TransformSegmentSummarized(summary) = invalid.last_mut().unwrap()
     else {
         unreachable!()
     };
@@ -645,9 +662,9 @@ fn decoded_transform_issues_cannot_bypass_batch_order_counts_or_failure_origins(
 fn maximum_all_domain_fixture_keeps_both_transform_segments_and_safe_summaries() {
     let secret = "never-include-request-body-or-secret";
     let collector =
-        DiagnosticCollectorV4::full_contract_for_test(request_id(), &secret.repeat(100));
+        DiagnosticCollectorV5::full_contract_for_test(request_id(), &secret.repeat(100));
     let timeline = timeline(collector.into_events()).unwrap();
-    assert!(timeline.events().len() <= MAX_DIAGNOSTIC_EVENTS_V4);
+    assert!(timeline.events().len() <= MAX_DIAGNOSTIC_EVENTS_V5);
     assert!(timeline.canonical_payload().len() <= MAX_DIAGNOSTIC_PAYLOAD_BYTES);
     assert_eq!(timeline.transform_projections().unwrap().issues.len(), 64);
     for event in timeline.events() {
@@ -655,7 +672,7 @@ fn maximum_all_domain_fixture_keeps_both_transform_segments_and_safe_summaries()
         assert!(event.summary().value().len() <= 512);
     }
     assert_eq!(
-        DiagnosticTimelineV2::decode(2, timeline.canonical_payload()).unwrap(),
+        DiagnosticTimelineV3::decode(3, timeline.canonical_payload()).unwrap(),
         timeline
     );
 }
@@ -674,7 +691,7 @@ fn timeline_rejects_interleaved_transform_batches_and_unrelated_decisions_inside
         .collect();
     assert!(timeline(events).is_err());
     let mut interrupted = request;
-    interrupted.insert(1, DiagnosticDetailV4::GovernanceAdmitted);
+    interrupted.insert(1, DiagnosticDetailV5::GovernanceAdmitted);
     let events = interrupted
         .into_iter()
         .enumerate()
@@ -727,7 +744,7 @@ fn duplicate_or_negative_transform_input_does_not_add_omissions_or_mutate_the_ba
 #[test]
 fn zero_transform_internal_sequence_is_rejected_even_at_the_first_issue() {
     let mut details = full_transform_batch_for_test(TransformSegmentV3::Request);
-    let DiagnosticDetailV4::TransformIssueGrouped(issue) = &mut details[0] else {
+    let DiagnosticDetailV5::TransformIssueGrouped(issue) = &mut details[0] else {
         unreachable!()
     };
     issue.first_internal_sequence = 0;
@@ -746,7 +763,7 @@ fn zero_transform_internal_sequence_is_rejected_even_at_the_first_issue() {
 
 #[test]
 fn repeated_patch_layer_is_rejected_without_state_change_and_cannot_enter_decoded_timeline() {
-    let detail = DiagnosticDetailV4::PatchLayer(PatchLayerDetailV2 {
+    let detail = DiagnosticDetailV5::PatchLayer(PatchLayerDetailV2 {
         applicability: RequestPatchApplicability::Applicable,
         variant_id: 10,
         version_id: 101,

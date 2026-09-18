@@ -41,6 +41,7 @@ fn sample_runtime_item(
     error_count: i64,
 ) -> ProviderRuntimeItem {
     ProviderRuntimeItem {
+        api_is_enabled: true,
         provider_id,
         provider_key: format!("p{}", provider_id),
         provider_name: format!("Provider {}", provider_id),

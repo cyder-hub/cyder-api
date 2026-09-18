@@ -857,6 +857,16 @@ impl From<UnifiedRequest> for GeminiRequestPayload {
                             include_thoughts: Some(true),
                         }
                     }
+                    UnifiedReasoningEffort::Max => {
+                        // The target audit rejects this unrepresentable level.
+                        // Keep the infallible payload conversion free of an
+                        // invented lower qualitative level or token budget.
+                        GeminiThinkingConfig {
+                            thinking_level: None,
+                            thinking_budget: None,
+                            include_thoughts: None,
+                        }
+                    }
                 })
             });
         let (response_mime_type, response_json_schema) = match unified_req.structured_output.take()

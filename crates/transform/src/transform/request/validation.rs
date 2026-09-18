@@ -88,6 +88,15 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
         }
     }
 
+    if channel_api.channel_type == cyder_domain::channel::ChannelType::Clinepass {
+        clinepass::validate_target(data)?;
+    }
+    if channel_api.channel_type == cyder_domain::channel::ChannelType::Deepseek {
+        deepseek::validate_target(data, api.request_contract)?;
+        if api.request_contract == cyder_domain::channel::ApiRequestContractId::AnthropicMessages {
+            return Ok(());
+        }
+    }
     match upstream_protocol {
         UpstreamProtocol::Openai => {
             crate::transform::providers::openai::validate_openai_target_request(data, channel_api)
@@ -101,6 +110,11 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
             if !data
                 .get("input")
                 .is_some_and(|value| value.is_string() || value.is_array())
+                && !(channel_api.channel_type == cyder_domain::channel::ChannelType::Deepseek
+                    && !data
+                        .as_object()
+                        .is_some_and(|object| object.contains_key("input"))
+                    && data.get("instructions").is_some_and(Value::is_string))
             {
                 return Err(FinalRequestValidationError {
                     path: "/input",
@@ -129,6 +143,9 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
                             effort.as_str(),
                             Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh")
                         )
+                        && !(channel_api.channel_type
+                            == cyder_domain::channel::ChannelType::Deepseek
+                            && effort.as_str() == Some("max"))
                 }) {
                     return Err(FinalRequestValidationError {
                         path: "/reasoning/effort",
@@ -161,7 +178,9 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
                 let valid_description = tool
                     .get("description")
                     .is_none_or(|value| value.is_null() || value.is_string());
-                let valid_parameters = tool.get("parameters").is_some_and(Value::is_object);
+                let valid_parameters = tool.get("parameters").is_some_and(Value::is_object)
+                    || channel_api.channel_type == cyder_domain::channel::ChannelType::Deepseek
+                        && tool.get("parameters").is_none_or(Value::is_null);
                 let valid_strict = tool
                     .get("strict")
                     .is_none_or(|value| value.is_null() || value.is_boolean());
@@ -172,7 +191,10 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
                     });
                 }
             }
-            validate_final_responses_media(data)?;
+            validate_final_responses_media(
+                data,
+                channel_api.channel_type == cyder_domain::channel::ChannelType::Deepseek,
+            )?;
             validate_final_responses_structured_output(data)?;
             validate_final_responses_stateless_controls(data)?;
             Ok(())

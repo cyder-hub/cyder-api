@@ -136,6 +136,38 @@ pub(crate) fn is_valid_image_reference(value: &str) -> bool {
     })
 }
 
+pub(crate) fn is_valid_deepseek_inline_image_file(file: &serde_json::Value) -> bool {
+    file.as_object().is_some_and(|object| {
+        object
+            .keys()
+            .all(|key| matches!(key.as_str(), "file_data" | "file_id" | "filename"))
+            && object.get("file_id").is_none_or(serde_json::Value::is_null)
+            && object
+                .get("filename")
+                .is_none_or(|value| value.is_null() || value.is_string())
+            && object
+                .get("file_data")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|data| {
+                    parse_base64_data_url(data).is_some_and(|image| {
+                        !image.has_parameters
+                            && classify_inline_mime(image.mime_type) == Some(InlineMediaKind::Image)
+                    })
+                })
+    })
+}
+
+pub(crate) fn is_valid_deepseek_image_reference(value: &str) -> bool {
+    if is_valid_http_url(value) {
+        value.chars().count() <= 8192
+    } else {
+        parse_base64_data_url(value).is_some_and(|image| {
+            !image.has_parameters
+                && classify_inline_mime(image.mime_type) == Some(InlineMediaKind::Image)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

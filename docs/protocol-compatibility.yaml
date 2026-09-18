@@ -1,4 +1,4 @@
-schema_version: 8
+schema_version: 9
 
 downstream_protocols:
   - OPENAI
@@ -53,12 +53,12 @@ downstream_error_contracts:
 evidence:
   - id: r10-1-channel-definitions
     kind: test
-    reference: "channel::tests::eight_stable_channels_have_unique_apis_and_one_generation_default"
-    summary: "Pins all eight code-owned channel definitions, their stable API identities, credential/config forms, and exactly one generation default per channel."
+    reference: "channel::tests::stable_channels_have_unique_apis_and_one_generation_default"
+    summary: "R10.1 established the eight-channel invariant; its current executable extends unique API identities and one initial generation default to all ten Rules V2 definitions."
   - id: r10-1-channel-planner
     kind: test
-    reference: "service::channel_planner::tests::lowest_loss_precedes_same_protocol_and_channel_default"
-    summary: "Pins deterministic request-semantic, controlled-loss, same-protocol, and channel-default selection without retry or fallback."
+    reference: "service::channel_planner::tests::openai_and_gemini_multi_entry_selection_uses_protocol_match_before_instance_default"
+    summary: "R10.1 established deterministic single-target planning; the current executable pins the R10.3 same-protocol-before-instance-default order after semantic eligibility, without retry or fallback."
   - id: r10-1-generation-matrix
     kind: test
     reference: "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell"
@@ -67,6 +67,66 @@ evidence:
     kind: test
     reference: "migration_smoke_tests::sqlite_complete_terminal_legacy_schema_upgrades_in_place_and_preserves_unrelated_domains"
     summary: "Upgrades the exact terminal R9.9 schema in place, preserves unrelated Manager, API Key, Rate Card, FX, and Credit domains, and removes retired Channel-owned graphs."
+  - id: r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_advanced::r103_sixteen_non_stream_reasoning_and_two_tool_cells_preserve_financial_artifact_chain"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_advanced_stream::r103_sixteen_stream_reasoning_and_two_tool_cells_preserve_financial_artifact_chain"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_channels::r103_sixteen_non_stream_cells_persist_financial_facts_and_exact_four_artifacts"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_channels::r103_sixteen_stream_cells_persist_financial_facts_and_exact_four_artifacts"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_clinepass_envelope::r103_clinepass_four_downstream_platform_and_malformed_envelopes_preserve_actual_financial_artifacts"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_failures::r103_sixteen_cancelled_cells_preserve_reported_usage_settlement_and_partial_artifacts"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_failures::r103_sixteen_http_error_cells_preserve_dispatched_financial_artifact_facts"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_failures::r103_sixteen_premature_eof_cells_preserve_reported_financial_facts_and_exact_error_artifacts"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_history::r103_sixteen_tool_history_cells_preserve_references_thought_or_refuse_unportable_json_results"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_media::r103_sixteen_unsupported_audio_document_cells_refuse_before_dispatch_and_cost_evidence"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_media::r103_thirty_two_image_cells_preserve_url_inline_images_and_exact_financial_artifacts"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch
+    kind: test
+    reference: "proxy::direct_execution_regression::generation::r103_schema::r103_sixteen_json_schema_cells_preserve_supported_schema_or_refuse_before_dispatch"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease
+    kind: test
+    reference: "proxy::direct_execution_regression::governance::r103::r103_sixteen_concurrency_cells_reject_second_request_while_first_owns_lease"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts
+    kind: test
+    reference: "proxy::direct_execution_regression::governance::r103::r103_sixty_four_acl_expiry_rate_card_credit_cells_refuse_without_dispatch_or_financial_facts"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
+  - id: r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch
+    kind: test
+    reference: "proxy::direct_execution_regression::governance::r103::r103_sixty_four_rpm_request_and_token_quota_cells_admit_once_then_refuse_second_dispatch"
+    summary: "R10.3 local Router/mock/Writer matrix; validates the feature and exact evidence boundaries named by this executable case."
   - id: error-contract-unit
     kind: test
     reference: "proxy::error::response::tests::protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations"
@@ -1378,11 +1438,11 @@ transform_runtime_contract:
   evidence: [r3-15-transform-quality-contract, r3-15-transform-payload-free-contract, r3-15-same-wire-passthrough, r3-15-minor-loss-runtime, r3-15-four-protocol-stream-failure, r3-15-target-stream-failure, r4-4-non-stream-transform-runtime]
 
 channel_contract:
-  owner: R10.1
+  owner: R10.3
   instance_owner: provider_version
   api_owner: code_owned_channel_definition
   api_mutability: none
-  selection_order: [request_semantics, lowest_controlled_loss, same_protocol, channel_default]
+  selection_order: [instance_enabled, request_semantics, same_protocol, instance_default, lowest_controlled_loss, explicit_priority]
   no_retry_or_fallback: true
   credential_scope: provider
   credential_representation: opaque
@@ -1393,7 +1453,7 @@ channel_contract:
 
 channels:
   - channel_type: OPENAI
-    rules_version: 1
+    rules_version: 2
     credential_form: API_KEY
     config_shape: KNOWN_API_ROOT
     default_base_url: https://api.openai.com/v1
@@ -1403,7 +1463,7 @@ channels:
       - { api_id: chat_completions, request_contract: CHAT_COMPLETIONS, operation: GENERATION, upstream_protocol: OPENAI, supports_streaming: true, default_generation: false, auth: BEARER_API_KEY, endpoint: CHAT_COMPLETIONS, constraint_policy: OPENAI, response_adapter: OPENAI_CHAT_COMPLETIONS }
       - { api_id: embeddings, request_contract: OPENAI_EMBEDDINGS, operation: EMBEDDING, upstream_protocol: OPENAI, supports_streaming: false, default_generation: false, auth: BEARER_API_KEY, endpoint: EMBEDDINGS, constraint_policy: OPENAI, response_adapter: OPENAI_EMBEDDINGS }
   - channel_type: ANTHROPIC
-    rules_version: 1
+    rules_version: 2
     credential_form: API_KEY
     config_shape: KNOWN_API_ROOT
     default_base_url: https://api.anthropic.com/v1
@@ -1411,7 +1471,7 @@ channels:
     apis:
       - { api_id: messages, request_contract: ANTHROPIC_MESSAGES, operation: GENERATION, upstream_protocol: ANTHROPIC, supports_streaming: true, default_generation: true, auth: ANTHROPIC_API_KEY, endpoint: MESSAGES, constraint_policy: ANTHROPIC, response_adapter: ANTHROPIC_MESSAGES }
   - channel_type: GEMINI
-    rules_version: 1
+    rules_version: 2
     credential_form: API_KEY
     config_shape: KNOWN_API_ROOT
     default_base_url: https://generativelanguage.googleapis.com/v1beta
@@ -1422,7 +1482,7 @@ channels:
       - { api_id: openai_chat, request_contract: CHAT_COMPLETIONS, operation: GENERATION, upstream_protocol: OPENAI, supports_streaming: true, default_generation: false, auth: BEARER_API_KEY, endpoint: GEMINI_OPENAI_CHAT, constraint_policy: GEMINI_OPENAI, response_adapter: OPENAI_CHAT_COMPLETIONS }
       - { api_id: openai_embeddings, request_contract: OPENAI_EMBEDDINGS, operation: EMBEDDING, upstream_protocol: OPENAI, supports_streaming: false, default_generation: false, auth: BEARER_API_KEY, endpoint: GEMINI_OPENAI_EMBEDDINGS, constraint_policy: GEMINI_OPENAI, response_adapter: OPENAI_EMBEDDINGS }
   - channel_type: VERTEX_AI
-    rules_version: 1
+    rules_version: 2
     credential_form: VERTEX_SERVICE_ACCOUNT
     config_shape: VERTEX_DEPLOYMENT
     default_base_url: null
@@ -1431,7 +1491,7 @@ channels:
       - { api_id: generate_content, request_contract: GEMINI_GENERATE_CONTENT, operation: GENERATION, upstream_protocol: GEMINI, supports_streaming: true, default_generation: true, auth: VERTEX_OAUTH_BEARER, endpoint: VERTEX_GENERATE_CONTENT, constraint_policy: VERTEX_GEMINI, response_adapter: GEMINI_GENERATE_CONTENT }
       - { api_id: count_tokens, request_contract: GEMINI_COUNT_TOKENS, operation: COUNT_TOKENS, upstream_protocol: GEMINI, supports_streaming: false, default_generation: false, auth: VERTEX_OAUTH_BEARER, endpoint: VERTEX_COUNT_TOKENS, constraint_policy: VERTEX_GEMINI, response_adapter: GEMINI_COUNT_TOKENS }
   - channel_type: OPENAI_COMPATIBLE
-    rules_version: 1
+    rules_version: 2
     credential_form: API_KEY
     config_shape: COMPATIBLE_API_ROOT
     default_base_url: null
@@ -1441,7 +1501,7 @@ channels:
       - { api_id: embeddings, request_contract: OPENAI_EMBEDDINGS, operation: EMBEDDING, upstream_protocol: OPENAI, supports_streaming: false, default_generation: false, auth: BEARER_API_KEY, endpoint: EMBEDDINGS, constraint_policy: OPENAI_COMPATIBLE, response_adapter: OPENAI_EMBEDDINGS }
       - { api_id: rerank, request_contract: COMPATIBLE_RERANK, operation: RERANK, upstream_protocol: OPENAI, supports_streaming: false, default_generation: false, auth: BEARER_API_KEY, endpoint: RERANK, constraint_policy: OPENAI_COMPATIBLE, response_adapter: COMPATIBLE_RERANK }
   - channel_type: RESPONSES_COMPATIBLE
-    rules_version: 1
+    rules_version: 2
     credential_form: API_KEY
     config_shape: COMPATIBLE_API_ROOT
     default_base_url: null
@@ -1449,7 +1509,7 @@ channels:
     apis:
       - { api_id: responses, request_contract: RESPONSES, operation: GENERATION, upstream_protocol: RESPONSES, supports_streaming: true, default_generation: true, auth: BEARER_API_KEY, endpoint: RESPONSES, constraint_policy: RESPONSES_COMPATIBLE, response_adapter: RESPONSES }
   - channel_type: ANTHROPIC_COMPATIBLE
-    rules_version: 1
+    rules_version: 2
     credential_form: API_KEY
     config_shape: COMPATIBLE_API_ROOT
     default_base_url: null
@@ -1457,7 +1517,7 @@ channels:
     apis:
       - { api_id: messages, request_contract: ANTHROPIC_MESSAGES, operation: GENERATION, upstream_protocol: ANTHROPIC, supports_streaming: true, default_generation: true, auth: ANTHROPIC_API_KEY, endpoint: MESSAGES, constraint_policy: ANTHROPIC_COMPATIBLE, response_adapter: ANTHROPIC_MESSAGES }
   - channel_type: GEMINI_COMPATIBLE
-    rules_version: 1
+    rules_version: 2
     credential_form: API_KEY
     config_shape: COMPATIBLE_API_ROOT
     default_base_url: null
@@ -1465,12 +1525,257 @@ channels:
     apis:
       - { api_id: generate_content, request_contract: GEMINI_GENERATE_CONTENT, operation: GENERATION, upstream_protocol: GEMINI, supports_streaming: true, default_generation: true, auth: GEMINI_API_KEY, endpoint: GEMINI_GENERATE_CONTENT, constraint_policy: GEMINI_COMPATIBLE, response_adapter: GEMINI_GENERATE_CONTENT }
       - { api_id: count_tokens, request_contract: GEMINI_COUNT_TOKENS, operation: COUNT_TOKENS, upstream_protocol: GEMINI, supports_streaming: false, default_generation: false, auth: GEMINI_API_KEY, endpoint: GEMINI_COUNT_TOKENS, constraint_policy: GEMINI_COMPATIBLE, response_adapter: GEMINI_COUNT_TOKENS }
+  - channel_type: DEEPSEEK
+    rules_version: 2
+    credential_form: API_KEY
+    config_shape: KNOWN_API_ROOT
+    default_base_url: https://api.deepseek.com
+    allows_base_url_override: true
+    apis:
+      - { api_id: chat_completions, request_contract: CHAT_COMPLETIONS, operation: GENERATION, upstream_protocol: OPENAI, supports_streaming: true, default_generation: true, auth: BEARER_API_KEY, endpoint: CHAT_COMPLETIONS, constraint_policy: DEEPSEEK_CHAT, response_adapter: OPENAI_CHAT_COMPLETIONS }
+      - { api_id: responses, request_contract: RESPONSES, operation: GENERATION, upstream_protocol: RESPONSES, supports_streaming: true, default_generation: false, auth: BEARER_API_KEY, endpoint: RESPONSES, constraint_policy: DEEPSEEK_RESPONSES, response_adapter: RESPONSES }
+      - { api_id: messages, request_contract: ANTHROPIC_MESSAGES, operation: GENERATION, upstream_protocol: ANTHROPIC, supports_streaming: true, default_generation: false, auth: ANTHROPIC_API_KEY, endpoint: DEEPSEEK_MESSAGES, constraint_policy: DEEPSEEK_MESSAGES, response_adapter: ANTHROPIC_MESSAGES }
+  - channel_type: CLINEPASS
+    rules_version: 2
+    credential_form: API_KEY
+    config_shape: KNOWN_API_ROOT
+    default_base_url: https://api.cline.bot/api/v1
+    allows_base_url_override: true
+    apis:
+      - { api_id: chat_completions, request_contract: CHAT_COMPLETIONS, operation: GENERATION, upstream_protocol: OPENAI, supports_streaming: true, default_generation: true, auth: BEARER_API_KEY, endpoint: CHAT_COMPLETIONS, constraint_policy: CLINEPASS_CHAT, response_adapter: OPENAI_CHAT_COMPLETIONS }
+
+r103_contract:
+  owner: R10.3
+  config_structure_version: 2
+  historical_rules_version: 1
+  current_rules_version: 2
+  generation_policy: mandatory_instance_default_and_disabled_generation_apis
+  utility_policy: independent_of_generation_policy
+  same_wire_scope: ordinary_eight_channels_preserve_existing_passthrough
+  strict_response_profiles: deepseek_three_apis_and_clinepass_chat_fail_closed_on_invalid_content
+  clinepass_non_stream: validate_boolean_success_true_then_decode_data_completion_and_observe_data_usage
+  clinepass_stream: flat_sse_without_platform_envelope
+  upstream_artifact: original_bytes_including_non_stream_platform_envelope
+  downstream_artifact: actual_delivered_bytes_without_platform_envelope
+  platform_cost: not_an_internal_pricing_or_dispatch_authority
+  verification_scope: local_fixture_mock_sqlite_and_guarded_postgres_no_real_account_or_external_s3
+  evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+
+channel_generation_cells:
+  - channel_type: DEEPSEEK
+    api_id: chat_completions
+    downstream: OPENAI
+    producer_profile: DEEPSEEK_CHAT_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: pre_dispatch_reject
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: chat_completions
+    downstream: RESPONSES
+    producer_profile: DEEPSEEK_CHAT_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: pre_dispatch_reject
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: chat_completions
+    downstream: ANTHROPIC
+    producer_profile: DEEPSEEK_CHAT_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: pre_dispatch_reject
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: chat_completions
+    downstream: GEMINI
+    producer_profile: DEEPSEEK_CHAT_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: pre_dispatch_reject
+    json_schema: pre_dispatch_reject
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: responses
+    downstream: OPENAI
+    producer_profile: DEEPSEEK_RESPONSES_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: supported
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: responses
+    downstream: RESPONSES
+    producer_profile: DEEPSEEK_RESPONSES_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: supported
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: responses
+    downstream: ANTHROPIC
+    producer_profile: DEEPSEEK_RESPONSES_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: supported
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: responses
+    downstream: GEMINI
+    producer_profile: DEEPSEEK_RESPONSES_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: pre_dispatch_reject
+    json_schema: supported
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: messages
+    downstream: OPENAI
+    producer_profile: DEEPSEEK_MESSAGES_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: pre_dispatch_reject
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: messages
+    downstream: RESPONSES
+    producer_profile: DEEPSEEK_MESSAGES_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: pre_dispatch_reject
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: messages
+    downstream: ANTHROPIC
+    producer_profile: DEEPSEEK_MESSAGES_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: pre_dispatch_reject
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: DEEPSEEK
+    api_id: messages
+    downstream: GEMINI
+    producer_profile: DEEPSEEK_MESSAGES_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: pre_dispatch_reject
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: CLINEPASS
+    api_id: chat_completions
+    downstream: OPENAI
+    producer_profile: CLINEPASS_CHAT_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: supported
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: CLINEPASS
+    api_id: chat_completions
+    downstream: RESPONSES
+    producer_profile: CLINEPASS_CHAT_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: supported
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: CLINEPASS
+    api_id: chat_completions
+    downstream: ANTHROPIC
+    producer_profile: CLINEPASS_CHAT_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: supported
+    json_schema: supported
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
+  - channel_type: CLINEPASS
+    api_id: chat_completions
+    downstream: GEMINI
+    producer_profile: CLINEPASS_CHAT_GENERATION
+    text_and_stream: supported
+    thinking_and_two_tools: supported_plain_thought
+    typed_json_tool_history: pre_dispatch_reject
+    json_schema: supported
+    url_and_inline_images: supported_model_permission_is_remote
+    audio_and_documents: pre_dispatch_reject
+    failure_eof_cancel: preserve_actual_usage_and_terminal_failure
+    financial_artifacts: exact_usage_cost_credit_and_four_original_artifacts
+    evidence: [r10-3-sixteen-non-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-stream-reasoning-and-two-tool-cells-preserve-financial-artifact-chain, r10-3-sixteen-non-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-sixteen-stream-cells-persist-financial-facts-and-exact-four-artifacts, r10-3-clinepass-four-downstream-platform-and-malformed-envelopes-preserve-actual-financial-artifacts, r10-3-sixteen-cancelled-cells-preserve-reported-usage-settlement-and-partial-artifacts, r10-3-sixteen-http-error-cells-preserve-dispatched-financial-artifact-facts, r10-3-sixteen-premature-eof-cells-preserve-reported-financial-facts-and-exact-error-artifacts, r10-3-sixteen-tool-history-cells-preserve-references-thought-or-refuse-unportable-json-results, r10-3-sixteen-unsupported-audio-document-cells-refuse-before-dispatch-and-cost-evidence, r10-3-thirty-two-image-cells-preserve-url-inline-images-and-exact-financial-artifacts, r10-3-sixteen-json-schema-cells-preserve-supported-schema-or-refuse-before-dispatch, r10-3-sixteen-concurrency-cells-reject-second-request-while-first-owns-lease, r10-3-sixty-four-acl-expiry-rate-card-credit-cells-refuse-without-dispatch-or-financial-facts, r10-3-sixty-four-rpm-request-and-token-quota-cells-admit-once-then-refuse-second-dispatch]
 
 usage_fact_contract:
   owner: R7.2
   schema_version: 1
-  evidence_schema_version: 15
-  diagnostic_schema_version: 4
+  evidence_schema_version: 16
+  diagnostic_schema_version: 5
   storage: request_record_shared_primary_key_wide_row
   fact_source: upstream_wire_observation_only
   lifecycle:
@@ -1485,7 +1790,7 @@ usage_fact_contract:
   fields:
     - key: token.uncached_input
       kind: rating_meter
-      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION]
+      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION,DEEPSEEK_CHAT_GENERATION, DEEPSEEK_RESPONSES_GENERATION, DEEPSEEK_MESSAGES_GENERATION, CLINEPASS_CHAT_GENERATION]
       evidence: [r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer]
     - key: token.cache_write
       kind: rating_meter
@@ -1493,19 +1798,19 @@ usage_fact_contract:
       evidence: [r7-2-anthropic-usage-producer]
     - key: token.cache_read
       kind: rating_meter
-      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION]
+      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION,DEEPSEEK_CHAT_GENERATION, DEEPSEEK_RESPONSES_GENERATION, DEEPSEEK_MESSAGES_GENERATION, CLINEPASS_CHAT_GENERATION]
       evidence: [r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer]
     - key: token.output
       kind: rating_meter
-      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION]
+      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION,DEEPSEEK_CHAT_GENERATION, DEEPSEEK_RESPONSES_GENERATION, DEEPSEEK_MESSAGES_GENERATION, CLINEPASS_CHAT_GENERATION]
       evidence: [r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer]
     - key: request.count
       kind: rating_meter
-      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION, GEMINI_COUNT_TOKENS]
+      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION, GEMINI_COUNT_TOKENS,DEEPSEEK_CHAT_GENERATION, DEEPSEEK_RESPONSES_GENERATION, DEEPSEEK_MESSAGES_GENERATION, CLINEPASS_CHAT_GENERATION]
       evidence: [r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-embedding-usage, r7-2-rerank-usage, r7-2-count-tokens-usage]
     - key: image.input_count
       kind: rating_meter
-      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION, GEMINI_COUNT_TOKENS]
+      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION, GEMINI_COUNT_TOKENS,DEEPSEEK_CHAT_GENERATION, DEEPSEEK_RESPONSES_GENERATION, DEEPSEEK_MESSAGES_GENERATION, CLINEPASS_CHAT_GENERATION]
       evidence: [r7-2-usage-domain-registry, r7-2-gemini-usage-producer]
     - key: image.output_count
       kind: rating_meter
@@ -1513,7 +1818,7 @@ usage_fact_contract:
       evidence: [r7-2-usage-domain-registry, r7-2-gemini-usage-producer]
     - key: reasoning_output_tokens
       kind: non_additive_detail
-      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, GEMINI_GENERATION]
+      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, GEMINI_GENERATION,DEEPSEEK_CHAT_GENERATION, DEEPSEEK_RESPONSES_GENERATION, CLINEPASS_CHAT_GENERATION]
       evidence: [r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-gemini-usage-producer]
     - key: image_input_tokens
       kind: non_additive_detail

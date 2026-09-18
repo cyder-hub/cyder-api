@@ -105,6 +105,17 @@ pub enum ProviderContractError {
 }
 
 impl ProviderCatalogAggregate {
+    /// Historical aggregates remain readable, but every new root/version writes
+    /// only the current configuration structure.
+    pub fn validate_for_create(&self) -> Result<(), ProviderContractError> {
+        self.validate()?;
+        if self.current.config_structure_version != crate::channel::CHANNEL_CONFIG_STRUCTURE_VERSION
+        {
+            return Err(ChannelConfigError::UnsupportedVersion.into());
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), ProviderContractError> {
         validate_positive(self.root.id)?;
         validate_positive(self.root.current_version_id)?;
@@ -135,6 +146,9 @@ impl ProviderCatalogAggregate {
         self.validate()?;
         if self.root.revision != expected_revision {
             return Err(ProviderContractError::RevisionConflict);
+        }
+        if draft.config_structure_version != crate::channel::CHANNEL_CONFIG_STRUCTURE_VERSION {
+            return Err(ChannelConfigError::UnsupportedVersion.into());
         }
         let candidate = ProviderVersion {
             id: new_version_id,
@@ -407,6 +421,62 @@ mod tests {
     }
 
     #[test]
+    fn generation_policy_change_appends_provider_version_and_v1_is_never_new_writer_input() {
+        use crate::channel::{ChannelApiId, GenerationApiPolicy};
+        let mut aggregate = provider();
+        aggregate.current.config_structure_version = 1;
+        aggregate.validate().unwrap();
+        assert_eq!(
+            aggregate.validate_for_create(),
+            Err(ChannelConfigError::UnsupportedVersion.into())
+        );
+        let mut draft = ProviderVersionDraft {
+            name: aggregate.current.name.clone(),
+            is_enabled: true,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: ChannelType::Openai,
+            config_structure_version: 1,
+            channel_config: aggregate.current.channel_config.clone(),
+        };
+        assert_eq!(
+            aggregate.plan_update(0, 102, 2, draft.clone()),
+            Err(ChannelConfigError::UnsupportedVersion.into())
+        );
+        draft.config_structure_version = CHANNEL_CONFIG_STRUCTURE_VERSION;
+        let policy = GenerationApiPolicy::try_new(
+            ChannelType::Openai,
+            ChannelApiId::ChatCompletions,
+            [ChannelApiId::Responses],
+        )
+        .unwrap();
+        draft
+            .channel_config
+            .set_generation_api_policy(policy.clone())
+            .unwrap();
+        let ProviderMutationPlan::AppendVersion {
+            version,
+            new_revision,
+            ..
+        } = aggregate.plan_update(0, 102, 2, draft).unwrap()
+        else {
+            panic!("new policy must append immutable version")
+        };
+        assert_eq!(version.version_no, 2);
+        assert_eq!(version.config_structure_version, 2);
+        assert_eq!(version.channel_config.generation_api_policy(), &policy);
+        assert_eq!(new_revision, 1);
+        assert_eq!(aggregate.current.config_structure_version, 1);
+        assert_eq!(
+            aggregate
+                .current
+                .channel_config
+                .generation_api_policy()
+                .default_api(),
+            ChannelApiId::Responses
+        );
+    }
+
+    #[test]
     fn current_balance_config_updates_root_without_fabricating_history() {
         let aggregate = provider();
         let version_draft = ProviderVersionDraft {
@@ -501,6 +571,9 @@ mod tests {
             .plan_type_switch(
                 ChannelType::VertexAi,
                 Some(VertexChannelConfig {
+                    generation_api_policy: crate::channel::GenerationApiPolicy::initial(
+                        crate::channel::ChannelType::VertexAi,
+                    ),
                     project: "test-project".into(),
                     location: "global".into(),
                     use_proxy: false,

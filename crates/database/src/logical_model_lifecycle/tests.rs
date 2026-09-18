@@ -68,7 +68,7 @@ async fn create_provider_model(
             updated_at: 1,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: channel_config.channel_type(),
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config,
         },
     )
@@ -323,7 +323,11 @@ async fn exercise_terminal_lifecycle_contract(database: &TestDatabase) {
     let provider = crate::provider::ProviderVersionedRepository::get(database, 11)
         .await
         .unwrap();
-    let config = cyder_domain::channel::ChannelConfig::Gemini(Default::default());
+    let config = cyder_domain::channel::ChannelConfig::Gemini(
+        cyder_domain::channel::KnownApiRootConfig::for_channel(
+            cyder_domain::channel::ChannelType::Gemini,
+        ),
+    );
     crate::provider::ProviderVersionedRepository::update_provider(
         database,
         11,
@@ -335,7 +339,7 @@ async fn exercise_terminal_lifecycle_contract(database: &TestDatabase) {
             is_enabled: provider.current.is_enabled,
             credential_selection_mode: provider.current.credential_selection_mode.clone(),
             channel_type: config.channel_type(),
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: config,
         },
         None,

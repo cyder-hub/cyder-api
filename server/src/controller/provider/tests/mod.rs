@@ -30,7 +30,7 @@ fn provider_payload_rejects_retired_source_and_path_fields() {
         "channel_type": "OPENAI",
         "channel_config": {
             "channel_type": "OPENAI",
-            "config": {"base_url_override": null, "use_proxy": false}
+            "config": {"base_url_override": null, "use_proxy": false, "generation_api_policy":{"default_api":"responses","disabled_apis":[]}}
         },
         "initial_source": {"base_url": "https://legacy.example/v1"},
         "chat_completions_path_override": "/chat/completions"
@@ -47,7 +47,7 @@ fn provider_payload_requires_matching_typed_config_shape() {
         "channel_type": "OPENAI_COMPATIBLE",
         "channel_config": {
             "channel_type": "OPENAI_COMPATIBLE",
-            "config": {"base_url": "https://compatible.example/v1", "use_proxy": true}
+            "config": {"base_url": "https://compatible.example/v1", "use_proxy": true, "generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]}}
         }
     }))
     .unwrap();
@@ -55,6 +55,9 @@ fn provider_payload_requires_matching_typed_config_shape() {
     assert_eq!(
         parsed.channel_config,
         ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                cyder_domain::channel::ChannelType::OpenaiCompatible
+            ),
             base_url: "https://compatible.example/v1".to_string(),
             use_proxy: true,
         })
@@ -66,13 +69,16 @@ fn provider_payload_requires_matching_typed_config_shape() {
         "channel_type": "OPENAI",
         "channel_config": {
             "channel_type": "OPENAI",
-            "config": {"use_proxy": false}
+            "config": {"use_proxy": false, "generation_api_policy":{"default_api":"responses","disabled_apis":[]}}
         }
     }))
     .unwrap();
     assert_eq!(
         missing.channel_config,
         ChannelConfig::Openai(KnownApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                cyder_domain::channel::ChannelType::Openai
+            ),
             base_url_override: None,
             use_proxy: false,
         })
@@ -87,7 +93,7 @@ fn bootstrap_payload_rejects_legacy_source_contract() {
         "channel_type": "OPENAI",
         "channel_config": {
             "channel_type": "OPENAI",
-            "config": {"base_url_override": null, "use_proxy": false}
+            "config": {"base_url_override": null, "use_proxy": false, "generation_api_policy":{"default_api":"responses","disabled_apis":[]}}
         },
         "credential": "secret",
         "model_name": "model",
@@ -105,7 +111,7 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
     let document: serde_yaml::Value =
         serde_yaml::from_str(source).expect("manager Provider OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-r10.1"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-r10.3"));
 
     for path in [
         "/ai/manager/api/provider/channel-definitions",
@@ -148,5 +154,55 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
         "reported_cost:",
     ] {
         assert!(!lower.contains(retired), "retired OpenAPI field {retired}");
+    }
+}
+
+#[test]
+fn provider_openapi_requires_instance_policy_and_documents_switch_outcome() {
+    let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/manager-provider.openapi.yaml"
+    ))
+    .unwrap();
+    let schemas = &document["components"]["schemas"];
+    for name in [
+        "KnownApiRootConfig",
+        "CompatibleApiRootConfig",
+        "VertexDeploymentConfig",
+    ] {
+        assert!(
+            schemas[name]["required"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|field| field.as_str() == Some("generation_api_policy"))
+        );
+        assert_eq!(
+            schemas[name]["properties"]["generation_api_policy"]["$ref"].as_str(),
+            Some("#/components/schemas/GenerationApiPolicy")
+        );
+    }
+    assert_eq!(
+        schemas["GenerationApiPolicy"]["properties"]["disabled_apis"]["uniqueItems"].as_bool(),
+        Some(true)
+    );
+    assert!(
+        schemas["ChannelSwitchGenerationPolicyImpact"]["required"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|field| field.as_str() == Some("issues"))
+    );
+    for field in ["current_api_enabled", "api_enabled"] {
+        assert!(
+            schemas["ChannelSwitchPatchImpact"]["required"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|item| item.as_str() == Some(field))
+        );
+        assert_eq!(
+            schemas["ChannelSwitchPatchImpact"]["properties"][field]["type"].as_str(),
+            Some("boolean")
+        );
     }
 }

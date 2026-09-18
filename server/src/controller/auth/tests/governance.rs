@@ -242,6 +242,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                         "channel_type": "OPENAI_COMPATIBLE",
                         "config": {
                             "base_url": "https://api.example.com/v1",
+                            "generation_api_policy": {"default_api": "chat_completions", "disabled_apis": []},
                             "use_proxy": false
                         }
                     },
@@ -480,6 +481,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                         "channel_type": "OPENAI_COMPATIBLE",
                         "config": {
                             "base_url": "https://delete.example.com/v1",
+                            "generation_api_policy": {"default_api": "chat_completions", "disabled_apis": []},
                             "use_proxy": false
                         }
                     },
@@ -700,6 +702,7 @@ async fn sensitive_command_matrix_fails_closed_when_totp_is_unavailable() {
                         "channel_type": "OPENAI_COMPATIBLE",
                         "config": {
                             "base_url": "https://api.example.com/v1",
+                            "generation_api_policy": {"default_api": "chat_completions", "disabled_apis": []},
                             "use_proxy": false
                         }
                     },

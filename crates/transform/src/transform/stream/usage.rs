@@ -2,10 +2,12 @@ use serde_json::Value;
 
 use crate::SseEvent;
 use crate::transform::providers::anthropic::AnthropicUsageReducer;
+use cyder_domain::channel::ChannelApiIdentity;
 use cyder_domain::enums::UpstreamProtocol;
 use cyder_domain::usage::{
     UsageDomainError, UsageField, UsageFieldSet, UsageIssueReason, UsageObservation, UsageValue,
 };
+use cyder_domain::usage::{UsageOperation, UsageProducerProfile, UsageProfileError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::transform) enum UsageMergeStrategy {
@@ -25,6 +27,8 @@ pub(in crate::transform) struct UsageFrameObservation {
 #[derive(Debug)]
 pub(in crate::transform) struct WireUsageStreamReducer {
     protocol: UpstreamProtocol,
+    channel_api: Option<ChannelApiIdentity>,
+    profile: Option<UsageProducerProfile>,
     anthropic: AnthropicUsageReducer,
     anthropic_pending: bool,
     latest: Option<UsageObservation>,
@@ -39,6 +43,8 @@ impl WireUsageStreamReducer {
     pub(crate) fn new(protocol: UpstreamProtocol) -> Self {
         Self {
             protocol,
+            channel_api: None,
+            profile: None,
             anthropic: AnthropicUsageReducer::default(),
             anthropic_pending: false,
             latest: None,
@@ -48,6 +54,66 @@ impl WireUsageStreamReducer {
             regressed_fields: UsageFieldSet::empty(),
             finalized: false,
         }
+    }
+
+    pub(crate) fn new_for_channel_api(
+        channel_api: &ChannelApiIdentity,
+    ) -> Result<Self, UsageProfileError> {
+        let profile = UsageProducerProfile::for_channel_api(channel_api)?;
+        if profile.operation() != UsageOperation::Generation {
+            return Err(UsageProfileError::UnsupportedChannelApi {
+                channel_api: *channel_api,
+            });
+        }
+        let mut reducer = Self::new(profile.protocol());
+        reducer.channel_api = Some(*channel_api);
+        reducer.profile = Some(profile);
+        if profile == UsageProducerProfile::DeepseekMessagesGeneration {
+            reducer.anthropic = AnthropicUsageReducer::deepseek_messages();
+        }
+        Ok(reducer)
+    }
+
+    fn observe_value(
+        &self,
+        value: &Value,
+        required: bool,
+    ) -> Result<Option<UsageObservation>, UsageDomainError> {
+        match self.profile {
+            Some(
+                profile @ (UsageProducerProfile::DeepseekChatGeneration
+                | UsageProducerProfile::DeepseekResponsesGeneration
+                | UsageProducerProfile::DeepseekMessagesGeneration
+                | UsageProducerProfile::ClinepassChatGeneration),
+            ) => crate::transform::channel_usage::observe_declared_usage(profile, value, required),
+            _ => observe_protocol_usage(self.protocol, value, required),
+        }
+    }
+
+    pub(crate) fn protocol(&self) -> UpstreamProtocol {
+        self.protocol
+    }
+
+    pub(crate) fn declared_channel_profile(&self) -> Option<UsageProducerProfile> {
+        self.profile.filter(|profile| {
+            matches!(
+                profile,
+                UsageProducerProfile::DeepseekChatGeneration
+                    | UsageProducerProfile::DeepseekResponsesGeneration
+                    | UsageProducerProfile::DeepseekMessagesGeneration
+                    | UsageProducerProfile::ClinepassChatGeneration
+            )
+        })
+    }
+
+    pub(crate) fn channel_projection(&self) -> Option<crate::transform::unified::UnifiedUsage> {
+        self.declared_channel_profile()?;
+        let observed = if self.protocol == UpstreamProtocol::Anthropic {
+            self.anthropic.finish(false).ok().flatten()
+        } else {
+            self.latest.clone()
+        }?;
+        crate::transform::response::project_channel_usage(&observed)
     }
 
     pub(crate) fn observe_event(&mut self, event: &SseEvent) -> UsageFrameObservation {
@@ -72,11 +138,23 @@ impl WireUsageStreamReducer {
             return UsageFrameObservation::default();
         };
 
-        if self.protocol == UpstreamProtocol::Openai && !is_openai_final_usage_snapshot(&value) {
+        if self.protocol == UpstreamProtocol::Openai
+            && self.profile != Some(UsageProducerProfile::ClinepassChatGeneration)
+            && !is_openai_final_usage_snapshot(&value)
+        {
             return UsageFrameObservation::default();
         }
 
-        self.accept_observation(observe_protocol_usage(self.protocol, &value, false))
+        let observed = if let Some(profile) = self.declared_channel_profile() {
+            crate::transform::channel_usage::observe_declared_usage_bytes(
+                profile,
+                event.data.as_bytes(),
+                false,
+            )
+        } else {
+            self.observe_value(&value, false)
+        };
+        self.accept_observation(observed)
     }
 
     pub(crate) fn take_observation(
@@ -107,7 +185,7 @@ impl WireUsageStreamReducer {
         let observed = if let Some(latest) = self.latest.clone() {
             Ok(Some(latest))
         } else {
-            observe_protocol_usage(self.protocol, &Value::Object(Default::default()), true)
+            self.observe_value(&Value::Object(Default::default()), true)
         }?;
         let Some(observed) = observed else {
             return Ok(None);
@@ -159,7 +237,7 @@ impl WireUsageStreamReducer {
         &mut self,
         mut observed: UsageObservation,
     ) -> Result<UsageObservation, UsageDomainError> {
-        if self.protocol == UpstreamProtocol::Openai {
+        if self.protocol == UpstreamProtocol::Openai && self.declared_channel_profile().is_none() {
             return Ok(observed);
         }
 

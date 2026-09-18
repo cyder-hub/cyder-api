@@ -51,6 +51,56 @@ pub(super) fn build_response_headers(response_headers: &HeaderMap) -> HeaderMap 
     headers
 }
 
+pub(super) fn process_success_response_body_for_channel_api(
+    transform_context: &TransformContext,
+    body: &Bytes,
+    downstream_protocol: DownstreamProtocol,
+    channel_api: &cyder_domain::channel::ChannelApiIdentity,
+    public_model_identity: Option<&str>,
+) -> Result<
+    (
+        Bytes,
+        cyder_transform::ResponseApplicationOutcome,
+        TransformOutcomeSummary,
+    ),
+    TransformFailure,
+> {
+    if !matches!(
+        channel_api.channel_type,
+        cyder_domain::channel::ChannelType::Deepseek
+            | cyder_domain::channel::ChannelType::Clinepass
+    ) {
+        let protocol = cyder_domain::usage::UsageProducerProfile::for_channel_api(channel_api)
+            .expect("materialized generation API has a validated usage profile")
+            .protocol();
+        return process_success_response_body_with_public_model_identity(
+            transform_context,
+            body,
+            downstream_protocol,
+            protocol,
+            public_model_identity,
+        );
+    }
+    let output = cyder_transform::transform_result_for_channel_api_bytes(
+        transform_context,
+        body,
+        channel_api,
+        downstream_protocol,
+        public_model_identity,
+    )?;
+    let bytes = if serde_json::from_slice::<Value>(body)
+        .is_ok_and(|original| original == output.value.value)
+    {
+        body.clone()
+    } else {
+        Bytes::from(
+            serde_json::to_vec(&output.value.value)
+                .expect("serde_json::Value serialization is structurally infallible"),
+        )
+    };
+    Ok((bytes, output.value.application_outcome, output.summary))
+}
+
 #[cfg(test)]
 pub(crate) fn process_success_response_body(
     transform_context: &TransformContext,

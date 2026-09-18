@@ -48,7 +48,7 @@ lookup is an independent best effort: a missing USD FX fact, a lookup failure,
 or a checked conversion overflow makes the USD result unavailable while the
 request can still execute when its normal account rules allow it.
 
-The terminal finalizer creates `EvidenceEnvelopeV15`. V15 freezes the selected
+The terminal finalizer creates `EvidenceEnvelopeV16`. V16 freezes the selected
 Channel API and request contract alongside the optional initial USD
 source/valuation capture. If the valuation was unavailable, its source
 amount and reason remain in the initial capture when they are known. The
@@ -175,3 +175,21 @@ The PostgreSQL test cases require the dedicated loopback
 `CYDER_TEST_POSTGRES_URL` database and are intentionally ignored when that
 variable is absent. The schema contract script uses the PostgreSQL 17
 container when no local `psql` is available.
+
+## R10.3 channel identity and observation
+
+New evidence writes use V16, Diagnostic Event V5 / Timeline V3 and frozen
+Rules V2. Historical Rules V1 / Evidence V15 remain immutable readers. The
+current Provider default or disabled API settings never reinterpret old
+UsageFact, CostFact, USD valuation or Credit settlement. DeepSeek Chat,
+Responses and Messages and ClinePass Chat select dedicated Usage producers
+from the frozen API, preserving unknown meters rather than manufacturing zero.
+
+ClinePass non-streaming usage is inside `data.usage` of the platform success
+wrapper; downstream completion delivery is separately validated. Reported
+`cost`, `gateway_cost`, provider metadata and platform internal attempts do
+not determine Cyder prices, account debits or dispatch count. Reasoning output
+is a non-additive detail already included in output tokens. Failed dispatched
+requests retain independently trustworthy usage and exact known partial
+settlement; missing or invalid data remains unknown. See
+[DeepSeek and ClinePass](deepseek-clinepass.md) for operator checks.

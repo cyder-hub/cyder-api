@@ -71,7 +71,7 @@ impl UsageFactRepository {
     }
 
     /// Eager-loads all requested facts with their immutable RequestRecord
-    /// protocol/operation context in one query.
+    /// channel/API rules and protocol/operation context in one query.
     pub async fn load_for_request_records(
         database: &DatabaseRuntime,
         request_record_ids: &[i64],
@@ -86,22 +86,37 @@ impl UsageFactRepository {
                     async_db_execute!(connection as conn, {
                         let query = usage_fact::table
                             .inner_join(request_record::table)
+                            .left_join(
+                                request_channel_api_snapshot::table.on(
+                                    request_channel_api_snapshot::dsl::request_record_id
+                                        .nullable()
+                                        .eq(request_record::dsl::channel_snapshot_record_id),
+                                ),
+                            )
                             .filter(usage_fact::dsl::request_record_id.eq_any(&request_record_ids))
                             .select((
                                 UsageFactRowDb::as_select(),
                                 request_record::dsl::operation,
                                 request_record::dsl::upstream_protocol,
+                                request_channel_api_snapshot::dsl::channel_type.nullable(),
+                                request_channel_api_snapshot::dsl::api_id.nullable(),
+                                request_channel_api_snapshot::dsl::rules_version.nullable(),
                             ));
                         diesel_async::RunQueryDsl::load::<(
                             UsageFactRowDb,
                             DbRequestOperation,
                             DbNullableUpstreamProtocol,
+                            Option<String>,
+                            Option<String>,
+                            Option<i32>,
                         )>(query, &mut **conn)
                         .await
                         .map(|rows| {
                             rows.into_iter()
-                                .map(|(row, operation, protocol)| {
-                                    (row.from_db(), operation.into(), protocol.into())
+                                .map(|(row, operation, protocol, channel, api, rules)| {
+                                    let operation: RequestOperation = operation.into();
+                                    let protocol: Option<UpstreamProtocol> = protocol.into();
+                                    (row.from_db(), operation, protocol, channel, api, rules)
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -116,9 +131,17 @@ impl UsageFactRepository {
             .await?;
 
         rows.into_iter()
-            .map(|(row, operation, protocol)| {
+            .map(|(row, operation, protocol, channel, api, rules)| {
                 let request_record_id = row.request_record_id;
-                decode_fact(row, operation, protocol)
+                let profile = profile_for_snapshot(
+                    operation,
+                    protocol,
+                    channel.as_deref(),
+                    api.as_deref(),
+                    rules,
+                )
+                .map_err(|message| PersistenceError::DatabaseFatal(Some(message)))?;
+                decode_fact_for_profile(row, profile)
                     .map(|fact| (request_record_id, fact))
                     .map_err(|message| PersistenceError::DatabaseFatal(Some(message)))
             })
@@ -230,19 +253,65 @@ pub(crate) fn encode_row(request_record_id: i64, fact: &UsageFact) -> DbResult<U
     })
 }
 
+#[cfg(test)]
 pub(crate) fn decode_fact(
     row: UsageFactRow,
     operation: RequestOperation,
     protocol: Option<UpstreamProtocol>,
 ) -> Result<UsageFact, String> {
-    let protocol = protocol.ok_or_else(|| {
-        format!(
-            "UsageFact {} has no upstream protocol context",
-            row.request_record_id
-        )
-    })?;
-    let profile = UsageProducerProfile::for_request(protocol, operation)
-        .map_err(|error| format!("UsageFact {}: {error}", row.request_record_id))?;
+    decode_fact_for_profile(row, legacy_profile(operation, protocol)?)
+}
+
+fn legacy_profile(
+    operation: RequestOperation,
+    protocol: Option<UpstreamProtocol>,
+) -> Result<UsageProducerProfile, String> {
+    let protocol =
+        protocol.ok_or_else(|| "UsageFact has no upstream protocol context".to_string())?;
+    UsageProducerProfile::for_request(protocol, operation).map_err(|error| error.to_string())
+}
+
+pub(crate) fn profile_for_snapshot(
+    operation: RequestOperation,
+    protocol: Option<UpstreamProtocol>,
+    channel: Option<&str>,
+    api: Option<&str>,
+    rules: Option<i32>,
+) -> Result<UsageProducerProfile, String> {
+    let (channel, api) = channel
+        .zip(api)
+        .ok_or_else(|| "UsageFact requires its immutable channel/API snapshot".to_string())?;
+    let identity = cyder_domain::channel::ChannelApiIdentity {
+        channel_type: serde_json::from_value(serde_json::Value::String(channel.into()))
+            .map_err(|_| "invalid frozen UsageFact channel".to_string())?,
+        api_id: serde_json::from_value(serde_json::Value::String(api.into()))
+            .map_err(|_| "invalid frozen UsageFact API".to_string())?,
+    };
+    let rules = rules
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| "UsageFact requires supported immutable channel rules".to_string())?;
+    let frozen_api = cyder_domain::channel::channel_rules_definition(
+        identity.channel_type,
+        cyder_domain::channel::ChannelRulesVersion(rules),
+    )
+    .and_then(|definition| definition.api(identity.api_id))
+    .map_err(|error| error.to_string())?;
+    if frozen_api.request_contract.operation() != operation
+        || Some(frozen_api.request_contract.wire_protocol()) != protocol
+    {
+        return Err("UsageFact snapshot disagrees with immutable operation/protocol".into());
+    }
+    match rules {
+        1 => legacy_profile(operation, protocol),
+        2 => UsageProducerProfile::for_channel_api(&identity).map_err(|error| error.to_string()),
+        _ => Err("UsageFact requires supported immutable channel rules".into()),
+    }
+}
+
+pub(crate) fn decode_fact_for_profile(
+    row: UsageFactRow,
+    profile: UsageProducerProfile,
+) -> Result<UsageFact, String> {
     let schema_version = u16::try_from(row.schema_version).map_err(|_| {
         format!(
             "UsageFact {} has a negative schema version",
@@ -510,6 +579,111 @@ mod tests {
         UsageFact::freeze(observation, UsageFinality::Final)
             .unwrap()
             .fact
+    }
+
+    #[test]
+    fn frozen_rules_select_current_producers_and_preserve_legacy_wire_meaning() {
+        let op = RequestOperation::Generation;
+        let wire = Some(UpstreamProtocol::Openai);
+        assert_eq!(
+            profile_for_snapshot(
+                op,
+                wire,
+                Some("CLINEPASS"),
+                Some("chat_completions"),
+                Some(2)
+            )
+            .unwrap(),
+            UsageProducerProfile::ClinepassChatGeneration
+        );
+        assert_eq!(
+            profile_for_snapshot(
+                op,
+                wire,
+                Some("DEEPSEEK"),
+                Some("chat_completions"),
+                Some(2)
+            )
+            .unwrap(),
+            UsageProducerProfile::DeepseekChatGeneration
+        );
+        assert_eq!(
+            profile_for_snapshot(op, wire, Some("OPENAI"), Some("chat_completions"), Some(1))
+                .unwrap(),
+            UsageProducerProfile::OpenAiGeneration
+        );
+        assert!(profile_for_snapshot(op, wire, None, None, Some(2)).is_err());
+        assert!(
+            profile_for_snapshot(
+                op,
+                wire,
+                Some("CLINEPASS"),
+                Some("chat_completions"),
+                Some(1)
+            )
+            .is_err()
+        );
+        assert!(
+            profile_for_snapshot(
+                op,
+                wire,
+                Some("DEEPSEEK"),
+                Some("chat_completions"),
+                Some(1)
+            )
+            .is_err()
+        );
+        assert!(
+            profile_for_snapshot(
+                op,
+                Some(UpstreamProtocol::Anthropic),
+                Some("CLINEPASS"),
+                Some("chat_completions"),
+                Some(2)
+            )
+            .is_err()
+        );
+        assert!(
+            profile_for_snapshot(
+                op,
+                wire,
+                Some("CLINEPASS"),
+                Some("chat_completions"),
+                Some(3)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dedicated_profiles_round_trip_without_reinterpreting_applicability() {
+        for profile in [
+            UsageProducerProfile::DeepseekChatGeneration,
+            UsageProducerProfile::DeepseekResponsesGeneration,
+            UsageProducerProfile::DeepseekMessagesGeneration,
+            UsageProducerProfile::ClinepassChatGeneration,
+        ] {
+            let mut observation = UsageObservation::dispatched(profile);
+            observation
+                .observe_meter(
+                    UsageMeter::TokenOutput,
+                    42,
+                    UsageEvidenceSource::ProviderReported,
+                )
+                .unwrap();
+            let fact = UsageFact::freeze(observation, UsageFinality::Final)
+                .unwrap()
+                .fact;
+            let row = encode_row(41, &fact).unwrap();
+            assert_eq!(decode_fact_for_profile(row.clone(), profile).unwrap(), fact);
+            assert_eq!(
+                fact.meters().get(UsageMeter::ImageOutputCount),
+                UsageValue::NotApplicable
+            );
+            assert!(
+                decode_fact(row, RequestOperation::Generation, Some(profile.protocol())).is_err()
+            );
+        }
     }
 
     #[test]

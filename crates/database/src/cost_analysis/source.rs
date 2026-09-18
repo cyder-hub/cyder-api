@@ -194,10 +194,28 @@ impl CostAnalysisRepository {
     fn decode_source_batch(
         raw: RawSourceBatch,
     ) -> Result<CostAnalysisSourceBatch, CostAnalysisRepositoryError> {
+        let mut channel_apis = BTreeMap::new();
+        for snapshot in raw.channel_apis {
+            if channel_apis
+                .insert(snapshot.request_record_id, snapshot)
+                .is_some()
+            {
+                return Err(integrity("duplicate channel API projection source"));
+            }
+        }
         let mut usages = BTreeMap::<i64, UsageFact>::new();
         for (row, operation, protocol) in raw.usages {
             let request_record_id = row.request_record_id;
-            let fact = decode_usage_fact(row, operation, protocol).map_err(integrity)?;
+            let snapshot = channel_apis.get(&request_record_id);
+            let profile = profile_for_snapshot(
+                operation,
+                protocol,
+                snapshot.map(|api| api.channel_type.as_str()),
+                snapshot.map(|api| api.api_id.as_str()),
+                snapshot.map(|api| api.rules_version),
+            )
+            .map_err(integrity)?;
+            let fact = decode_usage_fact(row, profile).map_err(integrity)?;
             if usages.insert(request_record_id, fact).is_some() {
                 return Err(integrity("duplicate UsageFact in projection source batch"));
             }
@@ -229,15 +247,6 @@ impl CostAnalysisRepository {
             }
         }
 
-        let mut channel_apis = BTreeMap::new();
-        for snapshot in raw.channel_apis {
-            if channel_apis
-                .insert(snapshot.request_record_id, snapshot)
-                .is_some()
-            {
-                return Err(integrity("duplicate channel API projection source"));
-            }
-        }
         let mut snapshots = Vec::with_capacity(raw.requests.len());
         for (request, detail) in raw.requests {
             let request_record_id = request.record_id;

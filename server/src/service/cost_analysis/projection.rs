@@ -516,23 +516,34 @@ mod tests {
     use cyder_domain::request_evidence::ChannelApiSelectionReason;
 
     fn channel_api() -> RequestChannelApiHistory {
+        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+            provider_id: 4,
+            provider_version_id: 5,
+            model_id: 6,
+            model_version_id: 7,
+            api: ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::ChatCompletions,
+            },
+            request_contract: ApiRequestContractId::ChatCompletions,
+            rules_version: CHANNEL_RULES_VERSION,
+        })
+        .unwrap();
+        let selected =
+            cyder_domain::request_evidence::SelectedChannelApiSnapshot::current_for_test(
+                identity,
+                cyder_domain::enums::DownstreamProtocol::Openai,
+                None,
+                None,
+            )
+            .unwrap();
         RequestChannelApiHistory {
-            identity: FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
-                provider_id: 4,
-                provider_version_id: 5,
-                model_id: 6,
-                model_version_id: 7,
-                api: ChannelApiIdentity {
-                    channel_type: ChannelType::Openai,
-                    api_id: ChannelApiId::ChatCompletions,
-                },
-                request_contract: ApiRequestContractId::ChatCompletions,
-                rules_version: CHANNEL_RULES_VERSION,
-            })
-            .unwrap(),
+            identity: identity,
             selection_reason: ChannelApiSelectionReason::ProtocolMatch,
             provider_credential: None,
             request_patch: None,
+            generation_api_policy: selected.generation_api_policy().cloned(),
+            generation_selection: selected.generation_selection().cloned(),
             actual_upstream_method: None,
             actual_upstream_url: None,
             actual_upstream_url_truncated: None,

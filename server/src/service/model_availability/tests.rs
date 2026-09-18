@@ -32,7 +32,9 @@ fn public_name(
 fn catalog(channel_type: ChannelType) -> CacheModelsCatalog {
     let channel_config = match channel_type {
         ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig::default()),
-        ChannelType::Gemini => ChannelConfig::Gemini(KnownApiRootConfig::default()),
+        ChannelType::Gemini => ChannelConfig::Gemini(KnownApiRootConfig::for_channel(
+            cyder_domain::channel::ChannelType::Gemini,
+        )),
         _ => panic!("fixture only needs OpenAI and Gemini"),
     };
     CacheModelsCatalog {
@@ -430,5 +432,35 @@ fn direct_directory_honors_direct_flag_and_protocol_operation_cells() {
                 requested_patch_suffix: None,
             }
         ));
+    }
+}
+
+#[test]
+fn disabling_one_generation_api_preserves_base_directory_and_logical_acl() {
+    let mut data = catalog(ChannelType::Openai);
+    data.providers[0]
+        .channel_config
+        .set_generation_api_policy(
+            cyder_domain::channel::GenerationApiPolicy::try_new(
+                ChannelType::Openai,
+                ChannelApiId::Responses,
+                [ChannelApiId::ChatCompletions],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    for cell in [
+        AvailabilityCellKey::OPENAI_GENERATION,
+        AvailabilityCellKey::RESPONSES_GENERATION,
+        AvailabilityCellKey::ANTHROPIC_GENERATION,
+        AvailabilityCellKey::GEMINI_GENERATION,
+    ] {
+        let allowed = api_key(Action::Allow, true, None);
+        let result = evaluate(&data, 0, cell, Some(&allowed));
+        assert_eq!(result.cell.request_usable, Some(true));
+        assert_eq!(result.target.unwrap().candidate_apis.len(), 1);
+        let denied = api_key(Action::Deny, true, None);
+        let result = evaluate(&data, 0, cell, Some(&denied));
+        assert_eq!(result.cell.request_usable, Some(false));
     }
 }

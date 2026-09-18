@@ -399,7 +399,10 @@ pub(in crate::transform) fn validate_anthropic_stream_event(
                     TransformSemanticUnit::ToolCallDelta,
                 ));
             }
-            if block.kind == AnthropicActiveBlockKind::Thinking && !block.signature_seen {
+            if block.kind == AnthropicActiveBlockKind::Thinking
+                && !block.signature_seen
+                && !context.is_deepseek_messages_source()
+            {
                 return Err(SourceStreamSemanticError::invalid(
                     TransformSemanticUnit::ReasoningDelta,
                 ));

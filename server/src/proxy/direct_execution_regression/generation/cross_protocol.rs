@@ -123,7 +123,7 @@ fn cross_wire_minor_loss_drops_private_metadata_and_persists_response_diagnostic
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(
             log.channel_api_selection_reason_for_test(),
-            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi)
+            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::InstanceDefault)
         );
         assert!(log.error_code.is_none());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -415,8 +415,16 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
                 "{name}"
             );
             assert_eq!(diagnostics.channel_apis[0].provider_id, router.provider_id);
-            let expected_total_count =
-                i64::try_from(fixture.channel_type.definition().apis.len()).unwrap();
+            let expected_total_count = i64::try_from(
+                fixture
+                    .channel_type
+                    .definition()
+                    .apis
+                    .iter()
+                    .filter(|api| api.operation == RequestOperation::Generation)
+                    .count(),
+            )
+            .unwrap();
             let expected_eligible_count = match fixture.channel_type {
                 ChannelType::Openai | ChannelType::Gemini => 2,
                 _ => 1,

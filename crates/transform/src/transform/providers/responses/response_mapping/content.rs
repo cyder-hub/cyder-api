@@ -57,6 +57,21 @@ pub(in crate::transform::providers::responses) fn unified_message_to_responses_i
     context: &TransformContext,
     message: UnifiedMessage,
 ) -> Vec<ItemField> {
+    message_to_responses_input_items_profile(context, message, false)
+}
+
+pub(in crate::transform::providers::responses) fn deepseek_message_to_responses_input_items(
+    context: &TransformContext,
+    message: UnifiedMessage,
+) -> Vec<ItemField> {
+    message_to_responses_input_items_profile(context, message, true)
+}
+
+fn message_to_responses_input_items_profile(
+    context: &TransformContext,
+    message: UnifiedMessage,
+    deepseek: bool,
+) -> Vec<ItemField> {
     let mut items = Vec::new();
     let mut message_buffer = Vec::new();
 
@@ -162,7 +177,11 @@ pub(in crate::transform::providers::responses) fn unified_message_to_responses_i
                     _type: "function_call_output".to_string(),
                     id: format!("fco_{}", context.generate_id()),
                     call_id: result.tool_call_id,
-                    output: unified_tool_result_to_function_output_payload(result.output),
+                    output: if deepseek {
+                        super::super::deepseek::deepseek_function_output(result.output)
+                    } else {
+                        unified_tool_result_to_function_output_payload(result.output)
+                    },
                     status: MessageStatus::Completed,
                 }));
             }

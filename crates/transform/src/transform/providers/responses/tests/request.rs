@@ -386,6 +386,7 @@ fn test_unified_request_to_responses_preserves_multimodal_tool_result_output() {
                         UnifiedToolResultPart::Image {
                             image_url: Some("https://images.example.com/1.png".to_string()),
                             file_url: None,
+                            detail: None,
                         },
                     ],
                 },

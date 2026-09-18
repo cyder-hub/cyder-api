@@ -101,11 +101,23 @@ pub(in crate::transform) fn audit_target_request(
     target: UpstreamProtocol,
     request: &UnifiedRequest,
 ) {
+    audit_target_request_profile(target, request, false);
+}
+
+pub(in crate::transform) fn audit_deepseek_chat_request(request: &UnifiedRequest) {
+    audit_target_request_profile(UpstreamProtocol::Openai, request, true);
+}
+
+fn audit_target_request_profile(
+    target: UpstreamProtocol,
+    request: &UnifiedRequest,
+    deepseek_chat: bool,
+) {
     if request.items.is_empty() {
         for message in &request.messages {
             for part in &message.content {
                 if let UnifiedContentPart::ToolResult(result) = part {
-                    audit_tool_result_media(target, &result.output);
+                    audit_tool_result_media(target, &result.output, deepseek_chat);
                 }
             }
         }
@@ -113,12 +125,12 @@ pub(in crate::transform) fn audit_target_request(
         for item in &request.items {
             match item {
                 UnifiedItem::FunctionCallOutput(output) => {
-                    audit_tool_result_media(target, &output.output)
+                    audit_tool_result_media(target, &output.output, deepseek_chat)
                 }
                 UnifiedItem::Message(message) => {
                     for part in &message.content {
                         if let UnifiedContentPart::ToolResult(result) = part {
-                            audit_tool_result_media(target, &result.output);
+                            audit_tool_result_media(target, &result.output, deepseek_chat);
                         }
                     }
                 }
@@ -347,6 +359,20 @@ pub(in crate::transform) fn audit_target_request(
             for part in &message.content {
                 if let UnifiedContentPart::ToolResult(result) = part
                     && !matches!(result.output, UnifiedToolResultOutput::Text { .. })
+                    && !(deepseek_chat
+                        && match &result.output {
+                            UnifiedToolResultOutput::Image { .. } => true,
+                            UnifiedToolResultOutput::Content { parts } => {
+                                parts.iter().all(|part| {
+                                    matches!(
+                                        part,
+                                        UnifiedToolResultPart::Text { .. }
+                                            | UnifiedToolResultPart::Image { .. }
+                                    )
+                                })
+                            }
+                            _ => false,
+                        })
                 {
                     record_fact(
                         TransformPhase::RequestEncode,
@@ -620,7 +646,10 @@ pub(in crate::transform) fn audit_target_request(
         if target == UpstreamProtocol::Anthropic {
             record_minor_reasoning_mapping(TransformPhase::RequestEncode);
         } else if target == UpstreamProtocol::Gemini {
-            if effort == UnifiedReasoningEffort::Xhigh {
+            if matches!(
+                effort,
+                UnifiedReasoningEffort::Xhigh | UnifiedReasoningEffort::Max
+            ) {
                 record_rejection(
                     TransformPhase::RequestEncode,
                     TransformSemanticUnit::ReasoningContent,
@@ -827,7 +856,11 @@ pub(in crate::transform) fn audit_target_request(
     }
 }
 
-fn audit_tool_result_media(target: UpstreamProtocol, output: &UnifiedToolResultOutput) {
+fn audit_tool_result_media(
+    target: UpstreamProtocol,
+    output: &UnifiedToolResultOutput,
+    deepseek_chat: bool,
+) {
     let single = match output {
         UnifiedToolResultOutput::File { filename, file_url } => vec![UnifiedToolResultPart::File {
             filename: filename.clone(),
@@ -839,6 +872,7 @@ fn audit_tool_result_media(target: UpstreamProtocol, output: &UnifiedToolResultO
         } => vec![UnifiedToolResultPart::Image {
             image_url: image_url.clone(),
             file_url: file_url.clone(),
+            detail: None,
         }],
         _ => Vec::new(),
     };
@@ -852,14 +886,20 @@ fn audit_tool_result_media(target: UpstreamProtocol, output: &UnifiedToolResultO
             UnifiedToolResultPart::File { .. } | UnifiedToolResultPart::Image { .. }
         )
     });
-    if has_media && target == UpstreamProtocol::Openai {
+    if has_media
+        && target == UpstreamProtocol::Openai
+        && (!deepseek_chat
+            || parts
+                .iter()
+                .any(|part| matches!(part, UnifiedToolResultPart::File { .. })))
+    {
         record_rejection(
             TransformPhase::RequestEncode,
             TransformSemanticUnit::ToolResult,
             TransformReasonCode::UnsupportedContent,
         );
     }
-    if target != UpstreamProtocol::Anthropic {
+    if target != UpstreamProtocol::Anthropic && !deepseek_chat {
         return;
     }
     if has_media
@@ -874,10 +914,28 @@ fn audit_tool_result_media(target: UpstreamProtocol, output: &UnifiedToolResultO
         );
     }
     for part in parts {
+        if target == UpstreamProtocol::Anthropic
+            && matches!(
+                part,
+                UnifiedToolResultPart::Image {
+                    detail: Some(_),
+                    ..
+                }
+            )
+        {
+            record_fact(
+                TransformPhase::RequestEncode,
+                TransformSemanticUnit::ImageUrl,
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformAction::Drop,
+                TransformReasonCode::UnsupportedContent,
+            );
+        }
         let url = match part {
             UnifiedToolResultPart::Image {
                 image_url,
                 file_url,
+                ..
             } => image_url.as_deref().or(file_url.as_deref()),
             UnifiedToolResultPart::File { file_url, .. } => file_url.as_deref(),
             _ => continue,
@@ -886,6 +944,7 @@ fn audit_tool_result_media(target: UpstreamProtocol, output: &UnifiedToolResultO
             UnifiedToolResultPart::Image {
                 image_url,
                 file_url,
+                ..
             } => {
                 !(image_url.is_some() && file_url.is_some() && image_url != file_url)
                     && url.is_some_and(is_valid_image_reference)

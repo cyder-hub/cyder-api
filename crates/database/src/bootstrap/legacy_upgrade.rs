@@ -36,6 +36,11 @@ pub(super) fn sqlite(connection: &mut SqliteConnection) -> MigrationBootstrapRes
         tx.batch_execute(SQLITE_CLEANUP)?;
         tx.batch_execute(SQLITE_BASELINE_UP)?;
         tx.batch_execute(SQLITE_RESTORE)?;
+        tx.batch_execute(super::SQLITE_CHANNEL_POLICY_UP)?;
+        tx.batch_execute(
+            "INSERT INTO __diesel_schema_migrations(version) VALUES('20260918090000');",
+        )?;
+        super::validate_sqlite_foreign_keys(tx)?;
         Ok(())
     });
     let foreign_keys = connection.batch_execute("PRAGMA foreign_keys = ON;");
@@ -53,6 +58,10 @@ pub(super) fn postgres(connection: &mut PgConnection) -> MigrationBootstrapResul
         tx.batch_execute(POSTGRES_BASELINE_UP)?;
         tx.batch_execute("SET CONSTRAINTS ALL DEFERRED;")?;
         tx.batch_execute(POSTGRES_RESTORE)?;
+        tx.batch_execute(super::POSTGRES_CHANNEL_POLICY_UP)?;
+        tx.batch_execute(
+            "INSERT INTO __diesel_schema_migrations(version) VALUES('20260918090000');",
+        )?;
         Ok(())
     })?;
     Ok(())

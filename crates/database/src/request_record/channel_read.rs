@@ -9,7 +9,9 @@ use cyder_domain::{
         ApiRequestContractId, ChannelApiId, ChannelApiIdentity, ChannelCredentialForm,
         ChannelRulesVersion, ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
     },
-    request_evidence::ChannelApiSelectionReason,
+    request_evidence::{
+        ChannelApiSelectionReason, FrozenGenerationApiPolicy, FrozenGenerationSelection,
+    },
     request_patch::{
         RequestPatchApplicability, RequestPatchExplainStatus, validate_request_patch_suffix,
     },
@@ -50,6 +52,8 @@ pub struct RequestChannelApiHistory {
     pub selection_reason: ChannelApiSelectionReason,
     pub provider_credential: Option<super::read::RequestProviderCredentialHistory>,
     pub request_patch: Option<RequestPatchHistory>,
+    pub generation_api_policy: Option<FrozenGenerationApiPolicy>,
+    pub generation_selection: Option<FrozenGenerationSelection>,
     pub actual_upstream_method: Option<String>,
     pub actual_upstream_url: Option<String>,
     pub actual_upstream_url_truncated: Option<bool>,
@@ -64,6 +68,43 @@ fn invalid() -> PersistenceError {
 
 fn decode_name<T: DeserializeOwned>(value: &str) -> DbResult<T> {
     serde_json::from_value(serde_json::Value::String(value.to_string())).map_err(|_| invalid())
+}
+
+fn decode_generation_snapshot<T: DeserializeOwned + Serialize>(
+    schema: Option<i32>,
+    payload: Option<String>,
+    digest: Option<Vec<u8>>,
+    domain: &str,
+) -> DbResult<Option<T>> {
+    match (schema, payload, digest) {
+        (None, None, None) => Ok(None),
+        (Some(schema), Some(payload), Some(digest))
+            if u32::try_from(schema) == Ok(GENERATION_SNAPSHOT_SCHEMA_VERSION) =>
+        {
+            let codec = CanonicalJsonCodec::try_new(
+                GENERATION_SNAPSHOT_MAX_BYTES,
+                MAX_CANONICAL_JSON_DEPTH,
+            )
+            .map_err(|_| invalid())?;
+            let canonical = codec
+                .canonicalize(payload.as_bytes())
+                .map_err(|_| invalid())?;
+            let expected =
+                ContentDigest::compute(domain, GENERATION_SNAPSHOT_SCHEMA_VERSION, &canonical)
+                    .map_err(|_| invalid())?;
+            if canonical.as_slice() != payload.as_bytes()
+                || expected.as_bytes().as_slice() != digest.as_slice()
+            {
+                return Err(invalid());
+            }
+            let value: T = codec.decode(payload.as_bytes()).map_err(|_| invalid())?;
+            if codec.encode(&value).map_err(|_| invalid())?.as_slice() != canonical.as_slice() {
+                return Err(invalid());
+            }
+            Ok(Some(value))
+        }
+        _ => Err(invalid()),
+    }
 }
 
 pub(crate) fn decode_channel_snapshot(
@@ -87,15 +128,62 @@ pub(crate) fn decode_channel_snapshot(
         ),
     })
     .map_err(|_| invalid())?;
+    let rules = identity.rules_definition().map_err(|_| invalid())?;
     let selection_reason = decode_name::<ChannelApiSelectionReason>(&row.selection_reason)?;
-    if selection_reason == ChannelApiSelectionReason::ChannelDefault
-        && !identity
-            .api()
-            .definition()
-            .map_err(|_| invalid())?
-            .is_default_generation
+    if identity.rules_version() == cyder_domain::channel::HISTORICAL_CHANNEL_RULES_V1
+        && !matches!(
+            selection_reason,
+            ChannelApiSelectionReason::OnlyLegalApi
+                | ChannelApiSelectionReason::LowestLoss
+                | ChannelApiSelectionReason::ProtocolMatch
+                | ChannelApiSelectionReason::ChannelDefault
+        )
     {
         return Err(invalid());
+    }
+    if selection_reason == ChannelApiSelectionReason::ChannelDefault
+        && identity.api().api_id != rules.initial_default_api()
+    {
+        return Err(invalid());
+    }
+    let generation_api_policy: Option<FrozenGenerationApiPolicy> = decode_generation_snapshot(
+        row.generation_api_policy_schema_version,
+        row.generation_api_policy_payload,
+        row.generation_api_policy_sha256,
+        GENERATION_POLICY_DIGEST_DOMAIN,
+    )?;
+    let generation_selection: Option<FrozenGenerationSelection> = decode_generation_snapshot(
+        row.generation_selection_schema_version,
+        row.generation_selection_payload,
+        row.generation_selection_sha256,
+        GENERATION_SELECTION_DIGEST_DOMAIN,
+    )?;
+    if identity.rules_version() == cyder_domain::channel::HISTORICAL_CHANNEL_RULES_V1 {
+        if generation_api_policy.is_some() || generation_selection.is_some() {
+            return Err(invalid());
+        }
+    } else {
+        let policy = generation_api_policy.as_ref().ok_or_else(invalid)?;
+        policy.validate_target(identity).map_err(|_| invalid())?;
+        if identity.request_contract().operation()
+            == cyder_domain::enums::RequestOperation::Generation
+        {
+            let proof = generation_selection.as_ref().ok_or_else(invalid)?;
+            if proof.policy() != policy {
+                return Err(invalid());
+            }
+            proof
+                .validate_target(
+                    identity,
+                    proof.downstream_protocol(),
+                    selection_reason.try_into().map_err(|_| invalid())?,
+                )
+                .map_err(|_| invalid())?;
+        } else if generation_selection.is_some()
+            || selection_reason != ChannelApiSelectionReason::OnlyLegalApi
+        {
+            return Err(invalid());
+        }
     }
     let provider_credential = match (
         row.provider_credential_id,
@@ -106,12 +194,9 @@ pub(crate) fn decode_channel_snapshot(
         (None, None, None, None) => None,
         (Some(id), Some(form), Some(key_prefix), Some(key_last4)) => {
             let form = decode_name::<ChannelCredentialForm>(&form)?;
-            identity
-                .api()
-                .channel_type
-                .definition()
-                .validate_credential(form)
-                .map_err(|_| invalid())?;
+            if rules.credential_form() != form {
+                return Err(invalid());
+            }
             if id <= 0
                 || !(1..=16).contains(&key_prefix.chars().count())
                 || !(1..=4).contains(&key_last4.chars().count())
@@ -210,6 +295,8 @@ pub(crate) fn decode_channel_snapshot(
         selection_reason,
         provider_credential,
         request_patch,
+        generation_api_policy,
+        generation_selection,
         actual_upstream_method: row.actual_upstream_method,
         actual_upstream_url: row.actual_upstream_url,
         actual_upstream_url_truncated: row.actual_upstream_url_truncated,
@@ -320,7 +407,7 @@ mod tests {
                 0 => row.channel_type = "OPENAI_LEGACY".into(),
                 1 => row.api_id = "messages".into(),
                 2 => row.request_contract = "RESPONSES".into(),
-                3 => row.rules_version = 2,
+                3 => row.rules_version = 3,
                 4 => row.provider_version_id = 0,
                 5 => row.credential_form = Some("VERTEX_SERVICE_ACCOUNT".into()),
                 6 => row.credential_key_last4 = None,

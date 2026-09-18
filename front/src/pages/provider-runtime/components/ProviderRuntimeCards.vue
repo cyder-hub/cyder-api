@@ -90,13 +90,14 @@ const transformLabel = (item: ProviderRuntimeItem) => {
       </div>
 
       <div class="space-y-4 px-4 pb-4 sm:px-5">
+        <Badge v-if="item.api_is_enabled === false" variant="secondary">{{ $t("providerRuntimePage.apiDisabled") }}</Badge>
         <div class="rounded-lg border border-gray-200 bg-gray-50/60 px-3 py-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-[11px] font-medium uppercase tracking-wide text-gray-500">
               {{ $t("providerRuntimePage.table.channelApi") }}
             </span>
             <Badge variant="outline" class="font-mono text-[10px]">
-              {{ item.channel_api.channel_type }} · {{ item.channel_api.api_id }}
+              {{ $t(`providerEditPage.channel.types.${item.channel_api.channel_type}`) }} · {{ $t(`providerEditPage.channel.apis.${item.channel_api.api_id}`) }}
             </Badge>
           </div>
           <p class="mt-2 truncate font-mono text-xs text-gray-600" :title="item.channel_api_root">

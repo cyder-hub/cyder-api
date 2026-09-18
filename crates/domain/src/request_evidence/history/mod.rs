@@ -24,3 +24,6 @@ pub use super::{
     RequestTimingInput, RequestedModelNamespace, RequestedModelVariant, TerminalOutcome,
     UpstreamSnapshot, UrlSnapshot, validate_actual_response,
 };
+
+pub mod channel_v15;
+pub use channel_v15::{EvidenceEnvelopeV15, EvidenceEnvelopeV15ReadError};

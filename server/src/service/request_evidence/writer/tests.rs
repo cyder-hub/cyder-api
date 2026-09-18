@@ -75,12 +75,12 @@ fn record(request_id: &str) -> RequestRecord {
 
 fn envelope_with(
     record: RequestRecord,
-    diagnostic_events: Vec<DiagnosticEventV4>,
+    diagnostic_events: Vec<DiagnosticEventV5>,
     artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
-) -> EvidenceEnvelopeV15 {
+) -> EvidenceEnvelopeV16 {
     let base = cyder_database::request_record::terminal_envelope_fixture(record.clone())
         .expect("test RequestRecord should form a valid current Envelope");
-    EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact: base.usage_fact().cloned(),
         billing_context: base.billing_context().cloned(),
@@ -91,15 +91,15 @@ fn envelope_with(
         diagnostic_events,
         artifact_initial_manifests,
     })
-    .expect("current test Evidence should satisfy V15 admission")
+    .expect("current test Evidence should satisfy V16 admission")
 }
 
-fn envelope(record: RequestRecord) -> EvidenceEnvelopeV15 {
+fn envelope(record: RequestRecord) -> EvidenceEnvelopeV16 {
     envelope_with(record, Vec::new(), Vec::new())
 }
 
-fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV15 {
-    let events = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV16 {
+    let events = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
         &record,
         &"diagnostic-target.".repeat(128),
     )
@@ -314,7 +314,7 @@ impl ScriptedPersister {
 impl EvidencePersister for ScriptedPersister {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV15,
+        envelope: &EvidenceEnvelopeV16,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         self.observed_envelopes.lock().await.push((
@@ -357,7 +357,7 @@ impl FirstCallBlockingPersister {
 impl EvidencePersister for FirstCallBlockingPersister {
     async fn persist(
         &self,
-        _envelope: &EvidenceEnvelopeV15,
+        _envelope: &EvidenceEnvelopeV16,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         if self.first.swap(false, Ordering::AcqRel) {
             self.started.notify_one();
@@ -814,7 +814,7 @@ async fn transient_failures_retry_the_same_frozen_v4_artifacts_with_jitter_and_r
     assert_eq!(
         persister.observed_envelopes().await,
         vec![(expected_digest, 1); 3],
-        "retry must reuse the same frozen V4 Envelope and never recapture an Artifact",
+        "retry must reuse the same frozen V16 Envelope and never recapture an Artifact",
     );
     assert_eq!(
         *sleeper.0.lock().await,

@@ -2,6 +2,8 @@ import type {
   ChannelConfig,
   ChannelDefinition,
   ChannelType,
+  ChannelApiId,
+  GenerationApiPolicy,
 } from "@/services/types";
 
 export interface ChannelConfigDraft {
@@ -10,6 +12,7 @@ export interface ChannelConfigDraft {
   project: string;
   location: string;
   use_proxy: boolean;
+  generation_api_policy: GenerationApiPolicy;
 }
 
 export type ChannelConfigValidationCode =
@@ -18,10 +21,14 @@ export type ChannelConfigValidationCode =
   | "PROJECT_REQUIRED"
   | "PROJECT_INVALID"
   | "LOCATION_REQUIRED"
-  | "LOCATION_INVALID";
+  | "LOCATION_INVALID"
+  | "DEFAULT_API_INVALID"
+  | "DEFAULT_API_DISABLED"
+  | "DISABLED_API_INVALID"
+  | "ALL_APIS_DISABLED";
 
 export interface ChannelConfigValidationIssue {
-  field: "base_url" | "project" | "location";
+  field: "base_url" | "project" | "location" | "default_api" | "disabled_apis";
   code: ChannelConfigValidationCode;
 }
 
@@ -47,12 +54,16 @@ export function createChannelConfigDraft(
     project: vertex?.project ?? "",
     location: vertex?.location ?? "",
     use_proxy: matching?.config.use_proxy ?? false,
+    generation_api_policy: matching?.config.generation_api_policy
+      ? cloneGenerationApiPolicy(matching.config.generation_api_policy)
+      : initialGenerationApiPolicy(definition),
   };
 }
 
 export function switchChannelConfigDraft(
   current: ChannelConfigDraft,
   definition: ChannelDefinition,
+  sourceDefinition?: ChannelDefinition,
 ): ChannelConfigDraft {
   return {
     channel_type: definition.channel_type,
@@ -63,6 +74,7 @@ export function switchChannelConfigDraft(
     location:
       definition.config_shape === "VERTEX_DEPLOYMENT" ? current.location : "",
     use_proxy: current.use_proxy,
+    generation_api_policy: mapGenerationApiPolicy(current.generation_api_policy, sourceDefinition, definition),
   };
 }
 
@@ -80,6 +92,7 @@ export function buildChannelConfig(
         project: draft.project.trim(),
         location: draft.location.trim(),
         use_proxy: draft.use_proxy,
+        generation_api_policy: cloneGenerationApiPolicy(draft.generation_api_policy),
       },
     };
   }
@@ -93,14 +106,16 @@ export function buildChannelConfig(
       config: {
         base_url: draft.base_url.trim(),
         use_proxy: draft.use_proxy,
+        generation_api_policy: cloneGenerationApiPolicy(draft.generation_api_policy),
       },
     };
   }
   return {
-    channel_type: draft.channel_type as "OPENAI" | "ANTHROPIC" | "GEMINI",
+    channel_type: draft.channel_type as "OPENAI" | "ANTHROPIC" | "GEMINI" | "DEEPSEEK" | "CLINEPASS",
     config: {
       base_url_override: draft.base_url.trim() || null,
       use_proxy: draft.use_proxy,
+      generation_api_policy: cloneGenerationApiPolicy(draft.generation_api_policy),
     },
   };
 }
@@ -136,7 +151,12 @@ function validApiRoot(value: string): boolean {
 export function validateChannelConfigDraft(
   draft: ChannelConfigDraft,
   definition: ChannelDefinition,
+  includePolicy = true,
 ): ChannelConfigValidationIssue | null {
+  if (includePolicy) {
+    const issue = validateGenerationApiPolicy(draft.generation_api_policy, definition);
+    if (issue) return issue;
+  }
   if (definition.config_shape === "VERTEX_DEPLOYMENT") {
     if (!draft.project.trim()) return { field: "project", code: "PROJECT_REQUIRED" };
     if (!validResourceSegment(draft.project)) {
@@ -159,8 +179,40 @@ export function validateChannelConfigDraft(
   return null;
 }
 
-export function defaultGenerationApi(definition: ChannelDefinition) {
-  return definition.apis.find((api) => api.is_default_generation) ?? null;
+export function defaultGenerationApi(definition: ChannelDefinition, policy?: GenerationApiPolicy) {
+  return definition.apis.find((api) => api.operation === "GENERATION" &&
+    (policy ? api.id === policy.default_api && !policy.disabled_apis.includes(api.id) : api.is_default_generation)) ?? null;
+}
+
+export function cloneGenerationApiPolicy(policy: GenerationApiPolicy): GenerationApiPolicy {
+  return { default_api: policy.default_api, disabled_apis: [...policy.disabled_apis] };
+}
+
+export function initialGenerationApiPolicy(definition: ChannelDefinition): GenerationApiPolicy {
+  const api = defaultGenerationApi(definition);
+  if (!api) throw new Error("Channel generation default is unavailable");
+  return { default_api: api.id, disabled_apis: [] };
+}
+
+export function mapGenerationApiPolicy(policy: GenerationApiPolicy, source: ChannelDefinition | undefined, target: ChannelDefinition): GenerationApiPolicy {
+  const map = (id: ChannelApiId) => {
+    const contract = source?.apis.find((api) => api.id === id)?.request_contract;
+    return target.apis.find((api) => api.operation === "GENERATION" &&
+      (contract ? api.request_contract === contract : api.id === id))?.id;
+  };
+  return {
+    default_api: map(policy.default_api) ?? initialGenerationApiPolicy(target).default_api,
+    disabled_apis: [...new Set(policy.disabled_apis.flatMap((id) => map(id) ? [map(id)!] : []))],
+  };
+}
+
+export function validateGenerationApiPolicy(policy: GenerationApiPolicy, definition: ChannelDefinition): ChannelConfigValidationIssue | null {
+  const apis = definition.apis.filter((api) => api.operation === "GENERATION");
+  if (!apis.some((api) => api.id === policy.default_api)) return { field: "default_api", code: "DEFAULT_API_INVALID" };
+  if (new Set(policy.disabled_apis).size !== policy.disabled_apis.length || policy.disabled_apis.some((id) => !apis.some((api) => api.id === id))) return { field: "disabled_apis", code: "DISABLED_API_INVALID" };
+  if (apis.every((api) => policy.disabled_apis.includes(api.id))) return { field: "disabled_apis", code: "ALL_APIS_DISABLED" };
+  if (policy.disabled_apis.includes(policy.default_api)) return { field: "default_api", code: "DEFAULT_API_DISABLED" };
+  return null;
 }
 
 export function channelDefinitionByType(

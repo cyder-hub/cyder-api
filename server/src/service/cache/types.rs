@@ -594,6 +594,9 @@ mod tests {
             channel_type: ChannelType::Openai,
             config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    cyder_domain::channel::ChannelType::Openai,
+                ),
                 base_url_override: Some("https://example.test/v1".to_string()),
                 use_proxy: true,
             }),

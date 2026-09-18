@@ -95,6 +95,14 @@ pub(super) fn validate_openai_tool_calls(
     messages: &[Value],
     phase: TransformPhase,
 ) -> Result<(), SourceSemanticError> {
+    validate_openai_tool_calls_profile(messages, phase, false)
+}
+
+pub(super) fn validate_openai_tool_calls_profile(
+    messages: &[Value],
+    phase: TransformPhase,
+    deepseek: bool,
+) -> Result<(), SourceSemanticError> {
     for message in messages {
         let role = message
             .get("role")
@@ -109,6 +117,16 @@ pub(super) fn validate_openai_tool_calls(
         if !matches!(role, "system" | "developer" | "user" | "assistant" | "tool") {
             return Err(SourceSemanticError::unknown(TransformSemanticUnit::Role));
         }
+        if deepseek
+            && message
+                .get("tool_call_id")
+                .is_some_and(|value| !value.is_null())
+            && role != "tool"
+        {
+            return Err(SourceSemanticError::invalid(
+                TransformSemanticUnit::ToolResult,
+            ));
+        }
         if role == "developer" {
             record_minor_mapping(
                 phase,
@@ -116,11 +134,46 @@ pub(super) fn validate_openai_tool_calls(
                 TransformReasonCode::SystemInstructionMerged,
             );
         }
+        if deepseek
+            && role != "assistant"
+            && message
+                .get("tool_calls")
+                .is_some_and(|value| value.as_array().is_some_and(|calls| !calls.is_empty()))
+        {
+            return Err(SourceSemanticError::invalid(
+                TransformSemanticUnit::ToolCall,
+            ));
+        }
+        if deepseek
+            && role == "tool"
+            && (message.get("refusal").is_some_and(|value| !value.is_null())
+                || message
+                    .get("tool_calls")
+                    .is_some_and(|value| value.as_array().is_some_and(|calls| !calls.is_empty())))
+        {
+            return Err(SourceSemanticError::invalid(
+                TransformSemanticUnit::ToolResult,
+            ));
+        }
 
         if let Some(parts) = message.get("content").and_then(Value::as_array) {
             for part in parts {
                 let kind = part.get("type").and_then(Value::as_str);
-                if role != "user" && !matches!(kind, Some("text")) {
+                if deepseek
+                    && role == "tool"
+                    && !matches!(kind, Some("text" | "image_url"))
+                    && !(kind == Some("file")
+                        && part.get("file").is_some_and(
+                            crate::transform::media::is_valid_deepseek_inline_image_file,
+                        ))
+                {
+                    return Err(SourceSemanticError {
+                        semantic_unit: TransformSemanticUnit::ToolResult,
+                        reason_code: TransformReasonCode::UnsupportedContent,
+                    });
+                }
+                if role != "user" && !(deepseek && role == "tool") && !matches!(kind, Some("text"))
+                {
                     return Err(SourceSemanticError::invalid(
                         TransformSemanticUnit::RequestEnvelope,
                     ));
@@ -137,6 +190,7 @@ pub(super) fn validate_openai_tool_calls(
                                 |detail| {
                                     !detail.is_null()
                                         && !matches!(detail.as_str(), Some("auto" | "low" | "high"))
+                                        && !(deepseek && detail.as_str() == Some("original"))
                                 },
                             )
                         {
@@ -164,6 +218,25 @@ pub(super) fn validate_openai_tool_calls(
                         }
                     }
                     Some("file") => {
+                        if deepseek
+                            && part.get("file").is_some_and(
+                                crate::transform::media::is_valid_deepseek_inline_image_file,
+                            )
+                        {
+                            if part["file"]
+                                .get("filename")
+                                .is_some_and(|value| !value.is_null())
+                            {
+                                record_fact(
+                                    phase,
+                                    TransformSemanticUnit::Metadata,
+                                    TransformOutcomeKind::ControlledLossMinor,
+                                    TransformAction::Drop,
+                                    TransformReasonCode::UnsupportedContent,
+                                );
+                            }
+                            continue;
+                        }
                         let Some(file) = part.get("file").and_then(Value::as_object) else {
                             return Err(SourceSemanticError::invalid(
                                 TransformSemanticUnit::FileData,
@@ -205,6 +278,16 @@ pub(super) fn validate_openai_tool_calls(
             }
         }
 
+        if deepseek
+            && role == "tool"
+            && message
+                .get("reasoning_content")
+                .is_some_and(|value| !value.is_null())
+        {
+            return Err(SourceSemanticError::invalid(
+                TransformSemanticUnit::ReasoningContent,
+            ));
+        }
         if message.get("tool_call_id").is_some() && message.get("content").is_none() {
             record_synthesis(
                 phase,

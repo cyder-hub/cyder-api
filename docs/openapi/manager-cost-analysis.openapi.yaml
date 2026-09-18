@@ -401,7 +401,7 @@ components:
     RatingStatus: { type: string, enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE] }
     RatingContextState: { type: string, enum: [RESOLVED, MISSING_BINDING, MISSING_EFFECTIVE_VERSION, RESOLUTION_FAILED] }
     SelectedPriceProfile: { type: string, enum: [STANDARD, PERIODIC_ALTERNATE] }
-    ChannelType: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE] }
+    ChannelType: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS] }
     ChannelApiId: { type: string, enum: [responses, chat_completions, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank] }
     UsdCostCoverage: { type: string, enum: [COMPLETE, PARTIAL] }
     UsdCaptureSource: { type: string, enum: [REALTIME, HISTORICAL_BACKFILL] }

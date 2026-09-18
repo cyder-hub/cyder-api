@@ -696,7 +696,7 @@ fn cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_res
         assert_eq!(log.error_code.as_deref(), Some(CODE));
         assert_eq!(
             log.channel_api_selection_reason_for_test(),
-            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::OnlyLegalApi)
+            Some(cyder_domain::request_evidence::ChannelApiSelectionReason::InstanceDefault)
         );
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database(),

@@ -14,6 +14,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import urllib.parse
 import uuid
 
@@ -22,14 +23,24 @@ FIXTURE = ROOT / "crates/database/tests/fixtures/channel_schema"
 BOOTSTRAP = ROOT / "crates/database/src/bootstrap"
 BASELINE = "2026-09-16-090000_r101_channel_baseline"
 VERSION = "20260916090000"
+POLICY_INCREMENT = "2026-09-18-090000_r103_channel_policy"
+POLICY_VERSION = "20260918090000"
+CURRENT_VERSIONS = [VERSION, POLICY_VERSION]
 MARKER = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);"
 
 
 def ddl(backend: str, direction: str = "up") -> str:
     folder = ROOT / f"crates/database/migrations/{backend}_channel"
-    paths = sorted(folder.glob(f"*/{direction}.sql"))
-    assert [path.parent.name for path in paths] == [BASELINE], "unexpected current migration chain"
-    return paths[0].read_text()
+    assert sorted(path.parent.name for path in folder.glob("*/up.sql")) == [BASELINE, POLICY_INCREMENT], "unexpected current migration chain"
+    if direction == "up":
+        return "\n".join((folder / name / "up.sql").read_text() for name in (BASELINE, POLICY_INCREMENT))
+    assert direction == "down"
+    # Native fixture cleanup only. Product R103 downgrade deliberately refuses
+    # to erase current facts; no runtime command uses this scratch reset.
+    cleanup = (folder / BASELINE / "down.sql").read_text()
+    if backend == "postgres":
+        cleanup += "DROP FUNCTION IF EXISTS r103_validate_provider_generation_policy();\nDROP FUNCTION IF EXISTS r103_validate_generation_snapshot_source();\nDROP FUNCTION IF EXISTS r103_validate_diagnostic_version_shape();\n"
+    return cleanup
 
 
 def render(sql: str, backend: str) -> str:
@@ -95,10 +106,10 @@ def business_cases() -> list[dict]:
 
 def layout() -> dict:
     expected = json.loads((FIXTURE / "layout.json").read_text())
-    assert expected["schema_contract_version"] == 1 and expected["baseline"] == BASELINE
+    assert expected["schema_contract_version"] == 2 and expected["baseline"] == BASELINE and expected["increments"] == [POLICY_INCREMENT]
     widths = [len(table["columns"]) for table in expected["tables"].values()]
-    assert [len(widths), sum(widths), max(widths)] == [50, 589, 31]
-    assert [expected[k] for k in ("table_count", "column_count", "max_columns")] == [50, 589, 31]
+    assert [len(widths), sum(widths), max(widths)] == [50, 595, 31]
+    assert [expected[k] for k in ("table_count", "column_count", "max_columns")] == [50, 595, 31]
     return expected["tables"]
 
 
@@ -141,11 +152,13 @@ def catalog_digest(objects: list[dict], backend: str) -> str:
 def classification(digest: str, versions: list[str], manifest: dict) -> str:
     if not versions and digest in (manifest["empty_sha256"], manifest["marker_sha256"]):
         return "empty"
-    if digest == manifest["current_sha256"] and versions == [VERSION]:
+    if digest == manifest["current_sha256"] and versions == CURRENT_VERSIONS:
         return "current"
+    if digest == manifest["channel_baseline_sha256"] and versions == [VERSION]:
+        return "channel-baseline"
     for legacy in manifest["legacy"]:
         if digest == legacy["sha256"] and versions == legacy["versions"]:
-            return "legacy-refused"
+            return "legacy-complete" if len(legacy["versions"]) == 5 else "legacy-refused"
     return "unknown-refused"
 
 
@@ -191,7 +204,8 @@ def cases() -> list[tuple[str, str, bool]]:
                ("retired_detail", record + detail.replace("VALUES(100,15,", "VALUES(100,14,"), False),
                ("current_timeline_storage", record + "INSERT INTO request_diagnostic VALUES(100,2,'{}');", True),
                ("retired_timeline_storage", record + "INSERT INTO request_diagnostic VALUES(100,1,'{}');", False)]
-    return result
+    import r103_schema_cases
+    return result + r103_schema_cases.cases(sys.modules[__name__])
 
 
 def admission_cases(backend: str) -> list[tuple[str, str, list[str], str]]:
@@ -199,10 +213,10 @@ def admission_cases(backend: str) -> list[tuple[str, str, list[str], str]]:
     result = [
         ("empty", "", [], "empty"),
         ("marker_only", MARKER, [], "empty"),
-        ("current", current, [VERSION], "current"),
+        ("current", current, CURRENT_VERSIONS, "current"),
         ("current_unregistered", current, [], "unknown-refused"),
         ("current_wrong_registration", current, ["20260907090000"], "unknown-refused"),
-        ("current_extra_registration", current, [VERSION, "99999999999999"], "unknown-refused"),
+        ("current_extra_registration", current, CURRENT_VERSIONS + ["99999999999999"], "unknown-refused"),
         ("unknown_table", "CREATE TABLE unknown_relation(id INTEGER);", [], "unknown-refused"),
         ("unknown_view", "CREATE VIEW unknown_view AS SELECT 1 AS id;", [], "unknown-refused"),
         ("marker_view", "CREATE VIEW __diesel_schema_migrations AS SELECT 'x' AS version;", [], "unknown-refused"),
@@ -214,7 +228,11 @@ def admission_cases(backend: str) -> list[tuple[str, str, list[str], str]]:
     assert len(legacy_paths) == len(manifest["legacy"]) == 5
     for index, legacy in enumerate(manifest["legacy"]):
         sql = "\n".join(path.read_text() for path in legacy_paths[:index + 1]) + MARKER
-        result.append((f"legacy_prefix_{index + 1}", sql, legacy["versions"], "legacy-refused"))
+        result.append((f"legacy_prefix_{index + 1}", sql, legacy["versions"], "legacy-complete" if index == 4 else "legacy-refused"))
+    baseline = (ROOT / f"crates/database/migrations/{backend}_channel/{BASELINE}/up.sql").read_text() + MARKER
+    result += [("baseline", baseline, [VERSION], "channel-baseline"),
+               ("baseline_forged_increment", baseline, CURRENT_VERSIONS, "unknown-refused"),
+               ("current_missing_increment", current, [VERSION], "unknown-refused")]
     return result
 
 
@@ -229,7 +247,7 @@ def run_sqlite() -> int:
                 connection.execute("INSERT INTO __diesel_schema_migrations(version) VALUES(?)", (version,))
             objects = [dict(row) for row in connection.execute(query)]
             digest = catalog_digest(objects, "sqlite")
-            known = digest in (manifest["empty_sha256"], manifest["marker_sha256"], manifest["current_sha256"]) or any(digest == legacy["sha256"] for legacy in manifest["legacy"])
+            known = digest in (manifest["empty_sha256"], manifest["marker_sha256"], manifest["current_sha256"], manifest["channel_baseline_sha256"]) or any(digest == legacy["sha256"] for legacy in manifest["legacy"])
             marker = any(obj["kind"] == "table" and obj["name"] == "__diesel_schema_migrations" for obj in objects)
             actual_versions = [row[0] for row in connection.execute("SELECT version FROM __diesel_schema_migrations ORDER BY version")] if known and marker else []
             assert classification(digest, actual_versions, manifest) == expected, name
@@ -361,7 +379,7 @@ def run_postgres(url: str | None, container: str) -> int:
         lines = output.splitlines()
         objects = [json.loads(line) for line in lines if not line.startswith("VERSION=")]
         digest = catalog_digest(objects, "postgres")
-        known = digest in (manifest["empty_sha256"], manifest["marker_sha256"], manifest["current_sha256"]) or any(digest == legacy["sha256"] for legacy in manifest["legacy"])
+        known = digest in (manifest["empty_sha256"], manifest["marker_sha256"], manifest["current_sha256"], manifest["channel_baseline_sha256"]) or any(digest == legacy["sha256"] for legacy in manifest["legacy"])
         actual_versions = [json.loads(line[8:]) for line in lines if line.startswith("VERSION=")] if known else []
         assert classification(digest, actual_versions, manifest) == expected, name
     for name, sql, valid in cases():
@@ -414,6 +432,6 @@ def main() -> int:
         count = (run_postgres(args.postgres_url, args.postgres_container)
                  + run_postgres_business_cases(args.postgres_url, args.postgres_container)
                  + transactions.run_postgres(args.postgres_url, args.postgres_container))
-    assert count == 202, "incomplete current native storage matrix"
-    print(f"schema-contract backend={args.backend} baseline=R10.1 tables=50 columns=589 max_columns=31 cases={count} status=passed")
+    assert count == 292, "incomplete current native storage matrix"
+    print(f"schema-contract backend={args.backend} baseline=R10.1+R10.3 tables=50 columns=595 max_columns=31 cases={count} status=passed")
     return 0

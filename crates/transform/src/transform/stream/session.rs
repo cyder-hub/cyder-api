@@ -25,8 +25,17 @@ pub(in crate::transform) fn try_append_tool_arguments(buffer: &mut String, delta
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::transform) enum ChatBlockKind {
+    Text,
+    Reasoning,
+    Tool,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct AnthropicSessionState {
+    pub(in crate::transform) chat_block_indices: HashMap<(ChatBlockKind, u32), u32>,
+    pub(in crate::transform) clinepass_next_block_index: u32,
     pub(in crate::transform) message_started: bool,
     pub(in crate::transform) source_message_started: bool,
     pub(in crate::transform) source_message_stopped: bool,
@@ -99,10 +108,14 @@ pub struct ResponsesSessionState {
     pub(in crate::transform) current_item_role: Option<UnifiedRole>,
     pub(in crate::transform) output_item_ids: HashMap<u32, String>,
     pub(in crate::transform) output_text: String,
+    pub(in crate::transform) output_text_parts: BTreeMap<u32, String>,
     pub(in crate::transform) reasoning_item_ids: HashMap<u32, String>,
     pub(in crate::transform) reasoning_summaries: HashMap<u32, String>,
     pub(in crate::transform) active_tool_calls: HashMap<u32, responses::FunctionCall>,
     pub(in crate::transform) completed_output: BTreeMap<u32, responses::ItemField>,
+    pub(in crate::transform) chat_reasoning_output_indices: HashMap<u32, u32>,
+    pub(in crate::transform) chat_text_part_indices: HashMap<u32, u32>,
+    pub(in crate::transform) chat_tool_output_indices: HashMap<u32, u32>,
     pub(in crate::transform) source_created_seen: bool,
     pub(in crate::transform) source_response_id: Option<String>,
     pub(in crate::transform) source_response_model: Option<String>,
@@ -118,10 +131,12 @@ pub struct ResponsesSessionState {
     pub(in crate::transform) source_refusal_text: HashMap<String, String>,
     pub(in crate::transform) source_reasoning_text: HashMap<(String, u32), String>,
     pub(in crate::transform) source_tool_arguments: HashMap<String, String>,
+    pub(in crate::transform) source_custom_tools: BTreeMap<u32, super::deepseek::CustomToolState>,
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct SessionContext {
+    source_channel_api: Option<cyder_domain::channel::ChannelApiIdentity>,
     stream_id: Option<Arc<str>>,
     stream_model: Option<Arc<str>>,
     openai_reasoning_seen: bool,
@@ -146,6 +161,13 @@ pub struct SessionContext {
 }
 
 impl SessionContext {
+    pub(in crate::transform) fn set_source_channel_api(
+        &mut self,
+        identity: cyder_domain::channel::ChannelApiIdentity,
+    ) {
+        self.source_channel_api = Some(identity);
+    }
+
     pub(in crate::transform) fn semantic_snapshot(&mut self) -> Self {
         let diagnostics = std::mem::take(&mut self.diagnostics);
         let original_events = std::mem::take(&mut self.original_events);
@@ -878,6 +900,13 @@ impl<'a> StreamTransformContext<'a> {
 
     pub(in crate::transform) fn responses(&self) -> &ResponsesSessionState {
         &self.session.responses
+    }
+
+    pub(in crate::transform) fn is_deepseek_messages_source(&self) -> bool {
+        self.session.source_channel_api.is_some_and(|identity| {
+            identity.channel_type == cyder_domain::channel::ChannelType::Deepseek
+                && identity.api_id == cyder_domain::channel::ChannelApiId::Messages
+        })
     }
 
     pub(in crate::transform) fn responses_mut(&mut self) -> &mut ResponsesSessionState {

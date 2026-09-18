@@ -22,6 +22,7 @@ use crate::service::{
 
 fn provider(channel_type: ChannelType) -> CacheProvider {
     let root = KnownApiRootConfig {
+        generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(channel_type),
         base_url_override: Some("https://upstream.example/base".to_string()),
         use_proxy: false,
     };
@@ -29,7 +30,12 @@ fn provider(channel_type: ChannelType) -> CacheProvider {
         ChannelType::Openai => ChannelConfig::Openai(root),
         ChannelType::Anthropic => ChannelConfig::Anthropic(root),
         ChannelType::Gemini => ChannelConfig::Gemini(root),
+        ChannelType::Deepseek => ChannelConfig::Deepseek(root),
+        ChannelType::Clinepass => ChannelConfig::Clinepass(root),
         ChannelType::OpenaiCompatible => ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                cyder_domain::channel::ChannelType::OpenaiCompatible,
+            ),
             base_url: "https://upstream.example/base".to_string(),
             use_proxy: false,
         }),
@@ -85,7 +91,13 @@ fn target(
     variants: &[CatalogRequestPatchVariant],
 ) -> ExecutionTarget {
     let provider = provider(channel_type);
-    let model = model();
+    let mut model = model();
+    let upstream_model = if channel_type == ChannelType::Clinepass {
+        "cline-pass/test-model"
+    } else {
+        "upstream-model"
+    };
+    model.real_model_name = Some(upstream_model.into());
     let credentials = [credential()];
     let transform_context =
         cyder_transform::TransformContext::new(Arc::new(cyder_domain::id::IdGenerator::new(0)));
@@ -98,7 +110,7 @@ fn target(
         downstream_protocol,
         operation: RequestOperation::Generation,
         request_body: Some(body),
-        upstream_model: "upstream-model",
+        upstream_model,
         is_stream,
         transform_context: &transform_context,
     })
@@ -327,5 +339,50 @@ fn final_typed_wire_payload_counts_each_image_occurrence_without_deduplication()
             materialized_input_image_count(protocol, &json!({})).unwrap(),
             0
         );
+    }
+}
+
+#[tokio::test]
+async fn dedicated_channel_profiles_follow_the_frozen_materialized_api_in_both_modes() {
+    for (channel, downstream, expected) in [
+        (
+            ChannelType::Deepseek,
+            DownstreamProtocol::Openai,
+            UsageProducerProfile::DeepseekChatGeneration,
+        ),
+        (
+            ChannelType::Deepseek,
+            DownstreamProtocol::Responses,
+            UsageProducerProfile::DeepseekResponsesGeneration,
+        ),
+        (
+            ChannelType::Deepseek,
+            DownstreamProtocol::Anthropic,
+            UsageProducerProfile::DeepseekMessagesGeneration,
+        ),
+        (
+            ChannelType::Clinepass,
+            DownstreamProtocol::Openai,
+            UsageProducerProfile::ClinepassChatGeneration,
+        ),
+    ] {
+        for stream in [false, true] {
+            let body = downstream_body(downstream, stream);
+            let target = target(channel, downstream, &body, stream, &[]);
+            let request = materialize_generation_request(&target, stream, &original_headers())
+                .await
+                .unwrap();
+            assert_eq!(request.usage_profile, expected);
+            assert_eq!(
+                request.channel_target.identity(),
+                target.channel_api.identity()
+            );
+            assert_eq!(request.input_image_count, 0);
+            let materialized: Value = serde_json::from_slice(&request.final_body).unwrap();
+            assert_eq!(materialized["stream"], stream);
+            if channel == ChannelType::Clinepass {
+                assert_eq!(materialized["model"], "cline-pass/test-model");
+            }
+        }
     }
 }

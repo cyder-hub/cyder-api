@@ -151,7 +151,9 @@ export type AvailabilityChannelType =
   | "OPENAI_COMPATIBLE"
   | "RESPONSES_COMPATIBLE"
   | "ANTHROPIC_COMPATIBLE"
-  | "GEMINI_COMPATIBLE";
+  | "GEMINI_COMPATIBLE"
+  | "DEEPSEEK"
+  | "CLINEPASS";
 
 export interface AvailabilityChannelApi {
   identity: {

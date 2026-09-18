@@ -40,13 +40,17 @@ fn catalog_backend_selection_is_explicit_about_redis_fallback() {
 }
 
 #[test]
-fn catalog_cache_namespace_reads_only_r101_and_explicitly_retires_r53() {
-    assert_eq!(super::CATALOG_CACHE_SCHEMA_PREFIX, "r101:");
+fn catalog_cache_namespace_reads_only_r103_and_retires_pre_policy_entries() {
+    assert_eq!(super::CATALOG_CACHE_SCHEMA_PREFIX, "r103:");
+    assert!(
+        super::RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r101:"),
+        "pre-policy bincode entries must remain cleanup-only"
+    );
     assert!(
         super::RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r53:"),
         "the old r53 namespace must be cleanup-only"
     );
-    assert!(!super::RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r101:"));
+    assert!(!super::RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r103:"));
 }
 
 async fn seed_model(database: &TestDatabase) -> i64 {
@@ -59,6 +63,9 @@ async fn seed_model(database: &TestDatabase) -> i64 {
             channel_type: ChannelType::Openai,
             config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    cyder_domain::channel::ChannelType::Openai,
+                ),
                 base_url_override: Some("https://catalog.example.com/v1".to_string()),
                 use_proxy: false,
             }),

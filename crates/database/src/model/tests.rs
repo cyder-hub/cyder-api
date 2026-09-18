@@ -43,7 +43,7 @@ async fn seed_provider(database: &DatabaseRuntime, provider_id: i64) {
             updated_at: 1,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )

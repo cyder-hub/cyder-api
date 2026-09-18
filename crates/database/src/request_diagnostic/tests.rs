@@ -1,16 +1,16 @@
 use cyder_domain::request_evidence::{
-    DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2, DiagnosticCollectorV4, DiagnosticTimelineError,
-    DiagnosticTimelineV2, RequestRecordId,
+    DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V3, DiagnosticCollectorV5, DiagnosticTimelineError,
+    DiagnosticTimelineV3, RequestRecordId,
 };
 
 use super::*;
 
-fn timeline() -> DiagnosticTimelineV2 {
+fn timeline() -> DiagnosticTimelineV3 {
     let request_id =
         RequestRecordId::parse("6bd3c9a0-b5cb-4375-b5e8-b44eddb8bc5c").expect("request id");
-    let events = DiagnosticCollectorV4::full_contract_for_test(request_id.clone(), "safe.target")
+    let events = DiagnosticCollectorV5::full_contract_for_test(request_id.clone(), "safe.target")
         .into_events();
-    DiagnosticTimelineV2::from_final_events(request_id, events).expect("Timeline")
+    DiagnosticTimelineV3::from_final_events(request_id, events).expect("Timeline")
 }
 
 #[test]
@@ -20,7 +20,7 @@ fn final_timeline_maps_to_one_payload_and_bounded_deterministic_projections() {
     assert_eq!(mapped.timeline.request_record_id, 7);
     assert_eq!(
         mapped.timeline.payload_schema_version,
-        i32::try_from(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V2).unwrap()
+        i32::try_from(DIAGNOSTIC_TIMELINE_SCHEMA_VERSION_V3).unwrap()
     );
     assert_eq!(
         mapped.timeline.timeline_payload,
@@ -42,7 +42,7 @@ fn row_decode_requires_a_known_schema_and_canonical_payload() {
     let timeline = timeline();
     let row = RequestDiagnosticRow {
         request_record_id: 7,
-        payload_schema_version: 2,
+        payload_schema_version: 3,
         timeline_payload: timeline.canonical_payload().to_string(),
     };
     assert_eq!(
@@ -50,7 +50,7 @@ fn row_decode_requires_a_known_schema_and_canonical_payload() {
         timeline.digest()
     );
 
-    for schema_version in [1, 3] {
+    for schema_version in [1, 4] {
         let unsupported = RequestDiagnosticRow {
             payload_schema_version: schema_version,
             ..row.clone()

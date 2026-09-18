@@ -72,7 +72,10 @@ pub(super) fn normalize_anthropic_tool_call_ids(data: &mut Value) {
     }
 }
 
-pub(super) fn validate_anthropic_messages(messages: &[Value]) -> Result<(), SourceSemanticError> {
+pub(super) fn validate_anthropic_messages(
+    messages: &[Value],
+    deepseek_thinking_history: bool,
+) -> Result<(), SourceSemanticError> {
     for message in messages {
         let role = message
             .get("role")
@@ -93,6 +96,28 @@ pub(super) fn validate_anthropic_messages(messages: &[Value]) -> Result<(), Sour
         };
         for block in blocks {
             match block.get("type").and_then(Value::as_str) {
+                Some("thinking") if deepseek_thinking_history && role == "assistant" => {
+                    if !block.get("thinking").is_some_and(Value::is_string)
+                        || block.as_object().is_none_or(|object| {
+                            object.keys().any(|key| {
+                                !matches!(key.as_str(), "type" | "thinking" | "signature")
+                            })
+                        })
+                    {
+                        return Err(SourceSemanticError::invalid(
+                            TransformSemanticUnit::ReasoningContent,
+                        ));
+                    }
+                    if block
+                        .get("signature")
+                        .is_some_and(|signature| !signature.is_null())
+                    {
+                        return Err(SourceSemanticError {
+                            semantic_unit: TransformSemanticUnit::ReasoningContent,
+                            reason_code: TransformReasonCode::UnsupportedReasoning,
+                        });
+                    }
+                }
                 Some("text") => {
                     if block.get("text").and_then(Value::as_str).is_none() {
                         return Err(SourceSemanticError::invalid(TransformSemanticUnit::Text));

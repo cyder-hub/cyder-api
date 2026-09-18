@@ -55,10 +55,10 @@ fn build_anthropic_document_block(source: Value, filename: Option<&str>) -> Valu
 fn anthropic_tool_result_content(output: &UnifiedToolResultOutput) -> Value {
     match output {
         UnifiedToolResultOutput::File { filename, file_url } => anthropic_tool_result_content(&UnifiedToolResultOutput::Content { parts: vec![UnifiedToolResultPart::File { filename: filename.clone(), file_url: file_url.clone() }] }),
-        UnifiedToolResultOutput::Image { image_url, file_url } => anthropic_tool_result_content(&UnifiedToolResultOutput::Content { parts: vec![UnifiedToolResultPart::Image { image_url: image_url.clone(), file_url: file_url.clone() }] }),
+        UnifiedToolResultOutput::Image { image_url, file_url } => anthropic_tool_result_content(&UnifiedToolResultOutput::Content { parts: vec![UnifiedToolResultPart::Image { image_url: image_url.clone(), file_url: file_url.clone(), detail: None }] }),
         UnifiedToolResultOutput::Content { parts } if parts.iter().all(|part| !matches!(part, UnifiedToolResultPart::Json { .. })) => Value::Array(parts.iter().map(|part| match part {
             UnifiedToolResultPart::Text { text } => json!({"type":"text","text":text}),
-            UnifiedToolResultPart::Image { image_url, file_url } => build_anthropic_image_url_block(image_url.as_deref().or(file_url.as_deref()).expect("tool image reference is target-validated")),
+            UnifiedToolResultPart::Image { image_url, file_url, .. } => build_anthropic_image_url_block(image_url.as_deref().or(file_url.as_deref()).expect("tool image reference is target-validated")),
             UnifiedToolResultPart::File { filename, file_url } => {
                 let url = file_url.as_deref().expect("tool file reference is target-validated");
                 let source = if let Some(data_url) = crate::transform::media::parse_base64_data_url(url) {
@@ -113,6 +113,7 @@ fn anthropic_tool_content_to_unified(parts: Vec<Value>) -> UnifiedToolResultOutp
                         UnifiedToolResultPart::Image {
                             image_url: Some(url),
                             file_url: None,
+                            detail: None,
                         }
                     } else {
                         UnifiedToolResultPart::File {
@@ -248,7 +249,8 @@ impl From<AnthropicRequestPayload> for UnifiedRequest {
                 AnthropicEffort::Low => UnifiedReasoningEffort::Low,
                 AnthropicEffort::Medium => UnifiedReasoningEffort::Medium,
                 AnthropicEffort::High => UnifiedReasoningEffort::High,
-                AnthropicEffort::Xhigh | AnthropicEffort::Max => UnifiedReasoningEffort::Xhigh,
+                AnthropicEffort::Xhigh => UnifiedReasoningEffort::Xhigh,
+                AnthropicEffort::Max => UnifiedReasoningEffort::Max,
             })
             .or_else(|| {
                 anthropic_req
@@ -309,6 +311,13 @@ impl From<AnthropicRequestPayload> for UnifiedRequest {
 
                 for block in blocks {
                     match block.get("type").and_then(|t| t.as_str()) {
+                        Some("thinking") if role == UnifiedRole::Assistant => {
+                            if let Some(text) = block.get("thinking").and_then(Value::as_str) {
+                                content_parts.push(UnifiedContentPart::Reasoning {
+                                    text: text.to_owned(),
+                                });
+                            }
+                        }
                         Some("text") => {
                             if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
                                 content_parts.push(UnifiedContentPart::Text {
@@ -511,6 +520,16 @@ impl From<AnthropicRequestPayload> for UnifiedRequest {
 
 impl From<UnifiedRequest> for AnthropicRequestPayload {
     fn from(unified_req: UnifiedRequest) -> Self {
+        Self::from_unified_profile(unified_req, false)
+    }
+}
+
+impl AnthropicRequestPayload {
+    pub(crate) fn from_deepseek_unified(unified_req: UnifiedRequest) -> Self {
+        Self::from_unified_profile(unified_req, true)
+    }
+
+    fn from_unified_profile(unified_req: UnifiedRequest, deepseek: bool) -> Self {
         let anthropic_extension = unified_req
             .anthropic_extension()
             .cloned()
@@ -579,7 +598,12 @@ impl From<UnifiedRequest> for AnthropicRequestPayload {
                                 content_blocks.push(json!({ "type": "text", "text": text }));
                             }
                             UnifiedContentPart::Reasoning { text } => {
-                                content_blocks.push(json!({ "type": "text", "text": text }));
+                                if deepseek && msg.role == UnifiedRole::Assistant {
+                                    content_blocks
+                                        .push(json!({ "type": "thinking", "thinking": text }));
+                                } else {
+                                    content_blocks.push(json!({ "type": "text", "text": text }));
+                                }
                             }
                             UnifiedContentPart::ImageUrl { url, detail } => {
                                 let _ = detail;
@@ -716,6 +740,7 @@ impl From<UnifiedRequest> for AnthropicRequestPayload {
                     UnifiedReasoningEffort::Medium => AnthropicEffort::Medium,
                     UnifiedReasoningEffort::High => AnthropicEffort::High,
                     UnifiedReasoningEffort::Xhigh => AnthropicEffort::Xhigh,
+                    UnifiedReasoningEffort::Max => AnthropicEffort::Max,
                 };
                 (
                     Some(AnthropicThinkingConfig {

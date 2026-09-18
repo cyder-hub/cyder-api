@@ -36,8 +36,7 @@ use {
         },
         provider::ProviderCredentialSummary,
         request_evidence::{
-            ChannelApiSelectionReason, EvidenceEnvelopeV15, LogicalModelSnapshot, RequestRecord,
-            SelectedChannelApiSnapshot,
+            EvidenceEnvelopeV16, LogicalModelSnapshot, RequestRecord, SelectedChannelApiSnapshot,
         },
     },
 };
@@ -55,7 +54,7 @@ use super::create_manager_router;
 const START: i64 = 1_700_500_000_000;
 const END: i64 = START + 60_000;
 
-fn envelope(record: RequestRecord) -> EvidenceEnvelopeV15 {
+fn envelope(record: RequestRecord) -> EvidenceEnvelopeV16 {
     terminal_envelope_fixture(record)
         .expect("end-to-end request facts should form a valid V15 envelope")
 }
@@ -81,9 +80,9 @@ fn reselect_for_cross_protocol(input: &mut cyder_domain::request_evidence::Reque
     let selected = target.channel_api.as_ref().unwrap();
     let credential = credential_summary(selected);
     target.channel_api = Some(
-        SelectedChannelApiSnapshot::try_new(
+        SelectedChannelApiSnapshot::current_for_test(
             selected.identity(),
-            ChannelApiSelectionReason::LowestLoss,
+            input.downstream_protocol,
             credential.as_ref(),
             selected.request_patch().cloned(),
         )
@@ -96,7 +95,7 @@ fn protocol_envelope(
     downstream: DownstreamProtocol,
     streaming: bool,
     patch_identity: Option<(i64, i64)>,
-) -> EvidenceEnvelopeV15 {
+) -> EvidenceEnvelopeV16 {
     let request_id = format!("75c50000-0000-4000-8000-{ordinal:012x}");
     let mut record = success_record_fixture(&request_id, START + i64::from(ordinal) * 1_000)
         .into_input_for_test();
@@ -131,7 +130,6 @@ fn protocol_envelope(
             .expect("fixture selected Channel API should exist");
         let identity = selected.identity();
         let credential = credential_summary(selected);
-        let selection_reason = selected.selection_reason();
         let variant = cyder_domain::request_patch::CatalogRequestPatchVariant {
             id: patch_variant_id,
             version_id: patch_version_id,
@@ -168,9 +166,9 @@ fn protocol_envelope(
         )
         .expect("suffix fixture Patch snapshot should be valid");
         target.channel_api = Some(
-            SelectedChannelApiSnapshot::try_new(
+            SelectedChannelApiSnapshot::current_for_test(
                 identity,
-                selection_reason,
+                record.downstream_protocol,
                 credential.as_ref(),
                 Some(patch),
             )
@@ -180,7 +178,7 @@ fn protocol_envelope(
     envelope(RequestRecord::try_new(record).unwrap())
 }
 
-fn error_envelope() -> EvidenceEnvelopeV15 {
+fn error_envelope() -> EvidenceEnvelopeV16 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000005", START + 5_000)
         .into_input_for_test();
     record.upstream_outcome = UpstreamOutcome::Failed;
@@ -201,7 +199,7 @@ fn error_envelope() -> EvidenceEnvelopeV15 {
     envelope(RequestRecord::try_new(record).unwrap())
 }
 
-fn cancelled_envelope() -> EvidenceEnvelopeV15 {
+fn cancelled_envelope() -> EvidenceEnvelopeV16 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000006", START + 6_000)
         .into_input_for_test();
     record.stream_mode = RequestStreamMode::Streaming;
@@ -224,7 +222,7 @@ fn cancelled_envelope() -> EvidenceEnvelopeV15 {
     envelope(RequestRecord::try_new(record).unwrap())
 }
 
-fn not_billable_envelope() -> EvidenceEnvelopeV15 {
+fn not_billable_envelope() -> EvidenceEnvelopeV16 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000008", START + 8_000)
         .into_input_for_test();
     record.operation = RequestOperation::CountTokens;
@@ -260,9 +258,9 @@ fn not_billable_envelope() -> EvidenceEnvelopeV15 {
     })
     .unwrap();
     target.channel_api = Some(
-        SelectedChannelApiSnapshot::try_new(
+        SelectedChannelApiSnapshot::current_for_test(
             identity,
-            ChannelApiSelectionReason::ProtocolMatch,
+            record.downstream_protocol,
             Some(&ProviderCredentialSummary {
                 id: 511,
                 provider_id: 211,

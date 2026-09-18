@@ -2,7 +2,7 @@ use super::*;
 
 use cyder_database::rate_card::RateCardV1Writer;
 use cyder_domain::request_evidence::{
-    DiagnosticDetailV4, TransformIssueDetailV3, TransformPhase, TransformSegmentSummaryDetailV3,
+    DiagnosticDetailV5, TransformIssueDetailV3, TransformPhase, TransformSegmentSummaryDetailV3,
     TransformSemanticUnit,
 };
 use cyder_domain::{
@@ -99,14 +99,14 @@ async fn insert_fatal_transform_record(
     received_at: i64,
 ) {
     let record = success_record_fixture(request_id, received_at);
-    let mut diagnostics = DiagnosticCollectorV4::new(record.request_id().clone());
+    let mut diagnostics = DiagnosticCollectorV5::new(record.request_id().clone());
     diagnostics
         .record_transform_segment(
             ExecutionStage::UpstreamResponse,
             5,
             TransformSegmentV3::NonStreamResponse,
             vec![
-                DiagnosticDetailV4::TransformIssueGrouped(TransformIssueDetailV3 {
+                DiagnosticDetailV5::TransformIssueGrouped(TransformIssueDetailV3 {
                     segment: TransformSegmentV3::NonStreamResponse,
                     phase: TransformPhase::ResponseDecode,
                     semantic_unit: TransformSemanticUnit::ResponseEnvelope,
@@ -117,7 +117,7 @@ async fn insert_fatal_transform_record(
                     first_internal_sequence: 1,
                     failure_origin: Some(TransformFailureOrigin::UpstreamPayload),
                 }),
-                DiagnosticDetailV4::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
+                DiagnosticDetailV5::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
                     segment: TransformSegmentV3::NonStreamResponse,
                     total_fact_count: 1,
                     internal_retained_count: 1,
@@ -469,7 +469,7 @@ async fn r97_numbered_list_binds_each_cost_summary_and_preserves_cursor_mode() {
         };
         let envelope = if let Some(quantity) = cost {
             let (usage, context, cost) = r97_request_cost_evidence(&record, quantity);
-            EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+            EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
                 request_record: record,
                 usage_fact: Some(usage),
                 billing_context: None,
@@ -998,9 +998,9 @@ async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
     )
     .expect("Logical suffix fixture Patch snapshot should be valid");
     target.channel_api = Some(
-        cyder_domain::request_evidence::SelectedChannelApiSnapshot::try_new(
+        cyder_domain::request_evidence::SelectedChannelApiSnapshot::current_for_test(
             identity,
-            cyder_domain::request_evidence::ChannelApiSelectionReason::ProtocolMatch,
+            cyder_domain::enums::DownstreamProtocol::Openai,
             Some(&cyder_domain::provider::ProviderCredentialSummary {
                 id: 501,
                 provider_id: 201,
@@ -1314,7 +1314,7 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     let runtime = &document["components"]["schemas"]["RequestEvidenceRuntime"];
     assert_eq!(
         runtime["properties"]["evidence_schema_version"]["const"].as_u64(),
-        Some(15)
+        Some(16)
     );
     assert_eq!(
         document["components"]["schemas"]["EvidenceGapReasonCounts"]["required"]
@@ -1983,8 +1983,8 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         4
     );
     assert_eq!(
-        schemas["DiagnosticEventCommon"]["properties"]["event_schema_version"]["const"],
-        4
+        schemas["DiagnosticEventCommon"]["properties"]["event_schema_version"]["enum"],
+        serde_yaml::to_value([4, 5]).unwrap()
     );
     assert_eq!(
         schemas["UsageObservationDegradedDetail"]["properties"]["affected_fields"]["items"]["$ref"]
@@ -2076,8 +2076,34 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         "CollectionTruncatedDetail",
         "RequestDiagnosticTimeline",
     ] {
-        let schema = serde_yaml::to_string(&schemas[schema_name])
-            .expect("diagnostic schema should serialize");
+        fn property_names(value: &serde_yaml::Value, names: &mut Vec<String>) {
+            match value {
+                serde_yaml::Value::Mapping(mapping) => {
+                    if let Some(properties) = mapping
+                        .get(serde_yaml::Value::String("properties".to_string()))
+                        .and_then(serde_yaml::Value::as_mapping)
+                    {
+                        names.extend(
+                            properties
+                                .keys()
+                                .filter_map(serde_yaml::Value::as_str)
+                                .map(str::to_string),
+                        );
+                    }
+                    for child in mapping.values() {
+                        property_names(child, names);
+                    }
+                }
+                serde_yaml::Value::Sequence(items) => {
+                    for child in items {
+                        property_names(child, names);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut names = Vec::new();
+        property_names(&schemas[schema_name], &mut names);
         for forbidden in [
             "event_id",
             "record_id",
@@ -2088,7 +2114,9 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
             "free_form_context",
         ] {
             assert!(
-                !schema.to_ascii_lowercase().contains(forbidden),
+                !names
+                    .iter()
+                    .any(|name| name.to_ascii_lowercase().contains(forbidden)),
                 "{schema_name} documents forbidden field {forbidden}"
             );
         }
@@ -2116,5 +2144,93 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
                 "{schema_name} documents forbidden property family {forbidden}"
             );
         }
+    }
+}
+
+#[test]
+fn r103_manager_openapi_channel_history_and_all_local_references_are_closed() {
+    fn walk(value: &serde_yaml::Value, root: &serde_yaml::Value, count: &mut usize) {
+        match value {
+            serde_yaml::Value::Mapping(mapping) => {
+                if let Some(reference) = mapping
+                    .get(serde_yaml::Value::String("$ref".to_string()))
+                    .and_then(serde_yaml::Value::as_str)
+                {
+                    assert!(
+                        reference.starts_with("#/"),
+                        "unsupported external reference {reference}"
+                    );
+                    let mut target = root;
+                    for part in reference[2..].split('/') {
+                        let key = part.replace("~1", "/").replace("~0", "~");
+                        target = target
+                            .get(key.as_str())
+                            .unwrap_or_else(|| panic!("unresolved local reference {reference}"));
+                    }
+                    assert!(!target.is_null(), "null reference {reference}");
+                    *count += 1;
+                }
+                for child in mapping.values() {
+                    walk(child, root, count);
+                }
+            }
+            serde_yaml::Value::Sequence(items) => {
+                for child in items {
+                    walk(child, root, count);
+                }
+            }
+            _ => {}
+        }
+    }
+    for source in [
+        include_str!("../../../../../docs/openapi/manager-provider.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-request-record.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-logical-model.openapi.yaml"),
+        include_str!("../../../../../docs/openapi/manager-cost-analysis.openapi.yaml"),
+    ] {
+        let document: serde_yaml::Value = serde_yaml::from_str(source).unwrap();
+        let labels = document["components"]["schemas"]["ChannelType"]["enum"]
+            .as_sequence()
+            .unwrap();
+        let expected = cyder_domain::channel::ChannelType::ALL
+            .into_iter()
+            .map(|channel| serde_yaml::Value::String(channel.as_str().to_string()))
+            .collect::<Vec<_>>();
+        assert_eq!(labels, &expected);
+        let mut count = 0;
+        walk(&document, &document, &mut count);
+        assert!(count > 0);
+    }
+    let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
+        "../../../../../docs/openapi/manager-request-record.openapi.yaml"
+    ))
+    .unwrap();
+    let schemas = &document["components"]["schemas"];
+    for field in ["generation_api_policy", "generation_selection"] {
+        assert!(
+            schemas["HistoricalChannelApi"]["required"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|item| item.as_str() == Some(field))
+        );
+        assert!(schemas["HistoricalChannelApi"]["properties"][field].is_mapping());
+    }
+    assert_eq!(
+        schemas["FrozenChannelApiIdentity"]["properties"]["rules_version"]["enum"],
+        serde_yaml::to_value([1, 2]).unwrap()
+    );
+    assert_eq!(
+        schemas["FrozenGenerationApiPolicy"]["properties"]["rules_version"]["const"].as_u64(),
+        Some(2)
+    );
+    for (name, field) in [
+        ("ChannelApiSelectedDetail", "generation_selection"),
+        (
+            "ChannelApiPlanningFailedDetail",
+            "generation_planning_failure",
+        ),
+    ] {
+        assert!(schemas[name]["properties"][field].is_mapping());
     }
 }

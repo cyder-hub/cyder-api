@@ -41,14 +41,14 @@ const CONFIG = {
 };
 
 const CHANNEL_DEFINITION = {
-  config_structure_version: 1,
+  config_structure_version: 2,
   channel_type: "OPENAI",
-  rules_version: 1,
+  rules_version: 2,
   credential_form: "API_KEY",
   config_shape: "KNOWN_API_ROOT",
   default_base_url: "https://api.openai.com/v1",
   allows_base_url_override: true,
-  apis: [],
+  apis: [{ id: "responses", operation: "GENERATION", request_contract: "RESPONSES", is_default_generation: true, supports_streaming: true }],
 };
 
 test("balance form defaults are source-free Bearer and direct HTTP", () => {
@@ -181,7 +181,7 @@ test("provider update preserves omission and emits explicit null or complete rep
     channel_type: "OPENAI",
     channel_config: {
       channel_type: "OPENAI",
-      config: { base_url_override: null, use_proxy: false },
+      config: { base_url_override: null, use_proxy: false, generation_api_policy: { default_api: "responses", disabled_apis: [] } },
     },
   });
   assert.equal(

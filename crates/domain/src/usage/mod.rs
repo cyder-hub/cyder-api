@@ -19,4 +19,4 @@ pub use observation::{
     UsageObservation, UsageObservationIssue, UsageQuantity, UsageValue, checked_difference,
     checked_sum,
 };
-pub use profile::{UsageBillability, UsageOperation, UsageProducerProfile};
+pub use profile::{UsageBillability, UsageOperation, UsageProducerProfile, UsageProfileError};

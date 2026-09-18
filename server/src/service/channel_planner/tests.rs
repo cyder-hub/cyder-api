@@ -17,8 +17,16 @@ use super::*;
 fn provider(channel_type: ChannelType) -> CacheProvider {
     let channel_config = match channel_type {
         ChannelType::Openai => ChannelConfig::Openai(KnownApiRootConfig::default()),
-        ChannelType::Gemini => ChannelConfig::Gemini(KnownApiRootConfig::default()),
+        ChannelType::Deepseek => {
+            ChannelConfig::Deepseek(KnownApiRootConfig::for_channel(ChannelType::Deepseek))
+        }
+        ChannelType::Gemini => ChannelConfig::Gemini(KnownApiRootConfig::for_channel(
+            cyder_domain::channel::ChannelType::Gemini,
+        )),
         ChannelType::OpenaiCompatible => ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                cyder_domain::channel::ChannelType::OpenaiCompatible,
+            ),
             base_url: "https://upstream.example/v1".to_string(),
             use_proxy: false,
         }),
@@ -127,7 +135,7 @@ fn plan(
 }
 
 #[test]
-fn openai_and_gemini_multi_entry_selection_is_semantic_then_protocol_then_default() {
+fn openai_and_gemini_multi_entry_selection_uses_protocol_match_before_instance_default() {
     let openai_body =
         serde_json::json!({"model":"public-model","messages":[{"role":"user","content":"hi"}]});
     let openai = plan(
@@ -177,7 +185,7 @@ fn openai_and_gemini_multi_entry_selection_is_semantic_then_protocol_then_defaul
 }
 
 #[test]
-fn lowest_loss_precedes_same_protocol_and_channel_default() {
+fn sole_legal_protocol_match_carries_the_current_reason() {
     let body = serde_json::json!({
         "model":"public-model",
         "messages":[{"role":"assistant","content":"hi","name":"kept-only-by-native-openai"}]
@@ -193,7 +201,7 @@ fn lowest_loss_precedes_same_protocol_and_channel_default() {
     assert_eq!(plan.identity().api_id, ChannelApiId::ChatCompletions);
     assert_eq!(
         plan.selection_reason(),
-        ChannelApiSelectionReason::OnlyLegalApi
+        ChannelApiSelectionReason::ProtocolMatch
     );
     assert_eq!(plan.counts().eligible_count, 1);
 }
@@ -275,6 +283,7 @@ fn incompatible_or_missing_credentials_fail_before_any_api_is_executable() {
     .unwrap_err();
     assert_eq!(error.failure, ChannelPlanningFailure::CredentialUnavailable);
     assert_eq!(error.counts.compatible_credential_count, 0);
+    assert!(error.generation_planning_failure.is_none());
     assert!(error.trace.iter().any(|candidate| {
         candidate.disposition == ChannelCandidateDisposition::CredentialUnavailable
     }));
@@ -297,6 +306,17 @@ fn malformed_generation_body_has_no_legal_api_before_dispatch() {
             | ChannelPlanningFailure::CriticalSemanticMismatch
     ));
     assert_eq!(error.counts.eligible_count, 0);
+    let proof = error
+        .generation_planning_failure
+        .as_ref()
+        .expect("all rejected generation candidates freeze a failure proof");
+    assert_eq!(proof.candidates().len(), 2);
+    assert_eq!(proof.policy().provider_version_id(), 11);
+    assert!(proof.candidates().iter().all(|candidate| matches!(
+        candidate.disposition,
+        GenerationCandidateDisposition::Excluded { .. }
+    )));
+
     assert!(
         error
             .trace
@@ -457,58 +477,44 @@ fn every_utility_selects_only_its_declared_channel_api_and_rejects_suffixes() {
 
 #[test]
 fn ranker_is_independent_of_candidate_iteration_order() {
-    fn candidate(
-        id: ChannelApiId,
-        contract: ApiRequestContractId,
-        default: bool,
-    ) -> EligibleCandidate {
-        EligibleCandidate {
-            identity: ChannelApiIdentity {
-                channel_type: ChannelType::Openai,
-                api_id: id,
-            },
-            request_contract: contract,
-            loss_level: GenerationLossLevel::Lossless,
-            is_default_generation: default,
-            request_patch: None,
-            generation_assessment: None,
-            generation_summary: None,
-        }
-    }
+    let policy = FrozenGenerationApiPolicy::capture(
+        10,
+        11,
+        ChannelType::Openai,
+        cyder_domain::channel::GenerationApiPolicy::initial(ChannelType::Openai),
+    )
+    .unwrap();
     let first = vec![
-        candidate(
-            ChannelApiId::Responses,
-            ApiRequestContractId::Responses,
-            true,
-        ),
-        candidate(
-            ChannelApiId::ChatCompletions,
-            ApiRequestContractId::ChatCompletions,
-            false,
-        ),
+        GenerationCandidateEvidence {
+            api_id: ChannelApiId::Responses,
+            disposition: GenerationCandidateDisposition::Eligible {
+                loss: GenerationCandidateLoss::Lossless,
+            },
+        },
+        GenerationCandidateEvidence {
+            api_id: ChannelApiId::ChatCompletions,
+            disposition: GenerationCandidateDisposition::Eligible {
+                loss: GenerationCandidateLoss::ControlledMinor,
+            },
+        },
     ];
-    let second = vec![
-        candidate(
-            ChannelApiId::ChatCompletions,
-            ApiRequestContractId::ChatCompletions,
-            false,
-        ),
-        candidate(
-            ChannelApiId::Responses,
-            ApiRequestContractId::Responses,
-            true,
-        ),
-    ];
-    let (first_index, first_reason) = select_candidate(&first, UpstreamProtocol::Gemini).unwrap();
-    let (second_index, second_reason) =
-        select_candidate(&second, UpstreamProtocol::Gemini).unwrap();
-    assert_eq!(first[first_index].identity.api_id, ChannelApiId::Responses);
-    assert_eq!(
-        second[second_index].identity.api_id,
-        ChannelApiId::Responses
-    );
-    assert_eq!(first_reason, ChannelApiSelectionReason::ChannelDefault);
-    assert_eq!(second_reason, ChannelApiSelectionReason::ChannelDefault);
+    let mut second = first.clone();
+    second.reverse();
+    for candidates in [first, second] {
+        let proof = FrozenGenerationSelection::try_new(
+            policy.clone(),
+            20,
+            21,
+            DownstreamProtocol::Openai,
+            candidates,
+        )
+        .unwrap();
+        assert_eq!(proof.selected_api(), ChannelApiId::ChatCompletions);
+        assert_eq!(
+            ChannelApiSelectionReason::from(proof.selection_reason()),
+            ChannelApiSelectionReason::ProtocolMatch
+        );
+    }
 }
 
 #[test]
@@ -527,4 +533,168 @@ fn plan_debug_redacts_request_and_credential_material() {
     assert!(!debug.contains("secret-body-marker"));
     assert!(!debug.contains("ciphertext"));
     assert!(debug.contains("<redacted>"));
+}
+
+#[test]
+fn planner_excludes_disabled_apis_before_assessment_and_freezes_instance_policy() {
+    let mut provider = provider(ChannelType::Openai);
+    provider
+        .channel_config
+        .set_generation_api_policy(
+            cyder_domain::channel::GenerationApiPolicy::try_new(
+                ChannelType::Openai,
+                ChannelApiId::Responses,
+                [ChannelApiId::ChatCompletions],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let model = model();
+    let credentials = [credential(ChannelCredentialForm::ApiKey)];
+    let context = context();
+    let body = serde_json::json!({"model":"public","messages":[{"role":"user","content":"hi"}]});
+    let plan = plan_channel_api(ChannelPlanningInput {
+        provider: &provider,
+        model: &model,
+        credentials: &credentials,
+        request_patch_variants: &[],
+        requested_patch_suffix: None,
+        downstream_protocol: DownstreamProtocol::Openai,
+        operation: RequestOperation::Generation,
+        request_body: Some(&body),
+        upstream_model: "upstream-model",
+        is_stream: false,
+        transform_context: &context,
+    })
+    .unwrap();
+    assert_eq!(plan.identity().api_id, ChannelApiId::Responses);
+    assert_eq!(
+        plan.selection_reason(),
+        ChannelApiSelectionReason::InstanceDefault
+    );
+    let disabled = plan
+        .trace()
+        .iter()
+        .find(|candidate| candidate.api.api_id == ChannelApiId::ChatCompletions)
+        .unwrap();
+    assert_eq!(disabled.disposition, ChannelCandidateDisposition::Disabled);
+    assert_eq!(disabled.loss_level, None);
+    let frozen = plan.generation_selection().unwrap().clone();
+    assert_eq!(frozen.policy().provider_version_id(), 11);
+    assert_eq!(frozen.candidates().len(), 2);
+    provider.version_id = 12;
+    provider
+        .channel_config
+        .set_generation_api_policy(cyder_domain::channel::GenerationApiPolicy::initial(
+            ChannelType::Openai,
+        ))
+        .unwrap();
+    assert_eq!(plan.generation_selection().unwrap(), &frozen);
+    assert!(
+        frozen
+            .policy()
+            .policy()
+            .disabled_apis()
+            .contains(&ChannelApiId::ChatCompletions)
+    );
+}
+
+#[test]
+fn planner_uses_configured_default_for_a_protocol_without_a_matching_api() {
+    let mut provider = provider(ChannelType::Openai);
+    provider
+        .channel_config
+        .set_generation_api_policy(
+            cyder_domain::channel::GenerationApiPolicy::try_new(
+                ChannelType::Openai,
+                ChannelApiId::ChatCompletions,
+                [],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let model = model();
+    let credentials = [credential(ChannelCredentialForm::ApiKey)];
+    let context = context();
+    let body = serde_json::json!({"model":"public","max_tokens":128,"messages":[{"role":"user","content":"hi"}]});
+    let plan = plan_channel_api(ChannelPlanningInput {
+        provider: &provider,
+        model: &model,
+        credentials: &credentials,
+        request_patch_variants: &[],
+        requested_patch_suffix: None,
+        downstream_protocol: DownstreamProtocol::Anthropic,
+        operation: RequestOperation::Generation,
+        request_body: Some(&body),
+        upstream_model: "upstream-model",
+        is_stream: false,
+        transform_context: &context,
+    })
+    .unwrap();
+    assert_eq!(plan.identity().api_id, ChannelApiId::ChatCompletions);
+    assert_eq!(
+        plan.selection_reason(),
+        ChannelApiSelectionReason::InstanceDefault
+    );
+    assert_eq!(
+        plan.generation_selection()
+            .unwrap()
+            .policy()
+            .policy()
+            .default_api(),
+        ChannelApiId::ChatCompletions
+    );
+}
+
+#[test]
+fn planner_uses_remaining_loss_and_explicit_priority_after_default_patch_exclusion() {
+    let source = DownstreamProtocol::Gemini;
+    let body = serde_json::json!({"contents":[{"parts":[{"text":"hi"}]}]});
+    let mut messages = patch_variant(1, RequestPatchPlacement::Header, "x-fixture", "\"kept\"");
+    messages.request_contract = ApiRequestContractId::AnthropicMessages;
+    messages.suffix = Some("remaining".into());
+    let mut responses = messages.clone();
+    responses.id = 2;
+    responses.version_id = 102;
+    responses.request_contract = ApiRequestContractId::Responses;
+    for rule in &mut responses.rules {
+        rule.variant_id = responses.id;
+        rule.version_id = responses.version_id;
+    }
+    for variants in [
+        vec![messages.clone()],
+        vec![responses.clone(), messages.clone()],
+        vec![messages, responses],
+    ] {
+        let candidate_count = variants.len();
+        let result = plan(
+            ChannelType::Deepseek,
+            source,
+            &body,
+            &variants,
+            Some("remaining"),
+        )
+        .unwrap();
+        assert_eq!(
+            result.identity().api_id,
+            if candidate_count == 1 {
+                ChannelApiId::Messages
+            } else {
+                ChannelApiId::Responses
+            }
+        );
+        assert_eq!(
+            result.selection_reason(),
+            if candidate_count == 1 {
+                ChannelApiSelectionReason::RemainingLowestLoss
+            } else {
+                ChannelApiSelectionReason::RemainingPriority
+            }
+        );
+        assert_eq!(result.generation_selection().unwrap().candidates().len(), 3);
+        assert_eq!(result.counts().total_count, 3);
+        assert!(result.trace().iter().any(|candidate| candidate.api.api_id
+            == ChannelApiId::ChatCompletions
+            && candidate.disposition == ChannelCandidateDisposition::InvalidPatch));
+    }
 }

@@ -1,7 +1,7 @@
 //! Independent current evidence. Historical envelopes cannot enter this contract.
 
 use super::{
-    ArtifactInitialManifestV4, BillingContextSnapshot, DiagnosticEventV4, DiagnosticTimelineV2,
+    ArtifactInitialManifestV4, BillingContextSnapshot, DiagnosticEventV5, DiagnosticTimelineV3,
     RequestRecord, RequestRecordId,
 };
 use crate::{
@@ -25,11 +25,11 @@ pub use validation::{
     build_initial_cost_fact, build_terminal_credit_settlement, rating_request_outcome,
 };
 
-pub const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V15: u32 = 15;
+pub const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16: u32 = 16;
 
 /// Mutable construction input only. Admission revalidates all cross-fact ownership.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EvidenceEnvelopeV15Input {
+pub struct EvidenceEnvelopeV16Input {
     pub request_record: RequestRecord,
     pub usage_fact: Option<UsageFact>,
     pub billing_context: Option<BillingContextSnapshot>,
@@ -37,13 +37,13 @@ pub struct EvidenceEnvelopeV15Input {
     pub initial_cost_fact: Option<CostFactDraft>,
     pub usd_initial_capture: Option<UsdInitialCapture>,
     pub terminal_credit: Option<TerminalCreditSettlementDraft>,
-    pub diagnostic_events: Vec<DiagnosticEventV4>,
+    pub diagnostic_events: Vec<DiagnosticEventV5>,
     pub artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
 }
 
 /// Process-local immutable payload. No deserializer or historical adapter exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EvidenceEnvelopeV15 {
+pub struct EvidenceEnvelopeV16 {
     request_record: RequestRecord,
     usage_fact: Option<UsageFact>,
     billing_context: Option<BillingContextSnapshot>,
@@ -51,7 +51,7 @@ pub struct EvidenceEnvelopeV15 {
     initial_cost_fact: Option<CostFactDraft>,
     usd_initial_capture: Option<UsdInitialCapture>,
     terminal_credit: Option<TerminalCreditSettlementDraft>,
-    diagnostic_timeline: DiagnosticTimelineV2,
+    diagnostic_timeline: DiagnosticTimelineV3,
     artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
     canonical_size_bytes: usize,
     content_sha256: String,
@@ -59,6 +59,10 @@ pub struct EvidenceEnvelopeV15 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum EvidenceEnvelopeValidationError {
+    #[error(
+        "current evidence requires current channel rules and valid frozen instance policy/selection"
+    )]
+    GenerationSelectionInvalid,
     #[error("current evidence UsageFact does not match actual dispatch/profile")]
     UsageFactInvalid,
     #[error("current evidence BillingContext does not match frozen dispatch facts")]
@@ -81,12 +85,13 @@ pub enum EvidenceEnvelopeValidationError {
     CanonicalEncodingFailed,
 }
 
-impl EvidenceEnvelopeV15 {
+impl EvidenceEnvelopeV16 {
     pub fn try_new(
-        input: EvidenceEnvelopeV15Input,
+        input: EvidenceEnvelopeV16Input,
     ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        validation::validate_generation_selection(&input.request_record)?;
         validation::validate_financial_parts(&input)?;
-        let diagnostic_timeline = DiagnosticTimelineV2::from_final_events(
+        let diagnostic_timeline = DiagnosticTimelineV3::from_final_events(
             input.request_record.request_id().clone(),
             input.diagnostic_events,
         )
@@ -119,7 +124,7 @@ impl EvidenceEnvelopeV15 {
         self.request_record.request_id()
     }
     pub const fn schema_version(&self) -> u32 {
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V15
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V16
     }
     pub fn request_record(&self) -> &RequestRecord {
         &self.request_record
@@ -150,10 +155,10 @@ impl EvidenceEnvelopeV15 {
     pub fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
         self.terminal_credit.as_ref().map(|draft| &draft.projection)
     }
-    pub fn diagnostic_events(&self) -> &[DiagnosticEventV4] {
+    pub fn diagnostic_events(&self) -> &[DiagnosticEventV5] {
         self.diagnostic_timeline.events()
     }
-    pub fn diagnostic_timeline(&self) -> &DiagnosticTimelineV2 {
+    pub fn diagnostic_timeline(&self) -> &DiagnosticTimelineV3 {
         &self.diagnostic_timeline
     }
     pub fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
@@ -171,7 +176,7 @@ impl EvidenceEnvelopeV15 {
         &self,
         writer: &mut dyn Write,
     ) -> Result<(), EvidenceEnvelopeValidationError> {
-        serde_json::to_writer(writer, &CanonicalEnvelopeV15::from(self))
+        serde_json::to_writer(writer, &CanonicalEnvelopeV16::from(self))
             .map_err(|_| EvidenceEnvelopeValidationError::CanonicalEncodingFailed)
     }
 
@@ -188,13 +193,18 @@ mod sealed {
     pub trait CurrentPayload {}
 }
 
-/// Closed current persistence surface: only validated V15 implements it.
+/// Closed current persistence surface: only validated V16 implements it.
 ///
-/// Frozen V11—V14 remain historical contracts, not current Writer payloads.
+/// Frozen V11—V15 remain historical contracts, not current Writer payloads.
 /// ```compile_fail
 /// use cyder_domain::request_evidence::{EvidenceEnvelopePayload, history::EvidenceEnvelopeV14};
 /// fn admit<P: EvidenceEnvelopePayload>(_: &P) {}
 /// fn reject_old(old: &EvidenceEnvelopeV14) { admit(old); }
+/// ```
+/// ```compile_fail
+/// use cyder_domain::request_evidence::{EvidenceEnvelopePayload, history::EvidenceEnvelopeV15};
+/// fn admit<P: EvidenceEnvelopePayload>(_: &P) {}
+/// fn reject_old(old: &EvidenceEnvelopeV15) { admit(old); }
 /// ```
 /// Callers cannot forge their own implementation to bypass admission.
 /// ```compile_fail
@@ -202,7 +212,7 @@ mod sealed {
 /// struct Forged;
 /// impl EvidenceEnvelopePayload for Forged {
 ///     fn request_id(&self) -> &RequestRecordId { panic!() }
-///     fn schema_version(&self) -> u32 { 15 }
+///     fn schema_version(&self) -> u32 { 16 }
 ///     fn request_record(&self) -> &RequestRecord { panic!() }
 ///     fn usage_fact(&self) -> Option<&UsageFact> { None }
 ///     fn billing_context(&self) -> Option<&BillingContextSnapshot> { None }
@@ -212,8 +222,8 @@ mod sealed {
 ///     fn credit_settlement(&self) -> Option<&CreditSettlementDraft> { None }
 ///     fn credit_transaction(&self) -> Option<&CreditTransactionDraft> { None }
 ///     fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> { None }
-///     fn diagnostic_events(&self) -> &[DiagnosticEventV4] { &[] }
-///     fn diagnostic_timeline(&self) -> &DiagnosticTimelineV2 { panic!() }
+///     fn diagnostic_events(&self) -> &[DiagnosticEventV5] { &[] }
+///     fn diagnostic_timeline(&self) -> &DiagnosticTimelineV3 { panic!() }
 ///     fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] { &[] }
 ///     fn canonical_size_bytes(&self) -> usize { 0 }
 ///     fn content_sha256(&self) -> &str { "forged" }
@@ -232,8 +242,8 @@ pub trait EvidenceEnvelopePayload: sealed::CurrentPayload {
     fn credit_settlement(&self) -> Option<&CreditSettlementDraft>;
     fn credit_transaction(&self) -> Option<&CreditTransactionDraft>;
     fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft>;
-    fn diagnostic_events(&self) -> &[DiagnosticEventV4];
-    fn diagnostic_timeline(&self) -> &DiagnosticTimelineV2;
+    fn diagnostic_events(&self) -> &[DiagnosticEventV5];
+    fn diagnostic_timeline(&self) -> &DiagnosticTimelineV3;
     fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4];
     fn canonical_size_bytes(&self) -> usize;
     fn content_sha256(&self) -> &str;
@@ -243,8 +253,8 @@ pub trait EvidenceEnvelopePayload: sealed::CurrentPayload {
     ) -> Result<(), EvidenceEnvelopeValidationError>;
 }
 
-impl sealed::CurrentPayload for EvidenceEnvelopeV15 {}
-impl EvidenceEnvelopePayload for EvidenceEnvelopeV15 {
+impl sealed::CurrentPayload for EvidenceEnvelopeV16 {}
+impl EvidenceEnvelopePayload for EvidenceEnvelopeV16 {
     fn request_id(&self) -> &RequestRecordId {
         self.request_id()
     }
@@ -278,10 +288,10 @@ impl EvidenceEnvelopePayload for EvidenceEnvelopeV15 {
     fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
         self.credit_balance_projection()
     }
-    fn diagnostic_events(&self) -> &[DiagnosticEventV4] {
+    fn diagnostic_events(&self) -> &[DiagnosticEventV5] {
         self.diagnostic_events()
     }
-    fn diagnostic_timeline(&self) -> &DiagnosticTimelineV2 {
+    fn diagnostic_timeline(&self) -> &DiagnosticTimelineV3 {
         self.diagnostic_timeline()
     }
     fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
@@ -301,9 +311,9 @@ impl EvidenceEnvelopePayload for EvidenceEnvelopeV15 {
     }
 }
 
-// Explicit declaration order is the V15 canonical contract, independent of V14.
+// Explicit declaration order is the V16 canonical contract, independent of V15.
 #[derive(Serialize)]
-struct CanonicalEnvelopeV15<'a> {
+struct CanonicalEnvelopeV16<'a> {
     schema_version: u32,
     request_id: &'a RequestRecordId,
     request_record: &'a RequestRecord,
@@ -320,8 +330,8 @@ struct CanonicalEnvelopeV15<'a> {
     diagnostic_timeline_digest: String,
     artifact_initial_manifests: &'a [ArtifactInitialManifestV4],
 }
-impl<'a> From<&'a EvidenceEnvelopeV15> for CanonicalEnvelopeV15<'a> {
-    fn from(envelope: &'a EvidenceEnvelopeV15) -> Self {
+impl<'a> From<&'a EvidenceEnvelopeV16> for CanonicalEnvelopeV16<'a> {
+    fn from(envelope: &'a EvidenceEnvelopeV16) -> Self {
         Self {
             schema_version: envelope.schema_version(),
             request_id: envelope.request_id(),

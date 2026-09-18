@@ -1099,7 +1099,8 @@
     },
     "backendStatus": {
       "itemError": "Runtime state 后端读取失败：{error}"
-    }
+    },
+    "apiDisabled": "API 已禁用"
   },
   "app": {
     "header": "AI网关管理器",
@@ -1665,7 +1666,9 @@
         "occurrenceCount": "出现次数",
         "firstInternalSequence": "首次内部序号",
         "failureOrigin": "失败来源",
-        "affectedFields": "受影响的用量字段"
+        "affectedFields": "受影响的用量字段",
+        "defaultApi": "默认对话 API",
+        "disabledApis": "禁用对话 API"
       },
       "enum": {
         "CHANNEL_API": "通道 API",
@@ -1876,7 +1879,18 @@
         "USAGE_COMPONENT_CONFLICT": "用量组件冲突",
         "USAGE_SNAPSHOT_REGRESSED": "用量快照回退",
         "USAGE_OVERFLOW": "用量溢出",
-        "STREAM_EVENT_TYPE_MISMATCH": "流事件类型不匹配"
+        "STREAM_EVENT_TYPE_MISMATCH": "流事件类型不匹配",
+        "INSTANCE_DEFAULT": "实例默认入口",
+        "REMAINING_LOWEST_LOSS": "剩余入口中语义损失最低",
+        "REMAINING_PRIORITY": "剩余入口的声明优先级",
+        "DEEPSEEK": "DeepSeek",
+        "CLINEPASS": "Cline Pass",
+        "embeddings": "Embeddings",
+        "messages": "Messages",
+        "generate_content": "Generate Content",
+        "count_tokens": "Count Tokens",
+        "openai_embeddings": "OpenAI Embeddings",
+        "rerank": "Rerank"
       },
       "lifecycle": {
         "title": "生命周期",
@@ -3634,7 +3648,9 @@
         "OPENAI_COMPATIBLE": "OpenAI 兼容",
         "RESPONSES_COMPATIBLE": "Responses 兼容",
         "ANTHROPIC_COMPATIBLE": "Anthropic 兼容",
-        "GEMINI_COMPATIBLE": "Gemini 兼容"
+        "GEMINI_COMPATIBLE": "Gemini 兼容",
+        "DEEPSEEK": "DeepSeek",
+        "CLINEPASS": "Cline Pass"
       },
       "apis": {
         "responses": "Responses",
@@ -3653,8 +3669,18 @@
         "PROJECT_REQUIRED": "Google Cloud 项目为必填项。",
         "PROJECT_INVALID": "项目只能使用小写字母、数字和连字符，并以字母或数字开头结尾。",
         "LOCATION_REQUIRED": "Vertex 区域为必填项。",
-        "LOCATION_INVALID": "区域必须是最长 63 字符的小写资源段。"
-      }
+        "LOCATION_INVALID": "区域必须是最长 63 字符的小写资源段。",
+        "DEFAULT_API_INVALID": "请选择本渠道声明的对话 API。",
+        "DEFAULT_API_DISABLED": "默认 API 必须启用。",
+        "DISABLED_API_INVALID": "禁用项必须是本渠道声明的对话 API，且不能重复。",
+        "ALL_APIS_DISABLED": "至少启用一个对话 API。"
+      },
+      "generationPolicy": "对话 API 策略",
+      "defaultApi": "默认对话 API",
+      "policyConflict": "映射后的策略与目标渠道冲突，请明确修正默认入口和 API 开关后保存。",
+      "defaultReset": "原默认入口没有匹配合同，已选择目标渠道的初始默认入口。",
+      "clearedApis": "已清除无对应合同的禁用项：{apis}",
+      "enableApi": "启用 API"
     },
     "quickStart": {
       "labelApiKey": "API Key",

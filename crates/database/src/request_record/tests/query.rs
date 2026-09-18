@@ -1,6 +1,6 @@
 use super::*;
 use cyder_domain::request_evidence::{
-    DiagnosticDetailV4, DiagnosticEventV4, TransformAction, TransformFailureOrigin,
+    DiagnosticDetailV5, DiagnosticEventV5, TransformAction, TransformFailureOrigin,
     TransformIssueDetailV3, TransformOutcomeKind, TransformPhase, TransformProjectionOutcome,
     TransformReasonCode, TransformSegmentSummaryDetailV3, TransformSegmentV3,
     TransformSemanticUnit,
@@ -294,14 +294,14 @@ fn transform_summary(outcome: TransformOutcomeKind) -> TransformSegmentSummaryDe
 fn transform_events(
     request_id: RequestRecordId,
     outcome: TransformOutcomeKind,
-) -> Vec<DiagnosticEventV4> {
-    let mut collector = DiagnosticCollectorV4::new(request_id);
+) -> Vec<DiagnosticEventV5> {
+    let mut collector = DiagnosticCollectorV5::new(request_id);
     let mut details = Vec::new();
     if matches!(
         outcome,
         TransformOutcomeKind::ControlledLossMinor | TransformOutcomeKind::FatalError
     ) {
-        details.push(DiagnosticDetailV4::TransformIssueGrouped(
+        details.push(DiagnosticDetailV5::TransformIssueGrouped(
             TransformIssueDetailV3 {
                 segment: TransformSegmentV3::Request,
                 phase: TransformPhase::RequestEncode,
@@ -320,7 +320,7 @@ fn transform_events(
             },
         ));
     }
-    details.push(DiagnosticDetailV4::TransformSegmentSummarized(
+    details.push(DiagnosticDetailV5::TransformSegmentSummarized(
         transform_summary(outcome),
     ));
     collector
@@ -358,7 +358,7 @@ async fn terminal_transform_projections_drive_filters_and_aggregates() {
         let diagnostics = transform_events(record.request_id().clone(), raw_outcome);
         let mut input = envelope_input(record);
         input.diagnostic_events = diagnostics;
-        let envelope = EvidenceEnvelopeV15::try_new(input).unwrap();
+        let envelope = EvidenceEnvelopeV16::try_new(input).unwrap();
         RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
             .await
             .unwrap();
@@ -419,4 +419,208 @@ async fn postgres_terminal_repository_matches_sqlite_contract() {
         fetched.target.as_ref().map(|target| target.provider.id),
         Some(201)
     );
+    frozen_policy_survives_current_configuration_changes(&database).await;
+}
+
+async fn frozen_policy_survives_current_configuration_changes(database: &TestDatabase) {
+    use crate::provider::ProviderVersionedRepository;
+    use cyder_domain::{
+        channel::{
+            ChannelApiId, ChannelConfig, ChannelType, GenerationApiPolicy, KnownApiRootConfig,
+        },
+        provider::ProviderVersionDraft,
+    };
+    let runtime = database.runtime();
+    let record = success_record("c41cc9e5-12f7-45eb-a020-71a0b742fef2", 1_700_000_000_500);
+    let old_api = record.target().unwrap().channel_api.as_ref().unwrap();
+    let old_policy = old_api.generation_api_policy().unwrap().clone();
+    let old_proof = old_api.generation_selection().unwrap().clone();
+    let before = ProviderVersionedRepository::get(runtime.as_ref(), 201)
+        .await
+        .unwrap();
+    let override_policy = GenerationApiPolicy::try_new(
+        ChannelType::Openai,
+        ChannelApiId::Responses,
+        [ChannelApiId::ChatCompletions],
+    )
+    .unwrap();
+    let config = ChannelConfig::Openai(KnownApiRootConfig {
+        generation_api_policy: override_policy.clone(),
+        ..KnownApiRootConfig::default()
+    });
+    ProviderVersionedRepository::update_provider(
+        runtime.as_ref(),
+        201,
+        before.root.revision,
+        203,
+        2,
+        ProviderVersionDraft {
+            name: before.current.name.clone(),
+            is_enabled: true,
+            credential_selection_mode: before.current.credential_selection_mode.clone(),
+            channel_type: ChannelType::Openai,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: config,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ProviderVersionedRepository::get(runtime.as_ref(), 201)
+            .await
+            .unwrap()
+            .current
+            .channel_config
+            .generation_api_policy(),
+        &override_policy
+    );
+
+    let new_request_id = "c51cc9e5-12f7-45eb-a020-71a0b742fef2";
+    let new_identity = cyder_domain::channel::FrozenChannelApiIdentity::try_new_current(
+        cyder_domain::channel::FrozenChannelApiIdentityInput {
+            provider_id: 201,
+            provider_version_id: 203,
+            model_id: 301,
+            model_version_id: 302,
+            api: cyder_domain::channel::ChannelApiIdentity {
+                channel_type: ChannelType::Openai,
+                api_id: ChannelApiId::Responses,
+            },
+            request_contract: cyder_domain::channel::ApiRequestContractId::Responses,
+            rules_version: cyder_domain::channel::CHANNEL_RULES_VERSION,
+        },
+    )
+    .unwrap();
+    let credential = cyder_domain::provider::ProviderCredentialSummary {
+        id: 501,
+        provider_id: 201,
+        credential_form: cyder_domain::channel::ChannelCredentialForm::ApiKey,
+        description: None,
+        key_prefix: "sk-test".into(),
+        key_last4: "test".into(),
+        is_enabled: true,
+        created_at: 1,
+        updated_at: 1,
+    };
+    let new_patch = cyder_domain::request_evidence::FrozenRequestPatchSnapshot::capture(
+        new_identity,
+        &cyder_domain::request_patch::evaluate_request_patch_variants_for_channel(
+            &[],
+            201,
+            ChannelType::Openai,
+            cyder_domain::channel::ApiRequestContractId::Responses,
+            Some(301),
+            None,
+        ),
+    )
+    .unwrap();
+    let make_current_record = |request_id: &str, policy: GenerationApiPolicy| {
+        let mut facts = success_record(request_id, 1_700_000_000_550)
+            .facts()
+            .clone();
+        let target = facts.target.as_mut().unwrap();
+        target.provider.version_id = 203;
+        target.channel_api = Some(cyder_domain::request_evidence::SelectedChannelApiSnapshot::current_with_policy_for_test(
+            new_identity, DownstreamProtocol::Openai, Some(&credential), Some(new_patch.clone()), policy,
+        ).unwrap());
+        facts.upstream.as_mut().unwrap().request_url =
+            cyder_domain::request_evidence::normalize_url("https://upstream.example/v1/responses");
+        RequestRecord::try_new(facts).unwrap()
+    };
+    let new_record = make_current_record(new_request_id, override_policy.clone());
+    assert_eq!(
+        new_record
+            .target()
+            .unwrap()
+            .channel_api
+            .as_ref()
+            .unwrap()
+            .selection_reason(),
+        cyder_domain::request_evidence::ChannelApiSelectionReason::InstanceDefault
+    );
+    RequestRecordRepository::insert(runtime.as_ref(), &new_record)
+        .await
+        .unwrap();
+    let forged_id = "c61cc9e5-12f7-45eb-a020-71a0b742fef2";
+    let forged = envelope(make_current_record(
+        forged_id,
+        GenerationApiPolicy::initial(ChannelType::Openai),
+    ));
+    let error = RequestRecordRepository::persist_envelope(runtime.as_ref(), &forged)
+        .await
+        .unwrap_err();
+    assert!(
+        !error.is_transient(),
+        "self-consistent proof from another policy must be rejected permanently"
+    );
+    assert!(
+        matches!(
+            RequestRecordRepository::get_by_request_id(runtime.as_ref(), forged_id).await,
+            Err(PersistenceError::NotFound(_))
+        ),
+        "policy-source rejection must leave no partial record"
+    );
+
+    // The request was captured before the configuration append but persists
+    // afterwards. Its API remains legal under its own immutable version.
+    RequestRecordRepository::insert(runtime.as_ref(), &record)
+        .await
+        .unwrap();
+    let current = ProviderVersionedRepository::get(runtime.as_ref(), 201)
+        .await
+        .unwrap();
+    let switched = current
+        .current
+        .channel_config
+        .plan_type_switch(ChannelType::Gemini, None)
+        .unwrap()
+        .config;
+    ProviderVersionedRepository::update_provider(
+        runtime.as_ref(),
+        201,
+        current.root.revision,
+        204,
+        3,
+        ProviderVersionDraft {
+            name: current.current.name.clone(),
+            is_enabled: true,
+            credential_selection_mode: current.current.credential_selection_mode.clone(),
+            channel_type: ChannelType::Gemini,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: switched,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let fetched =
+        RequestRecordRepository::get_by_request_id(runtime.as_ref(), record.request_id().as_str())
+            .await
+            .unwrap();
+    let api = fetched.target.unwrap().channel_api.unwrap();
+    assert_eq!(api.identity.provider_version_id(), 202);
+    assert_eq!(api.identity.api().channel_type, ChannelType::Openai);
+    assert_eq!(api.generation_api_policy, Some(old_policy));
+    assert_eq!(api.generation_selection, Some(old_proof));
+    let fetched_new = RequestRecordRepository::get_by_request_id(runtime.as_ref(), new_request_id)
+        .await
+        .unwrap();
+    let new_api = fetched_new.target.unwrap().channel_api.unwrap();
+    assert_eq!(new_api.identity.provider_version_id(), 203);
+    assert_eq!(
+        new_api.generation_api_policy.unwrap().policy(),
+        &override_policy
+    );
+    assert_eq!(
+        new_api.generation_selection.unwrap().selected_api(),
+        ChannelApiId::Responses
+    );
+}
+
+#[tokio::test]
+async fn sqlite_generation_history_keeps_capture_policy_after_append_and_type_switch() {
+    let database = TestDatabase::new_sqlite_default("request-record-frozen-policy.sqlite").await;
+    database.seed_terminal_evidence_identity_fixture().await;
+    frozen_policy_survives_current_configuration_changes(&database).await;
 }

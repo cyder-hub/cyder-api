@@ -74,7 +74,7 @@ impl Case {
     }
 }
 
-async fn fixture(database: &TestDatabase, case: Case, cancelled: bool) -> EvidenceEnvelopeV15 {
+async fn fixture(database: &TestDatabase, case: Case, cancelled: bool) -> EvidenceEnvelopeV16 {
     database.seed_terminal_evidence_identity_fixture().await;
     let runtime = database.runtime();
     let account = CreditAccountRepository::create(
@@ -268,7 +268,7 @@ async fn fixture(database: &TestDatabase, case: Case, cancelled: bool) -> Eviden
         .unwrap(),
     )
     .unwrap();
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact: Some(usage),
         billing_context: Some(billing),
@@ -537,7 +537,7 @@ async fn graph_counts(database: &TestDatabase) -> CreditGraphCounts {
 
 async fn exercise_credit_atomicity(database: &TestDatabase, case: Case) {
     let original = fixture(database, case, true).await;
-    let diagnostics = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+    let diagnostics = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
         original.request_record(),
         "credit-atomicity",
     )
@@ -552,7 +552,7 @@ async fn exercise_credit_atomicity(database: &TestDatabase, case: Case) {
         captured_at: RECEIVED + 30,
     })
     .unwrap();
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: original.request_record().clone(),
         usage_fact: original.usage_fact().cloned(),
         billing_context: original.billing_context().cloned(),
@@ -719,12 +719,12 @@ async fn postgres_every_credit_stage_rolls_back_and_ambiguous_retry_commits_once
 }
 
 fn admitted_for_request_id(
-    envelope: &EvidenceEnvelopeV15,
+    envelope: &EvidenceEnvelopeV16,
     request_id: &str,
-) -> EvidenceEnvelopeV15 {
+) -> EvidenceEnvelopeV16 {
     let mut facts = envelope.request_record().facts().clone();
     facts.request_id = RequestRecordId::parse(request_id).unwrap();
-    EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: RequestRecord::try_new(facts).unwrap(),
         usage_fact: envelope.usage_fact().cloned(),
         billing_context: envelope.billing_context().cloned(),
@@ -796,8 +796,10 @@ async fn exercise_frozen_credit_history(database: &TestDatabase) {
             is_enabled: true,
             credential_selection_mode: provider.current.credential_selection_mode,
             channel_type: ChannelType::Gemini,
-            config_structure_version: 1,
-            channel_config: ChannelConfig::Gemini(KnownApiRootConfig::default()),
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+            channel_config: ChannelConfig::Gemini(KnownApiRootConfig::for_channel(
+                cyder_domain::channel::ChannelType::Gemini,
+            )),
         },
         None,
     )

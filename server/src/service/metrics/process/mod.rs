@@ -40,7 +40,7 @@ use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 use cyder_domain::{
     cost::rating::CostFactDraft,
     enums::{DownstreamProtocol, RequestRecordStatus, UpstreamProtocol},
-    request_evidence::{DiagnosticDetailV4, DiagnosticEventV4},
+    request_evidence::{DiagnosticDetailV5, DiagnosticEventV5},
     usage::{UsageFact, UsageMeter, UsageValue},
 };
 use reconciliation::ReconciliationLastTick;
@@ -300,7 +300,7 @@ impl ProcessMetrics {
         upstream_protocol: Option<UpstreamProtocol>,
         usage_fact: Option<&UsageFact>,
         cost_fact: Option<&CostFactDraft>,
-        diagnostic_events: &[DiagnosticEventV4],
+        diagnostic_events: &[DiagnosticEventV5],
     ) {
         if let Some(usage_fact) = usage_fact {
             self.record_best_effort(RecordingComponent::Usage, |inner| {
@@ -315,7 +315,7 @@ impl ProcessMetrics {
         self.record_best_effort(RecordingComponent::Governance, |inner| {
             for event in diagnostic_events {
                 match event.detail() {
-                    DiagnosticDetailV4::GovernanceRejected(detail) => increment_counter(
+                    DiagnosticDetailV5::GovernanceRejected(detail) => increment_counter(
                         inner,
                         &inner.governance_rejections.get_or_create_owned(
                             &GovernanceDimensionLabels::from(detail.dimension),
@@ -323,7 +323,7 @@ impl ProcessMetrics {
                         1,
                         RecordingComponent::Governance,
                     ),
-                    DiagnosticDetailV4::GovernanceFailed(detail) => increment_counter(
+                    DiagnosticDetailV5::GovernanceFailed(detail) => increment_counter(
                         inner,
                         &inner
                             .governance_failures
@@ -337,7 +337,7 @@ impl ProcessMetrics {
         });
         self.record_best_effort(RecordingComponent::Transform, |inner| {
             for event in diagnostic_events {
-                let DiagnosticDetailV4::TransformSegmentSummarized(detail) = event.detail() else {
+                let DiagnosticDetailV5::TransformSegmentSummarized(detail) = event.detail() else {
                     continue;
                 };
                 let Some(upstream_protocol) = upstream_protocol else {
@@ -959,7 +959,7 @@ mod tests {
         },
         enums::{BillingMode, CostNonBillableReason, ExecutionStage},
         request_evidence::{
-            DiagnosticCollectorV4, GovernanceDimensionV1, GovernanceFailedDetailV1,
+            DiagnosticCollectorV5, GovernanceDimensionV1, GovernanceFailedDetailV1,
             GovernanceFailureKindV1, GovernanceRejectedDetailV1, RequestRecordId,
             TransformOutcomeKind, TransformSegmentSummaryDetailV3, TransformSegmentV3,
         },
@@ -1473,8 +1473,8 @@ mod tests {
         .expect("free cost fact should be valid")
     }
 
-    fn governance_event(rejected: bool) -> Vec<DiagnosticEventV4> {
-        let mut collector = DiagnosticCollectorV4::new(
+    fn governance_event(rejected: bool) -> Vec<DiagnosticEventV5> {
+        let mut collector = DiagnosticCollectorV5::new(
             RequestRecordId::parse(if rejected {
                 "2b2a890d-fc28-4fe2-9898-0050b4cd7271"
             } else {
@@ -1483,14 +1483,14 @@ mod tests {
             .expect("request id should parse"),
         );
         let detail = if rejected {
-            DiagnosticDetailV4::GovernanceRejected(GovernanceRejectedDetailV1 {
+            DiagnosticDetailV5::GovernanceRejected(GovernanceRejectedDetailV1 {
                 dimension: GovernanceDimensionV1::DailyTokens,
                 limit: 10,
                 observed: 11,
                 retry_after_ms: None,
             })
         } else {
-            DiagnosticDetailV4::GovernanceFailed(GovernanceFailedDetailV1 {
+            DiagnosticDetailV5::GovernanceFailed(GovernanceFailedDetailV1 {
                 failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
             })
         };
@@ -1504,9 +1504,9 @@ mod tests {
         request_id: &str,
         segment: TransformSegmentV3,
         outcome: TransformOutcomeKind,
-    ) -> Vec<DiagnosticEventV4> {
+    ) -> Vec<DiagnosticEventV5> {
         let count = |candidate| u64::from(candidate == outcome);
-        let mut collector = DiagnosticCollectorV4::new(
+        let mut collector = DiagnosticCollectorV5::new(
             RequestRecordId::parse(request_id).expect("request id should parse"),
         );
         collector
@@ -1514,7 +1514,7 @@ mod tests {
                 ExecutionStage::Transform,
                 1,
                 segment,
-                vec![DiagnosticDetailV4::TransformSegmentSummarized(
+                vec![DiagnosticDetailV5::TransformSegmentSummarized(
                     TransformSegmentSummaryDetailV3 {
                         segment,
                         total_fact_count: 1,

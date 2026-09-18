@@ -89,9 +89,9 @@ pub(crate) fn input() -> RequestRecordInput {
                 model_kind: ModelKind::Chat,
             },
             channel_api: Some(
-                SelectedChannelApiSnapshot::try_new(
+                SelectedChannelApiSnapshot::current_for_test(
                     identity(),
-                    ChannelApiSelectionReason::ChannelDefault,
+                    DownstreamProtocol::Openai,
                     Some(&credential()),
                     Some(patch()),
                 )
@@ -219,7 +219,7 @@ fn current_record_freezes_channel_credential_patch_and_actual_target_without_sou
     assert_eq!(api.identity().model_version_id(), 22);
     assert_eq!(
         api.selection_reason(),
-        ChannelApiSelectionReason::ChannelDefault
+        ChannelApiSelectionReason::InstanceDefault
     );
     assert_eq!(api.provider_credential().unwrap().id(), 5);
     assert_eq!(
@@ -236,12 +236,12 @@ fn current_record_freezes_channel_credential_patch_and_actual_target_without_sou
     let json = serde_json::to_string(&record).unwrap();
     assert_eq!(
         json,
-        include_str!("fixtures/channel_record.json").trim_end()
+        include_str!("fixtures/channel_record_v16.json").trim_end()
     );
     use sha2::{Digest, Sha256};
     assert_eq!(
         format!("{:x}", Sha256::digest(json.as_bytes())),
-        "76d1271cef047c27146291f050824eaffe57ffe4d09950723d80280a644948de"
+        "0faf1d67bfaff21be4f3945f3c5140eb85ae6bb4f049f0a1ffa0aed032ed49e3"
     );
     assert!(!json.contains("source_id"));
     assert!(!json.contains("profile_type"));

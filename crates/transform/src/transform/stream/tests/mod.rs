@@ -195,3 +195,9 @@ mod gemini_cases;
 mod openai_cases;
 #[path = "responses.rs"]
 mod responses_cases;
+
+#[path = "deepseek.rs"]
+mod deepseek_cases;
+
+#[path = "clinepass.rs"]
+mod clinepass_cases;

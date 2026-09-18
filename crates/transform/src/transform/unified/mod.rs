@@ -58,7 +58,7 @@ mod tests {
             matches!(&parts[1], UnifiedToolResultPart::File { filename: Some(name), file_url: Some(url) } if name == "fixture.pdf" && url.ends_with("fixture.pdf"))
         );
         assert!(
-            matches!(&parts[2], UnifiedToolResultPart::Image { image_url: Some(url), file_url: None } if url.ends_with("fixture.png"))
+            matches!(&parts[2], UnifiedToolResultPart::Image { image_url: Some(url), file_url: None, .. } if url.ends_with("fixture.png"))
         );
     }
 

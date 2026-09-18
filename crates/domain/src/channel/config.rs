@@ -2,19 +2,21 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
-use super::ChannelType;
+use super::{
+    ChannelType, GenerationApiPolicy, GenerationApiPolicyError, GenerationApiPolicySwitch,
+    HISTORICAL_CHANNEL_RULES_V1, channel_rules_definition,
+};
 
-pub const CHANNEL_CONFIG_STRUCTURE_VERSION: u32 = 1;
+pub const CHANNEL_CONFIG_STRUCTURE_VERSION: u32 = 2;
 pub const MAX_CHANNEL_CONFIG_JSON_BYTES: usize = 8_192;
 pub const MAX_CHANNEL_BASE_URL_BYTES: usize = 4_096;
 
-#[derive(
-    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
-)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode)]
 #[serde(deny_unknown_fields)]
 pub struct KnownApiRootConfig {
     pub base_url_override: Option<String>,
     pub use_proxy: bool,
+    pub generation_api_policy: GenerationApiPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode)]
@@ -22,6 +24,7 @@ pub struct KnownApiRootConfig {
 pub struct CompatibleApiRootConfig {
     pub base_url: String,
     pub use_proxy: bool,
+    pub generation_api_policy: GenerationApiPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode)]
@@ -30,10 +33,28 @@ pub struct VertexChannelConfig {
     pub project: String,
     pub location: String,
     pub use_proxy: bool,
+    pub generation_api_policy: GenerationApiPolicy,
+}
+
+impl KnownApiRootConfig {
+    pub fn for_channel(channel: ChannelType) -> Self {
+        Self {
+            base_url_override: None,
+            use_proxy: false,
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+        }
+    }
+}
+
+impl Default for KnownApiRootConfig {
+    fn default() -> Self {
+        Self::for_channel(ChannelType::Openai)
+    }
 }
 
 /// Only channel-specific types can construct the persisted configuration.
-/// No arbitrary JSON dictionary, path override, or per-API switch is accepted.
+/// No arbitrary JSON dictionary or path override is accepted. The instance
+/// generation policy controls only the code-owned generation API definitions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode)]
 #[serde(
     tag = "channel_type",
@@ -50,6 +71,8 @@ pub enum ChannelConfig {
     ResponsesCompatible(CompatibleApiRootConfig),
     AnthropicCompatible(CompatibleApiRootConfig),
     GeminiCompatible(CompatibleApiRootConfig),
+    Deepseek(KnownApiRootConfig),
+    Clinepass(KnownApiRootConfig),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -68,6 +91,8 @@ pub enum ChannelConfigError {
     InvalidBaseUrl,
     #[error("Vertex requires valid project and location deployment fields")]
     InvalidVertexDeployment,
+    #[error(transparent)]
+    InvalidGenerationApiPolicy(#[from] GenerationApiPolicyError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -82,14 +107,55 @@ pub enum ClearedChannelField {
 pub struct ChannelTypeSwitch {
     pub config: ChannelConfig,
     pub cleared_fields: Vec<ClearedChannelField>,
+    pub generation_policy_switch: GenerationApiPolicySwitch,
 }
 
 impl ChannelConfig {
+    pub fn generation_api_policy(&self) -> &GenerationApiPolicy {
+        match self {
+            Self::Openai(c)
+            | Self::Anthropic(c)
+            | Self::Gemini(c)
+            | Self::Deepseek(c)
+            | Self::Clinepass(c) => &c.generation_api_policy,
+            Self::OpenaiCompatible(c)
+            | Self::ResponsesCompatible(c)
+            | Self::AnthropicCompatible(c)
+            | Self::GeminiCompatible(c) => &c.generation_api_policy,
+            Self::VertexAi(c) => &c.generation_api_policy,
+        }
+    }
+
+    fn replace_generation_api_policy(&mut self, policy: GenerationApiPolicy) {
+        match self {
+            Self::Openai(c)
+            | Self::Anthropic(c)
+            | Self::Gemini(c)
+            | Self::Deepseek(c)
+            | Self::Clinepass(c) => c.generation_api_policy = policy,
+            Self::OpenaiCompatible(c)
+            | Self::ResponsesCompatible(c)
+            | Self::AnthropicCompatible(c)
+            | Self::GeminiCompatible(c) => c.generation_api_policy = policy,
+            Self::VertexAi(c) => c.generation_api_policy = policy,
+        }
+    }
+
+    pub fn set_generation_api_policy(
+        &mut self,
+        policy: GenerationApiPolicy,
+    ) -> Result<(), ChannelConfigError> {
+        policy.validate_for(self.channel_type())?;
+        self.replace_generation_api_policy(policy);
+        Ok(())
+    }
     pub const fn channel_type(&self) -> ChannelType {
         match self {
             Self::Openai(_) => ChannelType::Openai,
             Self::Anthropic(_) => ChannelType::Anthropic,
             Self::Gemini(_) => ChannelType::Gemini,
+            Self::Deepseek(_) => ChannelType::Deepseek,
+            Self::Clinepass(_) => ChannelType::Clinepass,
             Self::VertexAi(_) => ChannelType::VertexAi,
             Self::OpenaiCompatible(_) => ChannelType::OpenaiCompatible,
             Self::ResponsesCompatible(_) => ChannelType::ResponsesCompatible,
@@ -100,7 +166,11 @@ impl ChannelConfig {
 
     pub fn use_proxy(&self) -> bool {
         match self {
-            Self::Openai(c) | Self::Anthropic(c) | Self::Gemini(c) => c.use_proxy,
+            Self::Openai(c)
+            | Self::Anthropic(c)
+            | Self::Gemini(c)
+            | Self::Deepseek(c)
+            | Self::Clinepass(c) => c.use_proxy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -111,9 +181,11 @@ impl ChannelConfig {
 
     pub fn explicit_base_url(&self) -> Option<&str> {
         match self {
-            Self::Openai(c) | Self::Anthropic(c) | Self::Gemini(c) => {
-                c.base_url_override.as_deref()
-            }
+            Self::Openai(c)
+            | Self::Anthropic(c)
+            | Self::Gemini(c)
+            | Self::Deepseek(c)
+            | Self::Clinepass(c) => c.base_url_override.as_deref(),
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -123,6 +195,12 @@ impl ChannelConfig {
     }
 
     pub fn validate(&self) -> Result<(), ChannelConfigError> {
+        self.generation_api_policy()
+            .validate_for(self.channel_type())?;
+        self.validate_connection()
+    }
+
+    fn validate_connection(&self) -> Result<(), ChannelConfigError> {
         match self {
             Self::VertexAi(c) => c.validate()?,
             _ => {
@@ -141,11 +219,16 @@ impl ChannelConfig {
         channel_type: ChannelType,
         structure_version: u32,
     ) -> Result<(), ChannelConfigError> {
-        if structure_version != CHANNEL_CONFIG_STRUCTURE_VERSION {
+        if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION) {
             return Err(ChannelConfigError::UnsupportedVersion);
         }
         if self.channel_type() != channel_type {
             return Err(ChannelConfigError::TypeMismatch);
+        }
+        if structure_version == 1
+            && self.generation_api_policy() != &frozen_v1_initial_policy(channel_type)?
+        {
+            return Err(ChannelConfigError::InvalidFields);
         }
         self.validate()?;
         self.to_json()?;
@@ -158,7 +241,7 @@ impl ChannelConfig {
         structure_version: u32,
         json: &str,
     ) -> Result<Self, ChannelConfigError> {
-        if structure_version != CHANNEL_CONFIG_STRUCTURE_VERSION {
+        if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION) {
             return Err(ChannelConfigError::UnsupportedVersion);
         }
         if json.len() > MAX_CHANNEL_CONFIG_JSON_BYTES {
@@ -167,15 +250,70 @@ impl ChannelConfig {
         fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, ChannelConfigError> {
             serde_json::from_str(json).map_err(|_| ChannelConfigError::InvalidFields)
         }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct KnownV1 {
+            base_url_override: Option<String>,
+            use_proxy: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CompatibleV1 {
+            base_url: String,
+            use_proxy: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct VertexV1 {
+            project: String,
+            location: String,
+            use_proxy: bool,
+        }
+        let known = || -> Result<KnownApiRootConfig, ChannelConfigError> {
+            if structure_version == 1 {
+                let c: KnownV1 = parse(json)?;
+                Ok(KnownApiRootConfig {
+                    base_url_override: c.base_url_override,
+                    use_proxy: c.use_proxy,
+                    generation_api_policy: frozen_v1_initial_policy(channel_type)?,
+                })
+            } else {
+                parse(json)
+            }
+        };
+        let compatible = || -> Result<CompatibleApiRootConfig, ChannelConfigError> {
+            if structure_version == 1 {
+                let c: CompatibleV1 = parse(json)?;
+                Ok(CompatibleApiRootConfig {
+                    base_url: c.base_url,
+                    use_proxy: c.use_proxy,
+                    generation_api_policy: frozen_v1_initial_policy(channel_type)?,
+                })
+            } else {
+                parse(json)
+            }
+        };
         let config = match channel_type {
-            ChannelType::Openai => Self::Openai(parse(json)?),
-            ChannelType::Anthropic => Self::Anthropic(parse(json)?),
-            ChannelType::Gemini => Self::Gemini(parse(json)?),
-            ChannelType::VertexAi => Self::VertexAi(parse(json)?),
-            ChannelType::OpenaiCompatible => Self::OpenaiCompatible(parse(json)?),
-            ChannelType::ResponsesCompatible => Self::ResponsesCompatible(parse(json)?),
-            ChannelType::AnthropicCompatible => Self::AnthropicCompatible(parse(json)?),
-            ChannelType::GeminiCompatible => Self::GeminiCompatible(parse(json)?),
+            ChannelType::Openai => Self::Openai(known()?),
+            ChannelType::Anthropic => Self::Anthropic(known()?),
+            ChannelType::Gemini => Self::Gemini(known()?),
+            ChannelType::Deepseek => Self::Deepseek(known()?),
+            ChannelType::Clinepass => Self::Clinepass(known()?),
+            ChannelType::VertexAi => Self::VertexAi(if structure_version == 1 {
+                let c: VertexV1 = parse(json)?;
+                VertexChannelConfig {
+                    project: c.project,
+                    location: c.location,
+                    use_proxy: c.use_proxy,
+                    generation_api_policy: frozen_v1_initial_policy(channel_type)?,
+                }
+            } else {
+                parse(json)?
+            }),
+            ChannelType::OpenaiCompatible => Self::OpenaiCompatible(compatible()?),
+            ChannelType::ResponsesCompatible => Self::ResponsesCompatible(compatible()?),
+            ChannelType::AnthropicCompatible => Self::AnthropicCompatible(compatible()?),
+            ChannelType::GeminiCompatible => Self::GeminiCompatible(compatible()?),
         };
         config.validate()?;
         Ok(config)
@@ -184,7 +322,11 @@ impl ChannelConfig {
     pub fn to_json(&self) -> Result<String, ChannelConfigError> {
         self.validate()?;
         let json = match self {
-            Self::Openai(c) | Self::Anthropic(c) | Self::Gemini(c) => serde_json::to_string(c),
+            Self::Openai(c)
+            | Self::Anthropic(c)
+            | Self::Gemini(c)
+            | Self::Deepseek(c)
+            | Self::Clinepass(c) => serde_json::to_string(c),
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -229,16 +371,20 @@ impl ChannelConfig {
         vertex_deployment: Option<VertexChannelConfig>,
     ) -> Result<ChannelTypeSwitch, ChannelConfigError> {
         self.validate()?;
+        let generation_policy_switch = self
+            .generation_api_policy()
+            .plan_type_switch(self.channel_type(), target)?;
         if self.channel_type() == target {
             return Ok(ChannelTypeSwitch {
                 config: self.clone(),
                 cleared_fields: Vec::new(),
+                generation_policy_switch,
             });
         }
         let mut cleared_fields = Vec::new();
         let use_proxy = self.use_proxy();
         let root = self.explicit_base_url().map(str::to_owned);
-        let config = if target == ChannelType::VertexAi {
+        let mut config = if target == ChannelType::VertexAi {
             if root.is_some() {
                 cleared_fields.push(ClearedChannelField::BaseUrl);
             }
@@ -254,12 +400,14 @@ impl ChannelConfig {
             let known = || KnownApiRootConfig {
                 base_url_override: root.clone(),
                 use_proxy,
+                generation_api_policy: generation_policy_switch.policy.clone(),
             };
             let compatible = || {
                 root.clone()
                     .map(|base_url| CompatibleApiRootConfig {
                         base_url,
                         use_proxy,
+                        generation_api_policy: generation_policy_switch.policy.clone(),
                     })
                     .ok_or(ChannelConfigError::RequiredBaseUrl)
             };
@@ -267,6 +415,8 @@ impl ChannelConfig {
                 ChannelType::Openai => Self::Openai(known()),
                 ChannelType::Anthropic => Self::Anthropic(known()),
                 ChannelType::Gemini => Self::Gemini(known()),
+                ChannelType::Deepseek => Self::Deepseek(known()),
+                ChannelType::Clinepass => Self::Clinepass(known()),
                 ChannelType::OpenaiCompatible => Self::OpenaiCompatible(compatible()?),
                 ChannelType::ResponsesCompatible => Self::ResponsesCompatible(compatible()?),
                 ChannelType::AnthropicCompatible => Self::AnthropicCompatible(compatible()?),
@@ -274,10 +424,12 @@ impl ChannelConfig {
                 ChannelType::VertexAi => unreachable!("handled above"),
             }
         };
-        config.validate()?;
+        config.replace_generation_api_policy(generation_policy_switch.policy.clone());
+        config.validate_connection()?;
         Ok(ChannelTypeSwitch {
             config,
             cleared_fields,
+            generation_policy_switch,
         })
     }
 
@@ -291,13 +443,26 @@ impl ChannelConfig {
         proposed: ChannelConfig,
     ) -> Result<ChannelTypeSwitch, ChannelConfigError> {
         self.validate()?;
-        proposed.validate()?;
+        proposed.validate_connection()?;
+        let generation_policy_switch = self
+            .generation_api_policy()
+            .plan_type_switch(self.channel_type(), proposed.channel_type())?;
+        let mut proposed = proposed;
         if self.channel_type() == proposed.channel_type() {
+            proposed.validate()?;
+            let generation_policy_switch = GenerationApiPolicySwitch {
+                policy: proposed.generation_api_policy().clone(),
+                cleared_apis: Vec::new(),
+                default_reset: false,
+                issues: Vec::new(),
+            };
             return Ok(ChannelTypeSwitch {
                 config: proposed,
                 cleared_fields: Vec::new(),
+                generation_policy_switch,
             });
         }
+        proposed.replace_generation_api_policy(generation_policy_switch.policy.clone());
         let mut cleared_fields = Vec::new();
         if self.explicit_base_url().is_some() && proposed.explicit_base_url().is_none() {
             cleared_fields.push(ClearedChannelField::BaseUrl);
@@ -308,7 +473,116 @@ impl ChannelConfig {
         Ok(ChannelTypeSwitch {
             config: proposed,
             cleared_fields,
+            generation_policy_switch,
         })
+    }
+}
+
+/// Read-only V1 projection uses frozen old defaults, never a current definition
+/// whose default or generation API list may change in a later rule version.
+fn frozen_v1_initial_policy(
+    channel: ChannelType,
+) -> Result<GenerationApiPolicy, ChannelConfigError> {
+    let rules = channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V1)
+        .map_err(|_| ChannelConfigError::UnsupportedVersion)?;
+    Ok(GenerationApiPolicy::historical_initial(
+        rules.initial_default_api(),
+    ))
+}
+
+#[cfg(test)]
+mod generation_policy_tests {
+    use super::*;
+    use crate::channel::ChannelApiId;
+
+    #[test]
+    fn v1_is_read_only_projection_and_current_serialization_requires_explicit_policy() {
+        let old = r#"{"base_url_override":null,"use_proxy":false}"#;
+        let mut config = ChannelConfig::from_json(ChannelType::Openai, 1, old).unwrap();
+        assert_eq!(
+            config.generation_api_policy(),
+            &GenerationApiPolicy::initial(ChannelType::Openai)
+        );
+        assert!(ChannelConfig::from_json(ChannelType::Openai, 2, old).is_err());
+        let current = config.to_json().unwrap();
+        assert!(current.contains("generation_api_policy"));
+        assert!(ChannelConfig::from_json(ChannelType::Openai, 1, &current).is_err());
+        assert_eq!(
+            ChannelConfig::from_json(ChannelType::Openai, 2, &current).unwrap(),
+            config
+        );
+        config
+            .set_generation_api_policy(
+                GenerationApiPolicy::try_new(
+                    ChannelType::Openai,
+                    ChannelApiId::ChatCompletions,
+                    [ChannelApiId::Responses],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(config.validate_version(ChannelType::Openai, 1).is_err());
+        assert!(config.validate_version(ChannelType::Openai, 2).is_ok());
+        let invalid = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"responses","disabled_apis":["responses"]}}"#;
+        assert!(matches!(
+            ChannelConfig::from_json(ChannelType::Openai, 2, invalid),
+            Err(ChannelConfigError::InvalidGenerationApiPolicy(
+                GenerationApiPolicyError::DefaultDisabled { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn type_switch_preview_retains_conflict_and_current_save_validation_rejects_it() {
+        let mut config = ChannelConfig::Openai(KnownApiRootConfig::default());
+        config
+            .set_generation_api_policy(
+                GenerationApiPolicy::try_new(
+                    ChannelType::Openai,
+                    ChannelApiId::ChatCompletions,
+                    [ChannelApiId::Responses],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let proposal = ChannelConfig::ResponsesCompatible(CompatibleApiRootConfig {
+            base_url: "https://synthetic.invalid/v1".into(),
+            use_proxy: false,
+            generation_api_policy: GenerationApiPolicy::initial(ChannelType::ResponsesCompatible),
+        });
+        let preview = config.plan_type_switch_to(proposal).unwrap();
+        assert!(preview.generation_policy_switch.default_reset);
+        assert_eq!(preview.generation_policy_switch.issues.len(), 2);
+        assert!(
+            preview
+                .config
+                .generation_api_policy()
+                .disabled_apis()
+                .contains(&ChannelApiId::Responses)
+        );
+        assert!(preview.config.validate().is_err());
+        assert!(preview.config.to_json().is_err());
+        assert_eq!(
+            config.generation_api_policy().default_api(),
+            ChannelApiId::ChatCompletions
+        );
+    }
+
+    #[test]
+    fn same_channel_preview_uses_explicit_new_policy_without_resetting_it() {
+        let old = ChannelConfig::Openai(KnownApiRootConfig::default());
+        let mut proposed = old.clone();
+        let policy = GenerationApiPolicy::try_new(
+            ChannelType::Openai,
+            ChannelApiId::ChatCompletions,
+            [ChannelApiId::Responses],
+        )
+        .unwrap();
+        proposed.set_generation_api_policy(policy.clone()).unwrap();
+        let preview = old.plan_type_switch_to(proposed).unwrap();
+        assert_eq!(preview.config.generation_api_policy(), &policy);
+        assert_eq!(preview.generation_policy_switch.policy, policy);
+        assert!(preview.generation_policy_switch.issues.is_empty());
     }
 }
 

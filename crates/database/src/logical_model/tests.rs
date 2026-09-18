@@ -365,7 +365,11 @@ async fn exercise_repository_contract(database: &TestDatabase) {
     for (version_id, channel_config) in [
         (
             12001,
-            cyder_domain::channel::ChannelConfig::Gemini(Default::default()),
+            cyder_domain::channel::ChannelConfig::Gemini(
+                cyder_domain::channel::KnownApiRootConfig::for_channel(
+                    cyder_domain::channel::ChannelType::Gemini,
+                ),
+            ),
         ),
         (
             12002,
@@ -399,7 +403,7 @@ async fn exercise_repository_contract(database: &TestDatabase) {
                 is_enabled: provider.current.is_enabled,
                 credential_selection_mode: provider.current.credential_selection_mode.clone(),
                 channel_type: channel_config.channel_type(),
-                config_structure_version: 1,
+                config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config,
             },
             None,

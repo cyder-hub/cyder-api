@@ -32,8 +32,8 @@ fn validate_usage_fact_contract(
     ];
     if contract.owner != "R7.2"
         || contract.schema_version != 1
-        || contract.evidence_schema_version != 15
-        || contract.diagnostic_schema_version != 4
+        || contract.evidence_schema_version != 16
+        || contract.diagnostic_schema_version != 5
         || contract.storage != "request_record_shared_primary_key_wide_row"
         || contract.fact_source != "upstream_wire_observation_only"
         || contract
@@ -59,7 +59,7 @@ fn validate_usage_fact_contract(
             != required_lifecycle_evidence
     {
         return Err(
-            "usage_fact_contract must pin the Usage V1 / Evidence V15 / Diagnostic V4 upstream-wire and lifecycle boundary"
+            "usage_fact_contract must pin the Usage V1 / Evidence V16 / Diagnostic V5 upstream-wire and lifecycle boundary"
                 .to_string(),
         );
     }

@@ -1,7 +1,7 @@
 use crate::{
     channel::{
-        ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity, ChannelType,
-        FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+        ApiRequestContractId, ChannelApiId, ChannelApiIdentity, ChannelType,
+        FrozenChannelApiIdentity, FrozenChannelApiIdentityInput, HISTORICAL_CHANNEL_RULES_V1,
     },
     enums::ModelKind,
 };
@@ -34,7 +34,7 @@ pub(crate) fn channel_identity(kind: ModelKind) -> FrozenChannelApiIdentity {
             api_id,
         },
         request_contract,
-        rules_version: CHANNEL_RULES_VERSION,
+        rules_version: HISTORICAL_CHANNEL_RULES_V1,
     })
     .unwrap()
 }

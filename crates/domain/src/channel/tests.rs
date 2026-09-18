@@ -108,7 +108,7 @@ fn known_integer_controls_reject_fractional_string_zero_and_negative_values() {
 }
 
 #[test]
-fn eight_stable_channels_have_unique_apis_and_one_generation_default() {
+fn stable_channels_have_unique_apis_and_one_generation_default() {
     let names = ChannelType::ALL.map(|c| serde_json::to_string(&c).unwrap());
     assert_eq!(
         names,
@@ -120,7 +120,9 @@ fn eight_stable_channels_have_unique_apis_and_one_generation_default() {
             "\"OPENAI_COMPATIBLE\"",
             "\"RESPONSES_COMPATIBLE\"",
             "\"ANTHROPIC_COMPATIBLE\"",
-            "\"GEMINI_COMPATIBLE\""
+            "\"GEMINI_COMPATIBLE\"",
+            "\"DEEPSEEK\"",
+            "\"CLINEPASS\""
         ]
     );
     let expected = [
@@ -132,7 +134,10 @@ fn eight_stable_channels_have_unique_apis_and_one_generation_default() {
         ChannelApiId::Responses,
         ChannelApiId::Messages,
         ChannelApiId::GenerateContent,
+        ChannelApiId::ChatCompletions,
+        ChannelApiId::ChatCompletions,
     ];
+    assert_eq!(expected.len(), ChannelType::ALL.len());
     for (channel, default) in ChannelType::ALL.into_iter().zip(expected) {
         let definition = channel.definition();
         definition.validate().unwrap();
@@ -390,7 +395,12 @@ fn bounded_typed_json_rejects_retired_fields_and_wrong_types() {
         )
         .unwrap();
         assert_eq!(
-            ChannelConfig::from_json(channel, 1, &config.to_json().unwrap()).unwrap(),
+            ChannelConfig::from_json(
+                channel,
+                CHANNEL_CONFIG_STRUCTURE_VERSION,
+                &config.to_json().unwrap()
+            )
+            .unwrap(),
             config
         );
         for field in [
@@ -426,7 +436,12 @@ fn bounded_typed_json_rejects_retired_fields_and_wrong_types() {
         )
         .unwrap();
         assert_eq!(
-            ChannelConfig::from_json(channel, 1, &config.to_json().unwrap()).unwrap(),
+            ChannelConfig::from_json(
+                channel,
+                CHANNEL_CONFIG_STRUCTURE_VERSION,
+                &config.to_json().unwrap()
+            )
+            .unwrap(),
             config
         );
         assert_eq!(
@@ -435,7 +450,7 @@ fn bounded_typed_json_rejects_retired_fields_and_wrong_types() {
         );
     }
     assert_eq!(
-        ChannelConfig::from_json(ChannelType::Openai, 2, "{}"),
+        ChannelConfig::from_json(ChannelType::Openai, 3, "{}"),
         Err(ChannelConfigError::UnsupportedVersion)
     );
     assert_eq!(
@@ -500,6 +515,9 @@ fn root_validation_rejects_credentials_queries_and_normalized_path_escape() {
 #[test]
 fn known_type_switch_uses_new_default_but_preserves_explicit_root_and_proxy() {
     let original = ChannelConfig::Openai(KnownApiRootConfig {
+        generation_api_policy: crate::channel::GenerationApiPolicy::initial(
+            crate::channel::ChannelType::Openai,
+        ),
         base_url_override: None,
         use_proxy: true,
     });
@@ -521,6 +539,9 @@ fn known_type_switch_uses_new_default_but_preserves_explicit_root_and_proxy() {
         Err(ChannelConfigError::RequiredBaseUrl)
     );
     let explicit = ChannelConfig::Openai(KnownApiRootConfig {
+        generation_api_policy: crate::channel::GenerationApiPolicy::initial(
+            crate::channel::ChannelType::Openai,
+        ),
         base_url_override: Some("https://example.test/custom/root/".into()),
         use_proxy: true,
     });
@@ -549,6 +570,9 @@ fn known_type_switch_uses_new_default_but_preserves_explicit_root_and_proxy() {
 fn manager_type_switch_accepts_valid_operator_supplied_required_target_values() {
     let original = ChannelConfig::Openai(KnownApiRootConfig::default());
     let compatible = ChannelConfig::OpenaiCompatible(CompatibleApiRootConfig {
+        generation_api_policy: crate::channel::GenerationApiPolicy::initial(
+            crate::channel::ChannelType::OpenaiCompatible,
+        ),
         base_url: "https://compatible.example/api/v1".into(),
         use_proxy: true,
     });
@@ -559,12 +583,17 @@ fn manager_type_switch_accepts_valid_operator_supplied_required_target_values() 
     assert!(preview.cleared_fields.is_empty());
 
     let vertex = ChannelConfig::VertexAi(VertexChannelConfig {
+        generation_api_policy: crate::channel::GenerationApiPolicy::initial(
+            crate::channel::ChannelType::VertexAi,
+        ),
         project: "project-a".into(),
         location: "global".into(),
         use_proxy: false,
     });
     let back = vertex
-        .plan_type_switch_to(ChannelConfig::Anthropic(KnownApiRootConfig::default()))
+        .plan_type_switch_to(ChannelConfig::Anthropic(KnownApiRootConfig::for_channel(
+            crate::channel::ChannelType::Anthropic,
+        )))
         .unwrap();
     assert_eq!(
         back.cleared_fields,
@@ -575,6 +604,9 @@ fn manager_type_switch_accepts_valid_operator_supplied_required_target_values() 
 #[test]
 fn vertex_deployment_is_required_fixed_and_cleared_only_on_type_switch() {
     let root = ChannelConfig::Openai(KnownApiRootConfig {
+        generation_api_policy: crate::channel::GenerationApiPolicy::initial(
+            crate::channel::ChannelType::Openai,
+        ),
         base_url_override: Some("https://example.test/v1".into()),
         use_proxy: true,
     });
@@ -583,6 +615,9 @@ fn vertex_deployment_is_required_fixed_and_cleared_only_on_type_switch() {
         Err(ChannelConfigError::InvalidVertexDeployment)
     );
     let deployment = VertexChannelConfig {
+        generation_api_policy: crate::channel::GenerationApiPolicy::initial(
+            crate::channel::ChannelType::VertexAi,
+        ),
         project: "test-project".into(),
         location: "us-central1".into(),
         use_proxy: false,
@@ -599,7 +634,7 @@ fn vertex_deployment_is_required_fixed_and_cleared_only_on_type_switch() {
     assert_eq!(
         ChannelConfig::from_json(
             ChannelType::VertexAi,
-            1,
+            CHANNEL_CONFIG_STRUCTURE_VERSION,
             &switched.config.to_json().unwrap()
         )
         .unwrap(),
@@ -634,6 +669,9 @@ fn vertex_deployment_is_required_fixed_and_cleared_only_on_type_switch() {
     ] {
         assert!(
             VertexChannelConfig {
+                generation_api_policy: crate::channel::GenerationApiPolicy::initial(
+                    crate::channel::ChannelType::VertexAi
+                ),
                 project: project.into(),
                 location: location.into(),
                 use_proxy: false
@@ -643,4 +681,323 @@ fn vertex_deployment_is_required_fixed_and_cleared_only_on_type_switch() {
         );
     }
     assert!(ChannelConfig::from_json(ChannelType::VertexAi, 1, r#"{"project":"p","location":"global","use_proxy":false,"token_uri":"https://evil.test"}"#).is_err());
+}
+
+#[test]
+fn deepseek_is_a_current_only_three_wire_generation_channel() {
+    let channel = ChannelType::Deepseek;
+    let definition = channel.definition();
+    definition.validate().unwrap();
+    assert_eq!(
+        definition.default_base_url,
+        Some("https://api.deepseek.com")
+    );
+    assert_eq!(
+        channel.generation_api_priority(),
+        &[
+            ChannelApiId::ChatCompletions,
+            ChannelApiId::Responses,
+            ChannelApiId::Messages
+        ]
+    );
+    assert_eq!(definition.apis.len(), 3);
+    assert!(
+        definition
+            .apis
+            .iter()
+            .all(|api| api.operation == RequestOperation::Generation && api.supports_streaming)
+    );
+    assert!(!definition.supports_operation(RequestOperation::Embedding));
+    assert!(channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V1).is_err());
+    let config = ChannelConfig::Deepseek(KnownApiRootConfig::for_channel(channel));
+    let json = config.to_json().unwrap();
+    assert_eq!(ChannelConfig::from_json(channel, 2, &json).unwrap(), config);
+    assert!(config.validate_version(channel, 1).is_err());
+    assert!(
+        ChannelConfig::from_json(
+            channel,
+            1,
+            r#"{"base_url_override":null,"use_proxy":false}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn deepseek_patch_controls_share_final_parameter_constraints_and_leave_schema_properties_opaque() {
+    use serde_json::json;
+    for (contract, target, value) in [
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/user_id",
+            json!("caller_123"),
+        ),
+        (
+            ApiRequestContractId::Responses,
+            "/user",
+            json!("caller_123"),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/metadata",
+            json!({"user_id":"caller_123"}),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/reasoning_effort",
+            json!("max"),
+        ),
+        (
+            ApiRequestContractId::Responses,
+            "/reasoning/effort",
+            json!("max"),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/output_config/effort",
+            json!("max"),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/temperature",
+            json!(2),
+        ),
+    ] {
+        validate_channel_parameter_value(ChannelType::Deepseek, contract, target, &value).unwrap();
+        validate_channel_patch_parameter(
+            ChannelType::Deepseek,
+            contract,
+            crate::enums::RequestPatchPlacement::Body,
+            target,
+            crate::enums::RequestPatchOperation::Set,
+            Some(&value.to_string()),
+        )
+        .unwrap();
+    }
+    for contract in [
+        ApiRequestContractId::ChatCompletions,
+        ApiRequestContractId::Responses,
+        ApiRequestContractId::AnthropicMessages,
+    ] {
+        assert!(
+            validate_channel_patch_parameter(
+                ChannelType::Deepseek,
+                contract,
+                crate::enums::RequestPatchPlacement::Body,
+                "/undeclared_control",
+                crate::enums::RequestPatchOperation::Set,
+                Some("true")
+            )
+            .is_err()
+        );
+    }
+    for (contract, target, value) in [
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/response_format",
+            json!({"type":"json_schema","json_schema":{"strict":true}}),
+        ),
+        (
+            ApiRequestContractId::Responses,
+            "/parallel_tool_calls",
+            json!(false),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/thinking/budget_tokens",
+            json!(1024),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/thinking",
+            json!({"type":"adaptive"}),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/thinking/type",
+            json!("adaptive"),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/tool_choice/disable_parallel_tool_use",
+            json!(true),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/messages/0/prefix",
+            json!(true),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/tools/0/function/strict",
+            json!(true),
+        ),
+        (
+            ApiRequestContractId::Responses,
+            "/tools/0/strict",
+            json!(true),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/tools/0/strict",
+            json!("true"),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/user",
+            json!("caller_123"),
+        ),
+        (
+            ApiRequestContractId::Responses,
+            "/user",
+            json!("invalid@email.example"),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/metadata",
+            json!({"user_id":"caller_123","unhonored_tag":"tag"}),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/output_config",
+            json!(false),
+        ),
+    ] {
+        assert!(
+            validate_channel_parameter_value(ChannelType::Deepseek, contract, target, &value)
+                .is_err()
+        );
+        assert!(
+            validate_channel_patch_parameter(
+                ChannelType::Deepseek,
+                contract,
+                crate::enums::RequestPatchPlacement::Body,
+                target,
+                crate::enums::RequestPatchOperation::Set,
+                Some(&value.to_string())
+            )
+            .is_err()
+        );
+    }
+    validate_channel_parameter_value(
+        ChannelType::Deepseek,
+        ApiRequestContractId::Responses,
+        "/tools/0/parameters/properties/thinking",
+        &json!({"const":{"budget_tokens":-1,"parallel_tool_calls":false}}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn clinepass_has_one_generation_api_and_its_own_known_root_config_and_rules_identity() {
+    let channel = ChannelType::Clinepass;
+    let definition = channel.definition();
+    definition.validate().unwrap();
+    assert_eq!(
+        definition.default_base_url,
+        Some("https://api.cline.bot/api/v1")
+    );
+    assert_eq!(definition.credential_form, ChannelCredentialForm::ApiKey);
+    assert_eq!(definition.apis.len(), 1);
+    let api = definition.default_generation_api().unwrap();
+    assert_eq!(api.id, ChannelApiId::ChatCompletions);
+    assert_eq!(api.auth, ChannelApiAuth::BearerApiKey);
+    assert_eq!(api.endpoint, ChannelEndpoint::ChatCompletions);
+    assert_eq!(
+        api.constraint_policy,
+        ChannelConstraintPolicy::ClinepassChat
+    );
+    assert!(api.supports_streaming);
+    assert_eq!(
+        channel.generation_api_priority(),
+        &[ChannelApiId::ChatCompletions]
+    );
+    assert!(!definition.supports_operation(RequestOperation::Embedding));
+    let config = ChannelConfig::Clinepass(KnownApiRootConfig::for_channel(channel));
+    let json = config.to_json().unwrap();
+    assert_eq!(ChannelConfig::from_json(channel, 2, &json).unwrap(), config);
+    assert!(
+        ChannelConfig::from_json(
+            channel,
+            1,
+            r#"{"base_url_override":null,"use_proxy":false}"#
+        )
+        .is_err()
+    );
+    assert!(super::rules::channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V1).is_err());
+    assert_eq!(serde_json::to_string(&channel).unwrap(), "\"CLINEPASS\"");
+}
+
+#[test]
+fn clinepass_static_patch_and_runtime_controls_use_the_same_constraints() {
+    use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
+    for (path, value, valid) in [
+        ("/temperature", serde_json::json!(1.5), true),
+        ("/temperature", serde_json::Value::Null, true),
+        ("/temperature", serde_json::json!(2.1), false),
+        (
+            "/model",
+            serde_json::json!("cline-pass/provider/model"),
+            true,
+        ),
+        ("/model", serde_json::json!("bare"), false),
+        ("/stream/child", serde_json::json!(true), false),
+        ("/temperature/child", serde_json::Value::Null, false),
+        (
+            "/stream_options/include_usage",
+            serde_json::Value::Null,
+            false,
+        ),
+        ("/n", serde_json::json!(1), true),
+        ("/n", serde_json::json!(2), false),
+        ("/stream", serde_json::json!(false), true),
+        ("/stream", serde_json::json!(1), false),
+        ("/reasoning_effort", serde_json::json!("max"), true),
+        ("/reasoning_effort", serde_json::json!("future"), false),
+        ("/max_tokens", serde_json::json!(128), true),
+        ("/max_tokens", serde_json::json!(-1), false),
+        (
+            "/stream_options/include_usage",
+            serde_json::json!(true),
+            true,
+        ),
+        (
+            "/stream_options/include_usage",
+            serde_json::json!("true"),
+            false,
+        ),
+        ("/store", serde_json::json!(false), true),
+        ("/store", serde_json::json!(true), false),
+        ("/conversation", serde_json::json!({"id":"remote"}), false),
+        ("/modalities", serde_json::json!(["text"]), true),
+        ("/modalities", serde_json::json!(["audio"]), false),
+        (
+            "/native_extension",
+            serde_json::json!({"conversation":"business","stream":7}),
+            true,
+        ),
+        (
+            "/tools/0/function/parameters/properties/conversation",
+            serde_json::json!({"type":"string"}),
+            true,
+        ),
+    ] {
+        let direct = validate_channel_parameter_value(
+            ChannelType::Clinepass,
+            ApiRequestContractId::ChatCompletions,
+            path,
+            &value,
+        );
+        let encoded = value.to_string();
+        let patch = validate_channel_patch_parameter(
+            ChannelType::Clinepass,
+            ApiRequestContractId::ChatCompletions,
+            RequestPatchPlacement::Body,
+            path,
+            RequestPatchOperation::Set,
+            Some(&encoded),
+        );
+        assert_eq!(direct, patch, "{path}");
+        assert_eq!(direct.is_ok(), valid, "{path}");
+    }
 }

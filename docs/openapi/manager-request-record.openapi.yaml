@@ -653,7 +653,7 @@ components:
       additionalProperties: false
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
       properties:
-        evidence_schema_version: { type: integer, const: 15 }
+        evidence_schema_version: { type: integer, const: 16 }
         lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
         accepting: { type: boolean }
         degraded: { type: boolean }
@@ -817,7 +817,7 @@ components:
     ResponseVisibility: { type: string, enum: [not_visible, headers_committed, body_started, unknown] }
     TimeoutPhase: { type: string, enum: [connect, request_send, first_byte, response_idle, total] }
     ModelKind: { type: string, enum: [CHAT, EMBEDDING, RERANK] }
-    ChannelType: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE] }
+    ChannelType: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS] }
     ChannelApiId: { type: string, enum: [responses, chat_completions, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank] }
     ApiRequestContractId: { type: string, enum: [CHAT_COMPLETIONS, RESPONSES, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, GEMINI_COUNT_TOKENS, OPENAI_EMBEDDINGS, COMPATIBLE_RERANK] }
     NullableString: { type: [string, "null"] }
@@ -887,14 +887,14 @@ components:
         model_version_id: { type: integer, format: int64, minimum: 1 }
         api: { $ref: "#/components/schemas/ChannelApiIdentity" }
         request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
-        rules_version: { type: integer, const: 1 }
+        rules_version: { type: integer, enum: [1, 2], description: Frozen historical Rules V1 or current Rules V2. }
     HistoricalChannelApiSummary:
       type: object
       additionalProperties: false
       required: [identity, selection_reason]
       properties:
         identity: { $ref: "#/components/schemas/FrozenChannelApiIdentity" }
-        selection_reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT] }
+        selection_reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT, INSTANCE_DEFAULT, REMAINING_LOWEST_LOSS, REMAINING_PRIORITY] }
     HistoricalProviderCredential:
       type: object
       additionalProperties: false
@@ -932,12 +932,14 @@ components:
     HistoricalChannelApi:
       type: object
       additionalProperties: false
-      required: [identity, selection_reason, provider_credential, request_patch, actual_upstream_method, actual_upstream_url, actual_upstream_url_truncated, actual_upstream_url_original_bytes]
+      required: [identity, selection_reason, provider_credential, request_patch, generation_api_policy, generation_selection, actual_upstream_method, actual_upstream_url, actual_upstream_url_truncated, actual_upstream_url_original_bytes]
       properties:
         identity: { $ref: "#/components/schemas/FrozenChannelApiIdentity" }
-        selection_reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT] }
+        selection_reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT, INSTANCE_DEFAULT, REMAINING_LOWEST_LOSS, REMAINING_PRIORITY] }
         provider_credential: { oneOf: [{ $ref: "#/components/schemas/HistoricalProviderCredential" }, { type: "null" }] }
         request_patch: { oneOf: [{ $ref: "#/components/schemas/RequestPatchHistory" }, { type: "null" }] }
+        generation_api_policy: { oneOf: [{ $ref: "#/components/schemas/FrozenGenerationApiPolicy" }, { type: "null" }], description: Null for historical Rules V1; frozen instance policy for Rules V2. }
+        generation_selection: { oneOf: [{ $ref: "#/components/schemas/FrozenGenerationSelection" }, { type: "null" }], description: Frozen generation proof; null for historical Rules V1 and Utility. }
         actual_upstream_method: { $ref: "#/components/schemas/NullableString" }
         actual_upstream_url: { $ref: "#/components/schemas/NullableString" }
         actual_upstream_url_truncated: { type: [boolean, "null"] }
@@ -1237,7 +1239,7 @@ components:
         sequence: { type: integer, minimum: 1, maximum: 128 }
         scope: { $ref: "#/components/schemas/DiagnosticScope" }
         stage: { $ref: "#/components/schemas/ExecutionStage" }
-        event_schema_version: { type: integer, const: 4 }
+        event_schema_version: { type: integer, enum: [4, 5], description: Historical V4 or current V5; diagnostics API schema remains V4. }
         occurred_after_ms: { type: integer, format: int64, minimum: 0 }
         summary: { type: string, maxLength: 512 }
         summary_truncated: { type: boolean }
@@ -1293,7 +1295,8 @@ components:
       properties:
         identity: { $ref: "#/components/schemas/FrozenChannelApiIdentity" }
         downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
-        reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT] }
+        reason: { type: string, enum: [ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT, INSTANCE_DEFAULT, REMAINING_LOWEST_LOSS, REMAINING_PRIORITY] }
+        generation_selection: { oneOf: [{ $ref: "#/components/schemas/FrozenGenerationSelection" }, { type: "null" }], description: Present on current generation selections; absent in historical V4 events. }
         total_count: { type: integer, minimum: 0 }
         eligible_count: { type: integer, minimum: 1 }
         protocol_match_count: { type: integer, minimum: 0 }
@@ -1307,6 +1310,7 @@ components:
         operation: { $ref: "#/components/schemas/RequestOperation" }
         downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
         failure: { $ref: "#/components/schemas/ChannelApiPlanningFailure" }
+        generation_planning_failure: { oneOf: [{ $ref: "#/components/schemas/FrozenGenerationPlanningFailure" }, { type: "null" }], description: Complete excluded-candidate proof for current NO_LEGAL_API; absent in historical V4 events. }
         total_count: { type: integer, minimum: 0 }
         eligible_count: { type: integer, minimum: 0 }
         protocol_match_count: { type: integer, minimum: 0 }
@@ -1623,3 +1627,65 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/RequestDiagnosticTimeline" }
+
+    GenerationApiPolicy:
+      type: object
+      additionalProperties: false
+      required: [default_api, disabled_apis]
+      properties:
+        default_api: { $ref: "#/components/schemas/ChannelApiId" }
+        disabled_apis: { type: array, uniqueItems: true, maxItems: 3, items: { $ref: "#/components/schemas/ChannelApiId" } }
+    FrozenGenerationApiPolicy:
+      type: object
+      additionalProperties: false
+      required: [schema_version, provider_id, provider_version_id, channel_type, rules_version, policy]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        provider_version_id: { type: integer, format: int64, minimum: 1 }
+        channel_type: { $ref: "#/components/schemas/ChannelType" }
+        rules_version: { type: integer, const: 2 }
+        policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+    GenerationCandidateDisposition:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [eligibility, loss]
+          properties:
+            eligibility: { const: ELIGIBLE }
+            loss: { type: string, enum: [LOSSLESS, CONTROLLED_MINOR] }
+        - type: object
+          additionalProperties: false
+          required: [eligibility, reason]
+          properties:
+            eligibility: { const: EXCLUDED }
+            reason: { type: string, enum: [DISABLED, UNSUPPORTED_OPERATION, STREAMING_UNSUPPORTED, PATCH_CONTRACT_MISMATCH, SEMANTIC_REJECTED] }
+    GenerationCandidateEvidence:
+      type: object
+      additionalProperties: false
+      required: [api_id, disposition]
+      properties:
+        api_id: { $ref: "#/components/schemas/ChannelApiId" }
+        disposition: { $ref: "#/components/schemas/GenerationCandidateDisposition" }
+    FrozenGenerationSelection:
+      type: object
+      additionalProperties: false
+      required: [policy, model_id, model_version_id, downstream_protocol, selected_api, selection_reason, candidates]
+      properties:
+        policy: { $ref: "#/components/schemas/FrozenGenerationApiPolicy" }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        model_version_id: { type: integer, format: int64, minimum: 1 }
+        downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
+        selected_api: { $ref: "#/components/schemas/ChannelApiId" }
+        selection_reason: { type: string, enum: [PROTOCOL_MATCH, INSTANCE_DEFAULT, REMAINING_LOWEST_LOSS, REMAINING_PRIORITY] }
+        candidates: { type: array, minItems: 1, maxItems: 3, items: { $ref: "#/components/schemas/GenerationCandidateEvidence" } }
+    FrozenGenerationPlanningFailure:
+      type: object
+      additionalProperties: false
+      required: [policy, model_id, model_version_id, downstream_protocol, candidates]
+      properties:
+        policy: { $ref: "#/components/schemas/FrozenGenerationApiPolicy" }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        model_version_id: { type: integer, format: int64, minimum: 1 }
+        downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
+        candidates: { type: array, minItems: 1, maxItems: 3, items: { $ref: "#/components/schemas/GenerationCandidateEvidence" } }

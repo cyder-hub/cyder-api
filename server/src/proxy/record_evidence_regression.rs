@@ -395,12 +395,16 @@ fn transform_diagnostic_timeline_uses_one_bounded_canonical_payload_and_query_pr
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV15"));
-    assert!(production.contains("DiagnosticTimelineV2"));
+    assert!(production.contains("EvidenceEnvelopeV16"));
+    assert!(production.contains("DiagnosticTimelineV3"));
     assert!(!production.contains("struct EvidenceEnvelopeV2 {"));
     assert!(!production.contains("struct EvidenceEnvelopeV1 {"));
-    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V4: usize = 128"));
-    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V4: usize = 44"));
+    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V5: usize = 128"));
+    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V5: usize = 44"));
+    assert!(
+        include_str!("../../../crates/domain/src/request_evidence/history/channel_v15/contract.rs")
+            .contains("MAX_PATCH_DETAIL_EVENTS_V4: usize = 44")
+    );
     assert!(
         include_str!("../controller/request_record/mod.rs")
             .contains("/request-records/{request_id}/diagnostics")

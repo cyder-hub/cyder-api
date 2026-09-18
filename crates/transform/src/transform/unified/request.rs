@@ -71,6 +71,8 @@ pub enum UnifiedToolResultPart {
         image_url: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         file_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     Json {
         value: Value,
@@ -195,6 +197,7 @@ fn unified_tool_result_part_from_value(value: Value) -> UnifiedToolResultPart {
                 .get("file_url")
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
+            detail: None,
         },
         _ => UnifiedToolResultPart::Json { value },
     }
@@ -231,8 +234,13 @@ fn unified_tool_result_part_to_value(part: &UnifiedToolResultPart) -> Value {
         UnifiedToolResultPart::Image {
             image_url,
             file_url,
+            detail,
         } => {
-            serde_json::json!({ "type": "image", "image_url": image_url, "file_url": file_url })
+            let mut value = serde_json::json!({ "type": "image", "image_url": image_url, "file_url": file_url });
+            if let Some(detail) = detail {
+                value["detail"] = Value::String(detail.clone());
+            }
+            value
         }
         UnifiedToolResultPart::Json { value } => value.clone(),
     }
@@ -582,6 +590,7 @@ pub enum UnifiedReasoningEffort {
     Medium,
     High,
     Xhigh,
+    Max,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

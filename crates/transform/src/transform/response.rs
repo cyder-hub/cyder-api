@@ -1,3 +1,7 @@
+use cyder_domain::channel::{ChannelApiIdentity, ChannelType};
+use cyder_domain::usage::{
+    UsageDetail, UsageMeter, UsageObservation, UsageProducerProfile, UsageValue,
+};
 use serde_json::Value;
 
 use super::adapter::{downstream_adapter_for, upstream_adapter_for};
@@ -195,14 +199,209 @@ pub(in crate::transform) fn transform_result_with_usage_and_public_model_identit
     downstream_protocol: DownstreamProtocol,
     public_model_identity: Option<&str>,
 ) -> TransformResult<ResponseTransformValue> {
-    let mut application_outcome =
-        observe_application_outcome(&data, upstream_protocol, downstream_protocol)?;
+    transform_result_with_usage_profile(
+        context,
+        data,
+        upstream_protocol,
+        downstream_protocol,
+        public_model_identity,
+        None,
+        None,
+    )
+}
+
+pub(in crate::transform) fn transform_result_for_channel_api(
+    context: &crate::TransformContext,
+    data: Value,
+    channel_api: &ChannelApiIdentity,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
+) -> TransformResult<ResponseTransformValue> {
+    transform_result_for_channel_api_with_observation(
+        context,
+        data,
+        channel_api,
+        downstream_protocol,
+        public_model_identity,
+        None,
+    )
+}
+
+pub(in crate::transform) fn transform_result_for_channel_api_bytes(
+    context: &crate::TransformContext,
+    raw: &[u8],
+    channel_api: &ChannelApiIdentity,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
+) -> TransformResult<ResponseTransformValue> {
+    let content_raw = if channel_api.channel_type == ChannelType::Clinepass {
+        super::clinepass_response::unwrap_bytes(raw)?
+    } else {
+        raw
+    };
+    let observed = super::channel_usage::observe_channel_generation_usage_bytes(
+        content_raw,
+        channel_api,
+        true,
+    )
+    .map_err(|_| invalid_channel_response_identity())?;
+    let data = serde_json::from_slice(raw).map_err(|_| {
+        transform_failure(
+            TransformFailureOrigin::UpstreamPayload,
+            TransformPhase::ResponseDecode,
+            TransformSemanticUnit::ResponseEnvelope,
+            TransformReasonCode::SourceDecodeFailed,
+            Some(TransformSafeSummary::from_bytes(raw)),
+        )
+    })?;
+    transform_result_for_channel_api_with_observation(
+        context,
+        data,
+        channel_api,
+        downstream_protocol,
+        public_model_identity,
+        observed.as_ref(),
+    )
+}
+
+fn transform_result_for_channel_api_with_observation(
+    context: &crate::TransformContext,
+    data: Value,
+    channel_api: &ChannelApiIdentity,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
+    source_usage: Option<&UsageObservation>,
+) -> TransformResult<ResponseTransformValue> {
+    let api = channel_api
+        .definition()
+        .map_err(|_| invalid_channel_response_identity())?;
+    UsageProducerProfile::for_channel_api(channel_api)
+        .map_err(|_| invalid_channel_response_identity())?;
+    if api.operation != cyder_domain::enums::RequestOperation::Generation {
+        return Err(invalid_channel_response_identity());
+    }
+    let mut data = if channel_api.channel_type == ChannelType::Clinepass {
+        super::clinepass_response::unwrap_value(data)?
+    } else {
+        data
+    };
+    if channel_api.channel_type == ChannelType::Clinepass
+        && downstream_protocol != DownstreamProtocol::Openai
+    {
+        super::clinepass_response::prepare_content(&mut data, true)?;
+    }
+    if channel_api.channel_type == ChannelType::Deepseek
+        && api.request_contract.wire_protocol() == UpstreamProtocol::Responses
+    {
+        if let Some(items) = data.get("output").and_then(Value::as_array) {
+            let mut ids = std::collections::BTreeSet::new();
+            for item in items
+                .iter()
+                .filter(|item| item["type"] == "custom_tool_call")
+            {
+                let valid = item
+                    .get("call_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty() && ids.insert(id))
+                    && item["name"] == "apply_patch"
+                    && item.get("input").is_some_and(Value::is_string)
+                    && item
+                        .get("id")
+                        .is_none_or(|id| id.as_str().is_some_and(|id| !id.is_empty()));
+                if !valid {
+                    return Err(transform_failure(
+                        TransformFailureOrigin::UpstreamPayload,
+                        TransformPhase::ResponseDecode,
+                        TransformSemanticUnit::ToolCall,
+                        TransformReasonCode::InvalidProtocolShape,
+                        None,
+                    ));
+                }
+                if downstream_protocol != DownstreamProtocol::Responses {
+                    return Err(transform_failure(
+                        TransformFailureOrigin::TargetCapability,
+                        TransformPhase::ResponseEncode,
+                        TransformSemanticUnit::ToolCall,
+                        TransformReasonCode::UnsupportedContent,
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+    transform_result_with_usage_profile(
+        context,
+        data,
+        api.request_contract.wire_protocol(),
+        downstream_protocol,
+        public_model_identity,
+        Some(channel_api),
+        source_usage,
+    )
+}
+
+fn invalid_channel_response_identity() -> TransformFailure {
+    transform_failure(
+        TransformFailureOrigin::TargetCapability,
+        TransformPhase::ResponseDecode,
+        TransformSemanticUnit::ResponseEnvelope,
+        TransformReasonCode::UnsupportedContent,
+        None,
+    )
+}
+
+fn transform_result_with_usage_profile(
+    context: &crate::TransformContext,
+    data: Value,
+    upstream_protocol: UpstreamProtocol,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
+    channel_api: Option<&ChannelApiIdentity>,
+    source_usage: Option<&UsageObservation>,
+) -> TransformResult<ResponseTransformValue> {
+    let is_deepseek =
+        channel_api.is_some_and(|identity| identity.channel_type == ChannelType::Deepseek);
+    let has_platform_error = data.get("error").is_some_and(|error| !error.is_null())
+        || data.get("type").and_then(Value::as_str) == Some("error")
+        || data
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|choices| {
+                choices
+                    .iter()
+                    .any(|choice| choice["finish_reason"] == "error")
+            });
+    let mut application_outcome = if is_deepseek && has_platform_error {
+        if !super::protocols_share_wire_format(downstream_protocol, upstream_protocol) {
+            return Err(transform_failure(
+                TransformFailureOrigin::UpstreamPayload,
+                TransformPhase::ResponseObserve,
+                TransformSemanticUnit::Lifecycle,
+                TransformReasonCode::UpstreamApplicationFailed,
+                None,
+            ));
+        }
+        ResponseApplicationOutcome::Failed
+    } else {
+        let outcome_target = if is_deepseek && upstream_protocol == UpstreamProtocol::Anthropic {
+            DownstreamProtocol::Openai
+        } else {
+            downstream_protocol
+        };
+        observe_application_outcome(&data, upstream_protocol, outcome_target)?
+    };
 
     if super::protocols_share_wire_format(downstream_protocol, upstream_protocol) {
         let source_usage_present = wire_usage_present(&data, upstream_protocol);
-        let source_usage_issue = strict_usage_issue(&data, upstream_protocol);
-        let source_adapter = upstream_adapter_for(upstream_protocol);
-        let observation = (source_adapter.response.decode)(data.clone(), context);
+        let source_usage_issue =
+            strict_channel_usage_issue(&data, upstream_protocol, channel_api, source_usage);
+        let observation = decode_channel_response(
+            data.clone(),
+            context,
+            upstream_protocol,
+            channel_api,
+            source_usage,
+        );
         let (projection_usage, observation_summary) = match observation {
             Ok(decoded) => {
                 let projection_summary = usage_projection_omission_summary(
@@ -216,6 +415,15 @@ pub(in crate::transform) fn transform_result_with_usage_and_public_model_identit
                 )
             }
             Err(failure) => {
+                if channel_api.is_some_and(|identity| {
+                    matches!(
+                        identity.channel_type,
+                        ChannelType::Deepseek | ChannelType::Clinepass
+                    )
+                }) && application_outcome == ResponseApplicationOutcome::Success
+                {
+                    return Err(failure);
+                }
                 if upstream_protocol == UpstreamProtocol::Gemini
                     && application_outcome == ResponseApplicationOutcome::Success
                 {
@@ -275,6 +483,8 @@ pub(in crate::transform) fn transform_result_with_usage_and_public_model_identit
             downstream_protocol,
             application_outcome,
             public_model_identity,
+            channel_api,
+            source_usage,
         )
     });
 
@@ -318,9 +528,57 @@ fn transform_result_with_usage_inner(
     downstream_protocol: DownstreamProtocol,
     application_outcome: ResponseApplicationOutcome,
     public_model_identity: Option<&str>,
+    channel_api: Option<&ChannelApiIdentity>,
+    source_usage: Option<&UsageObservation>,
 ) -> TransformResult<ResponseTransformValue> {
+    if channel_api.is_some_and(|identity| identity.channel_type == ChannelType::Deepseek)
+        && upstream_protocol == UpstreamProtocol::Anthropic
+        && downstream_protocol != DownstreamProtocol::Anthropic
+        && data
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    block["type"] == "thinking"
+                        && block.get("signature").is_some_and(|signature| {
+                            !signature.is_null() && signature.as_str() != Some("")
+                        })
+                })
+            })
+    {
+        return Err(transform_failure(
+            TransformFailureOrigin::TargetCapability,
+            TransformPhase::ResponseEncode,
+            TransformSemanticUnit::ReasoningContent,
+            TransformReasonCode::UnsupportedReasoning,
+            None,
+        ));
+    }
+    if channel_api.is_some_and(|identity| identity.channel_type == ChannelType::Deepseek)
+        && upstream_protocol == UpstreamProtocol::Responses
+        && data
+            .get("output")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["type"] == "reasoning"
+                        && item
+                            .get("encrypted_content")
+                            .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+                })
+            })
+    {
+        return Err(transform_failure(
+            TransformFailureOrigin::TargetCapability,
+            TransformPhase::ResponseEncode,
+            TransformSemanticUnit::ReasoningContent,
+            TransformReasonCode::UnsupportedReasoning,
+            None,
+        ));
+    }
     let source_usage_present = wire_usage_present(&data, upstream_protocol);
-    let source_usage_issue = strict_usage_issue(&data, upstream_protocol);
+    let source_usage_issue =
+        strict_channel_usage_issue(&data, upstream_protocol, channel_api, source_usage);
     if upstream_protocol == UpstreamProtocol::Anthropic
         && downstream_protocol != DownstreamProtocol::Anthropic
     {
@@ -347,9 +605,9 @@ fn transform_result_with_usage_inner(
             });
         }
     }
-    let source_adapter = upstream_adapter_for(upstream_protocol);
     let target_adapter = downstream_adapter_for(downstream_protocol);
-    let mut decoded = (source_adapter.response.decode)(data, context)?;
+    let mut decoded =
+        decode_channel_response(data, context, upstream_protocol, channel_api, source_usage)?;
     super::public_identity::apply_to_unified_response(
         &mut decoded.value,
         downstream_protocol,
@@ -416,6 +674,125 @@ fn usage_projection_omission_summary(
         safe_summary: None,
     });
     collector.into_summary()
+}
+
+fn strict_channel_usage_issue(
+    data: &Value,
+    protocol: UpstreamProtocol,
+    channel_api: Option<&ChannelApiIdentity>,
+    source_usage: Option<&UsageObservation>,
+) -> Option<UsageIssueReason> {
+    let Some(channel_api) = channel_api.filter(|identity| {
+        matches!(
+            identity.channel_type,
+            ChannelType::Deepseek | ChannelType::Clinepass
+        )
+    }) else {
+        return strict_usage_issue(data, protocol);
+    };
+    if let Some(observation) = source_usage {
+        if let Some(issue) = observation.issues().first() {
+            return Some(issue.reason);
+        }
+    }
+    if wire_usage_projection_overflows(data, protocol) {
+        return Some(UsageIssueReason::ArithmeticOverflow);
+    }
+    let profile = UsageProducerProfile::for_channel_api(channel_api).ok()?;
+    let observation = super::channel_usage::observe_declared_usage(profile, data, true).ok()??;
+    observation.issues().first().map(|issue| issue.reason)
+}
+
+pub(in crate::transform) fn project_channel_usage(
+    observation: &UsageObservation,
+) -> Option<super::unified::UnifiedUsage> {
+    let known = |meter| match observation.meters().get(meter) {
+        UsageValue::Known { quantity, .. } => u32::try_from(quantity.get()).ok(),
+        _ => None,
+    };
+    let uncached = known(UsageMeter::TokenUncachedInput)?;
+    let cached = known(UsageMeter::TokenCacheRead)?;
+    let input_tokens = uncached.checked_add(cached)?;
+    let output_tokens = known(UsageMeter::TokenOutput)?;
+    let reasoning_tokens = match observation
+        .details()
+        .get(UsageDetail::ReasoningOutputTokens)
+    {
+        UsageValue::Known { quantity, .. } => Some(u32::try_from(quantity.get()).ok()?),
+        _ => None,
+    };
+    Some(super::unified::UnifiedUsage {
+        input_tokens,
+        output_tokens,
+        total_tokens: input_tokens.checked_add(output_tokens)?,
+        cached_tokens: Some(cached),
+        reasoning_tokens,
+        ..Default::default()
+    })
+}
+
+fn decode_channel_response(
+    mut data: Value,
+    context: &crate::TransformContext,
+    protocol: UpstreamProtocol,
+    channel_api: Option<&ChannelApiIdentity>,
+    source_usage: Option<&UsageObservation>,
+) -> TransformResult<super::unified::UnifiedResponse> {
+    let adapter = upstream_adapter_for(protocol);
+    let Some(channel_api) = channel_api.filter(|identity| {
+        matches!(
+            identity.channel_type,
+            ChannelType::Deepseek | ChannelType::Clinepass
+        )
+    }) else {
+        return (adapter.response.decode)(data, context);
+    };
+    if channel_api.channel_type == ChannelType::Clinepass {
+        super::clinepass_response::prepare_content(&mut data, false)?;
+    }
+    let profile = UsageProducerProfile::for_channel_api(channel_api)
+        .map_err(|_| invalid_channel_response_identity())?;
+    let observed = if let Some(observation) = source_usage {
+        if observation.profile() != profile {
+            return Err(invalid_channel_response_identity());
+        }
+        Some(observation.clone())
+    } else {
+        super::channel_usage::observe_declared_usage(profile, &data, true).map_err(|_| {
+            transform_failure(
+                TransformFailureOrigin::UpstreamPayload,
+                TransformPhase::ResponseObserve,
+                TransformSemanticUnit::Usage,
+                TransformReasonCode::UsageComponentConflict,
+                None,
+            )
+        })?
+    };
+    let projected = observed.as_ref().and_then(project_channel_usage);
+    // Decode content independently of missing/malformed Usage. Original bytes and
+    // the original native response remain owned by the transport/same-wire path.
+    if let Some(object) = data.as_object_mut() {
+        object.remove("usage");
+    }
+    if protocol == UpstreamProtocol::Responses
+        && let Some(items) = data.get_mut("output").and_then(Value::as_array_mut)
+    {
+        // Native custom calls are validated by the channel adapter and remain
+        // in the actual passthrough body. The shared IR has no raw-input call.
+        items.retain(|item| item["type"] != "custom_tool_call");
+        for item in items {
+            if item["type"] == "reasoning"
+                && let Some(object) = item.as_object_mut()
+            {
+                object
+                    .entry("summary")
+                    .or_insert_with(|| serde_json::json!([]));
+            }
+        }
+    }
+    let mut decoded = (adapter.response.decode)(data, context)?;
+    decoded.value.usage = projected;
+    Ok(decoded)
 }
 
 fn strict_usage_issue(data: &Value, protocol: UpstreamProtocol) -> Option<UsageIssueReason> {

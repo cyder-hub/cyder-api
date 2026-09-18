@@ -13,6 +13,7 @@ impl From<ReasoningEffort> for UnifiedReasoningEffort {
             ReasoningEffort::Medium => Self::Medium,
             ReasoningEffort::High => Self::High,
             ReasoningEffort::Xhigh => Self::Xhigh,
+            ReasoningEffort::Max => Self::Max,
         }
     }
 }
@@ -26,6 +27,7 @@ impl From<UnifiedReasoningEffort> for ReasoningEffort {
             UnifiedReasoningEffort::Medium => Self::Medium,
             UnifiedReasoningEffort::High => Self::High,
             UnifiedReasoningEffort::Xhigh => Self::Xhigh,
+            UnifiedReasoningEffort::Max => Self::Max,
         }
     }
 }
@@ -154,6 +156,17 @@ fn openai_tool_choice(choice: UnifiedToolChoice) -> Value {
 
 impl From<OpenAiRequestPayload> for UnifiedRequest {
     fn from(openai_req: OpenAiRequestPayload) -> Self {
+        openai_req.into_unified_profile(false)
+    }
+}
+
+impl OpenAiRequestPayload {
+    pub(crate) fn into_deepseek_unified(self) -> UnifiedRequest {
+        self.into_unified_profile(true)
+    }
+
+    fn into_unified_profile(self, deepseek: bool) -> UnifiedRequest {
+        let openai_req = self;
         let messages = openai_req
             .messages
             .into_iter()
@@ -193,6 +206,10 @@ impl From<OpenAiRequestPayload> for UnifiedRequest {
                                     }
                                     OpenAiContentPart::File { file } => {
                                         if let Some(file_data) = file.file_data {
+                                            if deepseek && file_data.starts_with("data:") && crate::transform::media::is_valid_image_reference(&file_data) {
+                                                content.push(UnifiedContentPart::ImageUrl { url: file_data, detail: None });
+                                                continue;
+                                            }
                                             let mime_type = file
                                                 .filename
                                                 .as_deref()
@@ -242,6 +259,21 @@ impl From<OpenAiRequestPayload> for UnifiedRequest {
                 }
 
                 if let Some(tool_call_id) = msg.tool_call_id {
+                    if deepseek {
+                        let parts = content.drain(..).map(|part| match part {
+                            UnifiedContentPart::Text { text } => UnifiedToolResultPart::Text { text },
+                            UnifiedContentPart::ImageUrl { url, detail } => UnifiedToolResultPart::Image { image_url: Some(url), file_url: None, detail },
+                            _ => unreachable!("DeepSeek tool content is source validated"),
+                        }).collect::<Vec<_>>();
+                        let output = if parts.len() == 1 && matches!(parts[0], UnifiedToolResultPart::Text { .. }) {
+                            let UnifiedToolResultPart::Text { text } = parts.into_iter().next().unwrap() else { unreachable!() };
+                            UnifiedToolResultOutput::Text { text }
+                        } else {
+                            UnifiedToolResultOutput::Content { parts }
+                        };
+                        content.push(UnifiedContentPart::ToolResult(UnifiedToolResult { tool_call_id, name: msg.name, output }));
+                        return UnifiedMessage { role, content };
+                    }
                     // If content was present, use it as the result content, otherwise empty string
                     let result_content = content
                         .iter()
@@ -333,8 +365,73 @@ impl From<OpenAiRequestPayload> for UnifiedRequest {
     }
 }
 
+// The channel audit rejects files, conflicting references, malformed images,
+// and mixed opaque JSON/media before this encoder receives the request.
+fn deepseek_tool_result_content(output: &UnifiedToolResultOutput) -> OpenAiContent {
+    fn image(
+        image_url: &Option<String>,
+        file_url: &Option<String>,
+        detail: Option<String>,
+    ) -> OpenAiContentPart {
+        OpenAiContentPart::ImageUrl {
+            image_url: OpenAiImageUrl {
+                url: image_url
+                    .as_ref()
+                    .or(file_url.as_ref())
+                    .cloned()
+                    .unwrap_or_default(),
+                detail,
+            },
+        }
+    }
+    match output {
+        UnifiedToolResultOutput::Image {
+            image_url,
+            file_url,
+        } => OpenAiContent::Parts(vec![image(image_url, file_url, None)]),
+        UnifiedToolResultOutput::Content { parts }
+            if parts.iter().all(|part| {
+                matches!(
+                    part,
+                    UnifiedToolResultPart::Text { .. } | UnifiedToolResultPart::Image { .. }
+                )
+            }) =>
+        {
+            OpenAiContent::Parts(
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        UnifiedToolResultPart::Text { text } => {
+                            OpenAiContentPart::Text { text: text.clone() }
+                        }
+                        UnifiedToolResultPart::Image {
+                            image_url,
+                            file_url,
+                            detail,
+                        } => image(image_url, file_url, detail.clone()),
+                        _ => unreachable!(
+                            "DeepSeek channel audit rejects incompatible media companions"
+                        ),
+                    })
+                    .collect(),
+            )
+        }
+        _ => OpenAiContent::Text(stringify_unified_tool_result_output(output)),
+    }
+}
+
 impl From<UnifiedRequest> for OpenAiRequestPayload {
     fn from(unified_req: UnifiedRequest) -> Self {
+        Self::from_unified_profile(unified_req, false)
+    }
+}
+
+impl OpenAiRequestPayload {
+    pub(crate) fn from_deepseek_unified(unified_req: UnifiedRequest) -> Self {
+        Self::from_unified_profile(unified_req, true)
+    }
+
+    fn from_unified_profile(unified_req: UnifiedRequest, deepseek: bool) -> Self {
         let openai_extension = unified_req.openai_extension().cloned().unwrap_or_default();
         let messages = unified_req
             .messages
@@ -473,7 +570,11 @@ impl From<UnifiedRequest> for OpenAiRequestPayload {
                     || refusal.is_some()
                 {
                     generated_messages.push(OpenAiMessage {
-                        role: role.clone(),
+                        role: if role == "tool" {
+                            "user".to_owned()
+                        } else {
+                            role.clone()
+                        },
                         content: content_val,
                         reasoning_content,
                         tool_calls: if tool_calls.is_empty() {
@@ -487,17 +588,31 @@ impl From<UnifiedRequest> for OpenAiRequestPayload {
                     });
                 }
 
+                // A tool-result turn may also carry a user followup. Results
+                // precede that followup and each tool message owns a call ID.
+                let followup = if role == "tool" {
+                    generated_messages.pop()
+                } else {
+                    None
+                };
                 // 2. Add tool results as separate messages with 'tool' role
                 for result in tool_results {
                     generated_messages.push(OpenAiMessage {
                         role: "tool".to_string(),
-                        content: Some(OpenAiContent::Text(result.legacy_content())),
+                        content: Some(if deepseek {
+                            deepseek_tool_result_content(&result.output)
+                        } else {
+                            OpenAiContent::Text(result.legacy_content())
+                        }),
                         reasoning_content: None,
                         tool_calls: None,
                         name: result.name,
                         tool_call_id: Some(result.tool_call_id),
                         refusal: None,
                     });
+                }
+                if let Some(followup) = followup {
+                    generated_messages.push(followup);
                 }
 
                 generated_messages

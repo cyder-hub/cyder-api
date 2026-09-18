@@ -116,12 +116,12 @@ async fn http_diagnostics_returns_bounded_ordered_non_patch_typed_union() {
     let app_state = create_test_app_state(database.clone()).await;
     let request_id = "cf1cc9e5-12f7-45eb-a020-71a0b742fefc";
     let record = success_record_fixture(request_id, 1_700_000_001_100);
-    let diagnostics = DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(
+    let diagnostics = DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(
         &record,
         &"诊断目标.".repeat(256),
     )
     .into_events();
-    assert!((32..=MAX_DIAGNOSTIC_EVENTS_V4).contains(&diagnostics.len()));
+    assert!((32..=MAX_DIAGNOSTIC_EVENTS_V5).contains(&diagnostics.len()));
     let diagnostic_count = diagnostics.len();
     let envelope = current_envelope(record, diagnostics, Vec::new(), None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
@@ -145,7 +145,7 @@ async fn http_diagnostics_returns_bounded_ordered_non_patch_typed_union() {
     assert_eq!(events.len(), diagnostic_count);
     for (index, event) in events.iter().enumerate() {
         assert_eq!(event["sequence"], index + 1);
-        assert_eq!(event["event_schema_version"], 4);
+        assert_eq!(event["event_schema_version"], 5);
         assert!(event["detail"].is_object());
         assert!(event.get("event_id").is_none());
         assert!(event.get("detail_kind").is_none());
@@ -268,14 +268,14 @@ async fn http_diagnostics_returns_bounded_ordered_non_patch_typed_union() {
     }
 }
 #[test]
-fn diagnostics_api_and_event_schema_versions_are_independent_v4_constants() {
+fn diagnostics_api_v4_and_event_v5_are_independent_constants() {
     assert_eq!(DIAGNOSTICS_API_SCHEMA_VERSION_V4, 4);
-    assert_eq!(DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4, 4);
+    assert_eq!(DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5, 5);
     let source = include_str!("../../../service/admin/request_record/diagnostic.rs");
     assert!(source.contains("diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V4"));
     let forbidden_reuse = [
         "diagnostics_schema_version: ",
-        "DIAGNOSTIC_EVENT_SCHEMA_VERSION_V4",
+        "DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5",
     ]
     .concat();
     assert!(!source.contains(&forbidden_reuse));
@@ -609,7 +609,7 @@ async fn http_diagnostics_ignores_stream_request_intent_for_finite_actual_respon
         ActualResponseMode::NonStreaming
     );
     let diagnostics =
-        DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(&record, "safe-target")
+        DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(&record, "safe-target")
             .into_events();
     let envelope = current_envelope(record, diagnostics, Vec::new(), None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
@@ -642,7 +642,7 @@ async fn terminal_diagnostic_timeline_rejects_post_commit_mutation() {
     let request_id = "df1cc9e5-12f7-45eb-a020-71a0b742fefd";
     let record = success_record_fixture(request_id, 1_700_000_001_200);
     let diagnostics =
-        DiagnosticCollectorV4::full_non_patch_contract_for_record_for_test(&record, "safe-target")
+        DiagnosticCollectorV5::full_non_patch_contract_for_record_for_test(&record, "safe-target")
             .into_events();
     let envelope = current_envelope(record, diagnostics, Vec::new(), None);
     RequestRecordRepository::persist_envelope(&app_state.database(), &envelope)
@@ -681,9 +681,10 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
         .and_then(|target| target.channel_api.as_ref())
         .expect("diagnostic shape fixture has a selected API")
         .identity();
-    let cases: Vec<(DiagnosticDetailV4, &[&str])> = vec![
+    let cases: Vec<(DiagnosticDetailV5, &[&str])> = vec![
         (
-            DiagnosticDetailV4::ChannelApiSelected(ChannelApiSelectedDetailV2 {
+            DiagnosticDetailV5::ChannelApiSelected(ChannelApiSelectedDetailV3 {
+                generation_selection: None,
                 identity,
                 downstream_protocol: DownstreamProtocol::Openai,
                 reason: ChannelApiSelectionReason::ProtocolMatch,
@@ -692,6 +693,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
                 protocol_match_count: 1,
             }),
             &[
+                "generation_selection",
                 "identity",
                 "downstream_protocol",
                 "reason",
@@ -701,7 +703,8 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV2 {
+            DiagnosticDetailV5::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV3 {
+                generation_planning_failure: None,
                 provider_id: identity.provider_id(),
                 channel_type: identity.api().channel_type,
                 operation: RequestOperation::Generation,
@@ -712,6 +715,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
                 protocol_match_count: 0,
             }),
             &[
+                "generation_planning_failure",
                 "provider_id",
                 "channel_type",
                 "operation",
@@ -723,20 +727,20 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
+            DiagnosticDetailV5::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
             &["origin", "effect", "rule_id", "rule_scope"],
         ),
         (
-            DiagnosticDetailV4::AclDenied(AclDecisionDetailV1::rule(
+            DiagnosticDetailV5::AclDenied(AclDecisionDetailV1::rule(
                 1,
                 AclRuleScopeV1::Model,
                 AclEffectV1::Deny,
             )),
             &["origin", "effect", "rule_id", "rule_scope"],
         ),
-        (DiagnosticDetailV4::GovernanceAdmitted, &[]),
+        (DiagnosticDetailV5::GovernanceAdmitted, &[]),
         (
-            DiagnosticDetailV4::GovernanceRejected(GovernanceRejectedDetailV1 {
+            DiagnosticDetailV5::GovernanceRejected(GovernanceRejectedDetailV1 {
                 dimension: GovernanceDimensionV1::Rpm,
                 limit: 10,
                 observed: 11,
@@ -745,13 +749,13 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             &["dimension", "limit", "observed", "retry_after_ms"],
         ),
         (
-            DiagnosticDetailV4::GovernanceFailed(GovernanceFailedDetailV1 {
+            DiagnosticDetailV5::GovernanceFailed(GovernanceFailedDetailV1 {
                 failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
             }),
             &["failure"],
         ),
         (
-            DiagnosticDetailV4::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+            DiagnosticDetailV5::ProviderKeySelected(ProviderKeySelectedDetailV1 {
                 strategy: ProviderKeySelectionStrategyV1::Queue,
                 eligible_count: 1,
                 provider_key_id: 2,
@@ -759,7 +763,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             &["strategy", "eligible_count", "provider_key_id"],
         ),
         (
-            DiagnosticDetailV4::ProviderKeySelectionFailed(ProviderKeySelectionFailedDetailV1 {
+            DiagnosticDetailV5::ProviderKeySelectionFailed(ProviderKeySelectionFailedDetailV1 {
                 strategy: ProviderKeySelectionStrategyV1::Random,
                 eligible_count: 0,
                 failure: ProviderKeySelectionFailureV1::NoEnabledKey,
@@ -767,7 +771,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             &["strategy", "eligible_count", "failure"],
         ),
         (
-            DiagnosticDetailV4::PatchEvaluated(PatchEvaluatedDetailV2 {
+            DiagnosticDetailV5::PatchEvaluated(PatchEvaluatedDetailV2 {
                 provider_id: identity.provider_id(),
                 request_contract: identity.request_contract(),
                 applicability: RequestPatchApplicability::Applicable,
@@ -797,7 +801,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::PatchLayer(PatchLayerDetailV2 {
+            DiagnosticDetailV5::PatchLayer(PatchLayerDetailV2 {
                 applicability: RequestPatchApplicability::Applicable,
                 variant_id: 1,
                 version_id: 11,
@@ -819,7 +823,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::PatchRuleApplied(PatchRuleAppliedDetailV2 {
+            DiagnosticDetailV5::PatchRuleApplied(PatchRuleAppliedDetailV2 {
                 variant_id: 1,
                 version_id: 11,
                 rule_ordinal: 2,
@@ -843,7 +847,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::PatchRuleOverridden(PatchRuleOverriddenDetailV2 {
+            DiagnosticDetailV5::PatchRuleOverridden(PatchRuleOverriddenDetailV2 {
                 variant_id: 1,
                 version_id: 11,
                 rule_ordinal: 2,
@@ -871,7 +875,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::PatchConflict(PatchConflictDetailV2 {
+            DiagnosticDetailV5::PatchConflict(PatchConflictDetailV2 {
                 lower_variant_id: 1,
                 lower_version_id: 11,
                 lower_rule_ordinal: 2,
@@ -905,7 +909,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
+            DiagnosticDetailV5::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
                 segment: TransformSegmentV3::Request,
                 total_fact_count: 35,
                 internal_retained_count: 32,
@@ -947,7 +951,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::TransformIssueGrouped(TransformIssueDetailV3 {
+            DiagnosticDetailV5::TransformIssueGrouped(TransformIssueDetailV3 {
                 segment: TransformSegmentV3::NonStreamResponse,
                 phase: TransformPhase::ResponseDecode,
                 semantic_unit: TransformSemanticUnit::ResponseEnvelope,
@@ -971,7 +975,7 @@ fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
             ],
         ),
         (
-            DiagnosticDetailV4::CollectionTruncated(CollectionTruncatedDetailV1 {
+            DiagnosticDetailV5::CollectionTruncated(CollectionTruncatedDetailV1 {
                 limit: 128,
                 observed: 129,
                 recorded: 127,

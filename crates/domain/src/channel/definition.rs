@@ -29,6 +29,8 @@ pub enum ChannelType {
     ResponsesCompatible,
     AnthropicCompatible,
     GeminiCompatible,
+    Deepseek,
+    Clinepass,
 }
 
 impl ChannelType {
@@ -42,6 +44,8 @@ impl ChannelType {
             Self::ResponsesCompatible => "RESPONSES_COMPATIBLE",
             Self::AnthropicCompatible => "ANTHROPIC_COMPATIBLE",
             Self::GeminiCompatible => "GEMINI_COMPATIBLE",
+            Self::Deepseek => "DEEPSEEK",
+            Self::Clinepass => "CLINEPASS",
         }
     }
 }
@@ -141,7 +145,7 @@ pub struct ChannelApiIdentity {
 #[serde(transparent)]
 pub struct ChannelRulesVersion(pub u32);
 
-pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(1);
+pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(2);
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
@@ -185,6 +189,10 @@ pub enum ChannelConstraintPolicy {
     ResponsesCompatible,
     AnthropicCompatible,
     GeminiCompatible,
+    DeepseekChat,
+    DeepseekResponses,
+    DeepseekMessages,
+    ClinepassChat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -201,6 +209,7 @@ pub enum ChannelEndpoint {
     VertexGenerateContent,
     VertexCountTokens,
     Rerank,
+    DeepseekMessages,
 }
 
 /// Response, streaming and usage projection recipes reuse the existing codecs;
@@ -239,6 +248,7 @@ pub struct ChannelDefinition {
     pub default_base_url: Option<&'static str>,
     pub allows_base_url_override: bool,
     pub apis: &'static [ChannelApiDefinition],
+    pub generation_api_priority: &'static [ChannelApiId],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -376,7 +386,23 @@ impl ChannelDefinition {
             }
             defaults += usize::from(api.is_default_generation);
         }
-        if defaults != 1
+        let declared_generation: std::collections::BTreeSet<_> = self
+            .apis
+            .iter()
+            .filter(|api| api.operation == RequestOperation::Generation)
+            .map(|api| api.id)
+            .collect();
+        let priority: std::collections::BTreeSet<_> =
+            self.generation_api_priority.iter().copied().collect();
+        if priority != declared_generation
+            || priority.len() != self.generation_api_priority.len()
+            || self.generation_api_priority.first().copied()
+                != self
+                    .apis
+                    .iter()
+                    .find(|api| api.is_default_generation)
+                    .map(|api| api.id)
+            || defaults != 1
             || self.rules_version != CHANNEL_RULES_VERSION
             || *self != self.channel_type.definition()
         {
@@ -408,7 +434,7 @@ const fn api(
 }
 
 impl ChannelType {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Openai,
         Self::Anthropic,
         Self::Gemini,
@@ -417,6 +443,8 @@ impl ChannelType {
         Self::ResponsesCompatible,
         Self::AnthropicCompatible,
         Self::GeminiCompatible,
+        Self::Deepseek,
+        Self::Clinepass,
     ];
 
     pub const fn definition(self) -> ChannelDefinition {
@@ -463,6 +491,56 @@ impl ChannelType {
                             A::BearerApiKey,
                             E::Embeddings,
                             P::Openai,
+                        ),
+                    ]
+                },
+            ),
+            Self::Clinepass => (
+                Some("https://api.cline.bot/api/v1"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[api(
+                        I::ChatCompletions,
+                        C::ChatCompletions,
+                        true,
+                        A::BearerApiKey,
+                        E::ChatCompletions,
+                        P::ClinepassChat,
+                    )]
+                },
+            ),
+            Self::Deepseek => (
+                Some("https://api.deepseek.com"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::ChatCompletions,
+                            P::DeepseekChat,
+                        ),
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            false,
+                            A::BearerApiKey,
+                            E::Responses,
+                            P::DeepseekResponses,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::AnthropicApiKey,
+                            E::DeepseekMessages,
+                            P::DeepseekMessages,
                         ),
                     ]
                 },
@@ -652,6 +730,7 @@ impl ChannelType {
             default_base_url,
             allows_base_url_override,
             apis,
+            generation_api_priority: self.generation_api_priority(),
         }
     }
 }

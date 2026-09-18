@@ -82,6 +82,7 @@ pub(super) fn invalid_responses_media(
 
 pub(super) fn validate_final_responses_media(
     data: &Value,
+    deepseek: bool,
 ) -> Result<(), FinalRequestValidationError> {
     let Some(items) = data.get("input").and_then(Value::as_array) else {
         return Ok(());
@@ -123,6 +124,7 @@ pub(super) fn validate_final_responses_media(
                         || part.get("detail").is_some_and(|value| {
                             !value.is_null()
                                 && !matches!(value.as_str(), Some("auto" | "low" | "high"))
+                                && !(deepseek && value.as_str() == Some("original"))
                         })
                     {
                         return Err(invalid_responses_media(

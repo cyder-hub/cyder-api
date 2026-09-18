@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn validate(data: &Value) -> Result<(), TransformFailure> {
+pub(super) fn validate_profile(data: &Value, deepseek: bool) -> Result<(), TransformFailure> {
     use TransformSemanticUnit as U;
     for item in elements(data, "input") {
         let keys: &[&str] = match item.get("type").and_then(Value::as_str) {
@@ -40,6 +40,16 @@ pub(super) fn validate(data: &Value) -> Result<(), TransformFailure> {
         if item.get("type").and_then(Value::as_str) == Some("function_call_output") {
             for part in elements(item, "output") {
                 match part.get("type").and_then(Value::as_str) {
+                    Some("input_text") if deepseek => {
+                        fields(part, &["type", "text"], U::ToolResult)?;
+                    }
+                    Some("input_image") if deepseek => {
+                        fields(
+                            part,
+                            &["type", "image_url", "file_id", "detail"],
+                            U::ToolResult,
+                        )?;
+                    }
                     Some("text" | "output_text") => {
                         fields(part, &["type", "text"], U::ToolResult)?;
                     }

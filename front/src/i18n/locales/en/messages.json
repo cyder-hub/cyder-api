@@ -1099,7 +1099,8 @@
     },
     "backendStatus": {
       "itemError": "Runtime state backend read failed: {error}"
-    }
+    },
+    "apiDisabled": "API disabled"
   },
   "app": {
     "header": "AI Gateway Manager",
@@ -1665,7 +1666,9 @@
         "occurrenceCount": "Occurrences",
         "firstInternalSequence": "First internal sequence",
         "failureOrigin": "Failure origin",
-        "affectedFields": "Affected usage fields"
+        "affectedFields": "Affected usage fields",
+        "defaultApi": "Default generation API",
+        "disabledApis": "Disabled generation APIs"
       },
       "enum": {
         "CHANNEL_API": "Channel API",
@@ -1876,7 +1879,18 @@
         "USAGE_COMPONENT_CONFLICT": "Usage component conflict",
         "USAGE_SNAPSHOT_REGRESSED": "Usage snapshot regressed",
         "USAGE_OVERFLOW": "Usage overflow",
-        "STREAM_EVENT_TYPE_MISMATCH": "Stream event type mismatch"
+        "STREAM_EVENT_TYPE_MISMATCH": "Stream event type mismatch",
+        "INSTANCE_DEFAULT": "Instance default",
+        "REMAINING_LOWEST_LOSS": "Lowest loss among remaining APIs",
+        "REMAINING_PRIORITY": "Declared priority among remaining APIs",
+        "DEEPSEEK": "DeepSeek",
+        "CLINEPASS": "Cline Pass",
+        "embeddings": "Embeddings",
+        "messages": "Messages",
+        "generate_content": "Generate Content",
+        "count_tokens": "Count Tokens",
+        "openai_embeddings": "OpenAI Embeddings",
+        "rerank": "Rerank"
       },
       "lifecycle": {
         "title": "Lifecycle",
@@ -3644,7 +3658,9 @@
         "OPENAI_COMPATIBLE": "OpenAI-compatible",
         "RESPONSES_COMPATIBLE": "Responses-compatible",
         "ANTHROPIC_COMPATIBLE": "Anthropic-compatible",
-        "GEMINI_COMPATIBLE": "Gemini-compatible"
+        "GEMINI_COMPATIBLE": "Gemini-compatible",
+        "DEEPSEEK": "DeepSeek",
+        "CLINEPASS": "Cline Pass"
       },
       "apis": {
         "responses": "Responses",
@@ -3663,8 +3679,18 @@
         "PROJECT_REQUIRED": "Google Cloud project is required.",
         "PROJECT_INVALID": "Project must be a lowercase resource segment using letters, digits, or hyphens.",
         "LOCATION_REQUIRED": "Vertex location is required.",
-        "LOCATION_INVALID": "Location must be a lowercase resource segment of at most 63 characters."
-      }
+        "LOCATION_INVALID": "Location must be a lowercase resource segment of at most 63 characters.",
+        "DEFAULT_API_INVALID": "Select a generation API declared by this channel.",
+        "DEFAULT_API_DISABLED": "The default API must be enabled.",
+        "DISABLED_API_INVALID": "Disabled APIs must be unique generation APIs declared by this channel.",
+        "ALL_APIS_DISABLED": "Enable at least one generation API."
+      },
+      "generationPolicy": "Generation APIs",
+      "defaultApi": "Default generation API",
+      "policyConflict": "The mapped policy conflicts with this channel. Correct the default and enabled APIs before saving.",
+      "defaultReset": "The previous default has no matching contract; the target channel initial default is selected.",
+      "clearedApis": "Unmapped disabled APIs cleared: {apis}",
+      "enableApi": "Enable API"
     },
     "quickStart": {
       "labelApiKey": "API Key",

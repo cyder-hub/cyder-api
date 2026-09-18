@@ -53,8 +53,8 @@ mod tests {
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&invalid_upstream).is_err());
 
         let invalid_channel = CANONICAL_SOURCE.replacen(
-            "  - channel_type: OPENAI\n    rules_version: 1",
-            "  - channel_type: OLLAMA\n    rules_version: 1",
+            "  - channel_type: OPENAI\n    rules_version: 2",
+            "  - channel_type: OLLAMA\n    rules_version: 2",
             1,
         );
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&invalid_channel).is_err());
@@ -174,8 +174,8 @@ mod tests {
         assert_eq!(matrix.usage_fact_contract.fields.len(), 10);
         assert_eq!(matrix.generation_usage_cells.len(), 32);
         assert_eq!(matrix.usage_fact_contract.schema_version, 1);
-        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 15);
-        assert_eq!(matrix.usage_fact_contract.diagnostic_schema_version, 4);
+        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 16);
+        assert_eq!(matrix.usage_fact_contract.diagnostic_schema_version, 5);
 
         let mut matrix = canonical_matrix();
         matrix.usage_fact_contract.fields[0].key = "token.custom".to_string();
@@ -356,7 +356,7 @@ mod tests {
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("exactly mirror all eight")
+                .contains("exactly mirror all ten")
         );
     }
 
@@ -367,7 +367,7 @@ mod tests {
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("exactly mirror all eight")
+                .contains("exactly mirror all ten")
         );
 
         let mut matrix = canonical_matrix();
@@ -375,7 +375,7 @@ mod tests {
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("exactly mirror all eight")
+                .contains("exactly mirror all ten")
         );
     }
 
@@ -698,7 +698,7 @@ mod tests {
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("exactly mirror all eight")
+                .contains("exactly mirror all ten")
         );
 
         let mut matrix = canonical_matrix();
@@ -706,7 +706,7 @@ mod tests {
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("exactly mirror all eight")
+                .contains("exactly mirror all ten")
         );
     }
 
@@ -738,7 +738,7 @@ mod tests {
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
-                .contains("R10.1 Provider instance")
+                .contains("R10.3 Provider instance")
         );
     }
 
@@ -762,11 +762,11 @@ mod tests {
     }
 
     #[test]
-    fn schema_v7_and_retired_profile_fields_are_not_accepted() {
-        let v7 = CANONICAL_SOURCE.replacen("schema_version: 8", "schema_version: 7", 1);
+    fn schema_v8_and_retired_profile_fields_are_not_accepted() {
+        let v7 = CANONICAL_SOURCE.replacen("schema_version: 9", "schema_version: 8", 1);
         let matrix = serde_yaml::from_str::<CompatibilityMatrix>(&v7)
             .expect("schema number should parse before validation");
-        assert!(validate_matrix(&matrix).unwrap_err().contains("must be 8"));
+        assert!(validate_matrix(&matrix).unwrap_err().contains("must be 9"));
 
         let legacy = CANONICAL_SOURCE
             .replacen("channels:", "upstream_source_profiles:", 1)
@@ -815,4 +815,32 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn r103_generation_cells_reject_missing_duplicate_and_false_capabilities() {
+        for change in 0..5 {
+            let mut matrix = canonical_matrix();
+            match change {
+                0 => { matrix.channel_generation_cells.pop(); }
+                1 => { matrix.channel_generation_cells[1] = matrix.channel_generation_cells[0].clone(); }
+                2 => { matrix.channel_generation_cells[0].json_schema = "supported".to_string(); }
+                3 => { matrix.channel_generation_cells[3].typed_json_tool_history = "supported".to_string(); }
+                _ => { matrix.channel_generation_cells[0].producer_profile = UsageProducerProfile::OpenAiGeneration; }
+            }
+            assert!(validate_matrix(&matrix).unwrap_err().contains("all 16 R10.3"));
+        }
+    }
+
+    #[test]
+    fn r103_envelope_and_frozen_versions_cannot_drift() {
+        let mut matrix = canonical_matrix();
+        matrix.r103_contract.clinepass_non_stream = "ordinary_flat_chat_completion".to_string();
+        assert!(validate_matrix(&matrix).unwrap_err().contains("ClinePass envelope"));
+        let mut matrix = canonical_matrix();
+        matrix.r103_contract.historical_rules_version = 2;
+        assert!(validate_matrix(&matrix).unwrap_err().contains("frozen policy/version"));
+        let mut matrix = canonical_matrix();
+        matrix.evidence.iter_mut().find(|item| item.id == REQUIRED_R103_EVIDENCE[0].0).unwrap().reference = "unproved::test".to_string();
+        assert!(validate_matrix(&matrix).unwrap_err().contains("stable automated test"));
+    }
+
 }

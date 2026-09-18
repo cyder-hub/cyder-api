@@ -3,6 +3,7 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
+use crate::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
 use crate::enums::{RequestOperation, UpstreamProtocol};
 
 use super::{UsageDetail, UsageMeter};
@@ -50,10 +51,14 @@ pub enum UsageProducerProfile {
     AnthropicGeneration,
     GeminiGeneration,
     GeminiCountTokens,
+    DeepseekChatGeneration,
+    DeepseekResponsesGeneration,
+    DeepseekMessagesGeneration,
+    ClinepassChatGeneration,
 }
 
 impl UsageProducerProfile {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::OpenAiGeneration,
         Self::OpenAiEmbedding,
         Self::OpenAiRerank,
@@ -61,6 +66,10 @@ impl UsageProducerProfile {
         Self::AnthropicGeneration,
         Self::GeminiGeneration,
         Self::GeminiCountTokens,
+        Self::DeepseekChatGeneration,
+        Self::DeepseekResponsesGeneration,
+        Self::DeepseekMessagesGeneration,
+        Self::ClinepassChatGeneration,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -72,7 +81,36 @@ impl UsageProducerProfile {
             Self::AnthropicGeneration => "ANTHROPIC_GENERATION",
             Self::GeminiGeneration => "GEMINI_GENERATION",
             Self::GeminiCountTokens => "GEMINI_COUNT_TOKENS",
+            Self::DeepseekChatGeneration => "DEEPSEEK_CHAT_GENERATION",
+            Self::DeepseekResponsesGeneration => "DEEPSEEK_RESPONSES_GENERATION",
+            Self::DeepseekMessagesGeneration => "DEEPSEEK_MESSAGES_GENERATION",
+            Self::ClinepassChatGeneration => "CLINEPASS_CHAT_GENERATION",
         }
+    }
+
+    /// Current channel contracts select dedicated producers. The wire-only
+    /// selector below retains its historical meaning for legacy evidence.
+    pub fn for_channel_api(channel_api: &ChannelApiIdentity) -> Result<Self, UsageProfileError> {
+        let api =
+            channel_api
+                .definition()
+                .map_err(|_| UsageProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                })?;
+        if channel_api.channel_type == ChannelType::Clinepass {
+            return Ok(Self::ClinepassChatGeneration);
+        }
+        if channel_api.channel_type == ChannelType::Deepseek {
+            return match channel_api.api_id {
+                ChannelApiId::ChatCompletions => Ok(Self::DeepseekChatGeneration),
+                ChannelApiId::Responses => Ok(Self::DeepseekResponsesGeneration),
+                ChannelApiId::Messages => Ok(Self::DeepseekMessagesGeneration),
+                _ => Err(UsageProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                }),
+            };
+        }
+        Self::for_request(api.request_contract.wire_protocol(), api.operation)
     }
 
     pub fn for_request(
@@ -111,11 +149,17 @@ impl UsageProducerProfile {
 
     pub const fn protocol(self) -> UpstreamProtocol {
         match self {
-            Self::OpenAiGeneration | Self::OpenAiEmbedding | Self::OpenAiRerank => {
-                UpstreamProtocol::Openai
+            Self::OpenAiGeneration
+            | Self::OpenAiEmbedding
+            | Self::OpenAiRerank
+            | Self::DeepseekChatGeneration
+            | Self::ClinepassChatGeneration => UpstreamProtocol::Openai,
+            Self::ResponsesGeneration | Self::DeepseekResponsesGeneration => {
+                UpstreamProtocol::Responses
             }
-            Self::ResponsesGeneration => UpstreamProtocol::Responses,
-            Self::AnthropicGeneration => UpstreamProtocol::Anthropic,
+            Self::AnthropicGeneration | Self::DeepseekMessagesGeneration => {
+                UpstreamProtocol::Anthropic
+            }
             Self::GeminiGeneration | Self::GeminiCountTokens => UpstreamProtocol::Gemini,
         }
     }
@@ -125,7 +169,11 @@ impl UsageProducerProfile {
             Self::OpenAiGeneration
             | Self::ResponsesGeneration
             | Self::AnthropicGeneration
-            | Self::GeminiGeneration => UsageOperation::Generation,
+            | Self::GeminiGeneration
+            | Self::DeepseekChatGeneration
+            | Self::DeepseekResponsesGeneration
+            | Self::DeepseekMessagesGeneration
+            | Self::ClinepassChatGeneration => UsageOperation::Generation,
             Self::OpenAiEmbedding => UsageOperation::Embedding,
             Self::OpenAiRerank => UsageOperation::Rerank,
             Self::GeminiCountTokens => UsageOperation::CountTokens,
@@ -150,8 +198,23 @@ impl UsageProducerProfile {
                     | Self::ResponsesGeneration
                     | Self::AnthropicGeneration
                     | Self::GeminiGeneration
+                    | Self::DeepseekChatGeneration
+                    | Self::ClinepassChatGeneration
+                    | Self::DeepseekResponsesGeneration
+                    | Self::DeepseekMessagesGeneration
             ),
-            UsageMeter::TokenOutput | UsageMeter::ImageOutputCount => matches!(
+            UsageMeter::TokenOutput => matches!(
+                self,
+                Self::OpenAiGeneration
+                    | Self::ResponsesGeneration
+                    | Self::AnthropicGeneration
+                    | Self::GeminiGeneration
+                    | Self::DeepseekChatGeneration
+                    | Self::ClinepassChatGeneration
+                    | Self::DeepseekResponsesGeneration
+                    | Self::DeepseekMessagesGeneration
+            ),
+            UsageMeter::ImageOutputCount => matches!(
                 self,
                 Self::OpenAiGeneration
                     | Self::ResponsesGeneration
@@ -165,7 +228,12 @@ impl UsageProducerProfile {
         match detail {
             UsageDetail::ReasoningOutputTokens => matches!(
                 self,
-                Self::OpenAiGeneration | Self::ResponsesGeneration | Self::GeminiGeneration
+                Self::OpenAiGeneration
+                    | Self::ResponsesGeneration
+                    | Self::GeminiGeneration
+                    | Self::DeepseekChatGeneration
+                    | Self::ClinepassChatGeneration
+                    | Self::DeepseekResponsesGeneration
             ),
             UsageDetail::ImageInputTokens | UsageDetail::ImageOutputTokens => {
                 matches!(self, Self::GeminiGeneration)
@@ -217,9 +285,142 @@ impl<'de> Deserialize<'de> for UsageProducerProfile {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum UsageProfileError {
+    #[error("{channel_api:?} has no supported usage producer contract")]
+    UnsupportedChannelApi { channel_api: ChannelApiIdentity },
     #[error("{protocol:?} does not support {operation:?} usage facts")]
     UnsupportedPair {
         protocol: UpstreamProtocol,
         operation: RequestOperation,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clinepass_profile_is_channel_owned_and_does_not_relabel_historical_chat_usage() {
+        let profile = UsageProducerProfile::for_channel_api(&ChannelApiIdentity {
+            channel_type: ChannelType::Clinepass,
+            api_id: ChannelApiId::ChatCompletions,
+        })
+        .unwrap();
+        assert_eq!(profile, UsageProducerProfile::ClinepassChatGeneration);
+        assert_eq!(profile.as_str(), "CLINEPASS_CHAT_GENERATION");
+        assert_eq!(
+            UsageProducerProfile::for_request(
+                UpstreamProtocol::Openai,
+                RequestOperation::Generation
+            )
+            .unwrap(),
+            UsageProducerProfile::OpenAiGeneration
+        );
+        for meter in [
+            UsageMeter::RequestCount,
+            UsageMeter::ImageInputCount,
+            UsageMeter::TokenUncachedInput,
+            UsageMeter::TokenCacheRead,
+            UsageMeter::TokenOutput,
+        ] {
+            assert!(profile.is_meter_applicable(meter));
+        }
+        for meter in [UsageMeter::TokenCacheWrite, UsageMeter::ImageOutputCount] {
+            assert!(!profile.is_meter_applicable(meter));
+        }
+        assert!(profile.is_detail_applicable(UsageDetail::ReasoningOutputTokens));
+        assert!(!profile.is_detail_applicable(UsageDetail::ImageInputTokens));
+    }
+    #[test]
+    fn deepseek_profiles_are_selected_by_channel_api_without_relabeling_legacy_wire_profiles() {
+        for (api_id, profile) in [
+            (
+                ChannelApiId::ChatCompletions,
+                UsageProducerProfile::DeepseekChatGeneration,
+            ),
+            (
+                ChannelApiId::Responses,
+                UsageProducerProfile::DeepseekResponsesGeneration,
+            ),
+            (
+                ChannelApiId::Messages,
+                UsageProducerProfile::DeepseekMessagesGeneration,
+            ),
+        ] {
+            let identity = ChannelApiIdentity {
+                channel_type: ChannelType::Deepseek,
+                api_id,
+            };
+            assert_eq!(
+                UsageProducerProfile::for_channel_api(&identity).unwrap(),
+                profile
+            );
+            let legacy =
+                UsageProducerProfile::for_request(profile.protocol(), RequestOperation::Generation)
+                    .unwrap();
+            assert_ne!(profile, legacy);
+            assert_eq!(
+                UsageProducerProfile::for_channel_api(&ChannelApiIdentity {
+                    channel_type: match profile.protocol() {
+                        UpstreamProtocol::Openai | UpstreamProtocol::Responses =>
+                            ChannelType::Openai,
+                        _ => ChannelType::Anthropic,
+                    },
+                    api_id
+                })
+                .unwrap(),
+                legacy
+            );
+            assert_eq!(
+                serde_json::from_value::<UsageProducerProfile>(
+                    serde_json::to_value(profile).unwrap()
+                )
+                .unwrap(),
+                profile
+            );
+        }
+        assert!(
+            UsageProducerProfile::for_channel_api(&ChannelApiIdentity {
+                channel_type: ChannelType::Deepseek,
+                api_id: ChannelApiId::Embeddings
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn deepseek_meter_declarations_do_not_invent_cache_write_or_image_output() {
+        for profile in [
+            UsageProducerProfile::DeepseekChatGeneration,
+            UsageProducerProfile::DeepseekResponsesGeneration,
+            UsageProducerProfile::DeepseekMessagesGeneration,
+        ] {
+            assert_eq!(profile.billability(), UsageBillability::Billable);
+            assert_eq!(profile.operation(), UsageOperation::Generation);
+            for meter in [
+                UsageMeter::RequestCount,
+                UsageMeter::TokenUncachedInput,
+                UsageMeter::TokenCacheRead,
+                UsageMeter::TokenOutput,
+                UsageMeter::ImageInputCount,
+            ] {
+                assert!(profile.is_meter_applicable(meter), "{profile}/{meter:?}");
+            }
+            assert!(!profile.is_meter_applicable(UsageMeter::TokenCacheWrite));
+            assert!(!profile.is_meter_applicable(UsageMeter::ImageOutputCount));
+            assert!(!profile.is_detail_applicable(UsageDetail::ImageInputTokens));
+            assert!(!profile.is_detail_applicable(UsageDetail::ImageOutputTokens));
+            assert_eq!(
+                profile.is_detail_applicable(UsageDetail::ReasoningOutputTokens),
+                profile != UsageProducerProfile::DeepseekMessagesGeneration
+            );
+        }
+        assert!(
+            UsageProducerProfile::AnthropicGeneration
+                .is_meter_applicable(UsageMeter::TokenCacheWrite)
+        );
+        assert!(
+            UsageProducerProfile::GeminiGeneration
+                .is_detail_applicable(UsageDetail::ImageInputTokens)
+        );
+    }
 }

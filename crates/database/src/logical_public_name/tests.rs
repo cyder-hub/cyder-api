@@ -520,7 +520,7 @@ async fn r53_public_name_sqlite_snapshot_transaction_keeps_one_committed_view() 
             is_enabled: true,
             credential_selection_mode: current.current.credential_selection_mode.clone(),
             channel_type: current.current.channel_type,
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: current.current.channel_config.clone(),
         },
         None,
@@ -558,7 +558,9 @@ async fn r101_channel_switch_retains_invalid_namespace_and_patch_configuration_w
         .await
         .unwrap();
     let config = cyder_domain::channel::ChannelConfig::Gemini(
-        cyder_domain::channel::KnownApiRootConfig::default(),
+        cyder_domain::channel::KnownApiRootConfig::for_channel(
+            cyder_domain::channel::ChannelType::Gemini,
+        ),
     );
     crate::provider::ProviderVersionedRepository::update_provider(
         database.runtime().as_ref(),
@@ -571,7 +573,7 @@ async fn r101_channel_switch_retains_invalid_namespace_and_patch_configuration_w
             is_enabled: current.current.is_enabled,
             credential_selection_mode: current.current.credential_selection_mode.clone(),
             channel_type: config.channel_type(),
-            config_structure_version: 1,
+            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: config,
         },
         None,

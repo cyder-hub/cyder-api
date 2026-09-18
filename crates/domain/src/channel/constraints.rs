@@ -15,6 +15,10 @@ pub enum ChannelParameterRuleId {
     InvalidRuleJson,
     RuleBudget,
     KnownParameterShape,
+    DeepseekUnsupportedControl,
+    DeepseekControlShape,
+    ClinepassControlShape,
+    ClinepassUnsupportedControl,
 }
 
 /// Bounded code-owned control names/rule IDs, never the rejected value.
@@ -35,6 +39,20 @@ pub fn validate_channel_parameter_value(
 ) -> Result<(), ChannelParameterViolation> {
     use ApiRequestContractId as C;
     use ChannelParameterRuleId as R;
+    if channel == ChannelType::Deepseek {
+        validate_deepseek_parameter_value(contract, target, value)?;
+    }
+    if channel == ChannelType::Clinepass && contract == C::ChatCompletions {
+        validate_clinepass_parameter_value(target, value)?;
+        if value.is_null()
+            && !matches!(target, "/model" | "/stream")
+            && target
+                .strip_prefix('/')
+                .is_some_and(|field| !field.contains('/'))
+        {
+            return Ok(());
+        }
+    }
     // Gateway policy: no declared/tested Gemini token-ID bias mapping. This is
     // not a claim that every remote compatibility implementation rejects it.
     if channel == ChannelType::Gemini
@@ -76,7 +94,15 @@ pub fn validate_channel_parameter_value(
         }
     }
     let rule = match (contract, target) {
-        (C::AnthropicMessages, "/temperature") => Some((R::TemperatureRange, "/temperature", 1.0)),
+        (C::AnthropicMessages, "/temperature") => Some((
+            R::TemperatureRange,
+            "/temperature",
+            if channel == ChannelType::Deepseek {
+                2.0
+            } else {
+                1.0
+            },
+        )),
         (C::ChatCompletions | C::Responses, "/temperature") => {
             Some((R::TemperatureRange, "/temperature", 2.0))
         }
@@ -120,7 +146,11 @@ pub fn validate_channel_parameter_value(
         R::GeminiOpenaiTokenBiasUnsupported
         | R::InvalidRuleJson
         | R::RuleBudget
-        | R::KnownParameterShape => false,
+        | R::KnownParameterShape
+        | R::DeepseekUnsupportedControl
+        | R::DeepseekControlShape
+        | R::ClinepassControlShape
+        | R::ClinepassUnsupportedControl => false,
     };
     if valid {
         Ok(())
@@ -148,4 +178,394 @@ pub fn validate_channel_patch_parameter(
             target: "BODY_RULE",
         })?;
     validate_channel_parameter_value(channel, contract, target, &value)
+}
+
+/// The same individual-control authority serves Patch admission and the
+/// materialized DeepSeek request. Cross-field and history checks stay in the
+/// request kernel, which has the complete target payload.
+pub fn deepseek_request_control_declared(contract: ApiRequestContractId, field: &str) -> bool {
+    use ApiRequestContractId as C;
+    let fields: &[&str] = match contract {
+        C::ChatCompletions => &[
+            "model",
+            "messages",
+            "stream",
+            "stream_options",
+            "thinking",
+            "reasoning_effort",
+            "max_tokens",
+            "response_format",
+            "stop",
+            "temperature",
+            "top_p",
+            "tools",
+            "tool_choice",
+            "logprobs",
+            "top_logprobs",
+            "user_id",
+            "n",
+            "parallel_tool_calls",
+            "presence_penalty",
+            "frequency_penalty",
+            "user",
+        ],
+        C::Responses => &[
+            "model",
+            "input",
+            "instructions",
+            "stream",
+            "max_output_tokens",
+            "temperature",
+            "top_p",
+            "top_logprobs",
+            "tools",
+            "tool_choice",
+            "reasoning",
+            "text",
+            "user",
+            "parallel_tool_calls",
+            "store",
+            "background",
+            "previous_response_id",
+            "conversation",
+            "metadata",
+            "include",
+            "prompt",
+            "truncation",
+            "service_tier",
+            "safety_identifier",
+            "prompt_cache_key",
+            "prompt_cache_retention",
+            "context_management",
+            "stream_options",
+            "max_tool_calls",
+            "presence_penalty",
+            "frequency_penalty",
+        ],
+        C::AnthropicMessages => &[
+            "model",
+            "messages",
+            "max_tokens",
+            "system",
+            "tools",
+            "tool_choice",
+            "temperature",
+            "top_p",
+            "top_k",
+            "stop_sequences",
+            "stream",
+            "metadata",
+            "thinking",
+            "output_config",
+            "container",
+            "mcp_servers",
+            "service_tier",
+        ],
+        _ => return true, // Source numeric validation also uses the Gemini contract.
+    };
+    fields.contains(&field)
+}
+
+fn validate_deepseek_parameter_value(
+    contract: ApiRequestContractId,
+    target: &str,
+    value: &Value,
+) -> Result<(), ChannelParameterViolation> {
+    use ApiRequestContractId as C;
+    use ChannelParameterRuleId as R;
+    let unsupported = |target| ChannelParameterViolation {
+        rule_id: R::DeepseekUnsupportedControl,
+        target,
+    };
+    let shape = |target| ChannelParameterViolation {
+        rule_id: R::DeepseekControlShape,
+        target,
+    };
+    if target
+        .strip_prefix('/')
+        .and_then(|v| v.split('/').next())
+        .is_some_and(|root| !deepseek_request_control_declared(contract, root))
+    {
+        return Err(unsupported("REQUEST_CONTROL"));
+    }
+    let effort = |value: &Value| {
+        matches!(
+            value.as_str(),
+            Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
+        )
+    };
+    let segments = target.split('/').collect::<Vec<_>>();
+    let indexed = segments.get(2).is_some_and(|segment| {
+        !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    let beta_control = indexed
+        && (contract == C::ChatCompletions
+            && segments.as_slice().get(1) == Some(&"messages")
+            && segments.len() == 4
+            && segments[3] == "prefix"
+            || segments.as_slice().get(1) == Some(&"tools")
+                && ((contract == C::ChatCompletions
+                    && segments.len() == 5
+                    && segments[3] == "function"
+                    && segments[4] == "strict")
+                    || (matches!(contract, C::Responses | C::AnthropicMessages)
+                        && segments.len() == 4
+                        && segments[3] == "strict")));
+    if beta_control {
+        if !value.is_boolean() {
+            return Err(shape("BETA_CONTROL"));
+        }
+        if value == &Value::Bool(true) {
+            return Err(unsupported("BETA_CONTROL"));
+        }
+    }
+    match (contract, target) {
+        (C::ChatCompletions, "/user_id")
+        | (C::Responses, "/user")
+        | (C::AnthropicMessages, "/metadata/user_id") => {
+            if !value.as_str().is_some_and(|v| {
+                !v.is_empty()
+                    && v.len() <= 512
+                    && v.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            }) {
+                return Err(shape("USER_ID"));
+            }
+        }
+        (C::ChatCompletions, "/user") => return Err(unsupported("/user")),
+        (C::AnthropicMessages, "/output_config") => {
+            if !value.is_object() {
+                return Err(shape("/output_config"));
+            }
+            if value
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|key| !matches!(key.as_str(), "effort" | "format"))
+            {
+                return Err(unsupported("/output_config"));
+            }
+        }
+        (C::AnthropicMessages, "/metadata") => {
+            let Some(metadata) = value.as_object() else {
+                return Err(shape("/metadata"));
+            };
+            if metadata.keys().any(|key| key != "user_id") {
+                return Err(unsupported("/metadata"));
+            }
+            if let Some(user) = metadata.get("user_id").filter(|v| !v.is_null()) {
+                validate_deepseek_parameter_value(contract, "/metadata/user_id", user)?;
+            }
+        }
+        (C::ChatCompletions, "/reasoning_effort")
+        | (C::Responses, "/reasoning/effort")
+        | (C::AnthropicMessages, "/output_config/effort") => {
+            if !effort(value) {
+                return Err(shape("REASONING_EFFORT"));
+            }
+        }
+        (C::ChatCompletions | C::AnthropicMessages, "/thinking") => {
+            let modes = &["enabled", "disabled"];
+            if !value.is_object()
+                || !value
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| modes.contains(&v))
+            {
+                return Err(shape("/thinking"));
+            }
+            if value.get("budget_tokens").is_some_and(|v| !v.is_null()) {
+                return Err(unsupported("/thinking/budget_tokens"));
+            }
+            if value
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|key| !matches!(key.as_str(), "type" | "budget_tokens"))
+            {
+                return Err(unsupported("/thinking"));
+            }
+        }
+        (C::ChatCompletions | C::AnthropicMessages, "/thinking/type") => {
+            if !matches!(value.as_str(), Some("enabled" | "disabled")) {
+                return Err(shape("/thinking/type"));
+            }
+        }
+        (C::AnthropicMessages, "/thinking/budget_tokens") => {
+            return Err(unsupported("/thinking/budget_tokens"));
+        }
+        (C::Responses | C::ChatCompletions, "/parallel_tool_calls") => {
+            if !value.is_boolean() {
+                return Err(shape("/parallel_tool_calls"));
+            }
+            if value == &Value::Bool(false) {
+                return Err(unsupported("/parallel_tool_calls"));
+            }
+        }
+        (C::AnthropicMessages, "/tool_choice/disable_parallel_tool_use") => {
+            if !value.is_boolean() {
+                return Err(shape("/tool_choice/disable_parallel_tool_use"));
+            }
+            if value == &Value::Bool(true) {
+                return Err(unsupported("/tool_choice/disable_parallel_tool_use"));
+            }
+        }
+        (C::ChatCompletions, "/response_format") => {
+            if !value.is_object()
+                || !matches!(
+                    value.get("type").and_then(Value::as_str),
+                    Some("text" | "json_object")
+                )
+            {
+                return Err(unsupported("/response_format"));
+            }
+        }
+        (C::ChatCompletions, "/response_format/type") => {
+            if !matches!(value.as_str(), Some("text" | "json_object")) {
+                return Err(unsupported("/response_format/type"));
+            }
+        }
+        (C::Responses, "/store" | "/background") => {
+            if value != &Value::Bool(false) {
+                return Err(unsupported("STATE_CONTROL"));
+            }
+        }
+        (C::Responses, "/previous_response_id" | "/conversation")
+        | (C::Responses, "/reasoning/summary")
+        | (C::AnthropicMessages, "/output_config/format") => {
+            return Err(unsupported("UNSUPPORTED_GENERATION_CONTROL"));
+        }
+        (C::ChatCompletions, "/n") if value.as_u64() != Some(1) => return Err(unsupported("/n")),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// ClinePass owns a model namespace independent of the underlying model brand.
+pub fn is_valid_clinepass_model_identifier(model: &str) -> bool {
+    model.strip_prefix("cline-pass/").is_some_and(|slug| {
+        !slug.is_empty()
+            && slug.split('/').all(|part| !part.is_empty())
+            && !slug
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+    })
+}
+
+fn validate_clinepass_parameter_value(
+    target: &str,
+    value: &Value,
+) -> Result<(), ChannelParameterViolation> {
+    use ChannelParameterRuleId as R;
+    let shape = |target| ChannelParameterViolation {
+        rule_id: R::ClinepassControlShape,
+        target,
+    };
+    let unsupported = |target| ChannelParameterViolation {
+        rule_id: R::ClinepassUnsupportedControl,
+        target,
+    };
+    for field in [
+        "/model",
+        "/stream",
+        "/reasoning_effort",
+        "/parallel_tool_calls",
+        "/logprobs",
+        "/store",
+        "/stream_options/include_usage",
+    ] {
+        if target
+            .strip_prefix(field)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+        {
+            return Err(shape("CHAT_SCALAR_CONTROL"));
+        }
+    }
+    if value.is_null()
+        && !matches!(target, "/model" | "/stream")
+        && target
+            .strip_prefix('/')
+            .is_some_and(|field| !field.contains('/'))
+    {
+        return Ok(());
+    }
+    // Known remote state and unsupported output families cannot become native
+    // extensions. Unknown same-wire extensions otherwise stay opaque.
+    for field in [
+        "/previous_response_id",
+        "/conversation",
+        "/background",
+        "/audio",
+        "/prediction",
+    ] {
+        if (target == field
+            || target
+                .strip_prefix(field)
+                .is_some_and(|suffix| suffix.starts_with('/')))
+            && !value.is_null()
+        {
+            return Err(unsupported("REQUEST_CONTROL"));
+        }
+    }
+    match target {
+        // The gateway's Chat stream kernel and four-target projection own one
+        // assistant choice. This is a local contract, not a vendor model rule.
+        "/n" if value.as_u64() != Some(1) => Err(unsupported("/n")),
+        "/model"
+            if !value
+                .as_str()
+                .is_some_and(is_valid_clinepass_model_identifier) =>
+        {
+            Err(shape("/model"))
+        }
+        "/stream" | "/parallel_tool_calls" | "/logprobs" if !value.is_boolean() => {
+            Err(shape("CHAT_BOOLEAN_CONTROL"))
+        }
+        "/store" if *value != Value::Bool(false) && !value.is_null() => Err(unsupported("/store")),
+        "/messages" | "/tools" if !value.is_array() => Err(shape("CHAT_ARRAY_CONTROL")),
+        "/reasoning_effort"
+            if !matches!(
+                value.as_str(),
+                Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")
+            ) =>
+        {
+            Err(shape("/reasoning_effort"))
+        }
+        "/stop"
+            if !(value.is_string()
+                || value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string))) =>
+        {
+            Err(shape("/stop"))
+        }
+        "/stream_options"
+            if !value.as_object().is_some_and(|object| {
+                object.get("include_usage").is_none_or(Value::is_boolean)
+            }) =>
+        {
+            Err(shape("/stream_options"))
+        }
+        "/stream_options/include_usage" if !value.is_boolean() => {
+            Err(shape("/stream_options/include_usage"))
+        }
+        "/modalities"
+            if !value
+                .as_array()
+                .is_some_and(|values| values.as_slice() == [Value::String("text".into())]) =>
+        {
+            Err(unsupported("/modalities"))
+        }
+        "/response_format"
+            if !value.as_object().is_some_and(|object| {
+                matches!(
+                    object.get("type").and_then(Value::as_str),
+                    Some("text" | "json_object" | "json_schema")
+                )
+            }) =>
+        {
+            Err(shape("/response_format"))
+        }
+        _ => Ok(()),
+    }
 }

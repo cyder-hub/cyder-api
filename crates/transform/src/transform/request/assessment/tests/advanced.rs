@@ -47,7 +47,7 @@ fn reasoning_request(source: DownstreamProtocol, effort: &str, stream: bool) -> 
 #[test]
 fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_clipping() {
     let all_targets = targets();
-    assert_eq!(all_targets.len(), 10);
+    assert_eq!(all_targets.len(), 14);
     let mut cells = 0;
     for target in all_targets {
         let wire = target
@@ -57,15 +57,26 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
             .wire_protocol();
         for source in SOURCES {
             for stream in [false, true] {
-                let positive = assess(
-                    reasoning_request(source, "high", stream),
-                    source,
-                    target,
-                    stream,
-                )
-                .unwrap_or_else(|failure| {
-                    panic!("high {source:?}->{target:?}/{stream}: {failure:?}")
-                });
+                let request = |effort| {
+                    let mut payload = reasoning_request(source, effort, stream);
+                    if source == DownstreamProtocol::Anthropic
+                        && target.channel_type == ChannelType::Deepseek
+                    {
+                        let failure = assess(payload.clone(), source, target, stream)
+                            .expect_err("unproven adaptive thinking must not be silently enabled");
+                        assert_eq!(
+                            failure.reason_code,
+                            TransformReasonCode::UnsupportedReasoning
+                        );
+                        assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+                        payload["thinking"] = json!({"type":"enabled"});
+                    }
+                    payload
+                };
+                let positive =
+                    assess(request("high"), source, target, stream).unwrap_or_else(|failure| {
+                        panic!("high {source:?}->{target:?}/{stream}: {failure:?}")
+                    });
                 let pointer = match wire {
                     UpstreamProtocol::Openai => "/reasoning_effort",
                     UpstreamProtocol::Responses => "/reasoning/effort",
@@ -103,12 +114,7 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
                 if source == DownstreamProtocol::Gemini {
                     continue;
                 }
-                let result = assess(
-                    reasoning_request(source, "xhigh", stream),
-                    source,
-                    target,
-                    stream,
-                );
+                let result = assess(request("xhigh"), source, target, stream);
                 if wire == UpstreamProtocol::Gemini || target.channel_type == ChannelType::Gemini {
                     let failure = result.expect_err(
                         "explicit effort must refuse rather than clip to a lower level",
@@ -116,11 +122,7 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
                     assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
                     assert_eq!(
                         failure.reason_code,
-                        if wire == UpstreamProtocol::Gemini {
-                            TransformReasonCode::UnsupportedReasoning
-                        } else {
-                            TransformReasonCode::InvalidProtocolShape
-                        }
+                        TransformReasonCode::UnsupportedReasoning
                     );
                     assert!(!failure.summary.facts.iter().any(|fact| fact.reason_code
                         == TransformReasonCode::ReasoningEffortClampedToHigh));
@@ -130,8 +132,21 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
                     });
                     assert_eq!(
                         positive.value.payload().pointer(pointer),
-                        Some(&json!("xhigh"))
+                        Some(&json!(if target.channel_type == ChannelType::Deepseek {
+                            "high"
+                        } else {
+                            "xhigh"
+                        }))
                     );
+                    if target.channel_type == ChannelType::Deepseek {
+                        assert_eq!(
+                            positive.value.loss_level(),
+                            GenerationLossLevel::ControlledMinor
+                        );
+                        assert!(positive.summary.facts.iter().any(|fact| fact.semantic_unit
+                            == TransformSemanticUnit::ReasoningContent
+                            && fact.outcome == TransformOutcomeKind::ControlledLossMinor));
+                    }
                 }
                 cells += 1;
             }
@@ -152,7 +167,7 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
             cells += 1;
         }
     }
-    assert_eq!(cells, 160);
+    assert_eq!(cells, 224);
 }
 
 #[test]
@@ -246,7 +261,7 @@ fn all_generation_apis_keep_gateway_usage_and_stateless_obligations_after_patch(
         }
         cells += 1;
     }
-    assert_eq!(cells, 60);
+    assert_eq!(cells, 84);
 }
 
 #[test]
@@ -447,7 +462,16 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
                     }
                     let result =
                         assess(media_request(source, kind, stream), source, target, stream);
-                    if kind == "audio" && wire == UpstreamProtocol::Anthropic
+                    if matches!(
+                        target.channel_type,
+                        ChannelType::Deepseek | ChannelType::Clinepass
+                    ) && kind != "image"
+                    {
+                        let failure =
+                            result.expect_err("this channel excludes audio and document inputs");
+                        assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+                        assert_eq!(failure.reason_code, TransformReasonCode::UnsupportedContent);
+                    } else if kind == "audio" && wire == UpstreamProtocol::Anthropic
                         || kind == "pdf"
                             && target.channel_type == ChannelType::Gemini
                             && wire == UpstreamProtocol::Openai
@@ -512,6 +536,10 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
                 let result = assess(payload.clone(), source, target, stream);
                 let expected_refusal = source == DownstreamProtocol::Gemini
                     && wire != UpstreamProtocol::Gemini
+                    || matches!(
+                        target.channel_type,
+                        ChannelType::Deepseek | ChannelType::Clinepass
+                    )
                     || source != DownstreamProtocol::Gemini
                         && (matches!(wire, UpstreamProtocol::Anthropic | UpstreamProtocol::Gemini)
                             || target.channel_type == ChannelType::Gemini);
@@ -541,5 +569,5 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
             }
         }
     }
-    assert_eq!(cells, 280);
+    assert_eq!(cells, 392);
 }

@@ -54,7 +54,9 @@ fn require_non_empty_string(
 
 mod anthropic;
 mod assessment;
+mod clinepass;
 mod controls;
+mod deepseek;
 mod openai;
 mod responses;
 mod transform;

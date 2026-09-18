@@ -100,6 +100,7 @@ pub(in crate::transform) struct UpstreamAdapter {
 }
 
 pub(in crate::transform) enum DecodedSourceStreamFrame {
+    NativeSemantic { meaningful_output: bool },
     Events(Vec<UnifiedStreamEvent>),
     LegacyChunk(UnifiedChunkResponse),
 }
@@ -107,6 +108,7 @@ pub(in crate::transform) enum DecodedSourceStreamFrame {
 impl DecodedSourceStreamFrame {
     pub(in crate::transform) fn meaningful_output_observed(&self) -> bool {
         match self {
+            Self::NativeSemantic { meaningful_output } => *meaningful_output,
             Self::Events(events) => meaningful_output_from_stream_events(events),
             Self::LegacyChunk(chunk) => meaningful_output_from_legacy_chunk(chunk),
         }
@@ -213,11 +215,52 @@ fn decode_openai_request(
     )
 }
 
+pub(in crate::transform) fn decode_deepseek_openai_request(
+    mut data: Value,
+    _context: &TransformContext,
+) -> TransformResult<UnifiedRequest> {
+    normalize_portable_tool_request(DownstreamProtocol::Openai, &mut data)
+        .map_err(|error| source_request_failure(error, &data))?;
+    super::audit::validate_deepseek_request(DownstreamProtocol::Openai, &data)
+        .map_err(|error| source_request_failure(error, &data))?;
+    let payload = serde_json::from_value::<openai::OpenAiRequestPayload>(data).map_err(|_| {
+        transform_failure(
+            TransformFailureOrigin::DownstreamInput,
+            TransformPhase::RequestDecode,
+            TransformSemanticUnit::RequestEnvelope,
+            TransformReasonCode::InvalidProtocolShape,
+            None,
+        )
+    })?;
+    Ok(transform_success(
+        payload.into_deepseek_unified(),
+        TransformPhase::RequestDecode,
+        TransformSemanticUnit::RequestEnvelope,
+        TransformOutcomeKind::Lossless,
+        TransformAction::Send,
+        TransformReasonCode::LosslessConversion,
+    ))
+}
+
 fn validate_target_request_before_encode(
     target: UpstreamProtocol,
     unified: &UnifiedRequest,
 ) -> Result<(), super::TransformFailure> {
-    let ((), summary) = capture_transform_diagnostics(|| audit_target_request(target, unified));
+    validate_target_request_before_encode_profile(target, unified, false)
+}
+
+fn validate_target_request_before_encode_profile(
+    target: UpstreamProtocol,
+    unified: &UnifiedRequest,
+    deepseek_chat: bool,
+) -> Result<(), super::TransformFailure> {
+    let ((), summary) = capture_transform_diagnostics(|| {
+        if deepseek_chat {
+            super::audit::audit_deepseek_chat_request(unified);
+        } else {
+            audit_target_request(target, unified);
+        }
+    });
     if let Some(fact) = summary.control_fact() {
         return Err(super::TransformFailure {
             origin: TransformFailureOrigin::TargetCapability,
@@ -238,6 +281,18 @@ fn encode_openai_request(
     validate_target_request_before_encode(UpstreamProtocol::Openai, &unified)?;
     encode_json(
         openai::OpenAiRequestPayload::from(unified),
+        TransformPhase::RequestEncode,
+        TransformSemanticUnit::RequestEnvelope,
+    )
+}
+
+pub(in crate::transform) fn encode_deepseek_chat_request(
+    unified: UnifiedRequest,
+    _context: &TransformContext,
+) -> TransformResult<Value> {
+    validate_target_request_before_encode_profile(UpstreamProtocol::Openai, &unified, true)?;
+    encode_json(
+        openai::OpenAiRequestPayload::from_deepseek_unified(unified),
         TransformPhase::RequestEncode,
         TransformSemanticUnit::RequestEnvelope,
     )
@@ -285,6 +340,22 @@ fn decode_anthropic_request(
     )
 }
 
+pub(in crate::transform) fn decode_plain_thought_anthropic_request(
+    mut data: Value,
+    _context: &TransformContext,
+) -> TransformResult<UnifiedRequest> {
+    normalize_portable_tool_request(DownstreamProtocol::Anthropic, &mut data)
+        .map_err(|error| source_request_failure(error, &data))?;
+    super::audit::validate_plain_thought_anthropic_request(&data)
+        .map_err(|error| source_request_failure(error, &data))?;
+    decode_json::<anthropic::AnthropicRequestPayload, _>(
+        data,
+        TransformFailureOrigin::DownstreamInput,
+        TransformPhase::RequestDecode,
+        TransformSemanticUnit::RequestEnvelope,
+    )
+}
+
 fn encode_anthropic_request(
     unified: UnifiedRequest,
     _context: &TransformContext,
@@ -292,6 +363,18 @@ fn encode_anthropic_request(
     validate_target_request_before_encode(UpstreamProtocol::Anthropic, &unified)?;
     encode_json(
         anthropic::AnthropicRequestPayload::from(unified),
+        TransformPhase::RequestEncode,
+        TransformSemanticUnit::RequestEnvelope,
+    )
+}
+
+pub(in crate::transform) fn encode_deepseek_messages_request(
+    unified: UnifiedRequest,
+    _context: &TransformContext,
+) -> TransformResult<Value> {
+    validate_target_request_before_encode(UpstreamProtocol::Anthropic, &unified)?;
+    encode_json(
+        anthropic::AnthropicRequestPayload::from_deepseek_unified(unified),
         TransformPhase::RequestEncode,
         TransformSemanticUnit::RequestEnvelope,
     )
@@ -319,6 +402,40 @@ fn encode_responses_request(
     validate_target_request_before_encode(UpstreamProtocol::Responses, &unified)?;
     encode_json(
         responses::responses_request_from_unified(unified, context),
+        TransformPhase::RequestEncode,
+        TransformSemanticUnit::RequestEnvelope,
+    )
+}
+
+pub(in crate::transform) fn decode_deepseek_responses_request(
+    mut data: Value,
+    _context: &TransformContext,
+) -> TransformResult<UnifiedRequest> {
+    if data.get("input").is_none() && data.get("instructions").is_some_and(Value::is_string) {
+        // Materialize an empty codec history without inventing user content.
+        data["input"] = Value::Array(Vec::new());
+    }
+    normalize_portable_tool_request(DownstreamProtocol::Responses, &mut data)
+        .map_err(|error| source_request_failure(error, &data))?;
+    super::audit::validate_deepseek_request(DownstreamProtocol::Responses, &data)
+        .map_err(|error| source_request_failure(error, &data))?;
+    let mut decoded = decode_json::<responses::ResponsesRequestPayload, UnifiedRequest>(
+        data,
+        TransformFailureOrigin::DownstreamInput,
+        TransformPhase::RequestDecode,
+        TransformSemanticUnit::RequestEnvelope,
+    )?;
+    responses::normalize_deepseek_tool_images(&mut decoded.value)?;
+    Ok(decoded)
+}
+
+pub(in crate::transform) fn encode_deepseek_responses_request(
+    unified: UnifiedRequest,
+    context: &TransformContext,
+) -> TransformResult<Value> {
+    validate_target_request_before_encode(UpstreamProtocol::Responses, &unified)?;
+    encode_json(
+        responses::deepseek_responses_request_from_unified(unified, context),
         TransformPhase::RequestEncode,
         TransformSemanticUnit::RequestEnvelope,
     )

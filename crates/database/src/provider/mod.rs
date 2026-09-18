@@ -768,7 +768,7 @@ impl ProviderRepository {
                 created_at: current_time,
             },
         };
-        provider_aggregate.validate().map_err(|error| {
+        provider_aggregate.validate_for_create().map_err(|error| {
             PersistenceError::ParamInvalid(Some(format!(
                 "Provider bootstrap aggregate is invalid: {error}"
             )))

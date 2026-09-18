@@ -34,7 +34,7 @@ use cyder_domain::{
         LogicalPublicNameEntry,
     },
     request_evidence::{
-        ChannelApiPlanningFailedDetailV2, ChannelApiSelectedDetailV2, DiagnosticDetailV4,
+        ChannelApiPlanningFailedDetailV3, ChannelApiSelectedDetailV3, DiagnosticDetailV5,
         FrozenRequestPatchSnapshot, LogicalModelSnapshot, ModelSnapshot,
         ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
         ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, ProviderSnapshot,
@@ -652,19 +652,43 @@ pub(crate) async fn build_execution_plan(
                 let resolved = resolved_logical_catalog_model(&evaluation)?;
                 record_resolved_target(evidence, &resolved);
                 if let Some(failure) = evaluation.static_channel_error {
+                    let context = TransformContext::new(Arc::clone(app_state.id_generator()));
+                    let frozen_failure = plan_channel_api(ChannelPlanningInput {
+                        provider: &resolved.provider,
+                        model: &resolved.model,
+                        credentials: &[],
+                        request_patch_variants: &catalog.request_patch_variants,
+                        requested_patch_suffix: resolved.requested_patch_suffix.as_deref(),
+                        downstream_protocol,
+                        operation: request_operation,
+                        request_body,
+                        upstream_model: resolved
+                            .model
+                            .real_model_name
+                            .as_deref()
+                            .filter(|value| !value.is_empty())
+                            .unwrap_or(&resolved.model.model_name),
+                        is_stream,
+                        transform_context: &context,
+                    })
+                    .err()
+                    .and_then(|error| error.generation_planning_failure);
                     let _ = evidence.record_diagnostic(
                         cyder_domain::enums::ExecutionStage::Capability,
-                        DiagnosticDetailV4::ChannelApiPlanningFailed(
-                            ChannelApiPlanningFailedDetailV2 {
+                        DiagnosticDetailV5::ChannelApiPlanningFailed(
+                            ChannelApiPlanningFailedDetailV3 {
+                                generation_planning_failure: frozen_failure.clone(),
                                 provider_id: resolved.provider.id,
                                 channel_type: resolved.provider.channel_type,
                                 operation: request_operation,
                                 downstream_protocol,
-                                failure: failure.evidence_kind(),
-                                total_count: u32::try_from(
+                                failure: if frozen_failure.is_some() {
+                                    cyder_domain::request_evidence::ChannelApiPlanningFailureV2::NoLegalApi
+                                } else { failure.evidence_kind() },
+                                total_count: u32::try_from(frozen_failure.as_ref().map_or(
                                     resolved.provider.channel_type.definition().apis.len(),
-                                )
-                                .unwrap_or(u32::MAX),
+                                    |proof| proof.candidates().len(),
+                                )).expect("bounded channel API registry"),
                                 eligible_count: 0,
                                 protocol_match_count: 0,
                             },
@@ -745,13 +769,24 @@ pub(crate) async fn build_execution_plan(
             let counts = error.counts;
             let _ = evidence.record_diagnostic(
                 cyder_domain::enums::ExecutionStage::Capability,
-                DiagnosticDetailV4::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV2 {
+                DiagnosticDetailV5::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV3 {
+                    generation_planning_failure: error.generation_planning_failure.clone(),
                     provider_id: resolved.provider.id,
                     channel_type: resolved.provider.channel_type,
                     operation: request_operation,
                     downstream_protocol,
-                    failure: error.failure.evidence_kind(),
-                    total_count: counts.total_count,
+                    failure: if error.generation_planning_failure.is_some() {
+                        cyder_domain::request_evidence::ChannelApiPlanningFailureV2::NoLegalApi
+                    } else {
+                        error.failure.evidence_kind()
+                    },
+                    total_count: error.generation_planning_failure.as_ref().map_or(
+                        counts.total_count,
+                        |proof| {
+                            u32::try_from(proof.candidates().len())
+                                .expect("bounded generation registry")
+                        },
+                    ),
                     eligible_count: counts.eligible_count,
                     protocol_match_count: counts.protocol_match_count,
                 }),
@@ -823,7 +858,7 @@ pub(crate) async fn build_execution_plan(
         } => {
             let _ = evidence.record_diagnostic(
                 cyder_domain::enums::ExecutionStage::Materialize,
-                DiagnosticDetailV4::ProviderKeySelectionFailed(
+                DiagnosticDetailV5::ProviderKeySelectionFailed(
                     ProviderKeySelectionFailedDetailV1 {
                         strategy: provider_key_strategy(strategy),
                         eligible_count,
@@ -845,11 +880,13 @@ pub(crate) async fn build_execution_plan(
                 "Selected Request Patch identity could not be frozen: {error}."
             ))
         })?;
-    let selected_snapshot = SelectedChannelApiSnapshot::try_new(
+    let selected_snapshot = SelectedChannelApiSnapshot::try_new_current(
         frozen_channel_api,
         channel_api.selection_reason(),
         Some(&selected_credential.evidence_summary()),
         frozen_patch,
+        channel_api.generation_api_policy().clone(),
+        channel_api.generation_selection().cloned(),
     )
     .map_err(|error| {
         ExecutionPlanBuildError::TargetInvariant(format!(
@@ -864,7 +901,8 @@ pub(crate) async fn build_execution_plan(
     let counts = channel_api.counts();
     let _ = evidence.record_diagnostic(
         cyder_domain::enums::ExecutionStage::Capability,
-        DiagnosticDetailV4::ChannelApiSelected(ChannelApiSelectedDetailV2 {
+        DiagnosticDetailV5::ChannelApiSelected(ChannelApiSelectedDetailV3 {
+            generation_selection: channel_api.generation_selection().cloned(),
             identity: frozen_channel_api,
             downstream_protocol,
             reason: channel_api.selection_reason(),
@@ -875,7 +913,7 @@ pub(crate) async fn build_execution_plan(
     );
     let _ = evidence.record_diagnostic(
         cyder_domain::enums::ExecutionStage::Materialize,
-        DiagnosticDetailV4::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+        DiagnosticDetailV5::ProviderKeySelected(ProviderKeySelectedDetailV1 {
             strategy: provider_key_strategy(selected_credential.selection_strategy()),
             eligible_count: selected_credential.eligible_count(),
             provider_key_id: selected_credential.key_id(),

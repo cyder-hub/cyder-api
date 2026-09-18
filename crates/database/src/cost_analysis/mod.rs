@@ -16,7 +16,9 @@ use super::{
     runtime::{
         DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
     },
-    usage_fact::{UsageFactRow, decode_fact as decode_usage_fact},
+    usage_fact::{
+        UsageFactRow, decode_fact_for_profile as decode_usage_fact, profile_for_snapshot,
+    },
 };
 use {
     crate::db_object_no_default,

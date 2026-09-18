@@ -10,6 +10,7 @@ import type {
 } from "@/services/types";
 import { useChannelDefinitionStore } from "@/store/channelDefinitionStore";
 import type { EditingProviderData } from "../types";
+import { validateGenerationApiPolicy } from "./channelContract";
 import {
   buildEnabledApiKeyOptions,
   buildEnabledModelOptions,
@@ -119,6 +120,13 @@ export function useProviderCheck(
     const model = data.models[modelIndex];
     const credential = data.provider_credentials[apiKeyIndex];
     if (!model?.id || !credential) return;
+    const config = draftChannel.value?.channel_config ?? data.channel_config;
+    const definition = definitionStore.byType.get(config.channel_type);
+    const issue = definition ? validateGenerationApiPolicy(config.config.generation_api_policy, definition) : null;
+    if (issue) {
+      toastController.warn(t(`providerEditPage.channel.validation.${issue.code}`));
+      return;
+    }
     const targetIndex = kind === "model" ? modelIndex : apiKeyIndex;
     setTargetStatus(kind, targetIndex, "checking");
     const payload: ProviderCheckPayload = {
@@ -128,7 +136,11 @@ export function useProviderCheck(
     };
     try {
       const result = await providerService.checkProviderConnection(data.id, payload);
-      const evidence = formatCheckChannelEvidence(result);
+      const evidence = formatCheckChannelEvidence(result, {
+        channel: t(`providerEditPage.channel.types.${result.channel_api.channel_type}`),
+        api: t(`providerEditPage.channel.apis.${result.channel_api.api_id}`),
+        credential: credential.description || credential.key_last4,
+      });
       setTargetStatus(kind, targetIndex, "success", evidence);
       toastController.success(t("providerEditPage.alert.checkSuccess"), evidence);
     } catch (caught) {

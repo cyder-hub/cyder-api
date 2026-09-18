@@ -246,3 +246,68 @@ fn malformed_openai_stream_usage_is_rejected_before_credentials() {
         upstream.shutdown().await;
     });
 }
+
+#[test]
+fn clinepass_production_stream_observes_flat_sse_and_persists_its_frozen_profile() {
+    let mut fixture = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .unwrap()
+        .1;
+    fixture.channel_type = ChannelType::Clinepass;
+    let mut events = fixture.stream.upstream_events.clone();
+    let usage = events
+        .iter_mut()
+        .find_map(|event| event.data.get_mut("usage"))
+        .unwrap();
+    usage["prompt_tokens_details"] = json!({"cached_tokens":3});
+    usage["completion_tokens_details"] = json!({"reasoning_tokens":2});
+    run_case("clinepass-production-stream", move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Sse { events }).await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .update_model_upstream_name("cline-pass/test-model".into())
+            .await
+            .unwrap();
+        let response = router
+            .send(&fixture, true, &fixture.stream.downstream_request)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("[DONE]"));
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_eq!(log.channel_type_for_test(), Some(ChannelType::Clinepass));
+        let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database(),
+            log.internal_record_id(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        fact.validate_for_profile(UsageProducerProfile::ClinepassChatGeneration)
+            .unwrap();
+        assert_eq!(
+            fact.meters().get(UsageMeter::TokenUncachedInput).quantity(),
+            Some(8)
+        );
+        assert_eq!(
+            fact.meters().get(UsageMeter::TokenCacheRead).quantity(),
+            Some(3)
+        );
+        assert_eq!(
+            fact.meters().get(UsageMeter::TokenOutput).quantity(),
+            Some(7)
+        );
+        assert_eq!(
+            fact.details()
+                .get(UsageDetail::ReasoningOutputTokens)
+                .quantity(),
+            Some(2)
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}

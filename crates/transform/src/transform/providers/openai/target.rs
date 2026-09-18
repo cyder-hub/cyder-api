@@ -214,6 +214,19 @@ fn validate_known_message_fields(messages: &Value) -> Result<(), OpenAiTargetVal
 }
 
 pub(crate) fn validate_known_content(content: &Value) -> Result<(), OpenAiTargetValidationError> {
+    validate_known_content_profile(content, false)
+}
+
+pub(crate) fn validate_deepseek_known_content(
+    content: &Value,
+) -> Result<(), OpenAiTargetValidationError> {
+    validate_known_content_profile(content, true)
+}
+
+fn validate_known_content_profile(
+    content: &Value,
+    deepseek: bool,
+) -> Result<(), OpenAiTargetValidationError> {
     if content.is_string() || content.is_null() {
         return Ok(());
     }
@@ -249,6 +262,7 @@ pub(crate) fn validate_known_content(content: &Value) -> Result<(), OpenAiTarget
                     .is_some_and(|detail| {
                         !detail.is_null()
                             && !matches!(detail.as_str(), Some("auto" | "low" | "high"))
+                            && !(deepseek && detail.as_str() == Some("original"))
                     })
                 {
                     return invalid(
@@ -274,6 +288,13 @@ pub(crate) fn validate_known_content(content: &Value) -> Result<(), OpenAiTarget
                 }
             }
             "file" => {
+                if deepseek
+                    && part
+                        .get("file")
+                        .is_some_and(crate::transform::media::is_valid_deepseek_inline_image_file)
+                {
+                    continue;
+                }
                 let Some(file) = part.get("file").and_then(Value::as_object) else {
                     return invalid("/messages/*/content/*/file", "must be an object");
                 };
@@ -307,7 +328,10 @@ pub(crate) fn validate_known_content(content: &Value) -> Result<(), OpenAiTarget
     Ok(())
 }
 
-fn validate_compatible_message_shapes(messages: &Value) -> Result<(), OpenAiTargetValidationError> {
+fn validate_compatible_message_shapes(
+    messages: &Value,
+    deepseek: bool,
+) -> Result<(), OpenAiTargetValidationError> {
     for message in messages
         .as_array()
         .expect("OpenAI core validation requires an array")
@@ -321,7 +345,7 @@ fn validate_compatible_message_shapes(messages: &Value) -> Result<(), OpenAiTarg
             return invalid("/messages/*/role", "must be a non-empty string");
         }
         if let Some(content) = object.get("content") {
-            validate_known_content(content)?;
+            validate_known_content_profile(content, deepseek)?;
         }
     }
     Ok(())
@@ -330,6 +354,16 @@ fn validate_compatible_message_shapes(messages: &Value) -> Result<(), OpenAiTarg
 fn validate_official_openai_fields(
     object: &Map<String, Value>,
 ) -> Result<(), OpenAiTargetValidationError> {
+    if let Some(effort) = object
+        .get("reasoning_effort")
+        .filter(|value| !value.is_null())
+    {
+        require_string_value(
+            Some(effort),
+            "/reasoning_effort",
+            &["none", "minimal", "low", "medium", "high", "xhigh"],
+        )?;
+    }
     validate_known_message_fields(
         object
             .get("messages")
@@ -1094,7 +1128,8 @@ pub(crate) fn validate_openai_target_request(
             validate_official_openai_fields(object)
         }
         ChannelApiIdentity {
-            channel_type: ChannelType::OpenaiCompatible,
+            channel_type:
+                ChannelType::OpenaiCompatible | ChannelType::Deepseek | ChannelType::Clinepass,
             api_id: ChannelApiId::ChatCompletions,
         } => {
             let object = validate_openai_core(data)?;
@@ -1102,6 +1137,7 @@ pub(crate) fn validate_openai_target_request(
                 object
                     .get("messages")
                     .expect("core validation requires messages"),
+                channel_api.channel_type == ChannelType::Deepseek,
             )
         }
         ChannelApiIdentity {

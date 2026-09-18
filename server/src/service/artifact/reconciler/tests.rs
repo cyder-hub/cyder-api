@@ -124,7 +124,7 @@ async fn persist(
     manifest: super::super::ArtifactInitialManifestV4,
 ) {
     let record = models_list_record_fixture(request_id_value, 1_700_000_000_000);
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: record,
         usage_fact: None,
         billing_context: None,
@@ -502,7 +502,7 @@ async fn finalized_object_is_preserved_while_evidence_persistence_owns_it() {
         .iter()
         .map(|manifest| object_path(&fixture, manifest))
         .collect::<Vec<_>>();
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: models_list_record_fixture(request_id.as_str(), 1_700_000_000_000),
         usage_fact: None,
         billing_context: None,
@@ -651,7 +651,7 @@ async fn s3_generic_scan_reconciles_probe_multipart_final_orphan_and_preserves_d
     let retained_id = "2f1cc9e5-12f7-45eb-a020-71a0b742fef2";
     let orphan = capture(orphan_id).await;
     let retained = capture(retained_id).await;
-    let envelope = EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+    let envelope = EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
         request_record: models_list_record_fixture(retained_id, 1_700_000_000_000),
         usage_fact: None,
         billing_context: None,

@@ -18,11 +18,11 @@ use cyder_domain::usage::UsageFact;
 use cyder_domain::{
     cost::UsdInitialCapture,
     credit::TerminalCreditSettlementDraft,
-    request_evidence::{BillingContextSnapshot, EvidenceEnvelopeV15, EvidenceEnvelopeV15Input},
+    request_evidence::{BillingContextSnapshot, EvidenceEnvelopeV16, EvidenceEnvelopeV16Input},
 };
 
 use super::{
-    DiagnosticEventV4, EvidenceAdmissionResult, EvidenceEnvelopeValidationError,
+    DiagnosticEventV5, EvidenceAdmissionResult, EvidenceEnvelopeValidationError,
     EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission, EvidenceWriter,
     RequestEvidenceFinish, RequestRecord, RequestRecordId,
 };
@@ -36,7 +36,7 @@ pub(crate) struct FrozenRequestEvidence {
     pub(crate) initial_cost_fact: Option<CostFactDraft>,
     pub(crate) usd_initial_capture: Option<UsdInitialCapture>,
     pub(crate) terminal_credit: Option<TerminalCreditSettlementDraft>,
-    pub(crate) diagnostic_events: Vec<DiagnosticEventV4>,
+    pub(crate) diagnostic_events: Vec<DiagnosticEventV5>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
     pub(crate) credit_lease: Option<CreditRuntimeLease>,
 }
@@ -69,7 +69,7 @@ impl FrozenRequestEvidence {
         }
 
         let sequence = writer.allocate_submission_sequence();
-        let envelope = match EvidenceEnvelopeV15::try_new(EvidenceEnvelopeV15Input {
+        let envelope = match EvidenceEnvelopeV16::try_new(EvidenceEnvelopeV16Input {
             request_record: self.request_record,
             usage_fact: self.usage_fact,
             billing_context: self.billing_context,

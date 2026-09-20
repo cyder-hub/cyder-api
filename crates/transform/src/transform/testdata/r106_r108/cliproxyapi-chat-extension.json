@@ -1,0 +1,25 @@
+{
+  "id": "chatcmpl-synthetic-cli",
+  "object": "chat.completion",
+  "created": 1789920000,
+  "model": "account/model-alias",
+  "choices": [{
+    "index": 0,
+    "message": {
+      "role": "assistant",
+      "content": "synthetic answer",
+      "reasoning_content": "synthetic reasoning",
+      "vendor_extension": {"opaque": [1, {"nested": true}]}
+    },
+    "finish_reason": "stop",
+    "choice_extension": "keep-native"
+  }],
+  "usage": {
+    "prompt_tokens": 11,
+    "completion_tokens": 7,
+    "total_tokens": 18,
+    "prompt_tokens_details": {"cached_tokens": 3},
+    "completion_tokens_details": {"reasoning_tokens": 4}
+  },
+  "response_extension": {"trace": "synthetic-not-a-routing-fact"}
+}

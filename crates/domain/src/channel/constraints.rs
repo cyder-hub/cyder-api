@@ -19,6 +19,9 @@ pub enum ChannelParameterRuleId {
     DeepseekControlShape,
     ClinepassControlShape,
     ClinepassUnsupportedControl,
+    CliproxyapiControlShape,
+    SiliconflowControlShape,
+    SiliconflowUnsupportedControl,
 }
 
 /// Bounded code-owned control names/rule IDs, never the rejected value.
@@ -50,6 +53,38 @@ pub fn validate_channel_parameter_value(
                 .strip_prefix('/')
                 .is_some_and(|field| !field.contains('/'))
         {
+            return Ok(());
+        }
+    }
+    if channel == ChannelType::Cliproxyapi && contract == C::ChatCompletions {
+        if target == "/repetition_penalty" {
+            if value.is_null()
+                || value
+                    .as_f64()
+                    .is_some_and(|value| value.is_finite() && value > 0.0 && value <= 2.0)
+            {
+                return Ok(());
+            }
+            return Err(ChannelParameterViolation {
+                rule_id: R::CliproxyapiControlShape,
+                target: "/repetition_penalty",
+            });
+        }
+        if target.starts_with("/repetition_penalty/") {
+            return Err(ChannelParameterViolation {
+                rule_id: R::CliproxyapiControlShape,
+                target: "/repetition_penalty",
+            });
+        }
+    }
+    if channel == ChannelType::Cliproxyapi
+        && matches!(contract, C::ImagesGenerations | C::ImagesEdits)
+    {
+        validate_cliproxyapi_images_parameter_value(target, value)?;
+    }
+    if channel == ChannelType::Siliconflow {
+        validate_siliconflow_parameter_value(contract, target, value)?;
+        if contract == C::AnthropicMessages && target == "/top_k" {
             return Ok(());
         }
     }
@@ -97,7 +132,7 @@ pub fn validate_channel_parameter_value(
         (C::AnthropicMessages, "/temperature") => Some((
             R::TemperatureRange,
             "/temperature",
-            if channel == ChannelType::Deepseek {
+            if matches!(channel, ChannelType::Deepseek | ChannelType::Siliconflow) {
                 2.0
             } else {
                 1.0
@@ -150,12 +185,302 @@ pub fn validate_channel_parameter_value(
         | R::DeepseekUnsupportedControl
         | R::DeepseekControlShape
         | R::ClinepassControlShape
-        | R::ClinepassUnsupportedControl => false,
+        | R::ClinepassUnsupportedControl
+        | R::CliproxyapiControlShape
+        | R::SiliconflowControlShape
+        | R::SiliconflowUnsupportedControl => false,
     };
     if valid {
         Ok(())
     } else {
         Err(ChannelParameterViolation { rule_id, target })
+    }
+}
+
+fn validate_cliproxyapi_images_parameter_value(
+    target: &str,
+    value: &Value,
+) -> Result<(), ChannelParameterViolation> {
+    use ChannelParameterRuleId as R;
+
+    let shape = |target| ChannelParameterViolation {
+        rule_id: R::CliproxyapiControlShape,
+        target,
+    };
+    let root = target
+        .strip_prefix('/')
+        .and_then(|path| path.split('/').next())
+        .unwrap_or_default();
+    if matches!(
+        root,
+        "api_key"
+            | "authorization"
+            | "base_url"
+            | "batch_size"
+            | "endpoint"
+            | "headers"
+            | "host"
+            | "method"
+            | "path"
+            | "proxy"
+            | "url"
+    ) {
+        return Err(shape("IMAGE_REQUEST_CONTROL"));
+    }
+    if matches!(
+        root,
+        "seed"
+            | "negative_prompt"
+            | "num_inference_steps"
+            | "guidance_scale"
+            | "cfg"
+            | "response_format"
+    ) && target != format!("/{root}")
+    {
+        return Err(shape("IMAGE_SCALAR_CONTROL"));
+    }
+    match target {
+        "/seed"
+            if !value
+                .as_u64()
+                .is_some_and(|value| value <= u64::from(u32::MAX)) =>
+        {
+            Err(shape("/seed"))
+        }
+        "/negative_prompt"
+            if !value.as_str().is_some_and(|value| {
+                value.len() <= 16 * 1024 && !value.chars().any(char::is_control)
+            }) =>
+        {
+            Err(shape("/negative_prompt"))
+        }
+        "/num_inference_steps"
+            if !value
+                .as_u64()
+                .is_some_and(|value| (1..=1_000).contains(&value)) =>
+        {
+            Err(shape("/num_inference_steps"))
+        }
+        "/guidance_scale" | "/cfg"
+            if !value
+                .as_f64()
+                .is_some_and(|value| value.is_finite() && (0.0..=100.0).contains(&value)) =>
+        {
+            Err(shape("IMAGE_SCALE"))
+        }
+        "/response_format" if !matches!(value.as_str(), Some("url" | "b64_json")) => {
+            Err(shape("/response_format"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn siliconflow_request_control_declared(contract: ApiRequestContractId, field: &str) -> bool {
+    use ApiRequestContractId as C;
+    let fields: &[&str] = match contract {
+        C::ChatCompletions => &[
+            "model",
+            "messages",
+            "stream",
+            "stream_options",
+            "max_tokens",
+            "enable_thinking",
+            "thinking_budget",
+            "reasoning_effort",
+            "min_p",
+            "stop",
+            "temperature",
+            "top_p",
+            "top_k",
+            "frequency_penalty",
+            "n",
+            "response_format",
+            "tools",
+            "tool_choice",
+        ],
+        C::AnthropicMessages => &[
+            "model",
+            "messages",
+            "system",
+            "stream",
+            "max_tokens",
+            "temperature",
+            "top_p",
+            "top_k",
+            "stop_sequences",
+            "tools",
+            "tool_choice",
+            "thinking",
+        ],
+        _ => return true,
+    };
+    fields.contains(&field)
+}
+
+fn validate_siliconflow_parameter_value(
+    contract: ApiRequestContractId,
+    target: &str,
+    value: &Value,
+) -> Result<(), ChannelParameterViolation> {
+    use ApiRequestContractId as C;
+    use ChannelParameterRuleId as R;
+    let shape = |target| ChannelParameterViolation {
+        rule_id: R::SiliconflowControlShape,
+        target,
+    };
+    let unsupported = |target| ChannelParameterViolation {
+        rule_id: R::SiliconflowUnsupportedControl,
+        target,
+    };
+    if contract == C::SiliconflowImages {
+        let declared = [
+            "model",
+            "prompt",
+            "image",
+            "image2",
+            "image3",
+            "image_size",
+            "seed",
+            "negative_prompt",
+            "num_inference_steps",
+            "guidance_scale",
+            "cfg",
+        ];
+        let root = target
+            .strip_prefix('/')
+            .and_then(|path| path.split('/').next())
+            .unwrap_or_default();
+        if !declared.contains(&root) {
+            return Err(unsupported("IMAGE_REQUEST_CONTROL"));
+        }
+        if target
+            .strip_prefix(&format!("/{root}"))
+            .is_some_and(|suffix| suffix.starts_with('/'))
+        {
+            return Err(shape("IMAGE_SCALAR_CONTROL"));
+        }
+        let text = || {
+            value.as_str().is_some_and(|value| {
+                !value.is_empty()
+                    && value.len() <= 16 * 1024
+                    && !value.chars().any(char::is_control)
+            })
+        };
+        let image = || {
+            value.as_str().is_some_and(|value| {
+                value.starts_with("https://")
+                    || value.starts_with("http://")
+                    || value.starts_with("data:image/")
+            })
+        };
+        return match target {
+            "/model" | "/prompt" | "/image_size" if !text() => Err(shape("IMAGE_TEXT")),
+            "/negative_prompt"
+                if !value.as_str().is_some_and(|value| {
+                    value.len() <= 16 * 1024 && !value.chars().any(char::is_control)
+                }) =>
+            {
+                Err(shape("/negative_prompt"))
+            }
+            "/image" | "/image2" | "/image3" if !image() => Err(shape("IMAGE_REFERENCE")),
+            "/seed" if !value.as_u64().is_some_and(|value| value <= 9_999_999_999) => {
+                Err(shape("/seed"))
+            }
+            "/num_inference_steps"
+                if !value
+                    .as_u64()
+                    .is_some_and(|value| (1..=100).contains(&value)) =>
+            {
+                Err(shape("/num_inference_steps"))
+            }
+            "/guidance_scale"
+                if !value
+                    .as_f64()
+                    .is_some_and(|value| value.is_finite() && (0.0..=20.0).contains(&value)) =>
+            {
+                Err(shape("/guidance_scale"))
+            }
+            "/cfg"
+                if !value
+                    .as_f64()
+                    .is_some_and(|value| value.is_finite() && (0.1..=20.0).contains(&value)) =>
+            {
+                Err(shape("/cfg"))
+            }
+            _ => Ok(()),
+        };
+    }
+    if target
+        .strip_prefix('/')
+        .and_then(|path| path.split('/').next())
+        .is_some_and(|root| !siliconflow_request_control_declared(contract, root))
+    {
+        return Err(unsupported("REQUEST_CONTROL"));
+    }
+    if target == "/repetition_penalty" || target.starts_with("/repetition_penalty/") {
+        return Err(unsupported("/repetition_penalty"));
+    }
+    let bounded = |minimum: f64, maximum: f64| {
+        value
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && (minimum..=maximum).contains(&number))
+    };
+    match (contract, target) {
+        (C::ChatCompletions, "/enable_thinking") if !value.is_boolean() => {
+            Err(shape("/enable_thinking"))
+        }
+        (C::ChatCompletions, "/thinking_budget")
+            if !value
+                .as_u64()
+                .is_some_and(|budget| (128..=32_768).contains(&budget)) =>
+        {
+            Err(shape("/thinking_budget"))
+        }
+        (C::ChatCompletions, "/reasoning_effort")
+            if !matches!(value.as_str(), Some("high" | "max")) =>
+        {
+            Err(shape("/reasoning_effort"))
+        }
+        (C::ChatCompletions, "/min_p") if !bounded(0.0, 1.0) => Err(shape("/min_p")),
+        (C::ChatCompletions, "/top_k") if !bounded(0.0, 100.0) => Err(shape("/top_k")),
+        (C::ChatCompletions, "/frequency_penalty") if !bounded(-2.0, 2.0) => {
+            Err(shape("/frequency_penalty"))
+        }
+        (C::AnthropicMessages, "/temperature") if !bounded(0.0, 2.0) => Err(shape("/temperature")),
+        (C::AnthropicMessages, "/top_k") if !bounded(0.0, 100.0) => Err(shape("/top_k")),
+        (C::AnthropicMessages, "/thinking") => {
+            let Some(thinking) = value.as_object() else {
+                return Err(shape("/thinking"));
+            };
+            let valid = match thinking.get("type").and_then(Value::as_str) {
+                Some("disabled") => thinking.len() == 1,
+                Some("enabled") => {
+                    thinking.len() == 2
+                        && thinking
+                            .get("budget_tokens")
+                            .and_then(Value::as_u64)
+                            .is_some()
+                }
+                _ => false,
+            };
+            if valid {
+                Ok(())
+            } else {
+                Err(shape("/thinking"))
+            }
+        }
+        (C::AnthropicMessages, "/thinking/type")
+            if !matches!(value.as_str(), Some("enabled" | "disabled")) =>
+        {
+            Err(shape("/thinking/type"))
+        }
+        (C::AnthropicMessages, "/thinking/budget_tokens") if value.as_u64().is_none() => {
+            Err(shape("/thinking/budget_tokens"))
+        }
+        // These two ranges intentionally differ from the generic Anthropic
+        // profile, so stop before the shared fallback applies its ranges.
+        (C::AnthropicMessages, "/temperature" | "/top_k") => Ok(()),
+        _ => Ok(()),
     }
 }
 

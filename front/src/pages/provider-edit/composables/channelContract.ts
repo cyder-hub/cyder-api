@@ -18,6 +18,8 @@ export interface ChannelConfigDraft {
 export type ChannelConfigValidationCode =
   | "BASE_URL_REQUIRED"
   | "BASE_URL_INVALID"
+  | "DEPLOYMENT_ROOT_REQUIRED"
+  | "DEPLOYMENT_ROOT_VERSIONED"
   | "PROJECT_REQUIRED"
   | "PROJECT_INVALID"
   | "LOCATION_REQUIRED"
@@ -65,10 +67,17 @@ export function switchChannelConfigDraft(
   definition: ChannelDefinition,
   sourceDefinition?: ChannelDefinition,
 ): ChannelConfigDraft {
+  const sourceRootShape = sourceDefinition?.config_shape;
+  const targetRootShape = definition.config_shape;
+  const preservesBaseUrl =
+    sourceRootShape !== undefined &&
+    sourceRootShape !== "VERTEX_DEPLOYMENT" &&
+    targetRootShape !== "VERTEX_DEPLOYMENT" &&
+    (sourceRootShape === "DEPLOYMENT_ROOT") ===
+      (targetRootShape === "DEPLOYMENT_ROOT");
   return {
     channel_type: definition.channel_type,
-    base_url:
-      definition.config_shape === "VERTEX_DEPLOYMENT" ? "" : current.base_url,
+    base_url: preservesBaseUrl ? current.base_url : "",
     project:
       definition.config_shape === "VERTEX_DEPLOYMENT" ? current.project : "",
     location:
@@ -110,8 +119,24 @@ export function buildChannelConfig(
       },
     };
   }
+  if (definition.config_shape === "DEPLOYMENT_ROOT") {
+    return {
+      channel_type: draft.channel_type as "CLIPROXYAPI",
+      config: {
+        base_url: draft.base_url.trim(),
+        use_proxy: draft.use_proxy,
+        generation_api_policy: cloneGenerationApiPolicy(draft.generation_api_policy),
+      },
+    };
+  }
   return {
-    channel_type: draft.channel_type as "OPENAI" | "ANTHROPIC" | "GEMINI" | "DEEPSEEK" | "CLINEPASS",
+    channel_type: draft.channel_type as
+      | "OPENAI"
+      | "ANTHROPIC"
+      | "GEMINI"
+      | "DEEPSEEK"
+      | "CLINEPASS"
+      | "SILICONFLOW",
     config: {
       base_url_override: draft.base_url.trim() || null,
       use_proxy: draft.use_proxy,
@@ -148,6 +173,18 @@ function validApiRoot(value: string): boolean {
   }
 }
 
+function endsInProtocolVersion(value: string): boolean {
+  try {
+    const segments = new URL(value).pathname
+      .split("/")
+      .filter(Boolean);
+    const last = segments.at(-1)?.toLowerCase();
+    return last === "v1" || last === "v1beta";
+  } catch {
+    return false;
+  }
+}
+
 export function validateChannelConfigDraft(
   draft: ChannelConfigDraft,
   definition: ChannelDefinition,
@@ -170,11 +207,20 @@ export function validateChannelConfigDraft(
     }
     return null;
   }
+  if (definition.config_shape === "DEPLOYMENT_ROOT" && !draft.base_url.trim()) {
+    return { field: "base_url", code: "DEPLOYMENT_ROOT_REQUIRED" };
+  }
   if (definition.config_shape === "COMPATIBLE_API_ROOT" && !draft.base_url.trim()) {
     return { field: "base_url", code: "BASE_URL_REQUIRED" };
   }
   if (draft.base_url.trim() && !validApiRoot(draft.base_url)) {
     return { field: "base_url", code: "BASE_URL_INVALID" };
+  }
+  if (
+    definition.config_shape === "DEPLOYMENT_ROOT" &&
+    endsInProtocolVersion(draft.base_url)
+  ) {
+    return { field: "base_url", code: "DEPLOYMENT_ROOT_VERSIONED" };
   }
   return null;
 }

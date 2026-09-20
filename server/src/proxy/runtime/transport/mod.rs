@@ -92,6 +92,8 @@ pub(in crate::proxy) enum ProxyResponseMode {
         upstream_protocol: UpstreamProtocol,
         is_stream: bool,
         bridge_to_gemini: bool,
+        cliproxyapi: bool,
+        siliconflow: bool,
     },
 }
 

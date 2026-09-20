@@ -10,6 +10,7 @@ const POSTGRES_LIBRARY_CASES: &[&str] = &[
     "logical_public_name::tests::postgres_r53_logical_public_name_contract",
     "manager_auth::credential::tests::postgres_manager_totp_repository_matches_sqlite_contract",
     "startup::tests::postgres_startup_upgrades_r101_and_r103_prefixes_and_preserves_retained_state",
+    "startup::tests::postgres_r106_r108_current_prefix_preserves_rows_and_rolls_back_failures",
     "request_patch::tests::postgres_main_patch_repository_contract_suite",
     "runtime::tests::postgres_background_capacity_four_preserves_foreground_fairness",
     "runtime::tests::postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved",
@@ -68,9 +69,9 @@ fn r102_postgres() {
         gate.status.success()
             && gate_stdout.contains("backend=postgres")
             && gate_stdout.contains("tables=67")
-            && gate_stdout.contains("columns=674")
+            && gate_stdout.contains("columns=673")
             && gate_stdout.contains("max_columns=26")
-            && gate_stdout.contains("cases=10 status=passed"),
+            && gate_stdout.contains("cases=12 status=passed"),
         "current native PostgreSQL gate failed\n{}\n{}",
         gate_stdout,
         String::from_utf8_lossy(&gate.stderr)

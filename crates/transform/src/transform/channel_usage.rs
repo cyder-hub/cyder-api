@@ -9,6 +9,9 @@ use cyder_domain::channel::ChannelApiIdentity;
 use serde_json::Value;
 use thiserror::Error;
 
+pub(in crate::transform) mod cliproxyapi;
+pub(in crate::transform) mod siliconflow;
+
 #[derive(Debug, Error)]
 pub enum ChannelUsageError {
     #[error(transparent)]
@@ -40,6 +43,16 @@ pub fn observe_channel_generation_usage_bytes(
         | WireUsageProfile::ClinepassChatConversation => {
             Ok(observe_declared_usage_bytes(profile, body, required)?)
         }
+        WireUsageProfile::CliproxyapiChatConversation
+        | WireUsageProfile::CliproxyapiResponsesConversation
+        | WireUsageProfile::CliproxyapiMessagesConversation
+        | WireUsageProfile::CliproxyapiGeminiConversation => {
+            Ok(cliproxyapi::observe_bytes(profile, body, required)?)
+        }
+        WireUsageProfile::SiliconflowChatConversation
+        | WireUsageProfile::SiliconflowMessagesConversation => Ok(
+            siliconflow::observe_generation_bytes(profile, body, required)?,
+        ),
         WireUsageProfile::OpenAiConversation => {
             Ok(super::providers::openai::observe_openai_response_usage_bytes(body, required)?)
         }
@@ -57,6 +70,45 @@ pub fn observe_channel_generation_usage_bytes(
         }
         .into()),
     }
+}
+
+pub fn observe_channel_utility_usage_bytes(
+    body: &[u8],
+    channel_api: &ChannelApiIdentity,
+) -> Result<WireUsageObservation, ChannelUsageError> {
+    let profile = WireUsageProfile::for_channel_api(channel_api)?;
+    if !matches!(
+        profile.operation(),
+        WireUsageOperation::Embedding | WireUsageOperation::Rerank
+    ) {
+        return Err(WireProfileError::UnsupportedChannelApi {
+            channel_api: *channel_api,
+        }
+        .into());
+    }
+    match profile {
+        WireUsageProfile::SiliconflowEmbedding | WireUsageProfile::SiliconflowRerank => {
+            Ok(siliconflow::observe_utility_bytes(profile, body)?)
+        }
+        _ => Err(WireProfileError::UnsupportedChannelApi {
+            channel_api: *channel_api,
+        }
+        .into()),
+    }
+}
+
+pub fn observe_channel_images_usage_bytes(
+    body: &[u8],
+    channel_api: &ChannelApiIdentity,
+) -> Result<WireUsageObservation, ChannelUsageError> {
+    let profile = WireUsageProfile::for_channel_api(channel_api)?;
+    if profile != WireUsageProfile::SiliconflowImages {
+        return Err(WireProfileError::UnsupportedChannelApi {
+            channel_api: *channel_api,
+        }
+        .into());
+    }
+    Ok(siliconflow::observe_images_bytes(body)?)
 }
 
 /// Original non-stream bytes, including a ClinePass success/data envelope.
@@ -103,6 +155,19 @@ impl<'de> serde::Deserialize<'de> for ObjectPairs<'de> {
     }
 }
 pub(in crate::transform) fn duplicate_fields(profile: WireUsageProfile, raw: &[u8]) -> Vec<F> {
+    if matches!(
+        profile,
+        WireUsageProfile::SiliconflowChatConversation
+            | WireUsageProfile::SiliconflowMessagesConversation
+            | WireUsageProfile::SiliconflowEmbedding
+            | WireUsageProfile::SiliconflowRerank
+            | WireUsageProfile::SiliconflowImages
+    ) {
+        return siliconflow::duplicate_fields(profile, raw);
+    }
+    if profile == WireUsageProfile::CliproxyapiGeminiConversation {
+        return cliproxyapi::gemini_duplicate_fields(raw);
+    }
     fn pairs(raw: &[u8]) -> Option<ObjectPairs<'_>> {
         serde_json::from_slice(raw).ok()
     }
@@ -120,13 +185,22 @@ pub(in crate::transform) fn duplicate_fields(profile: WireUsageProfile, raw: &[u
     let mut usages = values(&root, "usage");
     let responses = values(&root, "response");
     let mut fields = Vec::new();
-    if profile == WireUsageProfile::DeepseekResponsesConversation && responses.len() > 1 {
+    if matches!(
+        profile,
+        WireUsageProfile::DeepseekResponsesConversation
+            | WireUsageProfile::CliproxyapiResponsesConversation
+    ) && responses.len() > 1
+    {
         return tokens(profile);
     }
     let nested = responses
         .first()
         .and_then(|response| pairs(response.get().as_bytes()));
-    if profile == WireUsageProfile::DeepseekResponsesConversation {
+    if matches!(
+        profile,
+        WireUsageProfile::DeepseekResponsesConversation
+            | WireUsageProfile::CliproxyapiResponsesConversation
+    ) {
         if let Some(response) = nested.as_ref() {
             usages.extend(values(response, "usage"));
         }
@@ -139,7 +213,11 @@ pub(in crate::transform) fn duplicate_fields(profile: WireUsageProfile, raw: &[u
     let delta = deltas
         .first()
         .and_then(|delta| pairs(delta.get().as_bytes()));
-    if profile == WireUsageProfile::DeepseekMessagesConversation {
+    if matches!(
+        profile,
+        WireUsageProfile::DeepseekMessagesConversation
+            | WireUsageProfile::CliproxyapiMessagesConversation
+    ) {
         if messages.len() > 1 || deltas.len() > 1 {
             return tokens(profile);
         }
@@ -173,13 +251,21 @@ pub(in crate::transform) fn duplicate_fields(profile: WireUsageProfile, raw: &[u
         ),
         (
             "input_tokens",
-            if profile == WireUsageProfile::DeepseekMessagesConversation {
+            if matches!(
+                profile,
+                WireUsageProfile::DeepseekMessagesConversation
+                    | WireUsageProfile::CliproxyapiMessagesConversation
+            ) {
                 &input[..1]
             } else {
                 &input[..]
             },
         ),
         ("cache_read_input_tokens", &input[1..]),
+        (
+            "cache_creation_input_tokens",
+            &[F::Meter(M::TokenCacheWrite)][..],
+        ),
         ("completion_tokens", output.as_slice()),
         ("output_tokens", output.as_slice()),
     ] {
@@ -187,15 +273,23 @@ pub(in crate::transform) fn duplicate_fields(profile: WireUsageProfile, raw: &[u
             WireUsageProfile::ClinepassChatConversation => {
                 matches!(key, "prompt_tokens" | "completion_tokens")
             }
+            WireUsageProfile::CliproxyapiChatConversation => {
+                matches!(key, "prompt_tokens" | "completion_tokens")
+            }
             WireUsageProfile::DeepseekChatConversation => {
                 key.starts_with("prompt_") || key == "completion_tokens"
             }
-            WireUsageProfile::DeepseekResponsesConversation => {
+            WireUsageProfile::DeepseekResponsesConversation
+            | WireUsageProfile::CliproxyapiResponsesConversation => {
                 matches!(key, "input_tokens" | "output_tokens")
             }
-            WireUsageProfile::DeepseekMessagesConversation => matches!(
+            WireUsageProfile::DeepseekMessagesConversation
+            | WireUsageProfile::CliproxyapiMessagesConversation => matches!(
                 key,
-                "input_tokens" | "output_tokens" | "cache_read_input_tokens"
+                "input_tokens"
+                    | "output_tokens"
+                    | "cache_read_input_tokens"
+                    | "cache_creation_input_tokens"
             ),
             _ => false,
         };
@@ -218,11 +312,13 @@ pub(in crate::transform) fn duplicate_fields(profile: WireUsageProfile, raw: &[u
     ] {
         let declared = match profile {
             WireUsageProfile::DeepseekChatConversation
-            | WireUsageProfile::ClinepassChatConversation => matches!(
+            | WireUsageProfile::ClinepassChatConversation
+            | WireUsageProfile::CliproxyapiChatConversation => matches!(
                 container,
                 "prompt_tokens_details" | "completion_tokens_details"
             ),
-            WireUsageProfile::DeepseekResponsesConversation => {
+            WireUsageProfile::DeepseekResponsesConversation
+            | WireUsageProfile::CliproxyapiResponsesConversation => {
                 matches!(container, "input_tokens_details" | "output_tokens_details")
             }
             _ => false,
@@ -309,11 +405,11 @@ fn nested(usage: &Value, container: &str, field: &str) -> Q {
 }
 
 fn tokens(profile: WireUsageProfile) -> Vec<F> {
-    let mut fields = vec![
-        F::Meter(M::TokenUncachedInput),
-        F::Meter(M::TokenCacheRead),
-        F::Meter(M::TokenOutput),
-    ];
+    let mut fields = vec![F::Meter(M::TokenUncachedInput)];
+    if profile.is_meter_applicable(M::TokenCacheWrite) {
+        fields.push(F::Meter(M::TokenCacheWrite));
+    }
+    fields.extend([F::Meter(M::TokenCacheRead), F::Meter(M::TokenOutput)]);
     if profile.is_detail_applicable(D::ReasoningOutputTokens) {
         fields.push(F::Detail(D::ReasoningOutputTokens));
     }
@@ -361,6 +457,16 @@ fn split(total: Q, cached: Q) -> Q {
         _ => Q::Missing,
     }
 }
+fn sum(first: Q, second: Q) -> Q {
+    match (first, second) {
+        (Q::Known(first), Q::Known(second)) => first
+            .checked_add(second)
+            .map(Q::Known)
+            .unwrap_or(Q::Invalid(R::ArithmeticOverflow)),
+        (Q::Invalid(reason), _) | (_, Q::Invalid(reason)) => Q::Invalid(reason),
+        _ => Q::Missing,
+    }
+}
 
 pub(in crate::transform) fn observe_declared_usage(
     profile: WireUsageProfile,
@@ -382,14 +488,21 @@ fn observe_declared_usage_with_conflicts(
             | WireUsageProfile::DeepseekResponsesConversation
             | WireUsageProfile::DeepseekMessagesConversation
             | WireUsageProfile::ClinepassChatConversation
+            | WireUsageProfile::CliproxyapiChatConversation
+            | WireUsageProfile::CliproxyapiResponsesConversation
+            | WireUsageProfile::CliproxyapiMessagesConversation
+            | WireUsageProfile::CliproxyapiGeminiConversation
     ) {
         return Err(WireUsageError::ProducerProfileMismatch {
             expected: WireUsageProfile::DeepseekChatConversation,
             observed: profile,
         });
     }
-    if profile == WireUsageProfile::DeepseekResponsesConversation
-        && body.get("usage").is_some_and(|usage| !usage.is_null())
+    if matches!(
+        profile,
+        WireUsageProfile::DeepseekResponsesConversation
+            | WireUsageProfile::CliproxyapiResponsesConversation
+    ) && body.get("usage").is_some_and(|usage| !usage.is_null())
         && body
             .get("response")
             .and_then(|response| response.get("usage"))
@@ -398,10 +511,20 @@ fn observe_declared_usage_with_conflicts(
         return Ok(Some(degraded(profile, R::ComponentConflict)?));
     }
     let usage = body
-        .get("usage")
+        .get(
+            if profile == WireUsageProfile::CliproxyapiGeminiConversation {
+                "usageMetadata"
+            } else {
+                "usage"
+            },
+        )
         .filter(|value| !value.is_null())
         .or_else(|| {
-            if profile == WireUsageProfile::DeepseekResponsesConversation {
+            if matches!(
+                profile,
+                WireUsageProfile::DeepseekResponsesConversation
+                    | WireUsageProfile::CliproxyapiResponsesConversation
+            ) {
                 body.get("response")
                     .and_then(|response| response.get("usage"))
                     .filter(|value| !value.is_null())
@@ -493,7 +616,8 @@ fn observe_declared_usage_with_conflicts(
                 nested(usage, "completion_tokens_details", "reasoning_tokens"),
             )
         }
-        WireUsageProfile::ClinepassChatConversation => {
+        WireUsageProfile::ClinepassChatConversation
+        | WireUsageProfile::CliproxyapiChatConversation => {
             let input = trusted(
                 F::Meter(M::TokenUncachedInput),
                 Q::read(usage.get("prompt_tokens")),
@@ -528,7 +652,8 @@ fn observe_declared_usage_with_conflicts(
                 nested(usage, "completion_tokens_details", "reasoning_tokens"),
             )
         }
-        WireUsageProfile::DeepseekResponsesConversation => {
+        WireUsageProfile::DeepseekResponsesConversation
+        | WireUsageProfile::CliproxyapiResponsesConversation => {
             let input = trusted(
                 F::Meter(M::TokenUncachedInput),
                 Q::read(usage.get("input_tokens")),
@@ -608,6 +733,93 @@ fn observe_declared_usage_with_conflicts(
                 Q::Missing,
             )
         }
+        WireUsageProfile::CliproxyapiMessagesConversation => {
+            let input = trusted(
+                F::Meter(M::TokenUncachedInput),
+                Q::read(usage.get("input_tokens")),
+            );
+            let write = trusted(
+                F::Meter(M::TokenCacheWrite),
+                Q::read(usage.get("cache_creation_input_tokens")),
+            );
+            let read = trusted(
+                F::Meter(M::TokenCacheRead),
+                Q::read(usage.get("cache_read_input_tokens")),
+            );
+            meter(
+                &mut observation,
+                M::TokenUncachedInput,
+                input,
+                S::ProviderReported,
+            )?;
+            meter(
+                &mut observation,
+                M::TokenCacheWrite,
+                write,
+                S::ProviderReported,
+            )?;
+            meter(
+                &mut observation,
+                M::TokenCacheRead,
+                read,
+                S::ProviderReported,
+            )?;
+            let total_input = sum(sum(input, write), read);
+            if let Q::Invalid(reason) = total_input {
+                degrade(
+                    &mut observation,
+                    [
+                        F::Meter(M::TokenUncachedInput),
+                        F::Meter(M::TokenCacheWrite),
+                        F::Meter(M::TokenCacheRead),
+                    ],
+                    reason,
+                )?;
+            }
+            (
+                total_input,
+                Q::read(usage.get("output_tokens")),
+                read,
+                Q::Missing,
+            )
+        }
+        WireUsageProfile::CliproxyapiGeminiConversation => {
+            let prompt = Q::read(usage.get("promptTokenCount"));
+            let cached = trusted(
+                F::Meter(M::TokenCacheRead),
+                Q::read(usage.get("cachedContentTokenCount")),
+            );
+            let tool = trusted(
+                F::Meter(M::TokenUncachedInput),
+                Q::read(usage.get("toolUsePromptTokenCount")),
+            );
+            let candidates = trusted(
+                F::Meter(M::TokenOutput),
+                Q::read(usage.get("candidatesTokenCount")),
+            );
+            let reasoning = trusted(
+                F::Detail(D::ReasoningOutputTokens),
+                Q::read(usage.get("thoughtsTokenCount")),
+            );
+            meter(
+                &mut observation,
+                M::TokenCacheRead,
+                cached,
+                S::ProviderReported,
+            )?;
+            meter(
+                &mut observation,
+                M::TokenUncachedInput,
+                sum(split(prompt, cached), tool),
+                S::DerivedExact,
+            )?;
+            (
+                sum(prompt, tool),
+                sum(candidates, reasoning),
+                cached,
+                reasoning,
+            )
+        }
         other => {
             return Err(WireUsageError::ProducerProfileMismatch {
                 expected: WireUsageProfile::DeepseekChatConversation,
@@ -648,7 +860,7 @@ fn observe_declared_usage_with_conflicts(
     }
     if let (Q::Known(input), Q::Known(output)) = (input, output) {
         match input.checked_add(output) {
-            Some(sum) if matches!(Q::read(usage.get("total_tokens")), Q::Known(total) if sum != total) => {
+            Some(sum) if matches!(Q::read(usage.get(if profile == WireUsageProfile::CliproxyapiGeminiConversation { "totalTokenCount" } else { "total_tokens" })), Q::Known(total) if sum != total) => {
                 degrade(&mut observation, tokens(profile), R::ComponentConflict)?
             }
             None => degrade(&mut observation, tokens(profile), R::ArithmeticOverflow)?,

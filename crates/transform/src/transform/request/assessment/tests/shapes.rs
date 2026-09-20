@@ -64,7 +64,7 @@ fn check_message_shapes(source: DownstreamProtocol, field: &str, invalid: &[Valu
             }
         }
     }
-    assert_eq!(cells, 28 * invalid.len());
+    assert_eq!(cells, 40 * invalid.len());
 }
 
 #[test]
@@ -173,5 +173,5 @@ fn native_gemini_file_reference_allows_omitted_mime_type() {
         }
     }
 
-    assert_eq!(cells, 6);
+    assert_eq!(cells, 8);
 }

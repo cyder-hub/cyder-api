@@ -35,7 +35,10 @@ use {
             log_writer::{apply_final_error_fact, finalize_non_streaming_evidence_context},
         },
         util::json_top_level_field_count_from_bytes,
-        utility::{UtilityResponseKind, observe_gemini_count_tokens_response},
+        utility::{
+            UtilityResponseKind, observe_gemini_count_tokens_response,
+            validate_siliconflow_utility_response,
+        },
     },
     crate::service::{
         artifact::{
@@ -51,9 +54,10 @@ use {
     cyder_transform::{
         ResponseApplicationOutcome, TransformContext, TransformDiagnosticCollector,
         TransformDiagnosticFact, TransformFailure, TransformOutcomeSummary, TransformSafeSummary,
-        materialized_response_output_image_count,
-        observe_channel_non_stream_generation_usage_bytes, observe_openai_embedding_usage_bytes,
-        observe_openai_rerank_usage_bytes, protocols_share_wire_format,
+        materialized_response_output_image_count, observe_channel_images_usage_bytes,
+        observe_channel_non_stream_generation_usage_bytes, observe_channel_utility_usage_bytes,
+        observe_openai_embedding_usage_bytes, observe_openai_rerank_usage_bytes,
+        protocols_share_wire_format,
     },
 };
 
@@ -147,13 +151,28 @@ fn observe_wire_usage(
         ProxyResponseMode::Conversation { .. } => {
             observe_channel_non_stream_generation_usage_bytes(body, channel_api, usage_required)
         }
+        ProxyResponseMode::Images {
+            siliconflow: true, ..
+        } => observe_channel_images_usage_bytes(body, channel_api).map(Some),
         ProxyResponseMode::Images { .. } => Ok(None),
+        ProxyResponseMode::Utility {
+            kind: UtilityResponseKind::Embeddings,
+            ..
+        } if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow => {
+            observe_channel_utility_usage_bytes(body, channel_api).map(Some)
+        }
         ProxyResponseMode::Utility {
             kind: UtilityResponseKind::Embeddings,
             ..
         } => observe_openai_embedding_usage_bytes(body)
             .map(Some)
             .map_err(Into::into),
+        ProxyResponseMode::Utility {
+            kind: UtilityResponseKind::Rerank,
+            ..
+        } if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow => {
+            observe_channel_utility_usage_bytes(body, channel_api).map(Some)
+        }
         ProxyResponseMode::Utility {
             kind: UtilityResponseKind::Rerank,
             ..
@@ -218,7 +237,19 @@ fn observe_native_v2_usage(
 
     let observed = match response_mode {
         ProxyResponseMode::Images {
+            cliproxyapi: true, ..
+        } => evidence.usage_component_identity(1).and_then(|identity| {
+            cyder_transform::cliproxyapi_images::CliproxyapiImagesResponse::parse(body)
+                .ok()
+                .and_then(|response| {
+                    response
+                        .usage_observation(identity, evidence.component_image_spec(1).as_ref())
+                        .ok()
+                })
+        }),
+        ProxyResponseMode::Images {
             bridge_to_gemini: false,
+            cliproxyapi: false,
             ..
         } => evidence.usage_component_identity(1).and_then(|identity| {
             cyder_transform::images::NativeImagesResponse::parse(body)
@@ -520,7 +551,10 @@ pub(super) async fn handle_non_streaming_response(
                 }),
             ProxyResponseMode::Utility { .. } => None,
             ProxyResponseMode::Images {
-                bridge_to_gemini, ..
+                bridge_to_gemini,
+                cliproxyapi,
+                siliconflow,
+                ..
             } => {
                 if bridge_to_gemini {
                     serde_json::from_slice::<serde_json::Value>(&decompressed_body)
@@ -532,6 +566,18 @@ pub(super) async fn handle_non_streaming_response(
                             .ok()
                         })
                         .map(|_| 1)
+                } else if cliproxyapi {
+                    cyder_transform::cliproxyapi_images::CliproxyapiImagesResponse::parse(
+                        &decompressed_body,
+                    )
+                    .ok()
+                    .and_then(|response| i64::try_from(response.output_count()).ok())
+                } else if siliconflow {
+                    cyder_transform::siliconflow_images::SiliconflowImagesResponse::parse(
+                        &decompressed_body,
+                    )
+                    .ok()
+                    .and_then(|response| i64::try_from(response.output_count()).ok())
                 } else {
                     cyder_transform::images::NativeImagesResponse::parse(&decompressed_body)
                         .ok()
@@ -557,7 +603,15 @@ pub(super) async fn handle_non_streaming_response(
                 &decompressed_body,
                 true,
             );
-            observe_materialized_output_image_count(&context.evidence, output_image_count);
+            if !matches!(
+                response_mode,
+                ProxyResponseMode::Images {
+                    siliconflow: true,
+                    ..
+                }
+            ) {
+                observe_materialized_output_image_count(&context.evidence, output_image_count);
+            }
             observe_native_v2_usage(&context.evidence, response_mode, &decompressed_body);
             observe_explicit_wire_outcome(&context.evidence, response_mode, &decompressed_body);
             context.evidence.mark_usage_final();
@@ -580,48 +634,71 @@ pub(super) async fn handle_non_streaming_response(
             ),
             ProxyResponseMode::Utility { kind, .. } => {
                 let parsed = serde_json::from_slice::<serde_json::Value>(&decompressed_body).ok();
-                if kind == UtilityResponseKind::GeminiCountTokens {
-                    match parsed
+                if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow
+                    && matches!(
+                        kind,
+                        UtilityResponseKind::Embeddings | UtilityResponseKind::Rerank
+                    )
+                    && !parsed
                         .as_ref()
-                        .ok_or(crate::proxy::utility::GeminiCountTokensObservationError::InvalidEnvelope)
-                        .and_then(|value| observe_gemini_count_tokens_response(value))
-                    {
-                        Ok(observation) => {
-                            let modalities = observation
-                                .prompt_token_details
-                                .iter()
-                                .map(|detail| detail.modality.as_key())
-                                .collect::<Vec<_>>()
-                                .join(",");
-                            crate::debug_event!(
-                                "proxy.gemini_count_tokens_observed",
-                                request_id = &request_id,
-                                log_id = log_id,
-                                total_tokens = observation.total_tokens,
-                                cached_content_token_count = observation.cached_content_token_count,
-                                modality_detail_count = observation.prompt_token_details.len(),
-                                modalities = modalities,
-                            );
-                        }
-                        Err(error) => {
-                            utility_observation_degraded = true;
-                            crate::warn_event!(
-                                "proxy.gemini_count_tokens_observation_degraded",
-                                request_id = &request_id,
-                                log_id = log_id,
-                                reason = error.as_key(),
-                            );
+                        .is_some_and(|value| validate_siliconflow_utility_response(value, kind))
+                {
+                    Err(cyder_transform::transform_failure(
+                        cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                        cyder_domain::request_evidence::TransformPhase::ResponseDecode,
+                        cyder_domain::request_evidence::TransformSemanticUnit::ResponseEnvelope,
+                        cyder_domain::request_evidence::TransformReasonCode::InvalidProtocolShape,
+                        Some(cyder_transform::TransformSafeSummary::from_bytes(
+                            &decompressed_body,
+                        )),
+                    ))
+                } else {
+                    if kind == UtilityResponseKind::GeminiCountTokens {
+                        match parsed
+                            .as_ref()
+                            .ok_or(crate::proxy::utility::GeminiCountTokensObservationError::InvalidEnvelope)
+                            .and_then(|value| observe_gemini_count_tokens_response(value))
+                        {
+                            Ok(observation) => {
+                                let modalities = observation
+                                    .prompt_token_details
+                                    .iter()
+                                    .map(|detail| detail.modality.as_key())
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                crate::debug_event!(
+                                    "proxy.gemini_count_tokens_observed",
+                                    request_id = &request_id,
+                                    log_id = log_id,
+                                    total_tokens = observation.total_tokens,
+                                    cached_content_token_count = observation.cached_content_token_count,
+                                    modality_detail_count = observation.prompt_token_details.len(),
+                                    modalities = modalities,
+                                );
+                            }
+                            Err(error) => {
+                                utility_observation_degraded = true;
+                                crate::warn_event!(
+                                    "proxy.gemini_count_tokens_observation_degraded",
+                                    request_id = &request_id,
+                                    log_id = log_id,
+                                    reason = error.as_key(),
+                                );
+                            }
                         }
                     }
+                    Ok((
+                        decompressed_body.clone(),
+                        ResponseApplicationOutcome::Success,
+                        Default::default(),
+                    ))
                 }
-                Ok((
-                    decompressed_body.clone(),
-                    ResponseApplicationOutcome::Success,
-                    Default::default(),
-                ))
             }
             ProxyResponseMode::Images {
-                bridge_to_gemini, ..
+                bridge_to_gemini,
+                cliproxyapi,
+                siliconflow,
+                ..
             } => {
                 let projected = if bridge_to_gemini {
                     serde_json::from_slice::<serde_json::Value>(&decompressed_body)
@@ -632,6 +709,18 @@ pub(super) async fn handle_non_streaming_response(
                             )
                             .map_err(|_| ())
                         })
+                } else if cliproxyapi {
+                    cyder_transform::cliproxyapi_images::CliproxyapiImagesResponse::parse(
+                        &decompressed_body,
+                    )
+                    .map(|_| decompressed_body.clone())
+                    .map_err(|_| ())
+                } else if siliconflow {
+                    cyder_transform::siliconflow_images::SiliconflowImagesResponse::parse(
+                        &decompressed_body,
+                    )
+                    .and_then(|response| response.project_openai(completed_at / 1_000))
+                    .map_err(|_| ())
                 } else {
                     cyder_transform::images::NativeImagesResponse::parse(&decompressed_body)
                         .map(|_| decompressed_body.clone())

@@ -255,15 +255,22 @@ impl GeminiNativeImageReducer {
                 UsageObservationSemantics::TerminalAbsolute,
             )
             .map_err(|_| GeminiImageError::InvalidResponse)?;
-        for image in self.finals.values().filter(|image| !image.thought) {
+        for (position, image) in &self.pending {
+            let class = if image.thought {
+                ImageResultClass::Thought
+            } else if self.finals.contains_key(position) {
+                ImageResultClass::Final
+            } else {
+                ImageResultClass::Preview
+            };
             usage
                 .observe_image_result(
                     ImageResultIdentity::new(
                         "gemini.candidate.part",
-                        format!("{}:{}", image.candidate_index, image.part_index),
+                        format!("{}:{}", position.candidate, position.part),
                     )
                     .map_err(|_| GeminiImageError::InvalidResponse)?,
-                    ImageResultClass::Final,
+                    class,
                     ImageResultSource::ProviderResponse,
                     image.spec.clone(),
                     true,
@@ -413,7 +420,15 @@ mod tests {
         let fact = request
             .freeze(cyder_domain::usage::v2::UsageFactFinality::Final)
             .unwrap();
-        assert_eq!(fact.components()[0].image_results().len(), 1);
+        assert_eq!(fact.components()[0].image_results().len(), 2);
+        assert_eq!(
+            fact.components()[0]
+                .image_results()
+                .iter()
+                .filter(|result| result.class == cyder_domain::usage::v2::ImageResultClass::Thought)
+                .count(),
+            1
+        );
         assert_eq!(
             fact.components()[0]
                 .quantities()
@@ -440,6 +455,40 @@ mod tests {
                 .as_deref(),
             Some("signature")
         );
+    }
+
+    #[test]
+    fn terminal_candidate_preserves_unfinished_other_candidate_as_preview() {
+        let mut reducer = GeminiNativeImageReducer::default();
+        reducer
+            .observe_chunk(&json!({"candidates":[
+                {"index":0,"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"preview"}}]}},
+                {"index":1,"finishReason":"STOP","content":{"parts":[]}}
+            ]}))
+            .unwrap();
+        let identity = cyder_domain::usage::v2::UsageComponentIdentity::new(
+            1,
+            cyder_domain::usage::v2::UsageComponentRole::Primary,
+            cyder_domain::model::BillingScene::Conversation,
+            1,
+            2,
+            3,
+            "public",
+            "native",
+        )
+        .unwrap();
+        let usage = reducer.usage_observation(identity).unwrap();
+        let mut request = cyder_domain::usage::v2::RequestUsageObservation::default();
+        request.add_component(usage).unwrap();
+        let fact = request
+            .freeze(cyder_domain::usage::v2::UsageFactFinality::Final)
+            .unwrap();
+        assert_eq!(fact.components()[0].image_results().len(), 1);
+        assert_eq!(
+            fact.components()[0].image_results()[0].class,
+            cyder_domain::usage::v2::ImageResultClass::Preview
+        );
+        assert_eq!(fact.components()[0].final_image_count(), 0);
     }
 
     #[test]

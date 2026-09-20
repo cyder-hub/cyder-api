@@ -3,7 +3,8 @@ use std::sync::Arc;
 use cyder_domain::{
     channel::{
         ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelConfig,
-        ChannelCredentialForm, ChannelType, CompatibleApiRootConfig, KnownApiRootConfig,
+        ChannelCredentialForm, ChannelType, CompatibleApiRootConfig, DeploymentRootConfig,
+        KnownApiRootConfig,
     },
     enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     request_evidence::ChannelApiSelectionReason,
@@ -28,6 +29,20 @@ fn provider(channel_type: ChannelType) -> CacheProvider {
             base_url: "https://upstream.example/v1".to_string(),
             use_proxy: false,
         }),
+        ChannelType::Cliproxyapi => ChannelConfig::Cliproxyapi(DeploymentRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                ChannelType::Cliproxyapi,
+            ),
+            base_url: "https://gateway.example/prefix".to_string(),
+            use_proxy: false,
+        }),
+        ChannelType::Siliconflow => ChannelConfig::Siliconflow(KnownApiRootConfig {
+            generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                ChannelType::Siliconflow,
+            ),
+            base_url_override: Some("https://gateway.example/silicon/v1".to_string()),
+            use_proxy: false,
+        }),
         _ => panic!("planner fixture only needs multi-generation channels"),
     };
     CacheProvider {
@@ -40,6 +55,32 @@ fn provider(channel_type: ChannelType) -> CacheProvider {
         config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
         channel_config,
         is_enabled: true,
+    }
+}
+
+fn conversation_body(protocol: DownstreamProtocol, stream: bool) -> Value {
+    match protocol {
+        DownstreamProtocol::Openai => serde_json::json!({
+            "model":"public-model",
+            "messages":[{"role":"user","content":"hi"}],
+            "stream":stream
+        }),
+        DownstreamProtocol::Responses => serde_json::json!({
+            "model":"public-model",
+            "input":"hi",
+            "stream":stream,
+            "store":false
+        }),
+        DownstreamProtocol::Anthropic => serde_json::json!({
+            "model":"public-model",
+            "messages":[{"role":"user","content":"hi"}],
+            "max_tokens":128,
+            "stream":stream
+        }),
+        DownstreamProtocol::Gemini => serde_json::json!({
+            "contents":[{"parts":[{"text":"hi"}]}],
+            "generationConfig":{"candidateCount":1}
+        }),
     }
 }
 
@@ -183,6 +224,197 @@ fn openai_and_gemini_multi_entry_selection_uses_protocol_match_before_instance_d
 }
 
 #[test]
+fn cliproxyapi_selection_is_frozen_for_all_protocols_and_stream_modes() {
+    let provider = provider(ChannelType::Cliproxyapi);
+    let model = model();
+    let credentials = [credential(ChannelCredentialForm::ApiKey)];
+    let context = context();
+    let mut cells = 0;
+    for (protocol, expected_api) in [
+        (DownstreamProtocol::Openai, ChannelApiId::ChatCompletions),
+        (DownstreamProtocol::Responses, ChannelApiId::Responses),
+        (DownstreamProtocol::Anthropic, ChannelApiId::Messages),
+        (DownstreamProtocol::Gemini, ChannelApiId::GenerateContent),
+    ] {
+        for is_stream in [false, true] {
+            let body = conversation_body(protocol, is_stream);
+            let plan = plan_channel_api(ChannelPlanningInput {
+                provider: &provider,
+                model: &model,
+                credentials: &credentials,
+                request_patch_variants: &[],
+                requested_patch_suffix: None,
+                downstream_protocol: protocol,
+                operation: RequestOperation::Conversation,
+                request_body: Some(&body),
+                upstream_model: "upstream-model",
+                is_stream,
+                transform_context: &context,
+            })
+            .unwrap_or_else(|error| panic!("{protocol:?}/{is_stream}: {error:?}"));
+            assert_eq!(plan.identity().api_id, expected_api);
+            assert_eq!(
+                plan.selection_reason(),
+                ChannelApiSelectionReason::ProtocolMatch
+            );
+            assert_eq!(plan.counts().total_count, 4);
+            assert_eq!(plan.counts().eligible_count, 4);
+            assert_eq!(plan.counts().protocol_match_count, 1);
+            assert_eq!(
+                plan.generation_selection().unwrap().selected_api(),
+                expected_api
+            );
+            cells += 1;
+        }
+    }
+    assert_eq!(cells, 8);
+}
+
+#[test]
+fn cliproxyapi_disabled_protocol_match_uses_the_frozen_instance_default() {
+    let mut provider = provider(ChannelType::Cliproxyapi);
+    provider
+        .channel_config
+        .set_generation_api_policy(
+            cyder_domain::channel::GenerationApiPolicy::try_new(
+                ChannelType::Cliproxyapi,
+                ChannelApiId::Messages,
+                [ChannelApiId::Responses],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let model = model();
+    let credentials = [credential(ChannelCredentialForm::ApiKey)];
+    let context = context();
+    let body = conversation_body(DownstreamProtocol::Responses, false);
+    let plan = plan_channel_api(ChannelPlanningInput {
+        provider: &provider,
+        model: &model,
+        credentials: &credentials,
+        request_patch_variants: &[],
+        requested_patch_suffix: None,
+        downstream_protocol: DownstreamProtocol::Responses,
+        operation: RequestOperation::Conversation,
+        request_body: Some(&body),
+        upstream_model: "upstream-model",
+        is_stream: false,
+        transform_context: &context,
+    })
+    .unwrap();
+    assert_eq!(plan.identity().api_id, ChannelApiId::Messages);
+    assert_eq!(
+        plan.selection_reason(),
+        ChannelApiSelectionReason::InstanceDefault
+    );
+    assert_eq!(
+        plan.trace()
+            .iter()
+            .find(|candidate| candidate.api.api_id == ChannelApiId::Responses)
+            .unwrap()
+            .disposition,
+        ChannelCandidateDisposition::Disabled
+    );
+}
+
+#[test]
+fn siliconflow_selection_honors_protocol_match_default_disable_and_unknown_models() {
+    let mut provider = provider(ChannelType::Siliconflow);
+    let mut model = model();
+    model.real_model_name = Some("future-org/model-not-in-a-local-list".into());
+    let credentials = [credential(ChannelCredentialForm::ApiKey)];
+    let context = context();
+    let cases = [
+        (
+            DownstreamProtocol::Openai,
+            ChannelApiId::ChatCompletions,
+            ChannelApiSelectionReason::ProtocolMatch,
+        ),
+        (
+            DownstreamProtocol::Anthropic,
+            ChannelApiId::Messages,
+            ChannelApiSelectionReason::ProtocolMatch,
+        ),
+        (
+            DownstreamProtocol::Responses,
+            ChannelApiId::ChatCompletions,
+            ChannelApiSelectionReason::InstanceDefault,
+        ),
+        (
+            DownstreamProtocol::Gemini,
+            ChannelApiId::ChatCompletions,
+            ChannelApiSelectionReason::InstanceDefault,
+        ),
+    ];
+    let mut cells = 0;
+    for (protocol, expected_api, expected_reason) in cases {
+        for is_stream in [false, true] {
+            let body = conversation_body(protocol, is_stream);
+            let plan = plan_channel_api(ChannelPlanningInput {
+                provider: &provider,
+                model: &model,
+                credentials: &credentials,
+                request_patch_variants: &[],
+                requested_patch_suffix: None,
+                downstream_protocol: protocol,
+                operation: RequestOperation::Conversation,
+                request_body: Some(&body),
+                upstream_model: model.real_model_name.as_deref().unwrap(),
+                is_stream,
+                transform_context: &context,
+            })
+            .unwrap_or_else(|error| panic!("{protocol:?}/{is_stream}: {error:?}"));
+            assert_eq!(plan.identity().api_id, expected_api);
+            assert_eq!(plan.selection_reason(), expected_reason);
+            assert_eq!(plan.counts().total_count, 2);
+            assert_eq!(plan.counts().eligible_count, 2);
+            cells += 1;
+        }
+    }
+    assert_eq!(cells, 8);
+
+    provider
+        .channel_config
+        .set_generation_api_policy(
+            cyder_domain::channel::GenerationApiPolicy::try_new(
+                ChannelType::Siliconflow,
+                ChannelApiId::Messages,
+                [ChannelApiId::ChatCompletions],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let body = conversation_body(DownstreamProtocol::Openai, false);
+    let plan = plan_channel_api(ChannelPlanningInput {
+        provider: &provider,
+        model: &model,
+        credentials: &credentials,
+        request_patch_variants: &[],
+        requested_patch_suffix: None,
+        downstream_protocol: DownstreamProtocol::Openai,
+        operation: RequestOperation::Conversation,
+        request_body: Some(&body),
+        upstream_model: model.real_model_name.as_deref().unwrap(),
+        is_stream: false,
+        transform_context: &context,
+    })
+    .unwrap();
+    assert_eq!(plan.identity().api_id, ChannelApiId::Messages);
+    assert_eq!(
+        plan.selection_reason(),
+        ChannelApiSelectionReason::InstanceDefault
+    );
+    assert_eq!(
+        plan.trace()
+            .iter()
+            .find(|candidate| candidate.api.api_id == ChannelApiId::ChatCompletions)
+            .unwrap()
+            .disposition,
+        ChannelCandidateDisposition::Disabled
+    );
+}
+
+#[test]
 fn sole_legal_protocol_match_carries_the_current_reason() {
     let body = serde_json::json!({
         "model":"public-model",
@@ -224,36 +456,58 @@ fn explicit_suffix_requires_an_executable_variant_for_the_candidate_contract() {
 fn protected_model_stream_and_auth_patch_targets_fail_before_materialization() {
     let body =
         serde_json::json!({"model":"public-model","messages":[{"role":"user","content":"hi"}]});
-    for (index, placement, target, value_json) in [
-        (1, RequestPatchPlacement::Body, "/model", "\"forged-model\""),
-        (2, RequestPatchPlacement::Body, "/stream", "true"),
-        (
-            3,
-            RequestPatchPlacement::Header,
-            "authorization",
-            "\"Bearer forged\"",
-        ),
-        (4, RequestPatchPlacement::Header, "x-api-key", "\"forged\""),
-    ] {
-        let variant = patch_variant(index, placement, target, value_json);
-        let error = plan(
-            ChannelType::OpenaiCompatible,
-            DownstreamProtocol::Openai,
-            &body,
-            &[variant],
-            None,
-        )
-        .expect_err("protected Patch target must never reach materialization");
-        assert_eq!(
-            error.failure,
-            ChannelPlanningFailure::InvalidPatch,
-            "{target}"
-        );
-        assert_eq!(error.counts.eligible_count, 0, "{target}");
-        assert!(error.trace.iter().any(|candidate| {
-            candidate.request_contract == ApiRequestContractId::ChatCompletions
-                && candidate.disposition == ChannelCandidateDisposition::InvalidPatch
-        }));
+    for channel_type in [ChannelType::OpenaiCompatible, ChannelType::Cliproxyapi] {
+        for (index, placement, target, value_json) in [
+            (1, RequestPatchPlacement::Body, "/model", "\"forged-model\""),
+            (2, RequestPatchPlacement::Body, "/stream", "true"),
+            (
+                3,
+                RequestPatchPlacement::Header,
+                "authorization",
+                "\"Bearer forged\"",
+            ),
+            (4, RequestPatchPlacement::Header, "x-api-key", "\"forged\""),
+        ] {
+            let variant = patch_variant(index, placement, target, value_json);
+            let mut variants = vec![variant];
+            if channel_type == ChannelType::Cliproxyapi {
+                for (offset, contract) in [
+                    ApiRequestContractId::Responses,
+                    ApiRequestContractId::AnthropicMessages,
+                    ApiRequestContractId::GeminiGenerateContent,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut variant = patch_variant(
+                        index + i64::try_from(offset).unwrap() + 10,
+                        placement,
+                        target,
+                        value_json,
+                    );
+                    variant.request_contract = contract;
+                    variants.push(variant);
+                }
+            }
+            let error = plan(
+                channel_type,
+                DownstreamProtocol::Openai,
+                &body,
+                &variants,
+                None,
+            )
+            .expect_err("protected Patch target must never reach materialization");
+            assert_eq!(
+                error.failure,
+                ChannelPlanningFailure::InvalidPatch,
+                "{channel_type:?}/{target}"
+            );
+            assert_eq!(error.counts.eligible_count, 0, "{channel_type:?}/{target}");
+            assert!(error.trace.iter().any(|candidate| {
+                candidate.request_contract == ApiRequestContractId::ChatCompletions
+                    && candidate.disposition == ChannelCandidateDisposition::InvalidPatch
+            }));
+        }
     }
 }
 

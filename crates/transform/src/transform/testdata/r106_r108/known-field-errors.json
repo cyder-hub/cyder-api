@@ -1,0 +1,14 @@
+{
+  "conversation": [
+    {"case": "stream_wrong_type", "request": {"model": "org/model", "stream": "true"}},
+    {"case": "tools_wrong_type", "request": {"model": "org/model", "tools": {"type": "function"}}},
+    {"case": "conflicting_token_aliases", "request": {"model": "org/model", "max_tokens": 100, "max_completion_tokens": 200}}
+  ],
+  "images": [
+    {"case": "siliconflow_multiple", "request": {"model": "org/image-model", "prompt": "x", "n": 2}},
+    {"case": "siliconflow_batch_size", "request": {"model": "org/image-model", "prompt": "x", "batch_size": 2}},
+    {"case": "siliconflow_stream", "request": {"model": "org/image-model", "prompt": "x", "stream": true}},
+    {"case": "siliconflow_file_id", "request": {"model": "org/image-model", "prompt": "x", "images": [{"file_id": "file_synthetic"}]}},
+    {"case": "cliproxyapi_mask_file_id", "request": {"model": "org/image-model", "prompt": "x", "mask": {"file_id": "file_synthetic"}}}
+  ]
+}

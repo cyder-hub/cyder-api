@@ -1,6 +1,6 @@
 {
   "schema_contract_version": 1,
-  "baseline": "2026-09-20-090000_rate_card_root_binding",
+  "baseline": "2026-09-20-100000_r106_r108_channels",
   "table_count": 67,
   "column_count": 673,
   "max_columns": 26,

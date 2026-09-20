@@ -19,6 +19,8 @@ mod util;
 mod utility;
 
 #[cfg(test)]
+mod channel_extension_regression;
+#[cfg(test)]
 mod direct_execution_regression;
 #[cfg(test)]
 mod error_contract_regression;

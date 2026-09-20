@@ -167,6 +167,9 @@ pub fn assess_generation_request(
         super::controls::validate_explicit_controls(downstream_protocol, &data)?;
         clinepass::validate_source(&data, downstream_protocol)?;
     }
+    if target_api.channel_type == cyder_domain::channel::ChannelType::Cliproxyapi {
+        cliproxyapi::validate_source(&data, downstream_protocol, definition.request_contract)?;
+    }
     let wire = definition.request_contract.wire_protocol();
     let strict_schema_required = match downstream_protocol {
         DownstreamProtocol::Openai => {
@@ -183,6 +186,16 @@ pub fn assess_generation_request(
         DownstreamProtocol::Gemini => false, // Native same-contract extensions remain raw.
     };
     let mut source_controls = None;
+    let siliconflow_policy =
+        if target_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow {
+            Some(siliconflow::take(
+                &mut data,
+                downstream_protocol,
+                definition.request_contract,
+            )?)
+        } else {
+            None
+        };
     let reasoning_intent =
         if target_api.channel_type == cyder_domain::channel::ChannelType::Deepseek {
             deepseek::validate_source(&data, downstream_protocol)?;
@@ -243,8 +256,28 @@ pub fn assess_generation_request(
             object.insert("stream".to_owned(), Value::Bool(is_stream));
         }
     }
+    if let Some(policy) = siliconflow_policy {
+        let policy = policy.apply(
+            &mut transformed.value,
+            definition.request_contract,
+            is_stream,
+        )?;
+        transformed.summary = merge_transform_summaries([transformed.summary, policy]);
+    }
     let mut gateway_facts = Vec::with_capacity(2);
     if target_api.channel_type == cyder_domain::channel::ChannelType::Clinepass {
+        let object = transformed.value.as_object_mut().ok_or_else(rejected_api)?;
+        if object.get("stream") != Some(&Value::Bool(is_stream)) {
+            object.insert("stream".to_owned(), Value::Bool(is_stream));
+            gateway_facts.push(gateway_fact(
+                TransformSemanticUnit::RequestEnvelope,
+                TransformReasonCode::SyntheticEnvelope,
+            ));
+        }
+    }
+    if target_api.channel_type == cyder_domain::channel::ChannelType::Cliproxyapi
+        && wire != UpstreamProtocol::Gemini
+    {
         let object = transformed.value.as_object_mut().ok_or_else(rejected_api)?;
         if object.get("stream") != Some(&Value::Bool(is_stream)) {
             object.insert("stream".to_owned(), Value::Bool(is_stream));

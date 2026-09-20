@@ -125,6 +125,14 @@ const incompatibleModelImpacts = computed(
     ),
   ) ?? [],
 );
+const changedPatchImpacts = computed(
+  () =>
+    channelSwitchPreview.value?.patches.filter(
+      (patch) =>
+        patch.current_applicability !== patch.applicability ||
+        patch.current_api_enabled !== patch.api_enabled,
+    ) ?? [],
+);
 const expectedCredentialLabel = computed(() =>
   t(`providerEditPage.channel.credentials.${selectedDefinition.value.credential_form}`),
 );
@@ -533,6 +541,29 @@ onBeforeUnmount(() => {
             <span class="ml-2 text-gray-600">{{ impact.operations.find((operation) => !operation.executable)?.failure_reason || t("providerEditPage.channel.notExecutable") }}</span>
           </li>
         </ul>
+        <div v-if="changedPatchImpacts.length" class="space-y-2 border-t border-gray-100 pt-3">
+          <p class="text-xs font-medium text-gray-700">
+            {{ t("providerEditPage.channel.patchImpacts", { count: changedPatchImpacts.length }) }}
+          </p>
+          <ul class="divide-y divide-gray-100 rounded-lg border border-gray-200 px-3 text-sm">
+            <li
+              v-for="patch in changedPatchImpacts"
+              :key="patch.variant_id"
+              class="flex min-h-11 flex-col justify-center gap-1 py-2 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <span class="font-mono text-xs text-gray-700">
+                #{{ patch.variant_id }} · {{ t(`requestPatchVariant.contracts.${patch.request_contract}`) }}
+              </span>
+              <span class="text-xs text-gray-600">
+                {{ patch.current_applicability }} → {{ patch.applicability }}
+                <span v-if="!patch.api_enabled"> · {{ t("providerEditPage.channel.patchApiDisabled") }}</span>
+              </span>
+            </li>
+          </ul>
+          <p class="text-xs leading-5 text-gray-500">
+            {{ t("providerEditPage.channel.patchPreserved") }}
+          </p>
+        </div>
       </div>
     </div>
 

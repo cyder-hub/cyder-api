@@ -70,6 +70,10 @@ impl WireUsageStreamReducer {
         reducer.profile = Some(profile);
         if profile == WireUsageProfile::DeepseekMessagesConversation {
             reducer.anthropic = AnthropicUsageReducer::deepseek_messages();
+        } else if profile == WireUsageProfile::CliproxyapiMessagesConversation {
+            reducer.anthropic = AnthropicUsageReducer::cliproxyapi_messages();
+        } else if profile == WireUsageProfile::SiliconflowMessagesConversation {
+            reducer.anthropic = AnthropicUsageReducer::siliconflow_messages();
         }
         Ok(reducer)
     }
@@ -86,6 +90,22 @@ impl WireUsageStreamReducer {
                 | WireUsageProfile::DeepseekMessagesConversation
                 | WireUsageProfile::ClinepassChatConversation),
             ) => crate::transform::channel_usage::observe_declared_usage(profile, value, required),
+            Some(
+                profile @ (WireUsageProfile::CliproxyapiChatConversation
+                | WireUsageProfile::CliproxyapiResponsesConversation
+                | WireUsageProfile::CliproxyapiGeminiConversation),
+            ) => crate::transform::channel_usage::cliproxyapi::observe_value(
+                profile, value, required,
+            ),
+            Some(
+                profile @ (WireUsageProfile::SiliconflowChatConversation
+                | WireUsageProfile::SiliconflowMessagesConversation),
+            ) => crate::transform::channel_usage::siliconflow::observe_generation_value(
+                profile,
+                value,
+                required,
+                &[],
+            ),
             _ => observe_protocol_usage(self.protocol, value, required),
         }
     }
@@ -102,6 +122,12 @@ impl WireUsageStreamReducer {
                     | WireUsageProfile::DeepseekResponsesConversation
                     | WireUsageProfile::DeepseekMessagesConversation
                     | WireUsageProfile::ClinepassChatConversation
+                    | WireUsageProfile::CliproxyapiChatConversation
+                    | WireUsageProfile::CliproxyapiResponsesConversation
+                    | WireUsageProfile::CliproxyapiMessagesConversation
+                    | WireUsageProfile::CliproxyapiGeminiConversation
+                    | WireUsageProfile::SiliconflowChatConversation
+                    | WireUsageProfile::SiliconflowMessagesConversation
             )
         })
     }
@@ -139,13 +165,35 @@ impl WireUsageStreamReducer {
         };
 
         if self.protocol == UpstreamProtocol::Openai
-            && self.profile != Some(WireUsageProfile::ClinepassChatConversation)
+            && !matches!(
+                self.profile,
+                Some(WireUsageProfile::ClinepassChatConversation)
+            )
             && !is_openai_final_usage_snapshot(&value)
         {
             return UsageFrameObservation::default();
         }
 
-        let observed = if let Some(profile) = self.declared_channel_profile() {
+        let observed = if let Some(
+            profile @ (WireUsageProfile::CliproxyapiChatConversation
+            | WireUsageProfile::CliproxyapiResponsesConversation
+            | WireUsageProfile::CliproxyapiGeminiConversation),
+        ) = self.declared_channel_profile()
+        {
+            crate::transform::channel_usage::cliproxyapi::observe_bytes(
+                profile,
+                event.data.as_bytes(),
+                false,
+            )
+        } else if let Some(profile @ WireUsageProfile::SiliconflowChatConversation) =
+            self.declared_channel_profile()
+        {
+            crate::transform::channel_usage::siliconflow::observe_generation_bytes(
+                profile,
+                event.data.as_bytes(),
+                false,
+            )
+        } else if let Some(profile) = self.declared_channel_profile() {
             crate::transform::channel_usage::observe_declared_usage_bytes(
                 profile,
                 event.data.as_bytes(),

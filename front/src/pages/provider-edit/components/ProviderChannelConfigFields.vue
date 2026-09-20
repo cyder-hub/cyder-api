@@ -39,6 +39,14 @@ const defaultApi = computed(() =>
   definition.value ? defaultGenerationApi(definition.value, draft.value.generation_api_policy) : null,
 );
 const generationApis = computed(() => definition.value?.apis.filter((api) => api.operations.includes("CONVERSATION")) ?? []);
+const usesDeploymentRoot = computed(
+  () => definition.value?.config_shape === "DEPLOYMENT_ROOT",
+);
+const requiresBaseUrl = computed(
+  () =>
+    definition.value?.config_shape === "COMPATIBLE_API_ROOT" ||
+    usesDeploymentRoot.value,
+);
 function setApiEnabled(id: ChannelApiId, enabled: boolean): void {
   const disabled = draft.value.generation_api_policy.disabled_apis;
   draft.value.generation_api_policy.disabled_apis = enabled
@@ -114,9 +122,15 @@ function updateChannelType(value: unknown): void {
 
       <div v-else class="space-y-1.5 sm:col-span-2">
         <Label for="channel-base-url" class="text-gray-700">
-          {{ t("providerEditPage.channel.apiRoot") }}
+          {{
+            t(
+              usesDeploymentRoot
+                ? "providerEditPage.channel.deploymentRoot"
+                : "providerEditPage.channel.apiRoot",
+            )
+          }}
           <span
-            v-if="definition?.config_shape === 'COMPATIBLE_API_ROOT'"
+            v-if="requiresBaseUrl"
             class="ml-0.5 text-red-500"
           >*</span>
         </Label>
@@ -131,7 +145,9 @@ function updateChannelType(value: unknown): void {
           {{
             definition?.config_shape === "COMPATIBLE_API_ROOT"
               ? t("providerEditPage.channel.compatibleRootHelp")
-              : t("providerEditPage.channel.knownRootHelp")
+              : usesDeploymentRoot
+                ? t("providerEditPage.channel.deploymentRootHelp")
+                : t("providerEditPage.channel.knownRootHelp")
           }}
         </p>
         <p v-if="validationIssue?.field === 'base_url'" class="text-xs text-red-600">

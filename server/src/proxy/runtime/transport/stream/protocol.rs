@@ -260,4 +260,33 @@ mod tests {
             ));
         }
     }
+
+    #[test]
+    fn cliproxyapi_image_preview_is_not_terminal_but_cumulative_completion_is() {
+        assert!(!is_downstream_terminal_event(
+            DownstreamProtocol::Openai,
+            &SseEvent {
+                data: serde_json::json!({
+                    "type": "image_generation.partial_image",
+                    "b64_json": "preview"
+                })
+                .to_string(),
+                ..Default::default()
+            }
+        ));
+        assert!(is_downstream_terminal_event(
+            DownstreamProtocol::Openai,
+            &SseEvent {
+                data: serde_json::json!({
+                    "type": "image_generation.completed",
+                    "data": [
+                        {"id":"one","url":"https://images.invalid/one.png"},
+                        {"id":"two","b64_json":"dHdv"}
+                    ]
+                })
+                .to_string(),
+                ..Default::default()
+            }
+        ));
+    }
 }

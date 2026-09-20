@@ -9,12 +9,14 @@ use thiserror::Error;
 
 pub const HISTORICAL_CHANNEL_RULES_V1: ChannelRulesVersion = ChannelRulesVersion(1);
 pub const HISTORICAL_CHANNEL_RULES_V2: ChannelRulesVersion = ChannelRulesVersion(2);
+pub const HISTORICAL_CHANNEL_RULES_V3: ChannelRulesVersion = ChannelRulesVersion(3);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelRulesApi {
     pub api_id: ChannelApiId,
     pub request_contract: ApiRequestContractId,
     pub supports_streaming: bool,
+    pub operations: Vec<crate::enums::RequestOperation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,11 +38,9 @@ pub enum ChannelRulesRegistryError {
 
 impl ChannelRulesDefinition {
     pub fn supports_operation(&self, operation: crate::enums::RequestOperation) -> bool {
-        self.apis.iter().any(|api| {
-            api.request_contract
-                .implemented_operations()
-                .contains(&operation)
-        })
+        self.apis
+            .iter()
+            .any(|api| api.operations.contains(&operation))
     }
     pub const fn channel_type(&self) -> ChannelType {
         self.channel_type
@@ -61,7 +61,7 @@ impl ChannelRulesDefinition {
         self.apis
             .iter()
             .find(|entry| entry.api_id == api)
-            .copied()
+            .cloned()
             .ok_or(ChannelRulesRegistryError::UnknownApi)
     }
 }
@@ -139,7 +139,10 @@ pub fn channel_rules_definition(
                     (I::CountTokens, C::GeminiCountTokens),
                 ],
             ),
-            ChannelType::Deepseek | ChannelType::Clinepass => {
+            ChannelType::Deepseek
+            | ChannelType::Clinepass
+            | ChannelType::Cliproxyapi
+            | ChannelType::Siliconflow => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -156,6 +159,7 @@ pub fn channel_rules_definition(
                     supports_streaming: request_contract
                         .implemented_operations()
                         .contains(&crate::enums::RequestOperation::Conversation),
+                    operations: request_contract.implemented_operations().to_vec(),
                 })
                 .collect(),
         });
@@ -241,6 +245,9 @@ pub fn channel_rules_definition(
                 I::ChatCompletions,
                 &[(I::ChatCompletions, C::ChatCompletions)],
             ),
+            ChannelType::Cliproxyapi | ChannelType::Siliconflow => {
+                return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
+            }
         };
         return Ok(ChannelRulesDefinition {
             channel_type: channel,
@@ -255,7 +262,115 @@ pub fn channel_rules_definition(
                     supports_streaming: request_contract
                         .implemented_operations()
                         .contains(&crate::enums::RequestOperation::Conversation),
+                    operations: request_contract.implemented_operations().to_vec(),
                 })
+                .collect(),
+        });
+    }
+    if rules == HISTORICAL_CHANNEL_RULES_V3 {
+        use ApiRequestContractId as C;
+        use ChannelApiId as I;
+        let (credential_form, initial_default_api, apis): (
+            _,
+            _,
+            &[(ChannelApiId, ApiRequestContractId, bool)],
+        ) = match channel {
+            ChannelType::Openai => (
+                ChannelCredentialForm::ApiKey,
+                I::Responses,
+                &[
+                    (I::Responses, C::Responses, true),
+                    (I::ChatCompletions, C::ChatCompletions, true),
+                    (I::ImagesGenerations, C::ImagesGenerations, true),
+                    (I::ImagesEdits, C::ImagesEdits, true),
+                    (I::Embeddings, C::OpenaiEmbeddings, false),
+                ],
+            ),
+            ChannelType::Anthropic => (
+                ChannelCredentialForm::ApiKey,
+                I::Messages,
+                &[(I::Messages, C::AnthropicMessages, true)],
+            ),
+            ChannelType::Gemini => (
+                ChannelCredentialForm::ApiKey,
+                I::GenerateContent,
+                &[
+                    (I::GenerateContent, C::GeminiGenerateContent, true),
+                    (I::CountTokens, C::GeminiCountTokens, false),
+                    (I::OpenaiChat, C::ChatCompletions, true),
+                    (I::OpenaiEmbeddings, C::OpenaiEmbeddings, false),
+                ],
+            ),
+            ChannelType::VertexAi => (
+                ChannelCredentialForm::VertexServiceAccount,
+                I::GenerateContent,
+                &[
+                    (I::GenerateContent, C::GeminiGenerateContent, true),
+                    (I::CountTokens, C::GeminiCountTokens, false),
+                ],
+            ),
+            ChannelType::OpenaiCompatible => (
+                ChannelCredentialForm::ApiKey,
+                I::ChatCompletions,
+                &[
+                    (I::ChatCompletions, C::ChatCompletions, true),
+                    (I::ImagesGenerations, C::ImagesGenerations, true),
+                    (I::ImagesEdits, C::ImagesEdits, true),
+                    (I::Embeddings, C::OpenaiEmbeddings, false),
+                    (I::Rerank, C::CompatibleRerank, false),
+                ],
+            ),
+            ChannelType::ResponsesCompatible => (
+                ChannelCredentialForm::ApiKey,
+                I::Responses,
+                &[(I::Responses, C::Responses, true)],
+            ),
+            ChannelType::AnthropicCompatible => (
+                ChannelCredentialForm::ApiKey,
+                I::Messages,
+                &[(I::Messages, C::AnthropicMessages, true)],
+            ),
+            ChannelType::GeminiCompatible => (
+                ChannelCredentialForm::ApiKey,
+                I::GenerateContent,
+                &[
+                    (I::GenerateContent, C::GeminiGenerateContent, true),
+                    (I::CountTokens, C::GeminiCountTokens, false),
+                ],
+            ),
+            ChannelType::Deepseek => (
+                ChannelCredentialForm::ApiKey,
+                I::ChatCompletions,
+                &[
+                    (I::ChatCompletions, C::ChatCompletions, true),
+                    (I::Responses, C::Responses, true),
+                    (I::Messages, C::AnthropicMessages, true),
+                ],
+            ),
+            ChannelType::Clinepass => (
+                ChannelCredentialForm::ApiKey,
+                I::ChatCompletions,
+                &[(I::ChatCompletions, C::ChatCompletions, true)],
+            ),
+            ChannelType::Cliproxyapi | ChannelType::Siliconflow => {
+                return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
+            }
+        };
+        return Ok(ChannelRulesDefinition {
+            channel_type: channel,
+            rules_version: rules,
+            credential_form,
+            initial_default_api,
+            apis: apis
+                .iter()
+                .map(
+                    |&(api_id, request_contract, supports_streaming)| ChannelRulesApi {
+                        api_id,
+                        request_contract,
+                        supports_streaming,
+                        operations: request_contract.implemented_operations().to_vec(),
+                    },
+                )
                 .collect(),
         });
     }
@@ -278,6 +393,7 @@ pub fn channel_rules_definition(
                 api_id: api.id,
                 request_contract: api.request_contract,
                 supports_streaming: api.supports_streaming,
+                operations: api.operations.to_vec(),
             })
             .collect(),
     })
@@ -361,6 +477,49 @@ mod tests {
         assert_eq!(
             channel_rules_definition(ChannelType::Openai, ChannelRulesVersion(99)),
             Err(ChannelRulesRegistryError::UnsupportedRulesVersion)
+        );
+    }
+
+    #[test]
+    fn frozen_v3_registry_keeps_ten_channels_and_rejects_new_v4_identities() {
+        use crate::enums::RequestOperation as O;
+        use ChannelApiId as I;
+
+        let mut api_count = 0;
+        for channel in ChannelType::ALL.into_iter().take(10) {
+            let frozen = channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V3).unwrap();
+            assert_eq!(frozen.rules_version(), HISTORICAL_CHANNEL_RULES_V3);
+            api_count += frozen.apis().len();
+        }
+        assert_eq!(api_count, 25);
+        for channel in [ChannelType::Cliproxyapi, ChannelType::Siliconflow] {
+            assert_eq!(
+                channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V3),
+                Err(ChannelRulesRegistryError::UnsupportedRulesVersion)
+            );
+        }
+
+        let openai =
+            channel_rules_definition(ChannelType::Openai, HISTORICAL_CHANNEL_RULES_V3).unwrap();
+        assert!(openai.supports_operation(O::ImageGeneration));
+        assert!(openai.api(I::ImagesGenerations).unwrap().supports_streaming);
+
+        let cli =
+            channel_rules_definition(ChannelType::Cliproxyapi, CHANNEL_RULES_VERSION).unwrap();
+        assert!(
+            !cli.api(I::GenerateContent)
+                .unwrap()
+                .operations
+                .contains(&O::ImageGeneration)
+        );
+        let siliconflow =
+            channel_rules_definition(ChannelType::Siliconflow, CHANNEL_RULES_VERSION).unwrap();
+        assert!(siliconflow.supports_operation(O::ImageEdit));
+        assert!(
+            !siliconflow
+                .api(I::ImagesGenerations)
+                .unwrap()
+                .supports_streaming
         );
     }
 }

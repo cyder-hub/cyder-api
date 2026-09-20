@@ -87,6 +87,8 @@ export type ChannelType =
   | "GEMINI"
   | "DEEPSEEK"
   | "CLINEPASS"
+  | "CLIPROXYAPI"
+  | "SILICONFLOW"
   | "VERTEX_AI"
   | "OPENAI_COMPATIBLE"
   | "RESPONSES_COMPATIBLE"
@@ -96,6 +98,7 @@ export type ChannelType =
 export type ChannelConfigShape =
   | "KNOWN_API_ROOT"
   | "COMPATIBLE_API_ROOT"
+  | "DEPLOYMENT_ROOT"
   | "VERTEX_DEPLOYMENT";
 export type ChannelCredentialForm = "API_KEY" | "VERTEX_SERVICE_ACCOUNT";
 export type ChannelApiId =
@@ -158,6 +161,12 @@ export interface CompatibleApiRootConfig {
   use_proxy: boolean;
 }
 
+export interface DeploymentRootConfig {
+  generation_api_policy: GenerationApiPolicy;
+  base_url: string;
+  use_proxy: boolean;
+}
+
 export interface VertexChannelConfig {
   generation_api_policy: GenerationApiPolicy;
   project: string;
@@ -168,6 +177,8 @@ export interface VertexChannelConfig {
 export type ChannelConfig =
   | { channel_type: "DEEPSEEK"; config: KnownApiRootConfig }
   | { channel_type: "CLINEPASS"; config: KnownApiRootConfig }
+  | { channel_type: "SILICONFLOW"; config: KnownApiRootConfig }
+  | { channel_type: "CLIPROXYAPI"; config: DeploymentRootConfig }
   | { channel_type: "OPENAI"; config: KnownApiRootConfig }
   | { channel_type: "ANTHROPIC"; config: KnownApiRootConfig }
   | { channel_type: "GEMINI"; config: KnownApiRootConfig }
@@ -244,7 +255,7 @@ export interface ChannelSwitchPatchImpact {
   current_api_enabled: boolean;
   api_enabled: boolean;
   variant_id: number;
-  request_contract: string;
+  request_contract: ApiRequestContractId;
   model_id: number | null;
   suffix: string | null;
   enabled: boolean;

@@ -111,6 +111,17 @@ async fn empty_database_supports_every_dashboard_database_projection() {
             .all(|bucket| bucket.request_count == 0)
     );
     assert!(diagnostics.top_issues.is_empty());
+
+    let usage_facts =
+        QueryV2Repository::dashboard_period_usage_facts(&database, 0, 60_000, None, None)
+            .await
+            .expect("empty request facts should produce zero dashboard-period usage evidence");
+    assert_eq!(usage_facts.fact_count, 0);
+    assert_eq!(usage_facts.complete_count, 0);
+    assert_eq!(usage_facts.partial_count, 0);
+    assert_eq!(usage_facts.non_final_count, 0);
+    assert_eq!(usage_facts.request_count_sum, 0);
+    assert_eq!(usage_facts.request_count_known, 0);
     database.runtime().close_and_drain().await;
 }
 

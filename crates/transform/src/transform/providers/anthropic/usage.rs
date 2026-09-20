@@ -210,10 +210,29 @@ impl AnthropicUsageReducer {
             ..Self::default()
         }
     }
+    pub(crate) fn cliproxyapi_messages() -> Self {
+        Self {
+            profile: Some(WireUsageProfile::CliproxyapiMessagesConversation),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn siliconflow_messages() -> Self {
+        Self {
+            profile: Some(WireUsageProfile::SiliconflowMessagesConversation),
+            ..Self::default()
+        }
+    }
     pub(crate) fn observe_event_bytes(&mut self, event: &str) -> bool {
-        if self.profile == Some(WireUsageProfile::DeepseekMessagesConversation) {
+        if matches!(
+            self.profile,
+            Some(
+                WireUsageProfile::DeepseekMessagesConversation
+                    | WireUsageProfile::CliproxyapiMessagesConversation
+                    | WireUsageProfile::SiliconflowMessagesConversation
+            )
+        ) {
             let conflicts = crate::transform::channel_usage::duplicate_fields(
-                WireUsageProfile::DeepseekMessagesConversation,
+                self.profile.expect("declared Messages profile"),
                 event.as_bytes(),
             );
             if !conflicts.is_empty()
@@ -226,6 +245,7 @@ impl AnthropicUsageReducer {
                 for field in conflicts {
                     let reduced = match field {
                         WireField::Meter(WireMeter::TokenUncachedInput) => &mut self.uncached_input,
+                        WireField::Meter(WireMeter::TokenCacheWrite) => &mut self.cache_write,
                         WireField::Meter(WireMeter::TokenCacheRead) => &mut self.cache_read,
                         WireField::Meter(WireMeter::TokenOutput) => &mut self.output,
                         _ => continue,

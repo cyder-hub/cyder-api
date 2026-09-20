@@ -43,19 +43,34 @@ pub(crate) fn project_request_usage_v2(
     let profile_for_wire = |profile| match profile {
         WireUsageProfile::OpenAiConversation
         | WireUsageProfile::DeepseekChatConversation
-        | WireUsageProfile::ClinepassChatConversation => UsageProducerProfileV2::OpenAiConversation,
+        | WireUsageProfile::ClinepassChatConversation
+        | WireUsageProfile::CliproxyapiChatConversation
+        | WireUsageProfile::SiliconflowChatConversation => {
+            UsageProducerProfileV2::OpenAiConversation
+        }
         WireUsageProfile::ResponsesConversation
-        | WireUsageProfile::DeepseekResponsesConversation => {
+        | WireUsageProfile::DeepseekResponsesConversation
+        | WireUsageProfile::CliproxyapiResponsesConversation => {
             UsageProducerProfileV2::ResponsesConversation
         }
         WireUsageProfile::AnthropicConversation
-        | WireUsageProfile::DeepseekMessagesConversation => {
+        | WireUsageProfile::DeepseekMessagesConversation
+        | WireUsageProfile::CliproxyapiMessagesConversation
+        | WireUsageProfile::SiliconflowMessagesConversation => {
             UsageProducerProfileV2::AnthropicConversation
         }
-        WireUsageProfile::GeminiConversation => UsageProducerProfileV2::GeminiConversation,
-        WireUsageProfile::OpenAiImages => UsageProducerProfileV2::OpenAiImages,
-        WireUsageProfile::OpenAiEmbedding => UsageProducerProfileV2::Embedding,
-        WireUsageProfile::OpenAiRerank => UsageProducerProfileV2::Rerank,
+        WireUsageProfile::GeminiConversation | WireUsageProfile::CliproxyapiGeminiConversation => {
+            UsageProducerProfileV2::GeminiConversation
+        }
+        WireUsageProfile::OpenAiImages | WireUsageProfile::SiliconflowImages => {
+            UsageProducerProfileV2::OpenAiImages
+        }
+        WireUsageProfile::OpenAiEmbedding | WireUsageProfile::SiliconflowEmbedding => {
+            UsageProducerProfileV2::Embedding
+        }
+        WireUsageProfile::OpenAiRerank | WireUsageProfile::SiliconflowRerank => {
+            UsageProducerProfileV2::Rerank
+        }
         WireUsageProfile::GeminiCountTokens => UsageProducerProfileV2::CountTokens,
     };
     let profile = if identity.scene == cyder_domain::model::BillingScene::Conversation {
@@ -244,7 +259,14 @@ pub(crate) fn project_request_usage_v2(
         if downstream_formed && succeeded {
             native.mark_final_images_downstream_materialized();
         }
-        component = native;
+        if identity.scene == cyder_domain::model::BillingScene::Conversation && wire_usage.is_some()
+        {
+            component
+                .merge_native_image_overlay(native)
+                .map_err(|_| "native conversation usage overlay conflicts with wire usage")?;
+        } else {
+            component = native;
+        }
     }
     let mut observation = RequestUsageObservation::default();
     observation
@@ -304,7 +326,9 @@ mod tests {
     };
     use cyder_transform::{
         images::{NativeImagesResponse, observe_native_images_usage},
-        wire_usage::{WireFinality, WireUsageObservation, WireUsageProfile},
+        wire_usage::{
+            WireEvidenceSource, WireFinality, WireMeter, WireUsageObservation, WireUsageProfile,
+        },
     };
 
     fn rating(scene: BillingScene) -> RatingContextV3 {
@@ -376,6 +400,101 @@ mod tests {
     }
 
     #[test]
+    fn cliproxyapi_transient_profiles_project_to_their_exact_persisted_wire_families() {
+        for (wire_profile, expected_profile) in [
+            (
+                WireUsageProfile::CliproxyapiChatConversation,
+                UsageProducerProfileV2::OpenAiConversation,
+            ),
+            (
+                WireUsageProfile::CliproxyapiResponsesConversation,
+                UsageProducerProfileV2::ResponsesConversation,
+            ),
+            (
+                WireUsageProfile::CliproxyapiMessagesConversation,
+                UsageProducerProfileV2::AnthropicConversation,
+            ),
+            (
+                WireUsageProfile::CliproxyapiGeminiConversation,
+                UsageProducerProfileV2::GeminiConversation,
+            ),
+        ] {
+            let wire = WireUsageObservation::dispatched(wire_profile);
+            let fact = project_request_usage_v2(
+                Some(&wire),
+                WireFinality::Final,
+                &rating(BillingScene::Conversation),
+                Vec::new(),
+                true,
+                true,
+            )
+            .unwrap();
+            assert_eq!(fact.components()[0].producer_profile(), expected_profile);
+        }
+    }
+
+    #[test]
+    fn siliconflow_transient_profiles_project_to_existing_v2_families() {
+        for (scene, wire_profile, expected_profile) in [
+            (
+                BillingScene::Conversation,
+                WireUsageProfile::SiliconflowChatConversation,
+                UsageProducerProfileV2::OpenAiConversation,
+            ),
+            (
+                BillingScene::Conversation,
+                WireUsageProfile::SiliconflowMessagesConversation,
+                UsageProducerProfileV2::AnthropicConversation,
+            ),
+            (
+                BillingScene::Embedding,
+                WireUsageProfile::SiliconflowEmbedding,
+                UsageProducerProfileV2::Embedding,
+            ),
+            (
+                BillingScene::Rerank,
+                WireUsageProfile::SiliconflowRerank,
+                UsageProducerProfileV2::Rerank,
+            ),
+            (
+                BillingScene::ImageGeneration,
+                WireUsageProfile::SiliconflowImages,
+                UsageProducerProfileV2::OpenAiImages,
+            ),
+        ] {
+            let mut wire = WireUsageObservation::dispatched(wire_profile);
+            if wire_profile == WireUsageProfile::SiliconflowImages {
+                wire.observe_meter(
+                    WireMeter::ImageOutputCount,
+                    2,
+                    WireEvidenceSource::DerivedExact,
+                )
+                .unwrap();
+            } else {
+                wire.observe_meter(
+                    WireMeter::TokenUncachedInput,
+                    7,
+                    WireEvidenceSource::ProviderReported,
+                )
+                .unwrap();
+            }
+            let fact = project_request_usage_v2(
+                Some(&wire),
+                WireFinality::Final,
+                &rating(scene),
+                Vec::new(),
+                true,
+                true,
+            )
+            .unwrap();
+            assert_eq!(fact.components()[0].producer_profile(), expected_profile);
+            if wire_profile == WireUsageProfile::SiliconflowImages {
+                assert_eq!(fact.components()[0].image_results().len(), 2);
+            }
+        }
+    }
+
+    #[test]
     fn native_image_replacement_preserves_successful_downstream_materialization() {
         let rating = rating(BillingScene::ImageGeneration);
         let response =
@@ -392,5 +511,61 @@ mod tests {
                 .unwrap();
         assert_eq!(fact.components()[0].image_results().len(), 1);
         assert!(fact.components()[0].image_results()[0].downstream_materialized);
+    }
+
+    #[test]
+    fn cliproxyapi_gemini_native_image_replacement_keeps_final_and_thought() {
+        let rating = rating(BillingScene::Conversation);
+        let response = serde_json::json!({
+            "candidates":[{
+                "index":0,
+                "finishReason":"STOP",
+                "content":{"parts":[
+                    {"inlineData":{"mimeType":"image/png","data":"RklOQUw="}},
+                    {"thought":true,"thoughtSignature":"sig-1","inlineData":{"mimeType":"image/png","data":"VEhPVUdIVA=="}}
+                ]}
+            }],
+            "usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7}
+        });
+        let mut reducer = cyder_transform::gemini_images::GeminiNativeImageReducer::default();
+        reducer.observe_chunk(&response).unwrap();
+        let native = reducer
+            .usage_observation(rating.components()[0].identity.clone())
+            .unwrap();
+        let mut wire =
+            WireUsageObservation::dispatched(WireUsageProfile::CliproxyapiGeminiConversation);
+        wire.observe_meter(
+            WireMeter::TokenUncachedInput,
+            8,
+            WireEvidenceSource::ProviderReported,
+        )
+        .unwrap();
+        wire.observe_meter(
+            WireMeter::TokenCacheRead,
+            3,
+            WireEvidenceSource::ProviderReported,
+        )
+        .unwrap();
+        wire.observe_meter(
+            WireMeter::TokenOutput,
+            7,
+            WireEvidenceSource::ProviderReported,
+        )
+        .unwrap();
+        let fact = project_request_usage_v2(
+            Some(&wire),
+            WireFinality::Final,
+            &rating,
+            vec![native],
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(fact.components()[0].image_results().len(), 2);
+        assert_eq!(fact.components()[0].final_image_count(), 1);
+        assert!(fact.components()[0].quantities().iter().any(|quantity| {
+            quantity.key.cache == cyder_domain::usage::v2::UsageCache::Read
+                && quantity.value.quantity() == Some(3)
+        }));
     }
 }

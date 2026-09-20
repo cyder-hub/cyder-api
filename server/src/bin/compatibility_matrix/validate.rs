@@ -6,9 +6,9 @@ fn parse_and_validate(source: &str) -> Result<CompatibilityMatrix, String> {
 }
 
 fn validate_matrix(matrix: &CompatibilityMatrix, root: &Path) -> Result<(), String> {
-    if matrix.schema_version != SCHEMA_VERSION || matrix.release != "R10.2" {
+    if matrix.schema_version != SCHEMA_VERSION || matrix.release != "R10.6/R10.8" {
         return Err(format!(
-            "matrix must use schema {SCHEMA_VERSION} and release R10.2"
+            "matrix must use schema {SCHEMA_VERSION} and release R10.6/R10.8"
         ));
     }
     if matrix.downstream_protocols != DownstreamProtocol::ALL
@@ -46,16 +46,20 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
             "r102-minio-artifact".into(),
             "r102-browser-tables".into(),
             "r102-browser-management".into(),
+            "r10608-router-matrix".into(),
+            "r10608-postgres-router".into(),
+            "r10608-redis-catalog".into(),
+            "r10608-migration-auth".into(),
         ],
     };
     (boundary == &expected)
         .then_some(())
-        .ok_or_else(|| "product boundary must pin the current R10.2 graph".into())
+        .ok_or_else(|| "product boundary must pin the current R10.6/R10.8 graph".into())
 }
 
 fn validate_channels(channels: &[ChannelContract]) -> Result<(), String> {
     if channels.len() != ChannelType::ALL.len() {
-        return Err("channels must contain exactly the ten current channel types".into());
+        return Err("channels must contain exactly the twelve current channel types".into());
     }
     let mut seen = HashSet::new();
     for channel in channels {
@@ -175,6 +179,7 @@ fn validate_generation_cells(cells: &[GenerationCell]) -> Result<(), String> {
                 != [
                     "r102-transform-quality-gate".to_string(),
                     "r102-core-contracts".to_string(),
+                    "r10608-router-matrix".to_string(),
                 ]
         {
             return Err("generation cells must be unique, verified, and use current evidence".into());
@@ -202,11 +207,11 @@ fn validate_images(images: &ImageGenerationContract) -> Result<(), String> {
         || images.remote_image_fetch
         || images.channels.len() != ChannelType::ALL.len()
     {
-        return Err("image contract must pin four routes, one dispatch, no fetch, and ten channels".into());
+        return Err("image contract must pin four routes, one dispatch, no fetch, and twelve channels".into());
     }
     let expected = expected_image_channels();
     if images.channels != expected {
-        return Err("image channel support/refusal matrix differs from R10.2".into());
+        return Err("image channel support/refusal matrix differs from R10.6/R10.8".into());
     }
     let mut aggregate = images
         .channels
@@ -246,6 +251,8 @@ fn expected_image_channels() -> Vec<ImageChannelContract> {
         cell(C::GeminiCompatible, "gemini_bridge", "native_generate_content", "bridge_rejected", &["r102-gemini-compatible-bridge", "r102-gemini-stream-reject"]),
         cell(C::Deepseek, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
         cell(C::Clinepass, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
+        cell(C::Cliproxyapi, "native_generation_and_edit", "gemini_native_and_responses_image_tool", "native_and_conversation_events", &["r10608-cli-images", "r10608-cli-conversation-images"]),
+        cell(C::Siliconflow, "siliconflow_url_generation_and_edit", "rejected", "synchronous_only", &["r10608-siliconflow-images"]),
     ]
 }
 
@@ -254,8 +261,8 @@ fn validate_utilities(utilities: &[UtilityContract]) -> Result<(), String> {
     use UpstreamProtocol as U;
     let expected = vec![
         UtilityContract { name: "models".into(), route: "/models".into(), method: "GET".into(), exposed_on: D::ALL.into(), allowed_upstreams: vec![], evidence: vec!["r102-utility-contracts".into()] },
-        UtilityContract { name: "embeddings".into(), route: "/ai/openai/{version}/embeddings".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into()] },
-        UtilityContract { name: "rerank".into(), route: "/ai/openai/{version}/rerank".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into()] },
+        UtilityContract { name: "embeddings".into(), route: "/ai/openai/{version}/embeddings".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-embedding".into()] },
+        UtilityContract { name: "rerank".into(), route: "/ai/openai/{version}/rerank".into(), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-rerank".into()] },
         UtilityContract { name: "countTokens".into(), route: "/ai/gemini/{version}/models/{model}:countTokens".into(), method: "POST".into(), exposed_on: vec![D::Gemini], allowed_upstreams: vec![U::Gemini], evidence: vec!["r102-utility-contracts".into()] },
     ];
     (utilities == expected)
@@ -289,6 +296,7 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
                 "r102-evidence-v17-domain".to_string(),
                 "r102-postgres-metered-image".to_string(),
                 "r102-postgres-migration".to_string(),
+                "r10608-billing".to_string(),
             ]
     {
         return Err("usage contract must pin Usage V2, Evidence V17, and explicit unknowns".into());
@@ -304,7 +312,7 @@ fn validate_follow_up(items: &[FollowUp]) -> Result<(), String> {
             .iter()
             .any(|item| item.scope.is_empty() || item.reason.is_empty())
     {
-        return Err("follow-up owners must remain the four explicit post-R10.2 boundaries".into());
+        return Err("follow-up owners must remain the four explicit release boundaries".into());
     }
     Ok(())
 }

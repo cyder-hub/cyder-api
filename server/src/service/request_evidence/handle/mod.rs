@@ -1137,20 +1137,31 @@ impl RequestEvidenceHandle {
                             .map_err(|error| self.invalid_usage(&request_id, error))?;
                     }
                 }
+                let mut aggregated_usage_issues = std::collections::BTreeMap::new();
                 for issue in observation.issues() {
+                    let reason = cyder_transform::wire_usage::issue_reason_v2(issue.reason);
+                    let quantity_key = issue
+                        .affected_fields
+                        .fields()
+                        .find_map(cyder_transform::wire_usage::field_quantity_key);
+                    aggregated_usage_issues
+                        .entry(reason)
+                        .and_modify(|existing| {
+                            if *existing != quantity_key {
+                                *existing = None;
+                            }
+                        })
+                        .or_insert(quantity_key);
+                }
+                for (reason, quantity_key) in aggregated_usage_issues {
                     diagnostics
                         .try_record(
                             terminal_stage,
                             total_duration_ms,
                             DiagnosticDetailV5::UsageObservationDegraded(
                                 super::UsageObservationDegradedDetailV1 {
-                                    reason: cyder_transform::wire_usage::issue_reason_v2(
-                                        issue.reason,
-                                    ),
-                                    quantity_key: issue
-                                        .affected_fields
-                                        .fields()
-                                        .find_map(cyder_transform::wire_usage::field_quantity_key),
+                                    reason,
+                                    quantity_key,
                                 },
                             ),
                         )
@@ -1371,6 +1382,12 @@ fn merge_usage_observation(
             | WireUsageProfile::DeepseekResponsesConversation
             | WireUsageProfile::DeepseekMessagesConversation
             | WireUsageProfile::ClinepassChatConversation
+            | WireUsageProfile::CliproxyapiChatConversation
+            | WireUsageProfile::CliproxyapiResponsesConversation
+            | WireUsageProfile::CliproxyapiMessagesConversation
+            | WireUsageProfile::CliproxyapiGeminiConversation
+            | WireUsageProfile::SiliconflowChatConversation
+            | WireUsageProfile::SiliconflowMessagesConversation
     );
     if current.profile() != observed.profile() {
         return Err(WireUsageError::ProducerProfileMismatch {

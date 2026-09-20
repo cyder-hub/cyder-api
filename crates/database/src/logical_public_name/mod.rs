@@ -312,6 +312,7 @@ fn decode_contract(value: &str) -> Result<ApiRequestContractId, LogicalPublicNam
         "IMAGES_EDITS" => Ok(ApiRequestContractId::ImagesEdits),
         "ANTHROPIC_MESSAGES" => Ok(ApiRequestContractId::AnthropicMessages),
         "GEMINI_GENERATE_CONTENT" => Ok(ApiRequestContractId::GeminiGenerateContent),
+        "SILICONFLOW_IMAGES" => Ok(ApiRequestContractId::SiliconflowImages),
         _ => Err(PersistenceError::DatabaseFatal(Some(
             "invalid persisted Patch request contract".into(),
         ))

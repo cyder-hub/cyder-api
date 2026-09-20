@@ -172,6 +172,7 @@ fn check_body(contract: ApiRequestContractId, upstream_model: &str) -> Value {
         }),
         ApiRequestContractId::ImagesGenerations
         | ApiRequestContractId::ImagesEdits
+        | ApiRequestContractId::SiliconflowImages
         | ApiRequestContractId::GeminiCountTokens
         | ApiRequestContractId::OpenaiEmbeddings
         | ApiRequestContractId::CompatibleRerank => {
@@ -486,6 +487,9 @@ pub(super) async fn bootstrap_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cyder_domain::channel::{
+        ChannelConfig, ChannelType, DeploymentRootConfig, GenerationApiPolicy, KnownApiRootConfig,
+    };
 
     #[test]
     fn provider_check_result_keeps_channel_identity() {
@@ -502,5 +506,54 @@ mod tests {
             provider_credential_id: Some(2),
         };
         assert_eq!(result.channel_api, identity);
+    }
+
+    #[test]
+    fn new_channel_checks_use_the_default_non_stream_conversation_without_a_probe() {
+        let cases = [
+            (
+                ChannelType::Cliproxyapi,
+                ChannelConfig::Cliproxyapi(DeploymentRootConfig {
+                    base_url: "https://cli.example/deployment".into(),
+                    use_proxy: false,
+                    generation_api_policy: GenerationApiPolicy::initial(ChannelType::Cliproxyapi),
+                }),
+                "/deployment/v1/chat/completions",
+            ),
+            (
+                ChannelType::Siliconflow,
+                ChannelConfig::Siliconflow(KnownApiRootConfig::for_channel(
+                    ChannelType::Siliconflow,
+                )),
+                "/v1/chat/completions",
+            ),
+        ];
+
+        for (channel_type, config, expected_path) in cases {
+            let definition = channel_type.definition();
+            let default_api = definition
+                .api(config.generation_api_policy().default_api())
+                .unwrap();
+            assert!(
+                default_api
+                    .implements_operation(cyder_domain::enums::RequestOperation::Conversation)
+            );
+            let identity = ChannelApiIdentity {
+                channel_type,
+                api_id: default_api.id,
+            };
+            let target = resolve_channel_request_target(
+                &config,
+                identity,
+                "test-model",
+                ChannelRequestMode::NonStream,
+            )
+            .unwrap();
+            assert_eq!(target.url().path(), expected_path);
+            assert_eq!(target.url().query(), None);
+            let body = check_body(default_api.request_contract, "test-model");
+            assert_eq!(body["stream"], false);
+            assert_eq!(body["model"], "test-model");
+        }
     }
 }

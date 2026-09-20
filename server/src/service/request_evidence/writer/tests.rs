@@ -309,15 +309,20 @@ async fn writer_rejects_new_v17_submission_after_owner_drain() {
 async fn repository_writer_persists_a_v17_graph_visible_to_manager_queries() {
     let database = TestDatabase::new_sqlite_default("v17-writer-repository.sqlite").await;
     seed_terminal_input_identities(&database).await;
+    let existing = terminal_input("12000000-0000-4000-8000-000000000003", 1003);
     assert_eq!(
-        cyder_database::terminal_v17::TerminalStoreV17::persist(
-            &database,
-            terminal_input("12000000-0000-4000-8000-000000000003", 1003),
-        )
-        .await
-        .unwrap(),
+        cyder_database::terminal_v17::TerminalStoreV17::persist(&database, existing.clone(),)
+            .await
+            .unwrap(),
         cyder_database::terminal_v17::TerminalPersistOutcomeV17::Inserted
     );
+    let restarted = EvidenceWriter::new(database.runtime());
+    assert!(restarted.admit_input(existing).await.accepted());
+    let restart_flush = restarted.flush().await.unwrap();
+    assert_eq!(restart_flush.inserted, 0, "{restart_flush:?}");
+    assert_eq!(restart_flush.already_persisted, 1, "{restart_flush:?}");
+    assert!(restarted.close_and_drain().await.completed);
+
     let writer = EvidenceWriter::new(database.runtime());
     let request_id = "12000000-0000-4000-8000-000000000004";
     assert!(

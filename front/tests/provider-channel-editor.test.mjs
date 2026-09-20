@@ -23,6 +23,7 @@ import {
   buildEnabledModelOptions,
   formatCheckChannelEvidence,
 } from "../src/pages/provider-edit/composables/providerCheckViewModel.ts";
+import { parseRecordRouteState } from "../src/pages/record/composables/useRecordQuery.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const channelTypes = [
@@ -31,6 +32,8 @@ const channelTypes = [
   "GEMINI",
   "DEEPSEEK",
   "CLINEPASS",
+  "CLIPROXYAPI",
+  "SILICONFLOW",
   "VERTEX_AI",
   "OPENAI_COMPATIBLE",
   "RESPONSES_COMPATIBLE",
@@ -41,28 +44,53 @@ const channelTypes = [
 function definition(channelType) {
   const compatible = channelType.endsWith("_COMPATIBLE");
   const vertex = channelType === "VERTEX_AI";
+  const deployment = channelType === "CLIPROXYAPI";
+  const apiIds = deployment
+    ? ["chat_completions", "responses", "messages", "generate_content", "images_generations", "images_edits"]
+    : channelType === "SILICONFLOW"
+      ? ["chat_completions", "messages", "images_generations", "embeddings", "rerank"]
+      : channelType === "DEEPSEEK" ? ["chat_completions", "responses", "messages"]
+        : channelType === "CLINEPASS" || channelType === "OPENAI_COMPATIBLE" ? ["chat_completions"]
+          : channelType.startsWith("ANTHROPIC") ? ["messages"]
+            : channelType.startsWith("GEMINI") || vertex ? ["generate_content"]
+              : ["responses"];
+  const requestContract = (id) => ({
+    responses: "RESPONSES",
+    chat_completions: "CHAT_COMPLETIONS",
+    images_generations: channelType === "SILICONFLOW" ? "SILICONFLOW_IMAGES" : "IMAGES_GENERATIONS",
+    images_edits: "IMAGES_EDITS",
+    embeddings: "OPENAI_EMBEDDINGS",
+    messages: "ANTHROPIC_MESSAGES",
+    generate_content: "GEMINI_GENERATE_CONTENT",
+    rerank: "COMPATIBLE_RERANK",
+  })[id];
   return {
     config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 2,
+    rules_version: 4,
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
       ? "VERTEX_DEPLOYMENT"
+      : deployment
+        ? "DEPLOYMENT_ROOT"
       : compatible
         ? "COMPATIBLE_API_ROOT"
         : "KNOWN_API_ROOT",
-    default_base_url: compatible || vertex ? null : `https://${channelType.toLowerCase()}.example/v1`,
+    default_base_url: compatible || vertex || deployment
+      ? null
+      : channelType === "SILICONFLOW"
+        ? "https://api.siliconflow.cn/v1"
+        : `https://${channelType.toLowerCase()}.example/v1`,
     allows_base_url_override: !vertex,
-    apis: (channelType === "DEEPSEEK" ? ["chat_completions", "responses", "messages"]
-      : channelType === "CLINEPASS" || channelType === "OPENAI_COMPATIBLE" ? ["chat_completions"]
-      : channelType.startsWith("ANTHROPIC") ? ["messages"]
-      : channelType.startsWith("GEMINI") || vertex ? ["generate_content"]
-      : ["responses"]).map((id, index) => ({
+    apis: apiIds.map((id, index) => ({
         id,
-        request_contract: id === "generate_content" ? "GEMINI_GENERATE_CONTENT" : id.toUpperCase(),
-        operations: id === "generate_content"
-          ? ["CONVERSATION", "IMAGE_GENERATION", "IMAGE_EDIT"]
-          : ["CONVERSATION"],
+        request_contract: requestContract(id),
+        operations: id === "images_generations"
+          ? channelType === "SILICONFLOW" ? ["IMAGE_GENERATION", "IMAGE_EDIT"] : ["IMAGE_GENERATION"]
+          : id === "images_edits" ? ["IMAGE_EDIT"]
+            : id === "embeddings" ? ["EMBEDDING"]
+              : id === "rerank" ? ["RERANK"]
+                : ["CONVERSATION"],
         supports_streaming: true, is_default_generation: index === 0,
         auth: vertex ? "VERTEX_OAUTH_BEARER" : "BEARER_API_KEY",
         endpoint: `/${id}`, constraint_policy: channelType, response_adapter: id.toUpperCase(),
@@ -78,6 +106,9 @@ function validDraft(item) {
   if (item.config_shape === "COMPATIBLE_API_ROOT") {
     draft.base_url = `https://${item.channel_type.toLowerCase()}.example/v1`;
   }
+  if (item.config_shape === "DEPLOYMENT_ROOT") {
+    draft.base_url = "http://127.0.0.1:8317";
+  }
   if (item.config_shape === "VERTEX_DEPLOYMENT") {
     draft.project = "project-a";
     draft.location = "us-central1";
@@ -85,7 +116,7 @@ function validDraft(item) {
   return draft;
 }
 
-test("all ten server definitions build their exact typed save payload", () => {
+test("all twelve server definitions build their exact typed save payload", () => {
   assert.deepEqual(definitions.map((item) => item.channel_type), channelTypes);
   for (const item of definitions) {
     const draft = validDraft(item);
@@ -104,6 +135,8 @@ test("all ten server definitions build their exact typed save payload", () => {
       assert.equal("base_url" in config.config, false);
     } else if (item.config_shape === "COMPATIBLE_API_ROOT") {
       assert.equal(config.config.base_url, `https://${item.channel_type.toLowerCase()}.example/v1`);
+    } else if (item.config_shape === "DEPLOYMENT_ROOT") {
+      assert.equal(config.config.base_url, "http://127.0.0.1:8317");
     } else {
       assert.equal(config.config.base_url_override, null);
     }
@@ -134,22 +167,68 @@ test("Vertex required segments and compatibility roots are validated without gue
   );
 });
 
+test("CLIProxyAPI requires an unversioned deployment root and SiliconFlow supports default or override roots", () => {
+  const cli = definition("CLIPROXYAPI");
+  const cliDraft = createChannelConfigDraft(cli);
+  assert.equal(validateChannelConfigDraft(cliDraft, cli)?.code, "DEPLOYMENT_ROOT_REQUIRED");
+  for (const suffix of ["v1", "V1/", "v1beta", "V1BETA/"]) {
+    cliDraft.base_url = `https://cli.example/${suffix}`;
+    assert.equal(validateChannelConfigDraft(cliDraft, cli)?.code, "DEPLOYMENT_ROOT_VERSIONED");
+  }
+  cliDraft.base_url = "https://cli.example/deployment";
+  assert.equal(validateChannelConfigDraft(cliDraft, cli), null);
+  assert.equal(buildChannelConfig(cliDraft, cli).config.base_url, "https://cli.example/deployment");
+
+  const siliconflow = definition("SILICONFLOW");
+  const defaultConfig = buildChannelConfig(validDraft(siliconflow), siliconflow);
+  assert.equal(defaultConfig.config.base_url_override, null);
+  assert.deepEqual(channelConfigConnectionSummary(defaultConfig, siliconflow), {
+    primary: "https://api.siliconflow.cn/v1",
+    uses_default: true,
+    use_proxy: true,
+  });
+  const override = validDraft(siliconflow);
+  override.base_url = "https://relay.example/siliconflow/v1";
+  assert.equal(buildChannelConfig(override, siliconflow).config.base_url_override, override.base_url);
+});
+
 test("channel switches preserve shared proxy/root state and clear type-specific fields", () => {
-  const openai = validDraft(definition("OPENAI"));
+  const openaiDefinition = definition("OPENAI");
+  const openai = validDraft(openaiDefinition);
   openai.base_url = "https://relay.example/v1";
-  const anthropic = switchChannelConfigDraft(openai, definition("ANTHROPIC"));
+  const anthropicDefinition = definition("ANTHROPIC");
+  const anthropic = switchChannelConfigDraft(openai, anthropicDefinition, openaiDefinition);
   assert.equal(anthropic.base_url, "https://relay.example/v1");
   assert.equal(anthropic.use_proxy, true);
 
-  const vertex = switchChannelConfigDraft(anthropic, definition("VERTEX_AI"));
+  const vertexDefinition = definition("VERTEX_AI");
+  const vertex = switchChannelConfigDraft(anthropic, vertexDefinition, anthropicDefinition);
   assert.equal(vertex.base_url, "");
   assert.equal(vertex.use_proxy, true);
   vertex.project = "project-a";
   vertex.location = "global";
-  const compatible = switchChannelConfigDraft(vertex, definition("GEMINI_COMPATIBLE"));
+  const compatibleDefinition = definition("GEMINI_COMPATIBLE");
+  const compatible = switchChannelConfigDraft(vertex, compatibleDefinition, vertexDefinition);
   assert.equal(compatible.project, "");
   assert.equal(compatible.location, "");
   assert.equal(compatible.use_proxy, true);
+
+  compatible.base_url = "https://api.example/v1";
+  const cliDefinition = definition("CLIPROXYAPI");
+  const cli = switchChannelConfigDraft(compatible, cliDefinition, compatibleDefinition);
+  assert.equal(cli.base_url, "");
+  cli.base_url = "https://deployment.example";
+  const siliconflow = switchChannelConfigDraft(cli, definition("SILICONFLOW"), cliDefinition);
+  assert.equal(siliconflow.base_url, "");
+  assert.equal(siliconflow.use_proxy, true);
+
+  const editing = createEmptyEditingProviderData(openaiDefinition);
+  editing.models.push({ id: 9, public_name: "preserved-model" });
+  editing.provider_credentials.push({ id: 10, credential_form: "API_KEY" });
+  const form = createProviderBootstrapFormState(openaiDefinition, editing);
+  Object.assign(form, switchChannelConfigDraft(form, cliDefinition, openaiDefinition));
+  assert.equal(editing.models[0].public_name, "preserved-model");
+  assert.equal(editing.provider_credentials[0].credential_form, "API_KEY");
 });
 
 test("known roots report server defaults while compatible roots remain explicit", () => {
@@ -267,7 +346,7 @@ test("simple-check options use enabled conversation-capable models and target cr
 });
 
 test("provider/model UI has no Source authority and remains mobile-first", async () => {
-  const [types, service, page, base, fields, models, createModel, check] = await Promise.all([
+  const [types, service, page, base, fields, models, createModel, check, providerPage] = await Promise.all([
     readFile(new URL("src/services/types/providers.ts", ROOT), "utf8"),
     readFile(new URL("src/services/providers.ts", ROOT), "utf8"),
     readFile(new URL("src/pages/provider-edit/ProviderEditPage.vue", ROOT), "utf8"),
@@ -276,6 +355,7 @@ test("provider/model UI has no Source authority and remains mobile-first", async
     readFile(new URL("src/pages/provider-edit/components/ProviderModelList.vue", ROOT), "utf8"),
     readFile(new URL("src/pages/model-edit/components/ModelCreateSheet.vue", ROOT), "utf8"),
     readFile(new URL("src/pages/provider-edit/composables/useProviderCheck.ts", ROOT), "utf8"),
+    readFile(new URL("src/pages/provider/ProviderPage.vue", ROOT), "utf8"),
   ]);
   for (const source of [types, service, page, base, fields, models, createModel, check]) {
     assert.doesNotMatch(source, /UpstreamSource|initial_source|source_id|path_override|reported_cost_profile|source_config/);
@@ -287,8 +367,13 @@ test("provider/model UI has no Source authority and remains mobile-first", async
   assert.match(base, /const credentialSecret = ref\(""\)/);
   assert.match(base, /payload\.credential = ""/);
   assert.match(base, /previewProviderChannelSwitch/);
+  assert.match(base, /patch\.current_applicability !== patch\.applicability/);
+  assert.match(base, /patchPreserved/);
   assert.match(fields, /grid-cols-1[\s\S]*sm:grid-cols-2/);
+  assert.match(fields, /deploymentRoot/);
   assert.match(models, /md:hidden/);
+  assert.match(providerPage, /ProviderCards[\s\S]*md:hidden/);
+  assert.match(providerPage, /ProviderTable[\s\S]*hidden md:block/);
   await assert.rejects(readFile(new URL("src/pages/provider-edit/components/ProviderSourceList.vue", ROOT)));
   await assert.rejects(readFile(new URL("src/components/model-source-config/ModelSourceConfigEditor.vue", ROOT)));
 });
@@ -300,12 +385,54 @@ test("channel labels, APIs, validation, and failure reasons exist in both locale
   ]);
   for (const locale of [en, zh]) {
     for (const type of channelTypes) assert.ok(locale.providerEditPage.channel.types[type]);
-    for (const api of ["responses", "chat_completions", "embeddings", "messages", "generate_content", "count_tokens", "openai_chat", "openai_embeddings", "rerank"]) {
+    for (const api of ["responses", "chat_completions", "images_generations", "images_edits", "embeddings", "messages", "generate_content", "count_tokens", "openai_chat", "openai_embeddings", "rerank"]) {
       assert.ok(locale.providerEditPage.channel.apis[api]);
     }
     assert.ok(locale.providerEditPage.channel.validation.BASE_URL_REQUIRED);
+    assert.ok(locale.providerEditPage.channel.validation.DEPLOYMENT_ROOT_REQUIRED);
+    assert.ok(locale.providerEditPage.channel.validation.DEPLOYMENT_ROOT_VERSIONED);
+    assert.ok(locale.requestPatchVariant.contracts.SILICONFLOW_IMAGES);
     assert.ok(locale.providerEditPage.modelChannel.failures.unsupported_operation);
   }
+});
+
+test("request-record filters accept new channel identities while retaining V3 labels", () => {
+  for (const channel_type of ["CLIPROXYAPI", "SILICONFLOW"]) {
+    assert.equal(parseRecordRouteState({ channel_type }).filters.channel_type, channel_type);
+  }
+  for (const channel_type of channelTypes.filter((value) => !["CLIPROXYAPI", "SILICONFLOW"].includes(value))) {
+    assert.equal(parseRecordRouteState({ channel_type }).filters.channel_type, channel_type);
+  }
+});
+
+test("Manager Provider OpenAPI and frontend DTOs publish the same current channel identities", async () => {
+  const [openapi, providerTypes, patchTypes] = await Promise.all([
+    readFile(new URL("../docs/openapi/manager-provider.openapi.yaml", ROOT), "utf8"),
+    readFile(new URL("src/services/types/providers.ts", ROOT), "utf8"),
+    readFile(new URL("src/services/types/requestPatch.ts", ROOT), "utf8"),
+  ]);
+  const openapiChannels = openapi
+    .match(/ChannelType:\n\s+type: string\n\s+enum: \[([^\]]+)\]/)?.[1]
+    .split(",")
+    .map((value) => value.trim());
+  const dtoChannels = providerTypes
+    .match(/export type ChannelType =([\s\S]*?);/)?.[1]
+    .match(/"[A-Z0-9_]+"/g)
+    .map((value) => value.slice(1, -1));
+  assert.deepEqual(openapiChannels.toSorted(), channelTypes.toSorted());
+  assert.deepEqual(dtoChannels.toSorted(), channelTypes.toSorted());
+
+  const openapiContracts = openapi
+    .match(/ApiRequestContractId:\n\s+type: string\n\s+enum: \[([^\]]+)\]/)?.[1]
+    .split(",")
+    .map((value) => value.trim());
+  const dtoContracts = patchTypes
+    .match(/export type ApiRequestContractId =([\s\S]*?);/)?.[1]
+    .match(/"[A-Z0-9_]+"/g)
+    .map((value) => value.slice(1, -1));
+  assert.deepEqual(openapiContracts, dtoContracts);
+  assert.match(openapi, /version: 1\.0\.0-r10\.8/);
+  assert.match(openapi, /const: CLIPROXYAPI[\s\S]*DeploymentRootConfig/);
 });
 
 function multiApiDefinition() {

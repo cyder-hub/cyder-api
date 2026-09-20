@@ -623,6 +623,76 @@ mod tests {
     }
 
     #[test]
+    fn cliproxyapi_native_images_and_hosted_tool_require_explicit_capability_owner_and_acl() {
+        let mut catalog = catalog();
+        let gemini_api = ChannelApiIdentity {
+            channel_type: ChannelType::Cliproxyapi,
+            api_id: ChannelApiId::GenerateContent,
+        };
+        let responses_api = ChannelApiIdentity {
+            channel_type: ChannelType::Cliproxyapi,
+            api_id: ChannelApiId::Responses,
+        };
+        catalog.providers[0].enabled_apis = [gemini_api, responses_api].into();
+
+        let native = CapabilityExecutionRequest {
+            requested: RequestedCapabilityModel::Direct {
+                provider_key: "p".into(),
+                public_name: "main".into(),
+            },
+            operation: RequestOperation::Conversation,
+            api: gemini_api,
+            hosted_image_tool: HostedImageToolRequest::None,
+            image_output_intent: true,
+            allowed_physical_model_ids: [10].into(),
+            allowed_logical_model_ids: BTreeSet::new(),
+        };
+        assert!(catalog.plan(&native).unwrap().requires_image_resources);
+        catalog.models[0].current.capabilities =
+            ModelCapabilitySet::from_array([ModelCapability::Conversation]);
+        assert_eq!(
+            catalog.plan(&native),
+            Err(CapabilityPlanningError::CapabilityUnavailable)
+        );
+
+        catalog.models[0].current.capabilities = ModelCapabilitySet::from_array([
+            ModelCapability::Conversation,
+            ModelCapability::ConversationImageOutput,
+        ]);
+        let hosted = CapabilityExecutionRequest {
+            api: responses_api,
+            hosted_image_tool: HostedImageToolRequest::Default,
+            image_output_intent: false,
+            allowed_physical_model_ids: [10, 20].into(),
+            ..native.clone()
+        };
+        let plan = catalog.plan(&hosted).unwrap();
+        let tool = plan.hosted_image_tool.unwrap();
+        assert_eq!(
+            (tool.provider_id, tool.model_id, tool.model_version_id),
+            (1, 20, 120)
+        );
+        assert_eq!(tool.upstream_model_name, "upstream-tool");
+
+        let mut denied = hosted.clone();
+        denied.allowed_physical_model_ids.remove(&20);
+        assert_eq!(
+            catalog.plan(&denied),
+            Err(CapabilityPlanningError::AccessDenied)
+        );
+        catalog.models[0].current.default_image_tool_model_id = Some(30);
+        assert_eq!(
+            catalog.plan(&hosted),
+            Err(CapabilityPlanningError::HostedToolUnavailable)
+        );
+        catalog.models[0].current.default_image_tool_model_id = None;
+        assert_eq!(
+            catalog.plan(&hosted),
+            Err(CapabilityPlanningError::HostedToolUnavailable)
+        );
+    }
+
+    #[test]
     fn directory_and_planner_use_api_operation_sets_and_follow_target_changes() {
         let mut catalog = catalog();
         let api = ChannelApiIdentity {

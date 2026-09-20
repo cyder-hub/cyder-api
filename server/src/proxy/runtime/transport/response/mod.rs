@@ -69,6 +69,8 @@ pub(super) fn process_success_response_body_for_channel_api(
         channel_api.channel_type,
         cyder_domain::channel::ChannelType::Deepseek
             | cyder_domain::channel::ChannelType::Clinepass
+            | cyder_domain::channel::ChannelType::Cliproxyapi
+            | cyder_domain::channel::ChannelType::Siliconflow
     ) {
         let protocol = cyder_transform::wire_usage::WireUsageProfile::for_channel_api(channel_api)
             .expect("materialized generation API has a validated usage profile")

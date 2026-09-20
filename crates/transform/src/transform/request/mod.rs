@@ -55,10 +55,12 @@ fn require_non_empty_string(
 mod anthropic;
 mod assessment;
 mod clinepass;
+mod cliproxyapi;
 mod controls;
 mod deepseek;
 mod openai;
 mod responses;
+mod siliconflow;
 mod transform;
 mod validation;
 

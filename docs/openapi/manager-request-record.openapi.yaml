@@ -36,7 +36,7 @@ paths:
         - { name: api_key_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: provider_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
-        - { name: channel_type, in: query, schema: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE] } }
+        - { name: channel_type, in: query, schema: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE] } }
         - { name: api_id, in: query, schema: { type: string, enum: [responses, chat_completions, images_generations, images_edits, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank] } }
         - { name: provider_credential_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
         - { name: logical_model_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }

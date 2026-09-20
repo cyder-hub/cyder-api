@@ -1637,6 +1637,8 @@
         "REMAINING_PRIORITY": "剩余入口的声明优先级",
         "DEEPSEEK": "DeepSeek",
         "CLINEPASS": "Cline Pass",
+        "CLIPROXYAPI": "CLIProxyAPI",
+        "SILICONFLOW": "硅基流动",
         "embeddings": "Embeddings",
         "messages": "Messages",
         "generate_content": "Generate Content",
@@ -2947,7 +2949,8 @@
       "GEMINI_GENERATE_CONTENT": "Gemini GenerateContent",
       "GEMINI_COUNT_TOKENS": "Gemini CountTokens",
       "OPENAI_EMBEDDINGS": "OpenAI Embeddings",
-      "COMPATIBLE_RERANK": "兼容 Rerank"
+      "COMPATIBLE_RERANK": "兼容 Rerank",
+      "SILICONFLOW_IMAGES": "硅基流动图片"
     },
     "applicability": {
       "APPLICABLE": "适用",
@@ -3479,6 +3482,8 @@
       "typePlaceholder": "选择渠道类型",
       "apiRoot": "API 根地址",
       "apiRootPlaceholder": "https://gateway.example/v1",
+      "deploymentRoot": "部署根地址",
+      "deploymentRootHelp": "填写 CLIProxyAPI 部署根地址，不要以 /v1 或 /v1beta 结尾；Cyder 会追加所选 API 路径。",
       "knownRootHelp": "留空使用服务端定义的官方根地址；覆盖值只替换该根地址。",
       "compatibleRootHelp": "填写完整兼容根地址，并包含 /v1 等 API 前缀。",
       "project": "Google Cloud 项目",
@@ -3498,6 +3503,9 @@
       "credentialsIncompatible": "{count} 个凭证需改用目标形态",
       "clearedFields": "不会沿用的连接字段：{fields}",
       "notExecutable": "在目标渠道不可执行",
+      "patchImpacts": "{count} 个 Patch Variant 的适用性发生变化",
+      "patchApiDisabled": "目标 API 已禁用",
+      "patchPreserved": "Patch 版本保持不变；不适用的 Variant 会转为休眠，且不会被翻译。",
       "fields": {
         "BASE_URL": "API 根地址",
         "PROJECT": "项目",
@@ -3517,11 +3525,15 @@
         "ANTHROPIC_COMPATIBLE": "Anthropic 兼容",
         "GEMINI_COMPATIBLE": "Gemini 兼容",
         "DEEPSEEK": "DeepSeek",
-        "CLINEPASS": "Cline Pass"
+        "CLINEPASS": "Cline Pass",
+        "CLIPROXYAPI": "CLIProxyAPI",
+        "SILICONFLOW": "硅基流动"
       },
       "apis": {
         "responses": "Responses",
         "chat_completions": "Chat Completions",
+        "images_generations": "图片生成",
+        "images_edits": "图片编辑",
         "embeddings": "Embeddings",
         "messages": "Messages",
         "generate_content": "Generate Content",
@@ -3533,6 +3545,8 @@
       "validation": {
         "BASE_URL_REQUIRED": "兼容 API 根地址为必填项。",
         "BASE_URL_INVALID": "API 根地址必须是完整 HTTP(S) URL，且不能包含凭据、查询或片段。",
+        "DEPLOYMENT_ROOT_REQUIRED": "CLIProxyAPI 部署根地址为必填项。",
+        "DEPLOYMENT_ROOT_VERSIONED": "部署根地址不能以 /v1 或 /v1beta 结尾；Cyder 会追加 API 版本。",
         "PROJECT_REQUIRED": "Google Cloud 项目为必填项。",
         "PROJECT_INVALID": "项目只能使用小写字母、数字和连字符，并以字母或数字开头结尾。",
         "LOCATION_REQUIRED": "Vertex 区域为必填项。",

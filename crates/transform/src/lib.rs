@@ -1,8 +1,10 @@
+pub mod cliproxyapi_images;
 mod context;
 pub mod gemini_images;
 pub mod images;
 pub mod images_bridge;
 pub mod responses_image_tool;
+pub mod siliconflow_images;
 mod sse;
 mod transform;
 pub mod wire_usage;
@@ -54,7 +56,7 @@ pub(crate) fn test_transform_context() -> TransformContext {
 }
 
 pub use transform::channel_usage::{
-    ChannelUsageError, observe_channel_generation_usage_bytes,
-    observe_channel_non_stream_generation_usage_bytes,
+    ChannelUsageError, observe_channel_generation_usage_bytes, observe_channel_images_usage_bytes,
+    observe_channel_non_stream_generation_usage_bytes, observe_channel_utility_usage_bytes,
 };
 pub use transform::input_images::materialized_channel_input_image_count;

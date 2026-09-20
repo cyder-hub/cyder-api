@@ -134,5 +134,6 @@ async fn enroll_manager(service: &ManagerAuthService, source: IpAddr, now: i64) 
 }
 
 mod bootstrap_login;
+mod migration_auth;
 mod session;
 mod totp_lifecycle;

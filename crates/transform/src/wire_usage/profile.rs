@@ -57,10 +57,19 @@ pub enum WireUsageProfile {
     DeepseekResponsesConversation,
     DeepseekMessagesConversation,
     ClinepassChatConversation,
+    CliproxyapiChatConversation,
+    CliproxyapiResponsesConversation,
+    CliproxyapiMessagesConversation,
+    CliproxyapiGeminiConversation,
+    SiliconflowChatConversation,
+    SiliconflowMessagesConversation,
+    SiliconflowEmbedding,
+    SiliconflowRerank,
+    SiliconflowImages,
 }
 
 impl WireUsageProfile {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 21] = [
         Self::OpenAiConversation,
         Self::OpenAiImages,
         Self::OpenAiEmbedding,
@@ -73,6 +82,15 @@ impl WireUsageProfile {
         Self::DeepseekResponsesConversation,
         Self::DeepseekMessagesConversation,
         Self::ClinepassChatConversation,
+        Self::CliproxyapiChatConversation,
+        Self::CliproxyapiResponsesConversation,
+        Self::CliproxyapiMessagesConversation,
+        Self::CliproxyapiGeminiConversation,
+        Self::SiliconflowChatConversation,
+        Self::SiliconflowMessagesConversation,
+        Self::SiliconflowEmbedding,
+        Self::SiliconflowRerank,
+        Self::SiliconflowImages,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -89,6 +107,15 @@ impl WireUsageProfile {
             Self::DeepseekResponsesConversation => "DEEPSEEK_RESPONSES_CONVERSATION",
             Self::DeepseekMessagesConversation => "DEEPSEEK_MESSAGES_CONVERSATION",
             Self::ClinepassChatConversation => "CLINEPASS_CHAT_CONVERSATION",
+            Self::CliproxyapiChatConversation => "CLIPROXYAPI_CHAT_CONVERSATION",
+            Self::CliproxyapiResponsesConversation => "CLIPROXYAPI_RESPONSES_CONVERSATION",
+            Self::CliproxyapiMessagesConversation => "CLIPROXYAPI_MESSAGES_CONVERSATION",
+            Self::CliproxyapiGeminiConversation => "CLIPROXYAPI_GEMINI_CONVERSATION",
+            Self::SiliconflowChatConversation => "SILICONFLOW_CHAT_CONVERSATION",
+            Self::SiliconflowMessagesConversation => "SILICONFLOW_MESSAGES_CONVERSATION",
+            Self::SiliconflowEmbedding => "SILICONFLOW_EMBEDDING",
+            Self::SiliconflowRerank => "SILICONFLOW_RERANK",
+            Self::SiliconflowImages => "SILICONFLOW_IMAGES",
         }
     }
 
@@ -102,6 +129,32 @@ impl WireUsageProfile {
                 })?;
         if channel_api.channel_type == ChannelType::Clinepass {
             return Ok(Self::ClinepassChatConversation);
+        }
+        if channel_api.channel_type == ChannelType::Cliproxyapi {
+            return match channel_api.api_id {
+                ChannelApiId::ChatCompletions => Ok(Self::CliproxyapiChatConversation),
+                ChannelApiId::Responses => Ok(Self::CliproxyapiResponsesConversation),
+                ChannelApiId::Messages => Ok(Self::CliproxyapiMessagesConversation),
+                ChannelApiId::GenerateContent => Ok(Self::CliproxyapiGeminiConversation),
+                ChannelApiId::ImagesGenerations | ChannelApiId::ImagesEdits => {
+                    Ok(Self::OpenAiImages)
+                }
+                _ => Err(WireProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                }),
+            };
+        }
+        if channel_api.channel_type == ChannelType::Siliconflow {
+            return match channel_api.api_id {
+                ChannelApiId::ChatCompletions => Ok(Self::SiliconflowChatConversation),
+                ChannelApiId::Messages => Ok(Self::SiliconflowMessagesConversation),
+                ChannelApiId::Embeddings => Ok(Self::SiliconflowEmbedding),
+                ChannelApiId::Rerank => Ok(Self::SiliconflowRerank),
+                ChannelApiId::ImagesGenerations => Ok(Self::SiliconflowImages),
+                _ => Err(WireProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                }),
+            };
         }
         if channel_api.channel_type == ChannelType::Deepseek {
             return match channel_api.api_id {
@@ -168,14 +221,22 @@ impl WireUsageProfile {
             | Self::OpenAiEmbedding
             | Self::OpenAiRerank
             | Self::DeepseekChatConversation
-            | Self::ClinepassChatConversation => UpstreamProtocol::Openai,
-            Self::ResponsesConversation | Self::DeepseekResponsesConversation => {
-                UpstreamProtocol::Responses
-            }
-            Self::AnthropicConversation | Self::DeepseekMessagesConversation => {
-                UpstreamProtocol::Anthropic
-            }
-            Self::GeminiConversation | Self::GeminiCountTokens => UpstreamProtocol::Gemini,
+            | Self::ClinepassChatConversation
+            | Self::CliproxyapiChatConversation
+            | Self::SiliconflowChatConversation
+            | Self::SiliconflowEmbedding
+            | Self::SiliconflowRerank
+            | Self::SiliconflowImages => UpstreamProtocol::Openai,
+            Self::ResponsesConversation
+            | Self::DeepseekResponsesConversation
+            | Self::CliproxyapiResponsesConversation => UpstreamProtocol::Responses,
+            Self::AnthropicConversation
+            | Self::DeepseekMessagesConversation
+            | Self::CliproxyapiMessagesConversation
+            | Self::SiliconflowMessagesConversation => UpstreamProtocol::Anthropic,
+            Self::GeminiConversation
+            | Self::GeminiCountTokens
+            | Self::CliproxyapiGeminiConversation => UpstreamProtocol::Gemini,
         }
     }
 
@@ -188,10 +249,16 @@ impl WireUsageProfile {
             | Self::DeepseekChatConversation
             | Self::DeepseekResponsesConversation
             | Self::DeepseekMessagesConversation
-            | Self::ClinepassChatConversation => WireUsageOperation::Conversation,
-            Self::OpenAiEmbedding => WireUsageOperation::Embedding,
-            Self::OpenAiImages => WireUsageOperation::Images,
-            Self::OpenAiRerank => WireUsageOperation::Rerank,
+            | Self::ClinepassChatConversation
+            | Self::CliproxyapiChatConversation
+            | Self::CliproxyapiResponsesConversation
+            | Self::CliproxyapiMessagesConversation
+            | Self::CliproxyapiGeminiConversation
+            | Self::SiliconflowChatConversation
+            | Self::SiliconflowMessagesConversation => WireUsageOperation::Conversation,
+            Self::OpenAiEmbedding | Self::SiliconflowEmbedding => WireUsageOperation::Embedding,
+            Self::OpenAiImages | Self::SiliconflowImages => WireUsageOperation::Images,
+            Self::OpenAiRerank | Self::SiliconflowRerank => WireUsageOperation::Rerank,
             Self::GeminiCountTokens => WireUsageOperation::CountTokens,
         }
     }
@@ -206,8 +273,15 @@ impl WireUsageProfile {
     pub const fn is_meter_applicable(self, meter: WireMeter) -> bool {
         match meter {
             WireMeter::RequestCount | WireMeter::ImageInputCount => true,
-            WireMeter::TokenUncachedInput => !matches!(self, Self::GeminiCountTokens),
-            WireMeter::TokenCacheWrite => matches!(self, Self::AnthropicConversation),
+            WireMeter::TokenUncachedInput => {
+                !matches!(self, Self::GeminiCountTokens | Self::SiliconflowImages)
+            }
+            WireMeter::TokenCacheWrite => matches!(
+                self,
+                Self::AnthropicConversation
+                    | Self::CliproxyapiMessagesConversation
+                    | Self::SiliconflowMessagesConversation
+            ),
             WireMeter::TokenCacheRead => matches!(
                 self,
                 Self::OpenAiConversation
@@ -219,6 +293,12 @@ impl WireUsageProfile {
                     | Self::ClinepassChatConversation
                     | Self::DeepseekResponsesConversation
                     | Self::DeepseekMessagesConversation
+                    | Self::CliproxyapiChatConversation
+                    | Self::CliproxyapiResponsesConversation
+                    | Self::CliproxyapiMessagesConversation
+                    | Self::CliproxyapiGeminiConversation
+                    | Self::SiliconflowChatConversation
+                    | Self::SiliconflowMessagesConversation
             ),
             WireMeter::TokenOutput => matches!(
                 self,
@@ -231,6 +311,12 @@ impl WireUsageProfile {
                     | Self::ClinepassChatConversation
                     | Self::DeepseekResponsesConversation
                     | Self::DeepseekMessagesConversation
+                    | Self::CliproxyapiChatConversation
+                    | Self::CliproxyapiResponsesConversation
+                    | Self::CliproxyapiMessagesConversation
+                    | Self::CliproxyapiGeminiConversation
+                    | Self::SiliconflowChatConversation
+                    | Self::SiliconflowMessagesConversation
             ),
             WireMeter::ImageOutputCount => matches!(
                 self,
@@ -239,6 +325,11 @@ impl WireUsageProfile {
                     | Self::ResponsesConversation
                     | Self::AnthropicConversation
                     | Self::GeminiConversation
+                    | Self::CliproxyapiChatConversation
+                    | Self::CliproxyapiResponsesConversation
+                    | Self::CliproxyapiMessagesConversation
+                    | Self::CliproxyapiGeminiConversation
+                    | Self::SiliconflowImages
             ),
         }
     }
@@ -253,9 +344,19 @@ impl WireUsageProfile {
                     | Self::DeepseekChatConversation
                     | Self::ClinepassChatConversation
                     | Self::DeepseekResponsesConversation
+                    | Self::CliproxyapiChatConversation
+                    | Self::CliproxyapiResponsesConversation
+                    | Self::CliproxyapiGeminiConversation
+                    | Self::SiliconflowChatConversation
             ),
             WireDetail::ImageInputTokens | WireDetail::ImageOutputTokens => {
-                matches!(self, Self::GeminiConversation | Self::OpenAiImages)
+                matches!(
+                    self,
+                    Self::GeminiConversation
+                        | Self::OpenAiImages
+                        | Self::CliproxyapiGeminiConversation
+                        | Self::SiliconflowImages
+                )
             }
         }
     }
@@ -434,5 +535,54 @@ mod tests {
         assert!(
             WireUsageProfile::GeminiConversation.is_detail_applicable(WireDetail::ImageInputTokens)
         );
+    }
+
+    #[test]
+    fn cliproxyapi_profiles_are_channel_owned_and_preserve_wire_specific_applicability() {
+        for (api_id, profile, protocol) in [
+            (
+                ChannelApiId::ChatCompletions,
+                WireUsageProfile::CliproxyapiChatConversation,
+                UpstreamProtocol::Openai,
+            ),
+            (
+                ChannelApiId::Responses,
+                WireUsageProfile::CliproxyapiResponsesConversation,
+                UpstreamProtocol::Responses,
+            ),
+            (
+                ChannelApiId::Messages,
+                WireUsageProfile::CliproxyapiMessagesConversation,
+                UpstreamProtocol::Anthropic,
+            ),
+            (
+                ChannelApiId::GenerateContent,
+                WireUsageProfile::CliproxyapiGeminiConversation,
+                UpstreamProtocol::Gemini,
+            ),
+        ] {
+            let identity = ChannelApiIdentity {
+                channel_type: ChannelType::Cliproxyapi,
+                api_id,
+            };
+            assert_eq!(
+                WireUsageProfile::for_channel_api(&identity).unwrap(),
+                profile
+            );
+            assert_eq!(profile.protocol(), protocol);
+            assert_ne!(
+                profile,
+                WireUsageProfile::for_request(protocol, RequestOperation::Conversation).unwrap()
+            );
+            assert_eq!(profile.operation(), WireUsageOperation::Conversation);
+            assert_eq!(
+                profile.is_meter_applicable(WireMeter::TokenCacheWrite),
+                api_id == ChannelApiId::Messages
+            );
+            assert_eq!(
+                profile.is_detail_applicable(WireDetail::ReasoningOutputTokens),
+                api_id != ChannelApiId::Messages
+            );
+        }
     }
 }

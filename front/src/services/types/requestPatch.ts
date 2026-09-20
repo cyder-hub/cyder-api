@@ -11,13 +11,15 @@ export type ApiRequestContractId =
   | "GEMINI_GENERATE_CONTENT"
   | "GEMINI_COUNT_TOKENS"
   | "OPENAI_EMBEDDINGS"
-  | "COMPATIBLE_RERANK";
+  | "COMPATIBLE_RERANK"
+  | "SILICONFLOW_IMAGES";
 
 export type PatchCapableRequestContract =
   | "CHAT_COMPLETIONS"
   | "RESPONSES"
   | "ANTHROPIC_MESSAGES"
-  | "GEMINI_GENERATE_CONTENT";
+  | "GEMINI_GENERATE_CONTENT"
+  | "SILICONFLOW_IMAGES";
 
 export type RequestPatchPlacement = "HEADER" | "QUERY" | "BODY";
 export type RequestPatchOperation = "SET" | "REMOVE";

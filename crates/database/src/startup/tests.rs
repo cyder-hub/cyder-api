@@ -26,16 +26,86 @@ const SQLITE_R103_BASELINE: &str =
     include_str!("../../migrations/sqlite_r102/2026-09-16-090000_r101_channel_baseline/up.sql");
 const SQLITE_R103_POLICY: &str =
     include_str!("../../migrations/sqlite_r102/2026-09-18-090000_r103_channel_policy/up.sql");
+const SQLITE_R102_IMAGE: &str =
+    include_str!("../../migrations/sqlite_r102/2026-09-19-090000_r102_image_capability/up.sql");
+const SQLITE_RATE_CARD_ROOT: &str =
+    include_str!("../../migrations/sqlite_r102/2026-09-20-090000_rate_card_root_binding/up.sql");
 const SQLITE_R103_AUTH_DATA: &str =
     include_str!("../../tests/fixtures/r10_migration/sqlite_auth_data.sql");
 const POSTGRES_R103_BASELINE: &str =
     include_str!("../../migrations/postgres_r102/2026-09-16-090000_r101_channel_baseline/up.sql");
 const POSTGRES_R103_POLICY: &str =
     include_str!("../../migrations/postgres_r102/2026-09-18-090000_r103_channel_policy/up.sql");
+const POSTGRES_R102_IMAGE: &str =
+    include_str!("../../migrations/postgres_r102/2026-09-19-090000_r102_image_capability/up.sql");
+const POSTGRES_RATE_CARD_ROOT: &str =
+    include_str!("../../migrations/postgres_r102/2026-09-20-090000_rate_card_root_binding/up.sql");
 const POSTGRES_R103_AUTH_DATA: &str =
     include_str!("../../tests/fixtures/r10_migration/postgres_auth_data.sql");
 const R101_MARKER: &str = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);INSERT INTO __diesel_schema_migrations(version) VALUES('20260916090000');";
 const R103_MARKER: &str = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);INSERT INTO __diesel_schema_migrations(version) VALUES('20260916090000'),('20260918090000');";
+const PRE_R106_R108_MARKER: &str = "CREATE TABLE __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);INSERT INTO __diesel_schema_migrations(version) VALUES('20260916090000'),('20260918090000'),('20260919090000'),('20260920090000');";
+
+const SQLITE_R106_R108_RETAINED_GRAPH: &str = r#"
+BEGIN;
+INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+VALUES(81001,81002,'retained-provider','Retained Provider',7,1000,2000);
+INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+VALUES(81002,81001,1,'Retained Provider',1,'QUEUE',1000,'OPENAI',2,'{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"responses","disabled_apis":[]}}');
+INSERT INTO provider_credential(id,provider_id,description,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,created_at,updated_at,credential_form)
+VALUES(81003,81001,'retained provider key','sk-retained','1003',X'0102',X'0304',1,'retained-fingerprint','retained-hmac',1,1000,1000,'API_KEY');
+INSERT INTO api_key(id,current_version_id,current_name,description,revision,created_at,updated_at)
+VALUES(82001,82002,'retained downstream key','retained',3,1000,2000);
+INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at)
+VALUES(82002,82001,1,'retained downstream key',1,'ALLOW',1000);
+INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at)
+VALUES(82003,82001,'retained-api-key-hash','cy-retained','2003',X'0506',X'0708',1,'retained-api-fingerprint',1000);
+INSERT INTO request_record(record_id,request_id,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
+VALUES(83001,'00000000-0000-4000-8000-000000008301',82001,82002,82003,'CONVERSATION','OPENAI','retained-model','PHYSICAL','BASE','SUCCESS','UPSTREAM','headers_committed',1000,1010,10,17,zeroblob(32),X'0101010101010101010101010101010101010101010101010101010101010101');
+INSERT INTO request_channel_api_snapshot(request_record_id,provider_id,provider_version_id,channel_type,api_id,request_contract,rules_version,selection_reason,provider_credential_id,credential_form,credential_key_prefix,credential_key_last4,actual_upstream_method,actual_upstream_url,actual_upstream_url_truncated,actual_upstream_url_original_bytes)
+VALUES(83001,81001,81002,'OPENAI','responses','RESPONSES',3,'CHANNEL_DEFAULT',81003,'API_KEY','sk-retained','1003','POST','https://retained.invalid/v1/responses',0,37);
+COMMIT;
+"#;
+
+const POSTGRES_R106_R108_RETAINED_GRAPH: &str = r#"
+BEGIN;
+INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+VALUES(81001,81002,'retained-provider','Retained Provider',7,1000,2000);
+INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+VALUES(81002,81001,1,'Retained Provider',TRUE,'QUEUE',1000,'OPENAI',2,'{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"responses","disabled_apis":[]}}');
+INSERT INTO provider_credential(id,provider_id,description,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,created_at,updated_at,credential_form)
+VALUES(81003,81001,'retained provider key','sk-retained','1003',decode('0102','hex'),decode('0304','hex'),1,'retained-fingerprint','retained-hmac',TRUE,1000,1000,'API_KEY');
+INSERT INTO api_key(id,current_version_id,current_name,description,revision,created_at,updated_at)
+VALUES(82001,82002,'retained downstream key','retained',3,1000,2000);
+INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at)
+VALUES(82002,82001,1,'retained downstream key',TRUE,'ALLOW',1000);
+INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at)
+VALUES(82003,82001,'retained-api-key-hash','cy-retained','2003',decode('0506','hex'),decode('0708','hex'),1,'retained-api-fingerprint',1000);
+INSERT INTO request_record(record_id,request_id,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
+VALUES(83001,'00000000-0000-4000-8000-000000008301',82001,82002,82003,'CONVERSATION','OPENAI','retained-model','PHYSICAL','BASE','SUCCESS','UPSTREAM','headers_committed',1000,1010,10,17,decode(repeat('00',32),'hex'),decode(repeat('01',32),'hex'));
+INSERT INTO request_channel_api_snapshot(request_record_id,provider_id,provider_version_id,channel_type,api_id,request_contract,rules_version,selection_reason,provider_credential_id,credential_form,credential_key_prefix,credential_key_last4,actual_upstream_method,actual_upstream_url,actual_upstream_url_truncated,actual_upstream_url_original_bytes)
+VALUES(83001,81001,81002,'OPENAI','responses','RESPONSES',3,'CHANNEL_DEFAULT',81003,'API_KEY','sk-retained','1003','POST','https://retained.invalid/v1/responses',FALSE,37);
+COMMIT;
+"#;
+
+fn install_postgres_pre_r106_r108(db_url: &str) -> PgConnection {
+    let mut fixture = PgConnection::establish(db_url).expect("PostgreSQL fixture should connect");
+    fixture
+        .batch_execute("DROP SCHEMA public CASCADE;CREATE SCHEMA public;")
+        .expect("PostgreSQL fixture schema should reset");
+    for sql in [
+        POSTGRES_R103_BASELINE,
+        POSTGRES_R103_POLICY,
+        POSTGRES_R102_IMAGE,
+        POSTGRES_RATE_CARD_ROOT,
+        PRE_R106_R108_MARKER,
+    ] {
+        fixture
+            .batch_execute(sql)
+            .expect("PostgreSQL current-prefix fixture should install");
+    }
+    fixture
+}
 const SQLITE_R103_RETAINED_GRAPH: &str = r#"
 BEGIN;
 INSERT INTO provider_credential(
@@ -342,7 +412,7 @@ fn sqlite_startup_upgrades_r103_prefix_and_preserves_complete_authentication_sta
             .get_result::<IntegerValue>(&mut upgraded)
             .unwrap()
             .value,
-        4
+        5
     );
     assert_eq!(
         diesel::sql_query(
@@ -390,7 +460,7 @@ fn sqlite_startup_applies_r103_and_r102_increments_from_r101() {
             .get_result::<IntegerValue>(&mut upgraded)
             .unwrap()
             .value,
-        4
+        5
     );
     assert_eq!(
         diesel::sql_query("SELECT COUNT(*) AS value FROM api_key")
@@ -489,6 +559,276 @@ fn sqlite_r103_upgrade_rolls_back_schema_and_data_when_retained_state_is_invalid
 }
 
 #[test]
+fn sqlite_r106_r108_increment_preserves_current_rows_and_accepts_new_identities() {
+    let temp_dir = tempfile::tempdir().expect("R10.6/R10.8 upgrade temp dir should create");
+    let path = temp_dir.path().join("r106-r108.sqlite");
+    let db_url = path.to_str().expect("sqlite path should be UTF-8");
+    let mut fixture = SqliteConnection::establish(db_url).expect("fixture should connect");
+    fixture.batch_execute("PRAGMA foreign_keys=OFF;").unwrap();
+    for sql in [
+        SQLITE_R103_BASELINE,
+        SQLITE_R103_POLICY,
+        SQLITE_R102_IMAGE,
+        SQLITE_RATE_CARD_ROOT,
+        PRE_R106_R108_MARKER,
+        SQLITE_R106_R108_RETAINED_GRAPH,
+    ] {
+        fixture
+            .batch_execute(sql)
+            .expect("current-prefix fixture should install");
+    }
+    drop(fixture);
+
+    drop(
+        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+            .expect("current prefix should apply the channel increment"),
+    );
+    let mut upgraded = SqliteConnection::establish(db_url).expect("upgraded fixture should open");
+    for (sql, expected) in [
+        (
+            "SELECT channel_type||'|'||config_json AS value FROM provider_version WHERE id=81002",
+            "OPENAI|{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"responses\",\"disabled_apis\":[]}}",
+        ),
+        (
+            "SELECT api_key_hash AS value FROM api_key_credential WHERE id=82003",
+            "retained-api-key-hash",
+        ),
+        (
+            "SELECT rules_version||'|'||actual_upstream_url AS value FROM request_channel_api_snapshot WHERE request_record_id=83001",
+            "3|https://retained.invalid/v1/responses",
+        ),
+    ] {
+        assert_eq!(
+            diesel::sql_query(sql)
+                .get_result::<TextValue>(&mut upgraded)
+                .unwrap()
+                .value,
+            expected
+        );
+    }
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        5
+    );
+    upgraded
+        .batch_execute(
+            "BEGIN;
+             INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+             VALUES(84001,84002,'cli-provider','CLI Provider',0,3000,3000);
+             INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+             VALUES(84002,84001,1,'CLI Provider',1,'QUEUE',3000,'CLIPROXYAPI',2,'{\"base_url\":\"https://gateway.invalid/cli\",\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
+             COMMIT;",
+        )
+        .expect("new channel identity should satisfy the terminal schema");
+    upgraded
+        .batch_execute(
+            "INSERT INTO request_record(record_id,request_id,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
+             VALUES(83002,'00000000-0000-4000-8000-000000008302',82001,82002,82003,'CONVERSATION','OPENAI','retained-model','PHYSICAL','BASE','SUCCESS','UPSTREAM','headers_committed',2000,2010,10,17,zeroblob(32),X'0202020202020202020202020202020202020202020202020202020202020202');
+             INSERT INTO request_channel_api_snapshot(request_record_id,provider_id,provider_version_id,channel_type,api_id,request_contract,rules_version,selection_reason,provider_credential_id,credential_form,credential_key_prefix,credential_key_last4,actual_upstream_method,actual_upstream_url,actual_upstream_url_truncated,actual_upstream_url_original_bytes)
+             VALUES(83002,81001,81002,'OPENAI','responses','RESPONSES',4,'CHANNEL_DEFAULT',81003,'API_KEY','sk-retained','1003','POST','https://retained.invalid/v1/responses',0,37);",
+        )
+        .expect("new Rules V4 evidence should coexist with retained V3 evidence");
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM request_channel_api_snapshot WHERE rules_version IN (3,4)")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        2
+    );
+    drop(upgraded);
+    drop(
+        StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+            .expect("terminal schema should restart without replay"),
+    );
+}
+
+#[test]
+fn sqlite_r106_r108_increment_rolls_back_registration_schema_and_data_on_failure() {
+    let temp_dir = tempfile::tempdir().expect("rollback temp dir should create");
+    let path = temp_dir.path().join("r106-r108-invalid.sqlite");
+    let db_url = path.to_str().expect("sqlite path should be UTF-8");
+    let mut fixture = SqliteConnection::establish(db_url).expect("fixture should connect");
+    fixture.batch_execute("PRAGMA foreign_keys=OFF;").unwrap();
+    for sql in [
+        SQLITE_R103_BASELINE,
+        SQLITE_R103_POLICY,
+        SQLITE_R102_IMAGE,
+        SQLITE_RATE_CARD_ROOT,
+        PRE_R106_R108_MARKER,
+    ] {
+        fixture
+            .batch_execute(sql)
+            .expect("current-prefix fixture should install");
+    }
+    fixture
+        .batch_execute(
+            "PRAGMA ignore_check_constraints=ON;
+             BEGIN;
+             INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+             VALUES(85001,85002,'invalid-provider','Invalid Provider',0,1,1);
+             INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+             VALUES(85002,85001,1,'Invalid Provider',1,'QUEUE',1,'UNKNOWN_CHANNEL',2,'{}');
+             COMMIT;
+             PRAGMA ignore_check_constraints=OFF;",
+        )
+        .expect("invalid retained row should be injected only into the guarded fixture");
+    drop(fixture);
+
+    let error = StartupDatabaseConnection::establish(db_url, Duration::from_secs(5))
+        .err()
+        .expect("invalid retained row must fail the increment");
+    assert!(matches!(
+        error,
+        DatabaseInitError::Migration {
+            backend: "sqlite",
+            ..
+        }
+    ));
+    let mut rolled_back =
+        SqliteConnection::establish(db_url).expect("rolled-back source should reopen");
+    assert_eq!(
+        diesel::sql_query("SELECT channel_type AS value FROM provider_version WHERE id=85002")
+            .get_result::<TextValue>(&mut rolled_back)
+            .unwrap()
+            .value,
+        "UNKNOWN_CHANNEL"
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut rolled_back)
+            .unwrap()
+            .value,
+        4
+    );
+    assert_eq!(
+        diesel::sql_query(
+            "SELECT COUNT(*) AS value FROM sqlite_temp_master WHERE name LIKE 'r10608_keep_%'"
+        )
+        .get_result::<IntegerValue>(&mut rolled_back)
+        .unwrap()
+        .value,
+        0
+    );
+}
+
+#[test]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
+fn postgres_r106_r108_current_prefix_preserves_rows_and_rolls_back_failures() {
+    let db_url = std::env::var("CYDER_TEST_POSTGRES_URL")
+        .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PostgreSQL database");
+    let mut fixture = install_postgres_pre_r106_r108(&db_url);
+    fixture
+        .batch_execute(POSTGRES_R106_R108_RETAINED_GRAPH)
+        .expect("PostgreSQL retained graph should install");
+    drop(fixture);
+
+    drop(
+        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+            .expect("PostgreSQL current prefix should apply the channel increment"),
+    );
+    let mut upgraded = PgConnection::establish(&db_url).expect("upgraded PostgreSQL should open");
+    for (sql, expected) in [
+        (
+            "SELECT channel_type||'|'||config_json AS value FROM provider_version WHERE id=81002",
+            "OPENAI|{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"responses\",\"disabled_apis\":[]}}",
+        ),
+        (
+            "SELECT api_key_hash AS value FROM api_key_credential WHERE id=82003",
+            "retained-api-key-hash",
+        ),
+        (
+            "SELECT rules_version::text||'|'||actual_upstream_url AS value FROM request_channel_api_snapshot WHERE request_record_id=83001",
+            "3|https://retained.invalid/v1/responses",
+        ),
+    ] {
+        assert_eq!(
+            diesel::sql_query(sql)
+                .get_result::<TextValue>(&mut upgraded)
+                .unwrap()
+                .value,
+            expected
+        );
+    }
+    upgraded
+        .batch_execute(
+            "BEGIN;
+             INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+             VALUES(84001,84002,'sf-provider','SiliconFlow Provider',0,3000,3000);
+             INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+             VALUES(84002,84001,1,'SiliconFlow Provider',TRUE,'QUEUE',3000,'SILICONFLOW',2,'{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
+             INSERT INTO request_record(record_id,request_id,api_key_id,api_key_version_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
+             VALUES(83002,'00000000-0000-4000-8000-000000008302',82001,82002,82003,'CONVERSATION','OPENAI','retained-model','PHYSICAL','BASE','SUCCESS','UPSTREAM','headers_committed',2000,2010,10,17,decode(repeat('00',32),'hex'),decode(repeat('02',32),'hex'));
+             INSERT INTO request_channel_api_snapshot(request_record_id,provider_id,provider_version_id,channel_type,api_id,request_contract,rules_version,selection_reason,provider_credential_id,credential_form,credential_key_prefix,credential_key_last4,actual_upstream_method,actual_upstream_url,actual_upstream_url_truncated,actual_upstream_url_original_bytes)
+             VALUES(83002,81001,81002,'OPENAI','responses','RESPONSES',4,'CHANNEL_DEFAULT',81003,'API_KEY','sk-retained','1003','POST','https://retained.invalid/v1/responses',FALSE,37);
+             COMMIT;",
+        )
+        .expect("new channel and Rules V4 evidence should coexist with retained data");
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut upgraded)
+            .unwrap()
+            .value,
+        5
+    );
+    drop(upgraded);
+    drop(
+        StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+            .expect("terminal PostgreSQL schema should restart without replay"),
+    );
+
+    let mut invalid = install_postgres_pre_r106_r108(&db_url);
+    invalid
+        .batch_execute(
+            "ALTER TABLE provider_version DROP CONSTRAINT provider_version_channel_type_check;
+             ALTER TABLE provider_version ADD CONSTRAINT provider_version_channel_type_check
+               CHECK (channel_type IN ('OPENAI','ANTHROPIC','GEMINI','VERTEX_AI','OPENAI_COMPATIBLE','RESPONSES_COMPATIBLE','ANTHROPIC_COMPATIBLE','GEMINI_COMPATIBLE','DEEPSEEK','CLINEPASS')) NOT VALID;
+             BEGIN;
+             SET CONSTRAINTS ALL DEFERRED;
+             INSERT INTO provider(id,current_version_id,provider_key,current_name,revision,created_at,updated_at)
+             VALUES(85001,85002,'invalid-provider','Invalid Provider',0,1,1);
+             ALTER TABLE provider_version DROP CONSTRAINT provider_version_channel_type_check;
+             INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+             VALUES(85002,85001,1,'Invalid Provider',TRUE,'QUEUE',1,'UNKNOWN_CHANNEL',2,'{}');
+             ALTER TABLE provider_version ADD CONSTRAINT provider_version_channel_type_check
+               CHECK (channel_type IN ('OPENAI','ANTHROPIC','GEMINI','VERTEX_AI','OPENAI_COMPATIBLE','RESPONSES_COMPATIBLE','ANTHROPIC_COMPATIBLE','GEMINI_COMPATIBLE','DEEPSEEK','CLINEPASS')) NOT VALID;
+             COMMIT;",
+        )
+        .expect("guarded invalid PostgreSQL source fixture should install");
+    drop(invalid);
+    let error = StartupDatabaseConnection::establish(&db_url, Duration::from_secs(5))
+        .err()
+        .expect("invalid retained PostgreSQL row must fail the increment");
+    assert!(matches!(
+        error,
+        DatabaseInitError::Migration {
+            backend: "postgres",
+            ..
+        }
+    ));
+    let mut rolled_back = PgConnection::establish(&db_url).expect("rolled-back source should open");
+    assert_eq!(
+        diesel::sql_query("SELECT channel_type AS value FROM provider_version WHERE id=85002")
+            .get_result::<TextValue>(&mut rolled_back)
+            .unwrap()
+            .value,
+        "UNKNOWN_CHANNEL"
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM __diesel_schema_migrations")
+            .get_result::<IntegerValue>(&mut rolled_back)
+            .unwrap()
+            .value,
+        4
+    );
+    rolled_back
+        .batch_execute("DROP SCHEMA public CASCADE;CREATE SCHEMA public;")
+        .expect("PostgreSQL fixture schema should clean up");
+}
+
+#[test]
 #[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 fn postgres_startup_upgrades_r101_and_r103_prefixes_and_preserves_retained_state() {
     let db_url = std::env::var("CYDER_TEST_POSTGRES_URL")
@@ -575,7 +915,7 @@ fn postgres_startup_upgrades_r101_and_r103_prefixes_and_preserves_retained_state
                 .get_result::<IntegerValue>(&mut upgraded)
                 .unwrap()
                 .value,
-            3
+            5
         );
         drop(upgraded);
         drop(
@@ -664,7 +1004,7 @@ fn sqlite_startup_runs_the_registered_chain_without_catalog_fingerprinting() {
             .get_result::<IntegerValue>(&mut fixture)
             .unwrap()
             .value,
-        4
+        5
     );
     assert_eq!(
         diesel::sql_query("SELECT value FROM unrelated_data WHERE id=1")

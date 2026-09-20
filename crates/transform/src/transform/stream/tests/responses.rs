@@ -850,6 +850,67 @@ fn responses_native_media_output_event_fails_closed_cross_wire_without_payload_d
 }
 
 #[test]
+fn cliproxyapi_responses_native_image_events_pass_through_only_on_the_same_wire() {
+    use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
+
+    let mut transformer = StreamTransformer::new_for_channel_api(
+        &crate::test_transform_context(),
+        &ChannelApiIdentity {
+            channel_type: ChannelType::Cliproxyapi,
+            api_id: ChannelApiId::Responses,
+        },
+        DownstreamProtocol::Responses,
+        Some("public-model"),
+    )
+    .unwrap();
+    transformer
+        .transform_event(responses_event(
+            "response.created",
+            Some(1),
+            json!({"response":responses_response_value("in_progress", json!([]), Value::Null, None)}),
+        ))
+        .unwrap();
+    for event in [
+        responses_event(
+            "response.image_generation_call.partial_image",
+            Some(2),
+            json!({"item_id":"ig-1","output_index":1,"partial_image_b64":"preview"}),
+        ),
+        responses_event(
+            "response.image_generation_call.final_image",
+            Some(3),
+            json!({"item_id":"ig-1","output_index":0,"b64_json":"final"}),
+        ),
+    ] {
+        let output = transformer.transform_event(event.clone()).unwrap();
+        assert_eq!(output.value.events, vec![event]);
+        assert_eq!(
+            output.value.disposition,
+            StreamFrameDisposition::Passthrough
+        );
+    }
+    let completed = responses_event(
+        "response.completed",
+        Some(4),
+        json!({"response":responses_response_value(
+            "completed",
+            json!([{"type":"image_generation_call","id":"ig-1","status":"completed","result":"final"}]),
+            Value::Null,
+            None,
+        )}),
+    );
+    let output = transformer.transform_event(completed).unwrap();
+    assert_eq!(output.value.events.len(), 1);
+    let completed: Value = serde_json::from_str(&output.value.events[0].data).unwrap();
+    assert_eq!(completed["type"], "response.completed");
+    assert_eq!(completed["response"]["model"], "public-model");
+    assert_eq!(
+        transformer.source_termination(),
+        Some(SourceStreamTermination::Succeeded)
+    );
+}
+
+#[test]
 fn responses_stream_sequence_unknown_terminal_and_eof_contracts_fail_closed() {
     let invalid_sequence = json!({
         "type":"response.created",

@@ -1,0 +1,30 @@
+Content-Type: multipart/form-data; boundary=cyder-r10608-synthetic
+
+--cyder-r10608-synthetic
+Content-Disposition: form-data; name="model"
+
+account/image-model
+--cyder-r10608-synthetic
+Content-Disposition: form-data; name="prompt"
+
+synthetic edit
+--cyder-r10608-synthetic
+Content-Disposition: form-data; name="image[]"; filename="one.png"
+Content-Type: image/png
+
+synthetic-image-one
+--cyder-r10608-synthetic
+Content-Disposition: form-data; name="image[]"; filename="two.png"
+Content-Type: image/png
+
+synthetic-image-two
+--cyder-r10608-synthetic
+Content-Disposition: form-data; name="mask"; filename="mask.png"
+Content-Type: image/png
+
+synthetic-mask
+--cyder-r10608-synthetic
+Content-Disposition: form-data; name="opaque_text_extension"
+
+keep-native
+--cyder-r10608-synthetic--

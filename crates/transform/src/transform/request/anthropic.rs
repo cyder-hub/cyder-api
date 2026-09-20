@@ -297,9 +297,10 @@ pub(super) fn validate_final_anthropic_tool_choice(
     Ok(())
 }
 
-pub(super) fn validate_final_anthropic_reasoning_and_output(
+fn validate_final_anthropic_reasoning_and_output_profile(
     data: &Value,
     same_wire: bool,
+    siliconflow: bool,
 ) -> Result<(), FinalRequestValidationError> {
     let max_tokens = data
         .get("max_tokens")
@@ -315,7 +316,9 @@ pub(super) fn validate_final_anthropic_reasoning_and_output(
                 ));
             };
             let kind = thinking.get("type").and_then(Value::as_str);
-            if !matches!(kind, Some("adaptive" | "enabled" | "disabled")) {
+            if !matches!(kind, Some("adaptive" | "enabled" | "disabled"))
+                || siliconflow && kind == Some("adaptive")
+            {
                 return Err(invalid_anthropic_request(
                     "/thinking/type",
                     "must be adaptive, enabled, or disabled",
@@ -325,13 +328,21 @@ pub(super) fn validate_final_anthropic_reasoning_and_output(
                 .get("budget_tokens")
                 .filter(|value| !value.is_null());
             if kind == Some("enabled") {
-                if !budget
-                    .and_then(Value::as_u64)
-                    .is_some_and(|value| value >= 1024 && value < max_tokens)
-                {
+                let valid = if siliconflow {
+                    budget.and_then(Value::as_u64).is_some()
+                } else {
+                    budget
+                        .and_then(Value::as_u64)
+                        .is_some_and(|value| value >= 1024 && value < max_tokens)
+                };
+                if !valid {
                     return Err(invalid_anthropic_request(
                         "/thinking/budget_tokens",
-                        "enabled thinking requires a budget of at least 1024 tokens and less than max_tokens",
+                        if siliconflow {
+                            "enabled thinking requires a non-negative integer budget"
+                        } else {
+                            "enabled thinking requires a budget of at least 1024 tokens and less than max_tokens"
+                        },
                     ));
                 }
             } else if budget.is_some() {
@@ -624,6 +635,21 @@ pub(super) fn validate_final_anthropic_request(
     data: &Value,
     same_wire: bool,
 ) -> Result<(), FinalRequestValidationError> {
+    validate_final_anthropic_request_profile(data, same_wire, false)
+}
+
+pub(super) fn validate_final_siliconflow_messages_request(
+    data: &Value,
+    same_wire: bool,
+) -> Result<(), FinalRequestValidationError> {
+    validate_final_anthropic_request_profile(data, same_wire, true)
+}
+
+fn validate_final_anthropic_request_profile(
+    data: &Value,
+    same_wire: bool,
+    siliconflow: bool,
+) -> Result<(), FinalRequestValidationError> {
     require_non_empty_string(data, "/model", "model")?;
     let max_tokens = data.get("max_tokens").and_then(Value::as_u64);
     if !max_tokens.is_some_and(|value| value > 0 && value <= u32::MAX as u64) {
@@ -655,7 +681,12 @@ pub(super) fn validate_final_anthropic_request(
         ));
     }
     for (field, path, min, max) in [
-        ("temperature", "/temperature", 0.0, 1.0),
+        (
+            "temperature",
+            "/temperature",
+            0.0,
+            if siliconflow { 2.0 } else { 1.0 },
+        ),
         ("top_p", "/top_p", 0.0, 1.0),
     ] {
         if data.get(field).is_some_and(|value| {
@@ -672,9 +703,15 @@ pub(super) fn validate_final_anthropic_request(
     }
     if data.get("top_k").is_some_and(|value| {
         !value.is_null()
-            && !value
-                .as_u64()
-                .is_some_and(|value| value > 0 && value <= u32::MAX as u64)
+            && if siliconflow {
+                !value
+                    .as_f64()
+                    .is_some_and(|value| value.is_finite() && (0.0..=100.0).contains(&value))
+            } else {
+                !value
+                    .as_u64()
+                    .is_some_and(|value| value > 0 && value <= u32::MAX as u64)
+            }
     }) {
         return Err(invalid_anthropic_request(
             "/top_k",
@@ -694,5 +731,5 @@ pub(super) fn validate_final_anthropic_request(
     validate_final_anthropic_messages(data, same_wire)?;
     let (tool_names, has_tools) = validate_final_anthropic_tools(data, same_wire)?;
     validate_final_anthropic_tool_choice(data, &tool_names, has_tools)?;
-    validate_final_anthropic_reasoning_and_output(data, same_wire)
+    validate_final_anthropic_reasoning_and_output_profile(data, same_wire, siliconflow)
 }

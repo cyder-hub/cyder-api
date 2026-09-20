@@ -9,4 +9,4 @@
 mod r102_core;
 
 #[path = "direct_execution_regression/images/mod.rs"]
-mod images;
+pub(in crate::proxy) mod images;

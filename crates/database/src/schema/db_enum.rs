@@ -352,6 +352,8 @@ db_enum_mapping!(
         GeminiCompatible => "GEMINI_COMPATIBLE",
         Deepseek => "DEEPSEEK",
         Clinepass => "CLINEPASS",
+        Cliproxyapi => "CLIPROXYAPI",
+        Siliconflow => "SILICONFLOW",
     ]
 );
 db_enum_mapping!(

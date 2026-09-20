@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 struct StreamNativeUsageReducers {
     images: Option<cyder_transform::images::NativeImagesStreamReducer>,
+    cliproxyapi_images: Option<cyder_transform::cliproxyapi_images::CliproxyapiImagesStreamReducer>,
     gemini: Option<cyder_transform::gemini_images::GeminiNativeImageReducer>,
     hosted_tool: Option<cyder_transform::responses_image_tool::ResponsesImageToolReducer>,
     applied: bool,
@@ -12,7 +13,14 @@ impl StreamNativeUsageReducers {
     fn new(response_mode: ProxyResponseMode) -> Self {
         match response_mode {
             ProxyResponseMode::Images {
+                cliproxyapi: true, ..
+            } => Self {
+                cliproxyapi_images: Some(Default::default()),
+                ..Default::default()
+            },
+            ProxyResponseMode::Images {
                 bridge_to_gemini: false,
+                cliproxyapi: false,
                 ..
             } => Self {
                 images: Some(Default::default()),
@@ -36,6 +44,9 @@ impl StreamNativeUsageReducers {
             return;
         }
         if let Some(reducer) = self.images.as_mut() {
+            let _ = reducer.observe_json(event.data.as_bytes());
+        }
+        if let Some(reducer) = self.cliproxyapi_images.as_mut() {
             let _ = reducer.observe_json(event.data.as_bytes());
         }
         let parsed = serde_json::from_str::<serde_json::Value>(&event.data).ok();
@@ -72,11 +83,19 @@ impl StreamNativeUsageReducers {
         let evidence = evidence_context.lock().await.evidence.clone();
         let primary = evidence.usage_component_identity(1);
         let primary_spec = evidence.component_image_spec(1);
-        let primary_observation = match (self.images.as_ref(), self.gemini.as_ref(), primary) {
-            (Some(reducer), _, Some(identity)) => reducer
+        let primary_observation = match (
+            self.images.as_ref(),
+            self.cliproxyapi_images.as_ref(),
+            self.gemini.as_ref(),
+            primary,
+        ) {
+            (Some(reducer), _, _, Some(identity)) => reducer
                 .usage_observation(identity, primary_spec.as_ref())
                 .ok(),
-            (_, Some(reducer), Some(identity)) => reducer.usage_observation(identity).ok(),
+            (_, Some(reducer), _, Some(identity)) => reducer
+                .usage_observation(identity, primary_spec.as_ref())
+                .ok(),
+            (_, _, Some(reducer), Some(identity)) => reducer.usage_observation(identity).ok(),
             _ => None,
         };
         if let Some(observation) = primary_observation

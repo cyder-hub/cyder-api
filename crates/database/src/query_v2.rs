@@ -1132,11 +1132,11 @@ impl QueryV2Repository {
                 let row = diesel_async::RunQueryDsl::get_result::<DashboardPeriodUsageFactsRow>(
                     diesel::sql_query(r#"
                         SELECT COUNT(*) AS fact_count,
-                               SUM(CASE WHEN u.completeness='COMPLETE' THEN 1 ELSE 0 END) AS complete_count,
-                               SUM(CASE WHEN u.completeness='PARTIAL' THEN 1 ELSE 0 END) AS partial_count,
-                               SUM(CASE WHEN u.finality='NON_FINAL' THEN 1 ELSE 0 END) AS non_final_count,
+                               COALESCE(SUM(CASE WHEN u.completeness='COMPLETE' THEN 1 ELSE 0 END),0) AS complete_count,
+                               COALESCE(SUM(CASE WHEN u.completeness='PARTIAL' THEN 1 ELSE 0 END),0) AS partial_count,
+                               COALESCE(SUM(CASE WHEN u.finality='NON_FINAL' THEN 1 ELSE 0 END),0) AS non_final_count,
                                CAST(COALESCE(SUM(u.request_count),0) AS BIGINT) AS request_count_sum,
-                               SUM(CASE WHEN u.request_count IS NOT NULL THEN 1 ELSE 0 END) AS request_count_known
+                               COALESCE(SUM(CASE WHEN u.request_count IS NOT NULL THEN 1 ELSE 0 END),0) AS request_count_known
                           FROM request_record r
                           JOIN request_usage_fact u ON u.request_record_id=r.record_id
                          WHERE r.received_at >= $1 AND r.received_at < $2

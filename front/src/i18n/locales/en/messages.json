@@ -1637,6 +1637,8 @@
         "REMAINING_PRIORITY": "Declared priority among remaining APIs",
         "DEEPSEEK": "DeepSeek",
         "CLINEPASS": "Cline Pass",
+        "CLIPROXYAPI": "CLIProxyAPI",
+        "SILICONFLOW": "SiliconFlow",
         "embeddings": "Embeddings",
         "messages": "Messages",
         "generate_content": "Generate Content",
@@ -2947,7 +2949,8 @@
       "GEMINI_GENERATE_CONTENT": "Gemini GenerateContent",
       "GEMINI_COUNT_TOKENS": "Gemini CountTokens",
       "OPENAI_EMBEDDINGS": "OpenAI Embeddings",
-      "COMPATIBLE_RERANK": "Compatible Rerank"
+      "COMPATIBLE_RERANK": "Compatible Rerank",
+      "SILICONFLOW_IMAGES": "SiliconFlow Images"
     },
     "applicability": {
       "APPLICABLE": "Applicable",
@@ -3479,6 +3482,8 @@
       "typePlaceholder": "Select a channel type",
       "apiRoot": "API root",
       "apiRootPlaceholder": "https://gateway.example/v1",
+      "deploymentRoot": "Deployment root",
+      "deploymentRootHelp": "Enter the CLIProxyAPI deployment root without a trailing /v1 or /v1beta; Cyder appends the selected API path.",
       "knownRootHelp": "Leave empty to use the server-owned official root; an override replaces only that root.",
       "compatibleRootHelp": "Enter the complete compatibility root, including its API prefix such as /v1.",
       "project": "Google Cloud project",
@@ -3498,6 +3503,9 @@
       "credentialsIncompatible": "{count} credentials need the target form",
       "clearedFields": "Connection fields not carried forward: {fields}",
       "notExecutable": "Not executable on the target channel",
+      "patchImpacts": "{count} Patch variants change applicability",
+      "patchApiDisabled": "target API disabled",
+      "patchPreserved": "Patch versions remain unchanged; inapplicable variants become dormant and are not translated.",
       "fields": {
         "BASE_URL": "API root",
         "PROJECT": "project",
@@ -3517,11 +3525,15 @@
         "ANTHROPIC_COMPATIBLE": "Anthropic-compatible",
         "GEMINI_COMPATIBLE": "Gemini-compatible",
         "DEEPSEEK": "DeepSeek",
-        "CLINEPASS": "Cline Pass"
+        "CLINEPASS": "Cline Pass",
+        "CLIPROXYAPI": "CLIProxyAPI",
+        "SILICONFLOW": "SiliconFlow"
       },
       "apis": {
         "responses": "Responses",
         "chat_completions": "Chat Completions",
+        "images_generations": "Image Generations",
+        "images_edits": "Image Edits",
         "embeddings": "Embeddings",
         "messages": "Messages",
         "generate_content": "Generate Content",
@@ -3533,6 +3545,8 @@
       "validation": {
         "BASE_URL_REQUIRED": "A compatibility API root is required.",
         "BASE_URL_INVALID": "The API root must be a complete HTTP(S) URL without credentials, query, or fragment.",
+        "DEPLOYMENT_ROOT_REQUIRED": "A CLIProxyAPI deployment root is required.",
+        "DEPLOYMENT_ROOT_VERSIONED": "The deployment root must not end in /v1 or /v1beta; Cyder appends the API version.",
         "PROJECT_REQUIRED": "Google Cloud project is required.",
         "PROJECT_INVALID": "Project must be a lowercase resource segment using letters, digits, or hyphens.",
         "LOCATION_REQUIRED": "Vertex location is required.",

@@ -97,6 +97,12 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
             return Ok(());
         }
     }
+    if channel_api.channel_type == cyder_domain::channel::ChannelType::Cliproxyapi {
+        cliproxyapi::validate_target(data, api.request_contract)?;
+    }
+    if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow {
+        siliconflow::validate_target(data, api.request_contract)?;
+    }
     match upstream_protocol {
         UpstreamProtocol::Openai => {
             crate::transform::providers::openai::validate_openai_target_request(data, channel_api)
@@ -199,10 +205,19 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
             validate_final_responses_stateless_controls(data)?;
             Ok(())
         }
-        UpstreamProtocol::Anthropic => validate_final_anthropic_request(
-            data,
-            downstream_protocol == Some(DownstreamProtocol::Anthropic),
-        ),
+        UpstreamProtocol::Anthropic => {
+            if channel_api.channel_type == cyder_domain::channel::ChannelType::Siliconflow {
+                anthropic::validate_final_siliconflow_messages_request(
+                    data,
+                    downstream_protocol == Some(DownstreamProtocol::Anthropic),
+                )
+            } else {
+                validate_final_anthropic_request(
+                    data,
+                    downstream_protocol == Some(DownstreamProtocol::Anthropic),
+                )
+            }
+        }
         UpstreamProtocol::Gemini => {
             crate::transform::providers::gemini::validate_gemini_target_request(
                 data,

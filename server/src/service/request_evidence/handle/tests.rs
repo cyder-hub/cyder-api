@@ -81,3 +81,39 @@ async fn invalid_request_identity_is_rejected_before_a_terminal_owner_is_created
     let result = RequestEvidenceHandle::try_new(writer, start("not-a-request-id"));
     assert!(result.is_err());
 }
+
+#[test]
+fn cliproxyapi_cumulative_usage_snapshots_replace_increasing_values() {
+    for profile in [
+        WireUsageProfile::CliproxyapiChatConversation,
+        WireUsageProfile::CliproxyapiResponsesConversation,
+        WireUsageProfile::CliproxyapiMessagesConversation,
+        WireUsageProfile::CliproxyapiGeminiConversation,
+    ] {
+        let mut current = WireUsageObservation::dispatched(profile);
+        current
+            .observe_meter(
+                WireMeter::TokenOutput,
+                2,
+                WireEvidenceSource::ProviderReported,
+            )
+            .unwrap();
+        let mut observed = WireUsageObservation::dispatched(profile);
+        observed
+            .observe_meter(
+                WireMeter::TokenOutput,
+                5,
+                WireEvidenceSource::ProviderReported,
+            )
+            .unwrap();
+
+        merge_usage_observation(&mut current, &observed).unwrap();
+
+        assert_eq!(
+            current.meters().get(WireMeter::TokenOutput),
+            WireValue::known(5, WireEvidenceSource::ProviderReported).unwrap(),
+            "{profile:?}"
+        );
+        assert!(current.issues().is_empty(), "{profile:?}");
+    }
+}

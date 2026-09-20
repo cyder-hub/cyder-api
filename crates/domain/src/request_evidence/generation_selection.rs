@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::{
     channel::{
         CHANNEL_RULES_VERSION, ChannelApiId, ChannelRulesVersion, ChannelType,
-        FrozenChannelApiIdentity, GenerationApiPolicy,
+        FrozenChannelApiIdentity, GenerationApiPolicy, channel_rules_definition,
     },
     enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
 };
@@ -54,11 +54,12 @@ pub enum GenerationSelectionEvidenceError {
 impl TryFrom<FrozenGenerationApiPolicyInput> for FrozenGenerationApiPolicy {
     type Error = GenerationSelectionEvidenceError;
     fn try_from(input: FrozenGenerationApiPolicyInput) -> Result<Self, Self::Error> {
+        let rules = channel_rules_definition(input.channel_type, input.rules_version)
+            .map_err(|_| Self::Error::InvalidPolicySnapshot)?;
         if input.schema_version != GENERATION_API_POLICY_SNAPSHOT_VERSION
             || input.provider_id <= 0
             || input.provider_version_id <= 0
-            || input.rules_version != CHANNEL_RULES_VERSION
-            || input.policy.validate_for(input.channel_type).is_err()
+            || input.policy.validate_for_rules(&rules).is_err()
         {
             return Err(Self::Error::InvalidPolicySnapshot);
         }
@@ -100,6 +101,9 @@ impl FrozenGenerationApiPolicy {
     }
     pub const fn channel_type(&self) -> ChannelType {
         self.channel_type
+    }
+    pub const fn rules_version(&self) -> ChannelRulesVersion {
+        self.rules_version
     }
     pub fn validate_target(
         &self,
@@ -351,7 +355,14 @@ fn select_generation_candidates(
     candidates: &mut [GenerationCandidateEvidence],
 ) -> Result<(ChannelApiId, GenerationSelectionReason), GenerationSelectionEvidenceError> {
     let channel = policy.channel_type();
-    let priority = channel.generation_api_priority();
+    let rules = channel_rules_definition(channel, policy.rules_version())
+        .map_err(|_| GenerationSelectionEvidenceError::InvalidPolicySnapshot)?;
+    let priority = rules
+        .apis()
+        .iter()
+        .filter(|api| api.operations.contains(&RequestOperation::Conversation))
+        .map(|api| api.api_id)
+        .collect::<Vec<_>>();
     if candidates.len() != priority.len() {
         return Err(GenerationSelectionEvidenceError::InvalidCandidates);
     }
@@ -385,7 +396,6 @@ fn select_generation_candidates(
             _ => None,
         })
         .collect::<Vec<_>>();
-    let definition = channel.definition();
     let desired = match downstream_protocol {
         DownstreamProtocol::Openai => UpstreamProtocol::Openai,
         DownstreamProtocol::Responses => UpstreamProtocol::Responses,
@@ -393,7 +403,7 @@ fn select_generation_candidates(
         DownstreamProtocol::Gemini => UpstreamProtocol::Gemini,
     };
     let protocol_match = eligible.iter().find(|(api, _)| {
-        definition
+        rules
             .api(*api)
             .is_ok_and(|definition| definition.request_contract.wire_protocol() == desired)
     });
@@ -575,6 +585,70 @@ mod tests {
             blocked_protocol.selection_reason(),
             GenerationSelectionReason::InstanceDefault
         );
+    }
+
+    #[test]
+    fn retained_v3_policy_and_selection_use_the_frozen_registry() {
+        let policy = FrozenGenerationApiPolicy::try_from(FrozenGenerationApiPolicyInput {
+            schema_version: GENERATION_API_POLICY_SNAPSHOT_VERSION,
+            provider_id: 1,
+            provider_version_id: 11,
+            channel_type: C::Openai,
+            rules_version: ChannelRulesVersion(3),
+            policy: GenerationApiPolicy::historical_initial(I::Responses),
+        })
+        .unwrap();
+        let proof = FrozenGenerationSelection::try_new(
+            policy.clone(),
+            2,
+            22,
+            DownstreamProtocol::Openai,
+            vec![
+                eligible(I::Responses, L::Lossless),
+                eligible(I::ChatCompletions, L::ControlledMinor),
+            ],
+        )
+        .unwrap();
+        assert_eq!(proof.policy().rules_version(), ChannelRulesVersion(3));
+        assert_eq!(proof.selected_api(), I::ChatCompletions);
+
+        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
+            provider_id: 1,
+            provider_version_id: 11,
+            model_id: 2,
+            model_version_id: 22,
+            api: ChannelApiIdentity {
+                channel_type: C::Openai,
+                api_id: I::ChatCompletions,
+            },
+            request_contract: ApiRequestContractId::ChatCompletions,
+            rules_version: ChannelRulesVersion(3),
+        })
+        .unwrap();
+        proof
+            .validate_target(
+                identity,
+                DownstreamProtocol::Openai,
+                GenerationSelectionReason::ProtocolMatch,
+            )
+            .unwrap();
+        let snapshot = crate::request_evidence::SelectedChannelApiSnapshot::try_new_current(
+            identity,
+            crate::request_evidence::ChannelApiSelectionReason::ProtocolMatch,
+            None,
+            None,
+            policy,
+            Some(proof),
+        )
+        .unwrap();
+        let detail = crate::request_evidence::diagnostic::ChannelApiSelectedDetailV3::capture(
+            &snapshot,
+            DownstreamProtocol::Openai,
+        )
+        .unwrap();
+        crate::request_evidence::diagnostic::DiagnosticDetailV5::ChannelApiSelected(detail)
+            .validate()
+            .unwrap();
     }
 
     #[test]

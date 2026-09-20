@@ -142,6 +142,32 @@ fn anthropic_sse_payload_type(raw: &str) -> Option<&str> {
     }
 }
 
+fn cliproxyapi_responses_image_event(raw: &str) -> Option<bool> {
+    let value = serde_json::from_str::<Value>(raw).ok()?;
+    let event_type = value.get("type").and_then(Value::as_str)?;
+    if event_type.starts_with("response.image_generation_call.") {
+        return Some(false);
+    }
+    let terminal = matches!(
+        event_type,
+        "response.completed" | "response.incomplete" | "response.failed" | "response.error"
+    );
+    if terminal
+        && value
+            .pointer("/response/output")
+            .and_then(Value::as_array)
+            .is_some_and(|output| {
+                output.iter().any(|item| {
+                    item.get("type").and_then(Value::as_str) == Some("image_generation_call")
+                })
+            })
+    {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceStreamTermination {
     Succeeded,
@@ -1120,6 +1146,22 @@ impl StreamTransformer {
                     object.remove("usage");
                 }
             }
+            if self.usage_reducer.declared_channel_profile()
+                == Some(crate::wire_usage::WireUsageProfile::SiliconflowChatConversation)
+            {
+                // SiliconFlow Chat chunks may omit envelope metadata. The
+                // source codec receives only these scratch values; the original
+                // same-wire event remains byte-for-byte available downstream.
+                root.entry("created")
+                    .or_insert_with(|| Value::Number(0.into()));
+                root.entry("model").or_insert_with(|| {
+                    Value::String(
+                        self.public_model_identity
+                            .clone()
+                            .unwrap_or_else(|| "unknown".into()),
+                    )
+                });
+            }
         }
         let scratch = serde_json::to_string(&body).expect("JSON Value serialization");
         let mut decoded =
@@ -1327,6 +1369,35 @@ impl StreamTransformer {
                 | (UpstreamProtocol::Anthropic, DownstreamProtocol::Anthropic)
                 | (UpstreamProtocol::Gemini, DownstreamProtocol::Gemini)
         ) {
+            if self.usage_reducer.declared_channel_profile()
+                == Some(crate::wire_usage::WireUsageProfile::CliproxyapiResponsesConversation)
+                && let Some(terminal) = cliproxyapi_responses_image_event(&event.data)
+            {
+                if terminal && self.observe_degraded_responses_core(&event.data).is_err() {
+                    return Err(transform_failure(
+                        TransformFailureOrigin::UpstreamPayload,
+                        TransformPhase::StreamDecode,
+                        TransformSemanticUnit::ResponsesUnknownItem,
+                        TransformReasonCode::InvalidProtocolShape,
+                        None,
+                    ));
+                }
+                self.last_meaningful_output_observed = true;
+                let public_event =
+                    crate::transform::public_identity::apply_to_same_wire_stream_event(
+                        event,
+                        self.downstream_protocol,
+                        self.public_model_identity.as_deref(),
+                    );
+                return Ok(transform_success(
+                    vec![public_event],
+                    TransformPhase::StreamDecode,
+                    TransformSemanticUnit::StreamFrame,
+                    TransformOutcomeKind::Passthrough,
+                    TransformAction::PassThrough,
+                    TransformReasonCode::SameWirePassthrough,
+                ));
+            }
             // Best effort to update session state from passthrough events (e.g. usage info)
             // is transactional as an observation: a rejected DTO must not retain
             // partially inferred lifecycle state, while the original frame remains

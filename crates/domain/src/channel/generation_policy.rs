@@ -150,6 +150,51 @@ impl GenerationApiPolicy {
             .map_or(Ok(()), Err)
     }
 
+    pub(crate) fn validate_for_rules(
+        &self,
+        rules: &super::ChannelRulesDefinition,
+    ) -> Result<(), GenerationApiPolicyError> {
+        let is_generation = |api: ChannelApiId| {
+            rules.api(api).is_ok_and(|definition| {
+                definition
+                    .operations
+                    .contains(&RequestOperation::Conversation)
+            })
+        };
+        if rules.api(self.default_api).is_err() {
+            return Err(GenerationApiPolicyError::UnknownApi {
+                api: self.default_api,
+            });
+        }
+        if !is_generation(self.default_api) {
+            return Err(GenerationApiPolicyError::UtilityApi {
+                api: self.default_api,
+            });
+        }
+        for &api in &self.disabled_apis {
+            if rules.api(api).is_err() {
+                return Err(GenerationApiPolicyError::UnknownApi { api });
+            }
+            if !is_generation(api) {
+                return Err(GenerationApiPolicyError::UtilityApi { api });
+            }
+        }
+        if self.disabled_apis.contains(&self.default_api) {
+            return Err(GenerationApiPolicyError::DefaultDisabled {
+                api: self.default_api,
+            });
+        }
+        if rules
+            .apis()
+            .iter()
+            .filter(|api| api.operations.contains(&RequestOperation::Conversation))
+            .all(|api| self.disabled_apis.contains(&api.api_id))
+        {
+            return Err(GenerationApiPolicyError::AllDisabled);
+        }
+        Ok(())
+    }
+
     /// Preserve by request contract, including differently named Chat API IDs.
     /// The preview intentionally retains default/disabled conflicts; saving it
     /// requires explicit administrator correction and normal validation.
@@ -210,6 +255,13 @@ impl ChannelType {
             Self::OpenaiCompatible | Self::Clinepass => &[I::ChatCompletions],
             Self::ResponsesCompatible => &[I::Responses],
             Self::Deepseek => &[I::ChatCompletions, I::Responses, I::Messages],
+            Self::Cliproxyapi => &[
+                I::ChatCompletions,
+                I::Responses,
+                I::Messages,
+                I::GenerateContent,
+            ],
+            Self::Siliconflow => &[I::ChatCompletions, I::Messages],
         }
     }
 }

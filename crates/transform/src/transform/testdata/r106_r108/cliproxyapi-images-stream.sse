@@ -1,0 +1,6 @@
+event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"cHJldmlldy1ub3QtZmluYWw="}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","b64_json":"ZmluYWwtaW1hZ2U=","usage":{"images":1,"image_tokens":240}}
+

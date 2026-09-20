@@ -148,7 +148,9 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
             "\"ANTHROPIC_COMPATIBLE\"",
             "\"GEMINI_COMPATIBLE\"",
             "\"DEEPSEEK\"",
-            "\"CLINEPASS\""
+            "\"CLINEPASS\"",
+            "\"CLIPROXYAPI\"",
+            "\"SILICONFLOW\""
         ]
     );
     let expected = [
@@ -160,6 +162,8 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
         ChannelApiId::Responses,
         ChannelApiId::Messages,
         ChannelApiId::GenerateContent,
+        ChannelApiId::ChatCompletions,
+        ChannelApiId::ChatCompletions,
         ChannelApiId::ChatCompletions,
         ChannelApiId::ChatCompletions,
     ];
@@ -260,6 +264,27 @@ fn api_names_and_full_initial_operation_matrix_are_frozen() {
         (
             ChannelType::Clinepass,
             vec![("chat_completions", vec![O::Conversation])],
+        ),
+        (
+            ChannelType::Cliproxyapi,
+            vec![
+                ("chat_completions", vec![O::Conversation]),
+                ("responses", vec![O::Conversation]),
+                ("messages", vec![O::Conversation]),
+                ("generate_content", vec![O::Conversation]),
+                ("images_generations", vec![O::ImageGeneration]),
+                ("images_edits", vec![O::ImageEdit]),
+            ],
+        ),
+        (
+            ChannelType::Siliconflow,
+            vec![
+                ("chat_completions", vec![O::Conversation]),
+                ("messages", vec![O::Conversation]),
+                ("images_generations", vec![O::ImageGeneration, O::ImageEdit]),
+                ("embeddings", vec![O::Embedding]),
+                ("rerank", vec![O::Rerank]),
+            ],
         ),
     ];
     for (channel, apis) in expected {
@@ -1027,4 +1052,343 @@ fn clinepass_static_patch_and_runtime_controls_use_the_same_constraints() {
         assert_eq!(direct, patch, "{path}");
         assert_eq!(direct.is_ok(), valid, "{path}");
     }
+}
+
+#[test]
+fn new_channels_have_exact_v4_operation_subsets_and_priority() {
+    use ChannelApiId as I;
+    use RequestOperation as O;
+
+    let cli = ChannelType::Cliproxyapi.definition();
+    cli.validate().unwrap();
+    assert_eq!(cli.config_shape, ChannelConfigShape::DeploymentRoot);
+    assert_eq!(cli.default_base_url, None);
+    assert_eq!(cli.credential_form, ChannelCredentialForm::ApiKey);
+    assert_eq!(
+        cli.generation_api_priority,
+        &[
+            I::ChatCompletions,
+            I::Responses,
+            I::Messages,
+            I::GenerateContent
+        ]
+    );
+    assert_eq!(
+        cli.api(I::GenerateContent)
+            .unwrap()
+            .implemented_operations(),
+        &[O::Conversation]
+    );
+    assert!(
+        !cli.api(I::GenerateContent)
+            .unwrap()
+            .implements_operation(O::ImageGeneration)
+    );
+    assert!(cli.api(I::ImagesGenerations).unwrap().supports_streaming);
+    assert!(cli.api(I::ImagesEdits).unwrap().supports_streaming);
+
+    let siliconflow = ChannelType::Siliconflow.definition();
+    siliconflow.validate().unwrap();
+    assert_eq!(
+        siliconflow.default_base_url,
+        Some("https://api.siliconflow.cn/v1")
+    );
+    assert_eq!(
+        siliconflow.generation_api_priority,
+        &[I::ChatCompletions, I::Messages]
+    );
+    let images = siliconflow.api(I::ImagesGenerations).unwrap();
+    assert_eq!(
+        images.request_contract,
+        ApiRequestContractId::SiliconflowImages
+    );
+    assert_eq!(
+        images.implemented_operations(),
+        &[O::ImageGeneration, O::ImageEdit]
+    );
+    assert!(!images.supports_streaming);
+    assert!(siliconflow.api(I::ImagesEdits).is_err());
+}
+
+#[test]
+fn cliproxyapi_native_repetition_penalty_is_bounded_for_requests_and_patches() {
+    use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
+
+    for (value, valid) in [
+        (serde_json::json!(0.01), true),
+        (serde_json::json!(1.1), true),
+        (serde_json::json!(2.0), true),
+        (serde_json::json!(0), false),
+        (serde_json::json!(2.01), false),
+        (serde_json::json!("1.1"), false),
+    ] {
+        let direct = validate_channel_parameter_value(
+            ChannelType::Cliproxyapi,
+            ApiRequestContractId::ChatCompletions,
+            "/repetition_penalty",
+            &value,
+        );
+        let encoded = value.to_string();
+        let patch = validate_channel_patch_parameter(
+            ChannelType::Cliproxyapi,
+            ApiRequestContractId::ChatCompletions,
+            RequestPatchPlacement::Body,
+            "/repetition_penalty",
+            RequestPatchOperation::Set,
+            Some(&encoded),
+        );
+        assert_eq!(direct, patch);
+        assert_eq!(direct.is_ok(), valid);
+    }
+}
+
+#[test]
+fn cliproxyapi_images_controls_share_request_and_patch_constraints() {
+    use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
+
+    for contract in [
+        ApiRequestContractId::ImagesGenerations,
+        ApiRequestContractId::ImagesEdits,
+    ] {
+        for (target, value, valid) in [
+            ("/seed", serde_json::json!(u32::MAX), true),
+            ("/seed", serde_json::json!(-1), false),
+            ("/num_inference_steps", serde_json::json!(1), true),
+            ("/num_inference_steps", serde_json::json!(0), false),
+            ("/response_format", serde_json::json!("url"), true),
+            ("/response_format", serde_json::json!("bytes"), false),
+            ("/guidance_scale", serde_json::json!(100.0), true),
+            ("/guidance_scale", serde_json::json!(100.1), false),
+            ("/batch_size", serde_json::json!(1), false),
+        ] {
+            let direct = validate_channel_parameter_value(
+                ChannelType::Cliproxyapi,
+                contract,
+                target,
+                &value,
+            );
+            let patch = validate_channel_patch_parameter(
+                ChannelType::Cliproxyapi,
+                contract,
+                RequestPatchPlacement::Body,
+                target,
+                RequestPatchOperation::Set,
+                Some(&value.to_string()),
+            );
+            assert_eq!(direct, patch, "{contract:?} {target}");
+            assert_eq!(direct.is_ok(), valid, "{contract:?} {target}");
+        }
+    }
+}
+
+#[test]
+fn siliconflow_conversation_constraints_are_contract_specific_and_patch_safe() {
+    use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
+
+    for (contract, target, value) in [
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/enable_thinking",
+            serde_json::json!(true),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/thinking_budget",
+            serde_json::json!(128),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/reasoning_effort",
+            serde_json::json!("max"),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/min_p",
+            serde_json::json!(0.25),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/temperature",
+            serde_json::json!(2.0),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/top_k",
+            serde_json::json!(50.5),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/thinking",
+            serde_json::json!({"type":"enabled","budget_tokens":0}),
+        ),
+    ] {
+        validate_channel_parameter_value(ChannelType::Siliconflow, contract, target, &value)
+            .unwrap();
+        validate_channel_patch_parameter(
+            ChannelType::Siliconflow,
+            contract,
+            RequestPatchPlacement::Body,
+            target,
+            RequestPatchOperation::Set,
+            Some(&value.to_string()),
+        )
+        .unwrap();
+    }
+
+    for (contract, target, value) in [
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/thinking_budget",
+            serde_json::json!(127),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/reasoning_effort",
+            serde_json::json!("medium"),
+        ),
+        (
+            ApiRequestContractId::ChatCompletions,
+            "/repetition_penalty",
+            serde_json::json!(1.1),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/temperature",
+            serde_json::json!(2.1),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/thinking",
+            serde_json::json!({"type":"enabled"}),
+        ),
+        (
+            ApiRequestContractId::AnthropicMessages,
+            "/undeclared_control",
+            serde_json::json!(true),
+        ),
+    ] {
+        assert!(
+            validate_channel_parameter_value(ChannelType::Siliconflow, contract, target, &value,)
+                .is_err(),
+            "{contract:?} {target}"
+        );
+    }
+}
+
+#[test]
+fn siliconflow_images_patch_contract_accepts_only_native_bounded_scalars() {
+    use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
+
+    for (target, value) in [
+        ("/image_size", serde_json::json!("1024x1024")),
+        (
+            "/image",
+            serde_json::json!("https://example.test/input.png"),
+        ),
+        ("/image2", serde_json::json!("data:image/png;base64,AA==")),
+        ("/seed", serde_json::json!(9_999_999_999_u64)),
+        ("/negative_prompt", serde_json::json!("blur")),
+        ("/num_inference_steps", serde_json::json!(100)),
+        ("/guidance_scale", serde_json::json!(20.0)),
+        ("/cfg", serde_json::json!(0.1)),
+    ] {
+        validate_channel_patch_parameter(
+            ChannelType::Siliconflow,
+            ApiRequestContractId::SiliconflowImages,
+            RequestPatchPlacement::Body,
+            target,
+            RequestPatchOperation::Set,
+            Some(&value.to_string()),
+        )
+        .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+    }
+    for (target, value) in [
+        ("/n", serde_json::json!(2)),
+        ("/stream", serde_json::json!(true)),
+        ("/batch_size", serde_json::json!(1)),
+        ("/mask", serde_json::json!("https://example.test/mask.png")),
+        ("/response_format", serde_json::json!("b64_json")),
+        ("/seed", serde_json::json!(10_000_000_000_u64)),
+        ("/num_inference_steps", serde_json::json!(0)),
+        ("/guidance_scale", serde_json::json!(20.1)),
+        ("/cfg", serde_json::json!(0.0)),
+    ] {
+        assert!(
+            validate_channel_patch_parameter(
+                ChannelType::Siliconflow,
+                ApiRequestContractId::SiliconflowImages,
+                RequestPatchPlacement::Body,
+                target,
+                RequestPatchOperation::Set,
+                Some(&value.to_string()),
+            )
+            .is_err(),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn deployment_root_is_required_and_never_accepts_a_protocol_version_root() {
+    let policy = GenerationApiPolicy::initial(ChannelType::Cliproxyapi);
+    for invalid in [
+        "",
+        "https://gateway.example/v1",
+        "https://gateway.example/prefix/v1/",
+        "https://gateway.example/V1BETA",
+    ] {
+        let config = ChannelConfig::Cliproxyapi(DeploymentRootConfig {
+            base_url: invalid.to_string(),
+            use_proxy: false,
+            generation_api_policy: policy.clone(),
+        });
+        assert!(config.validate().is_err(), "root={invalid}");
+    }
+    let config = ChannelConfig::Cliproxyapi(DeploymentRootConfig {
+        base_url: "https://gateway.example/reverse/cli".to_string(),
+        use_proxy: true,
+        generation_api_policy: policy,
+    });
+    config.validate().unwrap();
+    assert_eq!(
+        config.resolved_api_root().unwrap().as_str(),
+        "https://gateway.example/reverse/cli"
+    );
+    let json = config.to_json().unwrap();
+    assert_eq!(
+        ChannelConfig::from_json(ChannelType::Cliproxyapi, 2, &json).unwrap(),
+        config
+    );
+    assert!(ChannelConfig::from_json(ChannelType::Cliproxyapi, 1, &json).is_err());
+}
+
+#[test]
+fn deployment_root_semantics_are_cleared_across_channel_type_switches() {
+    let cli = ChannelConfig::Cliproxyapi(DeploymentRootConfig {
+        base_url: "https://gateway.example/reverse/cli".to_string(),
+        use_proxy: true,
+        generation_api_policy: GenerationApiPolicy::initial(ChannelType::Cliproxyapi),
+    });
+    let proposed =
+        ChannelConfig::Siliconflow(KnownApiRootConfig::for_channel(ChannelType::Siliconflow));
+    let preview = cli.plan_type_switch_to(proposed).unwrap();
+    assert_eq!(preview.cleared_fields, vec![ClearedChannelField::BaseUrl]);
+    assert_eq!(preview.config.explicit_base_url(), None);
+
+    let known = ChannelConfig::Siliconflow(KnownApiRootConfig {
+        base_url_override: Some("https://api.example/v1".to_string()),
+        use_proxy: false,
+        generation_api_policy: GenerationApiPolicy::initial(ChannelType::Siliconflow),
+    });
+    let proposed = ChannelConfig::Cliproxyapi(DeploymentRootConfig {
+        base_url: "https://gateway.example/cli".to_string(),
+        use_proxy: false,
+        generation_api_policy: GenerationApiPolicy::initial(ChannelType::Cliproxyapi),
+    });
+    let preview = known.plan_type_switch_to(proposed).unwrap();
+    assert_eq!(preview.cleared_fields, vec![ClearedChannelField::BaseUrl]);
+    assert_eq!(
+        preview.config.explicit_base_url(),
+        Some("https://gateway.example/cli")
+    );
 }

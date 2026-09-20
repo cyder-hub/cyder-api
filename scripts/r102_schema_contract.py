@@ -23,6 +23,7 @@ MIGRATIONS = [
     ("20260918090000", "2026-09-18-090000_r103_channel_policy"),
     ("20260919090000", "2026-09-19-090000_r102_image_capability"),
     ("20260920090000", "2026-09-20-090000_rate_card_root_binding"),
+    ("20260920100000", "2026-09-20-100000_r106_r108_channels"),
 ]
 
 
@@ -276,7 +277,7 @@ def main() -> int:
         else run_postgres(args.postgres_url, args.postgres_container)
     )
     print(
-        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding "
+        f"schema-contract backend={args.backend} chain=R10.1,R10.3,R10.2,rate-card-root-binding,R10.6-R10.8 "
         f"tables=67 columns=673 max_columns=26 cases={count} status=passed"
     )
     return 0

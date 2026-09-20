@@ -55,6 +55,22 @@ struct PostgresIdentityRow {
 }
 
 impl TestDatabase {
+    /// Installs a deliberately pre-current SQLite fixture without running the
+    /// startup migration chain. Cross-layer migration acceptance tests use
+    /// this boundary instead of opening a raw Diesel connection themselves.
+    pub fn install_unmigrated_sqlite_fixture(db_url: &str, statements: &[&str]) {
+        let mut connection =
+            SqliteConnection::establish(db_url).expect("unmigrated SQLite fixture should connect");
+        connection
+            .batch_execute("PRAGMA foreign_keys=ON;")
+            .expect("unmigrated SQLite fixture foreign keys should enable");
+        for statement in statements {
+            connection
+                .batch_execute(statement)
+                .expect("unmigrated SQLite fixture statement should install");
+        }
+    }
+
     pub fn reset_dedicated_postgres_schema(database_url: &str, expected_database_name: &str) {
         let mut connection = PgConnection::establish(database_url)
             .expect("dedicated PostgreSQL boundary database should be reachable");

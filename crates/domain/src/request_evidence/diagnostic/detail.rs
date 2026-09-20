@@ -59,7 +59,10 @@ impl ChannelApiSelectedDetailV3 {
             DownstreamProtocol::Anthropic => crate::enums::UpstreamProtocol::Anthropic,
             DownstreamProtocol::Gemini => crate::enums::UpstreamProtocol::Gemini,
         };
-        let definition = snapshot.identity().api().channel_type.definition();
+        let rules = snapshot
+            .identity()
+            .rules_definition()
+            .map_err(|_| invalid("channel.identity", "requires supported frozen rules"))?;
         let (total_count, eligible_count, protocol_match_count) = if let Some(proof) = selection {
             let eligible: Vec<_> = proof
                 .candidates()
@@ -77,7 +80,7 @@ impl ChannelApiSelectedDetailV3 {
                 eligible
                     .iter()
                     .filter(|candidate| {
-                        definition
+                        rules
                             .api(candidate.api_id)
                             .is_ok_and(|api| api.request_contract.wire_protocol() == desired)
                     })
@@ -782,13 +785,15 @@ impl DiagnosticDetailV5 {
     pub fn validate(&self) -> Result<(), DiagnosticValidationError> {
         match self {
             Self::ChannelApiSelected(detail) => {
-                if detail.identity.rules_version() != crate::channel::CHANNEL_RULES_VERSION {
-                    return Err(invalid("channel.identity", "requires current rules"));
-                }
-                if detail
+                let rules = detail
                     .identity
-                    .request_contract()
-                    .implemented_operations()
+                    .rules_definition()
+                    .map_err(|_| invalid("channel.identity", "requires supported frozen rules"))?;
+                let frozen_api = rules
+                    .api(detail.identity.api().api_id)
+                    .map_err(|_| invalid("channel.identity", "must identify a declared API"))?;
+                if frozen_api
+                    .operations
                     .contains(&crate::enums::RequestOperation::Conversation)
                 {
                     let proof = detail.generation_selection.as_ref().ok_or_else(|| {
@@ -806,7 +811,7 @@ impl DiagnosticDetailV5 {
                     let eligible_count = proof.candidates().iter().filter(|candidate| matches!(candidate.disposition, crate::request_evidence::GenerationCandidateDisposition::Eligible { .. })).count();
                     let protocol_match_count = proof.candidates().iter().filter(|candidate| {
                         matches!(candidate.disposition, crate::request_evidence::GenerationCandidateDisposition::Eligible { .. })
-                            && detail.identity.api().channel_type.definition().api(candidate.api_id).is_ok_and(|api| {
+                            && rules.api(candidate.api_id).is_ok_and(|api| {
                                 let desired = match detail.downstream_protocol {
                                     DownstreamProtocol::Openai => crate::enums::UpstreamProtocol::Openai,
                                     DownstreamProtocol::Responses => crate::enums::UpstreamProtocol::Responses,
@@ -836,6 +841,7 @@ impl DiagnosticDetailV5 {
                 }
                 validate_channel_counts(
                     detail.identity.api().channel_type,
+                    detail.identity.rules_version(),
                     detail.total_count,
                     detail.eligible_count,
                     detail.protocol_match_count,
@@ -919,6 +925,11 @@ impl DiagnosticDetailV5 {
                 }
                 validate_channel_counts(
                     detail.channel_type,
+                    detail
+                        .generation_planning_failure
+                        .as_ref()
+                        .map(|proof| proof.policy().rules_version())
+                        .unwrap_or(crate::channel::CHANNEL_RULES_VERSION),
                     detail.total_count,
                     detail.eligible_count,
                     detail.protocol_match_count,
@@ -1128,15 +1139,13 @@ fn positive_id(field: &'static str, value: i64) -> Result<(), DiagnosticValidati
 
 fn validate_channel_counts(
     channel_type: ChannelType,
+    rules_version: crate::channel::ChannelRulesVersion,
     total_count: u32,
     eligible_count: u32,
     protocol_match_count: u32,
 ) -> Result<(), DiagnosticValidationError> {
-    let frozen = crate::channel::channel_rules_definition(
-        channel_type,
-        crate::channel::CHANNEL_RULES_VERSION,
-    )
-    .map_err(|_| invalid("channel.channel_type", "requires a historical V1 channel"))?;
+    let frozen = crate::channel::channel_rules_definition(channel_type, rules_version)
+        .map_err(|_| invalid("channel.channel_type", "requires supported frozen rules"))?;
     if usize::try_from(total_count)
         .ok()
         .is_none_or(|count| count > frozen.apis().len())

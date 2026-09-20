@@ -3,7 +3,9 @@ use cyder_domain::channel::{CHANNEL_RULES_VERSION, ChannelApiId, ChannelType};
 use serde_json::json;
 
 mod advanced;
+mod cliproxyapi;
 mod shapes;
+mod siliconflow;
 
 #[test]
 fn clinepass_responses_plain_thought_and_tool_history_keeps_its_dedicated_carrier() {
@@ -221,6 +223,20 @@ fn all_generation_apis_assess_each_downstream_without_guessing_channel_identity(
                         api_id: api.id,
                     };
                     let mut payload = text_request(source);
+                    if channel_type == ChannelType::Siliconflow {
+                        match source {
+                            DownstreamProtocol::Responses => {
+                                payload.as_object_mut().unwrap().remove("max_output_tokens");
+                            }
+                            DownstreamProtocol::Gemini => {
+                                payload["generationConfig"]
+                                    .as_object_mut()
+                                    .unwrap()
+                                    .remove("maxOutputTokens");
+                            }
+                            _ => {}
+                        }
+                    }
                     if source != DownstreamProtocol::Gemini {
                         payload["stream"] = json!(is_stream);
                     }
@@ -261,7 +277,7 @@ fn all_generation_apis_assess_each_downstream_without_guessing_channel_identity(
             }
         }
     }
-    assert_eq!(apis, 14);
+    assert_eq!(apis, 20);
 }
 
 #[test]
@@ -284,6 +300,14 @@ fn all_generation_apis_preserve_portable_tools_and_refuse_unmapped_critical_cons
             ] {
                 for stream in [false, true] {
                     let mut portable = text_request(source);
+                    if channel_type == ChannelType::Siliconflow
+                        && source == DownstreamProtocol::Responses
+                    {
+                        portable
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("max_output_tokens");
+                    }
                     portable["stream"] = json!(stream);
                     let schema = json!({"type":"object","properties":{"google":{"type":"string"},"temperature":{"const":900}},"additionalProperties":false});
                     let strict_pointer = match source {
@@ -325,12 +349,20 @@ fn all_generation_apis_preserve_portable_tools_and_refuse_unmapped_critical_cons
                     let parent = strict_pointer.rsplit_once('/').unwrap().0;
                     strict.pointer_mut(parent).unwrap()["strict"] = json!(true);
                     let result = assess(strict, source, target, stream);
-                    if wire == UpstreamProtocol::Gemini || channel_type == ChannelType::Deepseek {
+                    if wire == UpstreamProtocol::Gemini
+                        || channel_type == ChannelType::Deepseek
+                        || channel_type == ChannelType::Siliconflow
+                            && api.id == ChannelApiId::Messages
+                    {
                         let failure =
                             result.expect_err("critical strict tool semantics must not disappear");
-                        assert_eq!(
-                            failure.reason_code,
-                            TransformReasonCode::ToolStrictnessNotPortable
+                        assert!(
+                            matches!(
+                                failure.reason_code,
+                                TransformReasonCode::ToolStrictnessNotPortable
+                                    | TransformReasonCode::InvalidProtocolShape
+                            ),
+                            "{failure:?}"
                         );
                         assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
                     } else {
@@ -372,6 +404,18 @@ fn all_generation_apis_preserve_portable_tools_and_refuse_unmapped_critical_cons
                             failure.reason_code,
                             TransformReasonCode::InvalidProtocolShape
                         );
+                    } else if channel_type == ChannelType::Siliconflow
+                        && api.id == ChannelApiId::ChatCompletions
+                    {
+                        let failure = result.expect_err(
+                            "SiliconFlow Chat does not declare a parallel tool control",
+                        );
+                        assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+                        assert!(matches!(
+                            failure.reason_code,
+                            TransformReasonCode::UnknownSemanticUnit
+                                | TransformReasonCode::InvalidProtocolShape
+                        ));
                     } else {
                         let positive = result.unwrap_or_else(|failure| {
                             panic!("parallel {source:?}->{target:?}: {failure:?}")
@@ -390,7 +434,7 @@ fn all_generation_apis_preserve_portable_tools_and_refuse_unmapped_critical_cons
             }
         }
     }
-    assert_eq!(cells, 252);
+    assert_eq!(cells, 360);
 }
 
 #[test]
@@ -425,6 +469,20 @@ fn all_generation_apis_check_strict_schema_constraints_and_business_property_bou
                                 json!("^PRIVATE_SCHEMA_MARKER$");
                         }
                         let mut payload = text_request(source);
+                        if channel_type == ChannelType::Siliconflow {
+                            match source {
+                                DownstreamProtocol::Responses => {
+                                    payload.as_object_mut().unwrap().remove("max_output_tokens");
+                                }
+                                DownstreamProtocol::Gemini => {
+                                    payload["generationConfig"]
+                                        .as_object_mut()
+                                        .unwrap()
+                                        .remove("maxOutputTokens");
+                                }
+                                _ => {}
+                            }
+                        }
                         match source {
                             DownstreamProtocol::Openai => {
                                 payload["response_format"] = json!({"type":"json_schema","json_schema":{"name":"answer","schema":schema,"strict":true}})
@@ -450,7 +508,22 @@ fn all_generation_apis_check_strict_schema_constraints_and_business_property_bou
                             && source != DownstreamProtocol::Gemini
                             || channel_type == ChannelType::Gemini
                                 && wire == UpstreamProtocol::Openai;
-                        if channel_type == ChannelType::Deepseek
+                        if channel_type == ChannelType::Siliconflow
+                            && api.id == ChannelApiId::Messages
+                        {
+                            let failure = result.expect_err(
+                                "SiliconFlow Messages has no structured output request control",
+                            );
+                            assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+                            assert_eq!(
+                                failure.semantic_unit,
+                                TransformSemanticUnit::StructuredOutput
+                            );
+                            assert_eq!(
+                                failure.reason_code,
+                                TransformReasonCode::StrictSchemaConstraintNotPortable
+                            );
+                        } else if channel_type == ChannelType::Deepseek
                             && wire != UpstreamProtocol::Responses
                         {
                             let failure = result.expect_err(
@@ -530,7 +603,7 @@ fn all_generation_apis_check_strict_schema_constraints_and_business_property_bou
             }
         }
     }
-    assert_eq!(cells, 224);
+    assert_eq!(cells, 320);
 }
 
 #[test]
@@ -576,6 +649,20 @@ fn all_generation_apis_preserve_bundled_schema_refs_or_refuse_unmapped_reference
                 for stream in [false, true] {
                     for (schema, unsupported) in &fixtures {
                         let mut payload = text_request(source);
+                        if channel_type == ChannelType::Siliconflow {
+                            match source {
+                                DownstreamProtocol::Responses => {
+                                    payload.as_object_mut().unwrap().remove("max_output_tokens");
+                                }
+                                DownstreamProtocol::Gemini => {
+                                    payload["generationConfig"]
+                                        .as_object_mut()
+                                        .unwrap()
+                                        .remove("maxOutputTokens");
+                                }
+                                _ => {}
+                            }
+                        }
                         match source {
                             DownstreamProtocol::Openai => {
                                 payload["response_format"] = json!({"type":"json_schema","json_schema":{"name":"answer","schema":schema,"strict":true}})
@@ -601,7 +688,18 @@ fn all_generation_apis_preserve_bundled_schema_refs_or_refuse_unmapped_reference
                             || channel_type == ChannelType::Gemini
                                 && wire == UpstreamProtocol::Openai;
                         let result = assess(payload, source, target, stream);
-                        if channel_type == ChannelType::Deepseek
+                        if channel_type == ChannelType::Siliconflow
+                            && api.id == ChannelApiId::Messages
+                        {
+                            let failure = result.expect_err(
+                                "SiliconFlow Messages has no structured output request control",
+                            );
+                            assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+                            assert_eq!(
+                                failure.reason_code,
+                                TransformReasonCode::StrictSchemaConstraintNotPortable
+                            );
+                        } else if channel_type == ChannelType::Deepseek
                             && wire != UpstreamProtocol::Responses
                         {
                             let failure = result.expect_err(
@@ -659,7 +757,7 @@ fn all_generation_apis_preserve_bundled_schema_refs_or_refuse_unmapped_reference
             }
         }
     }
-    assert_eq!(cells, 448);
+    assert_eq!(cells, 640);
 }
 
 #[test]
@@ -807,7 +905,7 @@ fn all_generation_apis_preserve_real_tool_media_or_refuse_text_only_history() {
             }
         }
     }
-    assert_eq!(cells, 168);
+    assert_eq!(cells, 240);
 }
 
 #[test]
@@ -868,6 +966,20 @@ fn all_generation_apis_check_schema_dialects_without_reinterpreting_ordinary_voc
                 for stream in [false, true] {
                     for (schema, unsupported) in &fixtures {
                         let mut payload = text_request(source);
+                        if channel_type == ChannelType::Siliconflow {
+                            match source {
+                                DownstreamProtocol::Responses => {
+                                    payload.as_object_mut().unwrap().remove("max_output_tokens");
+                                }
+                                DownstreamProtocol::Gemini => {
+                                    payload["generationConfig"]
+                                        .as_object_mut()
+                                        .unwrap()
+                                        .remove("maxOutputTokens");
+                                }
+                                _ => {}
+                            }
+                        }
                         match source {
                             DownstreamProtocol::Openai => {
                                 payload["response_format"] = json!({"type":"json_schema","json_schema":{"name":"answer","schema":schema,"strict":true}})
@@ -893,7 +1005,18 @@ fn all_generation_apis_check_schema_dialects_without_reinterpreting_ordinary_voc
                             || channel_type == ChannelType::Gemini
                                 && wire == UpstreamProtocol::Openai;
                         let result = assess(payload, source, target, stream);
-                        if channel_type == ChannelType::Deepseek
+                        if channel_type == ChannelType::Siliconflow
+                            && api.id == ChannelApiId::Messages
+                        {
+                            let failure = result.expect_err(
+                                "SiliconFlow Messages has no structured output request control",
+                            );
+                            assert_eq!(failure.origin, TransformFailureOrigin::TargetCapability);
+                            assert_eq!(
+                                failure.reason_code,
+                                TransformReasonCode::StrictSchemaConstraintNotPortable
+                            );
+                        } else if channel_type == ChannelType::Deepseek
                             && wire != UpstreamProtocol::Responses
                         {
                             let failure = result.expect_err(
@@ -950,7 +1073,7 @@ fn all_generation_apis_check_schema_dialects_without_reinterpreting_ordinary_voc
             }
         }
     }
-    assert_eq!(cells, 1232);
+    assert_eq!(cells, 1760);
 }
 
 #[test]

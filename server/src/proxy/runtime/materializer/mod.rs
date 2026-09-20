@@ -40,10 +40,16 @@ use cyder_domain::{
         IMAGE_OUTPUT_FINAL, ImageSpec, ImageSpecSource, ImageSpecValue, NamespacedImageSpecValue,
     },
 };
+use cyder_transform::cliproxyapi_images::{
+    materialize_cliproxyapi_images_request, validate_materialized_cliproxyapi_images_request,
+};
 use cyder_transform::images::{
     ImagesRequest, MultipartAttachment, materialize_openai_images_request,
 };
 use cyder_transform::images_bridge::{GeminiImagesBridgeProfile, bridge_images_request_to_gemini};
+use cyder_transform::siliconflow_images::{
+    materialize_siliconflow_images_request, validate_materialized_siliconflow_request,
+};
 use cyder_transform::wire_usage::WireUsageProfile;
 
 pub(in crate::proxy) struct MaterializedRequest {
@@ -415,6 +421,15 @@ pub(in crate::proxy) async fn materialize_images_request(
             | cyder_domain::channel::ChannelType::VertexAi
             | cyder_domain::channel::ChannelType::GeminiCompatible
     );
+    let cliproxyapi =
+        target.provider.channel_type == cyder_domain::channel::ChannelType::Cliproxyapi;
+    let siliconflow =
+        target.provider.channel_type == cyder_domain::channel::ChannelType::Siliconflow;
+    if !cliproxyapi && !siliconflow && !request.extensions.is_empty() {
+        return Err(images_request_materialization_error(
+            "the selected channel does not accept image extension fields",
+        ));
+    }
     let mut materialized = if bridge_to_gemini {
         let bridged = bridge_images_request_to_gemini(
             request,
@@ -432,6 +447,12 @@ pub(in crate::proxy) async fn materialize_images_request(
                 .map(Bytes::from)
                 .map_err(|error| patch_validation_error("/", &error.to_string()))?,
         }
+    } else if cliproxyapi {
+        materialize_cliproxyapi_images_request(request, upstream_model(target), attachments)
+            .map_err(|error| images_request_materialization_error(&error.to_string()))?
+    } else if siliconflow {
+        materialize_siliconflow_images_request(request, upstream_model(target), attachments)
+            .map_err(|error| images_request_materialization_error(&error.to_string()))?
     } else {
         materialize_openai_images_request(request, upstream_model(target), attachments)
             .map_err(|error| images_request_materialization_error(&error.to_string()))?
@@ -480,6 +501,13 @@ pub(in crate::proxy) async fn materialize_images_request(
         },
     )?;
     if !multipart {
+        if cliproxyapi {
+            validate_materialized_cliproxyapi_images_request(&patch_body, request.operation)
+                .map_err(|error| images_request_materialization_error(&error.to_string()))?;
+        } else if siliconflow {
+            validate_materialized_siliconflow_request(&patch_body, request.operation)
+                .map_err(|error| images_request_materialization_error(&error.to_string()))?;
+        }
         materialized.body = serde_json::to_vec(&patch_body)
             .map(Bytes::from)
             .map_err(|error| patch_validation_error("/", &error.to_string()))?;
@@ -510,14 +538,20 @@ pub(in crate::proxy) async fn materialize_images_request(
     }
     let namespace = if bridge_to_gemini {
         "gemini.images"
+    } else if siliconflow {
+        "siliconflow.images"
     } else {
         "openai.images"
     };
     let (patched_size, patched_quality) = if !bridge_to_gemini && !multipart {
-        (
-            patch_body.get("size").and_then(Value::as_str),
-            patch_body.get("quality").and_then(Value::as_str),
-        )
+        if siliconflow {
+            (patch_body.get("image_size").and_then(Value::as_str), None)
+        } else {
+            (
+                patch_body.get("size").and_then(Value::as_str),
+                patch_body.get("quality").and_then(Value::as_str),
+            )
+        }
     } else {
         (request.size.as_deref(), request.quality.as_deref())
     };
@@ -531,6 +565,8 @@ pub(in crate::proxy) async fn materialize_images_request(
             upstream_protocol: channel_target.upstream_protocol(),
             is_stream,
             bridge_to_gemini,
+            cliproxyapi,
+            siliconflow,
         },
         usage_profile,
         input_image_count: i64::try_from(request.images.len()).unwrap_or(i64::MAX),

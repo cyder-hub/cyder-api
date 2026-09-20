@@ -47,7 +47,7 @@ fn reasoning_request(source: DownstreamProtocol, effort: &str, stream: bool) -> 
 #[test]
 fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_clipping() {
     let all_targets = targets();
-    assert_eq!(all_targets.len(), 14);
+    assert_eq!(all_targets.len(), 20);
     let mut cells = 0;
     for target in all_targets {
         let wire = target
@@ -55,6 +55,12 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
             .unwrap()
             .request_contract
             .wire_protocol();
+        // SiliconFlow owns a narrower high/max Chat effort contract and a
+        // separate budgeted Messages thinking contract. Its dedicated matrix
+        // tests those semantics without imposing this generic four-wire scale.
+        if target.channel_type == ChannelType::Siliconflow {
+            continue;
+        }
         for source in SOURCES {
             for stream in [false, true] {
                 let request = |effort| {
@@ -115,7 +121,10 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
                     continue;
                 }
                 let result = assess(request("xhigh"), source, target, stream);
-                if wire == UpstreamProtocol::Gemini || target.channel_type == ChannelType::Gemini {
+                if wire == UpstreamProtocol::Gemini
+                    || target.channel_type == ChannelType::Gemini
+                    || target.channel_type == ChannelType::Siliconflow
+                {
                     let failure = result.expect_err(
                         "explicit effort must refuse rather than clip to a lower level",
                     );
@@ -167,7 +176,7 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
             cells += 1;
         }
     }
-    assert_eq!(cells, 224);
+    assert_eq!(cells, 288);
 }
 
 #[test]
@@ -181,6 +190,20 @@ fn all_generation_apis_keep_gateway_usage_and_stateless_obligations_after_patch(
             .wire_protocol();
         for source in SOURCES {
             let mut payload = text_request(source);
+            if target.channel_type == ChannelType::Siliconflow {
+                match source {
+                    DownstreamProtocol::Responses => {
+                        payload.as_object_mut().unwrap().remove("max_output_tokens");
+                    }
+                    DownstreamProtocol::Gemini => {
+                        payload["generationConfig"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("maxOutputTokens");
+                    }
+                    _ => {}
+                }
+            }
             if source != DownstreamProtocol::Gemini {
                 payload["stream"] = json!(true);
             }
@@ -261,7 +284,7 @@ fn all_generation_apis_keep_gateway_usage_and_stateless_obligations_after_patch(
         }
         cells += 1;
     }
-    assert_eq!(cells, 84);
+    assert_eq!(cells, 120);
 }
 
 #[test]
@@ -460,11 +483,25 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
                     if source == DownstreamProtocol::Anthropic && kind == "audio" {
                         continue;
                     }
-                    let result =
-                        assess(media_request(source, kind, stream), source, target, stream);
+                    let mut payload = media_request(source, kind, stream);
+                    if target.channel_type == ChannelType::Siliconflow {
+                        match source {
+                            DownstreamProtocol::Responses => {
+                                payload.as_object_mut().unwrap().remove("max_output_tokens");
+                            }
+                            DownstreamProtocol::Gemini => {
+                                payload["generationConfig"]
+                                    .as_object_mut()
+                                    .unwrap()
+                                    .remove("maxOutputTokens");
+                            }
+                            _ => {}
+                        }
+                    }
+                    let result = assess(payload, source, target, stream);
                     if matches!(
                         target.channel_type,
-                        ChannelType::Deepseek | ChannelType::Clinepass
+                        ChannelType::Deepseek | ChannelType::Clinepass | ChannelType::Siliconflow
                     ) && kind != "image"
                     {
                         let failure =
@@ -518,6 +555,20 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
         ] {
             for stream in [false, true] {
                 let mut payload = text_request(source);
+                if target.channel_type == ChannelType::Siliconflow {
+                    match source {
+                        DownstreamProtocol::Responses => {
+                            payload.as_object_mut().unwrap().remove("max_output_tokens");
+                        }
+                        DownstreamProtocol::Gemini => {
+                            payload["generationConfig"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove("maxOutputTokens");
+                        }
+                        _ => {}
+                    }
+                }
                 match source {
                     DownstreamProtocol::Openai => {
                         payload["messages"] = json!([{"role":"user","content":[{"type":"file","file":{"file_id":"file-PRIVATE_MEDIA_MARKER"}}]}])
@@ -538,7 +589,7 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
                     && wire != UpstreamProtocol::Gemini
                     || matches!(
                         target.channel_type,
-                        ChannelType::Deepseek | ChannelType::Clinepass
+                        ChannelType::Deepseek | ChannelType::Clinepass | ChannelType::Siliconflow
                     )
                     || source != DownstreamProtocol::Gemini
                         && (matches!(wire, UpstreamProtocol::Anthropic | UpstreamProtocol::Gemini)
@@ -569,5 +620,5 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
             }
         }
     }
-    assert_eq!(cells, 392);
+    assert_eq!(cells, 560);
 }

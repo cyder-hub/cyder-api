@@ -54,3 +54,99 @@ async fn models_catalog_reload_retains_current_billing_profiles() {
 
     database.runtime().close_and_drain().await;
 }
+
+#[tokio::test]
+async fn api_key_acl_fences_fail_closed_and_acquire_in_stable_hash_order() {
+    let database =
+        cyder_database::TestDatabase::new_sqlite_default("r10608-acl-fence.sqlite").await;
+    let catalog = CatalogService::new(database.runtime(), true).await;
+    let fences = catalog
+        .begin_api_key_acl_mutations(vec![
+            ApiKeyAclMutationTarget {
+                api_key_id: 20,
+                api_key_hash: "hash-b".into(),
+            },
+            ApiKeyAclMutationTarget {
+                api_key_id: 10,
+                api_key_hash: "hash-a".into(),
+            },
+        ])
+        .await
+        .unwrap();
+    assert_eq!(catalog.drain_api_key_acl_fence_order_for_test(), [10, 20]);
+    for hash in ["hash-a", "hash-b"] {
+        let error = catalog
+            .ensure_api_key_acl_trusted(hash)
+            .await
+            .expect_err("an active ACL mutation must fail closed");
+        assert!(error.to_string().contains("mutation_in_progress"));
+    }
+    catalog.finish_api_key_acl_mutations_noop(fences).await;
+    for hash in ["hash-a", "hash-b"] {
+        catalog
+            .ensure_api_key_acl_trusted(hash)
+            .await
+            .expect("a released no-op fence restores the prior trusted state");
+    }
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_contract() {
+    use crate::service::{
+        cache::{CacheBackend, redis::RedisCacheBackend, types::CacheEntry},
+        redis::RedisPool,
+    };
+    use bb8_redis::{RedisConnectionManager, bb8::Pool};
+
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r10608:");
+    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r102:"));
+    let Ok(url) = std::env::var("CYDER_TEST_REDIS_URL") else {
+        println!("skipping catalog Redis namespace test: CYDER_TEST_REDIS_URL is not set");
+        return;
+    };
+    let manager = RedisConnectionManager::new(url).expect("valid dedicated Redis URL");
+    let pool: RedisPool = Pool::builder()
+        .max_size(2)
+        .build(manager)
+        .await
+        .expect("dedicated Redis pool");
+    let run = format!(
+        "cyder-test:{}:{}:",
+        std::process::id(),
+        crate::service::id_generator::generate_id()
+    );
+    let current_prefix = format!("{run}{CATALOG_CACHE_SCHEMA_PREFIX}");
+    let retired_prefix = format!("{run}r102:");
+    let current = RedisCacheBackend::<Vec<String>>::new(pool.clone(), current_prefix.clone());
+    let retired = RedisCacheBackend::<Vec<String>>::new(pool.clone(), retired_prefix);
+    let key = "models";
+    retired
+        .set(
+            key,
+            Arc::new(CacheEntry::Positive(Arc::new(vec!["stale".into()]))),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(current.get(key).await.unwrap().is_none());
+    current
+        .set(
+            key,
+            Arc::new(CacheEntry::Positive(Arc::new(vec!["current".into()]))),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let restarted = RedisCacheBackend::<Vec<String>>::new(pool, current_prefix);
+    let restored = restarted.get(key).await.unwrap().unwrap();
+    assert_eq!(
+        restored.as_ref(),
+        &CacheEntry::Positive(Arc::new(vec!["current".into()]))
+    );
+    retired.clear().await.unwrap();
+    assert!(retired.get(key).await.unwrap().is_none());
+    assert!(restarted.get(key).await.unwrap().is_some());
+    restarted.clear().await.unwrap();
+}

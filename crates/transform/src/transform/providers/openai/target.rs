@@ -1129,7 +1129,11 @@ pub(crate) fn validate_openai_target_request(
         }
         ChannelApiIdentity {
             channel_type:
-                ChannelType::OpenaiCompatible | ChannelType::Deepseek | ChannelType::Clinepass,
+                ChannelType::OpenaiCompatible
+                | ChannelType::Deepseek
+                | ChannelType::Clinepass
+                | ChannelType::Cliproxyapi
+                | ChannelType::Siliconflow,
             api_id: ChannelApiId::ChatCompletions,
         } => {
             let object = validate_openai_core(data)?;

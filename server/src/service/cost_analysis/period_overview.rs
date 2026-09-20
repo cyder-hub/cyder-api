@@ -475,6 +475,7 @@ impl CostAnalysisService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cyder_database::TestDatabase;
 
     fn usage_row(
         cache_kind: &str,
@@ -494,6 +495,50 @@ mod tests {
             known_count,
             unknown_count,
         }
+    }
+
+    #[tokio::test]
+    async fn empty_period_returns_zero_filled_dashboard_instead_of_storage_error() {
+        let database =
+            TestDatabase::new_sqlite_default("cost-analysis-empty-dashboard-period.sqlite").await;
+        let runtime = database.runtime();
+        let service = CostAnalysisService::new(
+            runtime.clone(),
+            crate::config::CostAnalysisConfig::default(),
+        );
+
+        let response = service
+            .dashboard_period_overview(DashboardPeriodOverviewRequest {
+                start_time: 0,
+                end_time: 3_600_000,
+                timezone: "UTC".into(),
+                interval: DashboardPeriodInterval::Hour,
+                provider_id: None,
+                api_key_id: None,
+            })
+            .await
+            .expect("an empty dashboard period should be a successful zero result");
+
+        assert_eq!(response.totals.request_count, 0);
+        assert!(response.totals.original_costs.is_empty());
+        assert_eq!(response.usage_evidence, DashboardUsageEvidence::default());
+        assert!(response.top.cost.is_empty());
+        assert!(response.top.requests.is_empty());
+        assert!(response.top.tokens.is_empty());
+        assert!(!response.trend.is_empty());
+        assert!(response.trend.iter().all(|point| {
+            point.success_count == 0
+                && point.error_count == 0
+                && point.cancelled_count == 0
+                && point.token_uncached_input == 0
+                && point.token_cache_write == 0
+                && point.token_cache_read == 0
+                && point.token_output == 0
+                && point.original_costs.is_empty()
+        }));
+
+        drop(service);
+        runtime.close_and_drain().await;
     }
 
     #[test]

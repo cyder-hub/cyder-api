@@ -41,6 +41,7 @@ pub(super) fn contract_storage_name(
         ApiRequestContractId::ImagesEdits => Ok("IMAGES_EDITS"),
         ApiRequestContractId::AnthropicMessages => Ok("ANTHROPIC_MESSAGES"),
         ApiRequestContractId::GeminiGenerateContent => Ok("GEMINI_GENERATE_CONTENT"),
+        ApiRequestContractId::SiliconflowImages => Ok("SILICONFLOW_IMAGES"),
         _ => Err(RequestPatchVersionedWriteError::InvalidScope),
     }
 }

@@ -159,7 +159,7 @@ mod tests {
         let json = serde_json::to_string(&frozen).unwrap();
         assert_eq!(
             json,
-            r#"{"provider_id":1,"provider_version_id":11,"model_id":2,"model_version_id":22,"api":{"channel_type":"GEMINI","api_id":"openai_chat"},"request_contract":"CHAT_COMPLETIONS","rules_version":3}"#
+            r#"{"provider_id":1,"provider_version_id":11,"model_id":2,"model_version_id":22,"api":{"channel_type":"GEMINI","api_id":"openai_chat"},"request_contract":"CHAT_COMPLETIONS","rules_version":4}"#
         );
         assert_eq!(
             serde_json::from_str::<FrozenChannelApiIdentity>(&json).unwrap(),
@@ -227,7 +227,7 @@ mod tests {
             FrozenChannelApiIdentity::try_from(invalid),
             Err(FrozenChannelApiIdentityError::IncompatibleRequestContract)
         );
-        for version in [0, 4, u32::MAX] {
+        for version in [0, 5, u32::MAX] {
             let mut invalid = input();
             invalid.rules_version = ChannelRulesVersion(version);
             assert_eq!(
@@ -282,5 +282,35 @@ mod tests {
         assert_eq!(frozen.provider_version_id(), 11);
         assert_eq!(frozen.model_version_id(), 22);
         assert_eq!(frozen.api().channel_type, ChannelType::Gemini);
+    }
+
+    #[test]
+    fn new_channels_can_only_construct_current_v4_identities() {
+        for (channel_type, api_id, request_contract) in [
+            (
+                ChannelType::Cliproxyapi,
+                ChannelApiId::GenerateContent,
+                ApiRequestContractId::GeminiGenerateContent,
+            ),
+            (
+                ChannelType::Siliconflow,
+                ChannelApiId::ImagesGenerations,
+                ApiRequestContractId::SiliconflowImages,
+            ),
+        ] {
+            let mut value = input();
+            value.api = ChannelApiIdentity {
+                channel_type,
+                api_id,
+            };
+            value.request_contract = request_contract;
+            value.rules_version = ChannelRulesVersion(3);
+            assert_eq!(
+                FrozenChannelApiIdentity::try_from(value),
+                Err(FrozenChannelApiIdentityError::UnsupportedRulesVersion)
+            );
+            value.rules_version = CHANNEL_RULES_VERSION;
+            assert!(FrozenChannelApiIdentity::try_new_current(value).is_ok());
+        }
     }
 }

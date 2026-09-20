@@ -764,6 +764,74 @@ impl UsageComponentObservation {
         self.terminal_observed = true;
     }
 
+    /// Merges a native decoder overlay for the same component without
+    /// discarding richer wire-owned quantities. Native image reducers use this
+    /// to add lifecycle facts to the conversation producer selected by the
+    /// wire contract.
+    pub fn merge_native_image_overlay(&mut self, overlay: Self) -> Result<(), UsageV2Error> {
+        if self.identity != overlay.identity {
+            return Err(UsageV2Error::InvalidIdentity);
+        }
+        if self.producer_profile != overlay.producer_profile {
+            return Err(UsageV2Error::InvalidProducerScene);
+        }
+        self.quantities.remove(&IMAGE_OUTPUT_FINAL);
+        self.image_results.clear();
+        for (key, incoming) in overlay.quantities {
+            if key.measure == UsageMeasure::Token {
+                continue;
+            }
+            let existing = self.quantities.get(&key).copied();
+            if existing.is_some_and(|value| value.accounting_role != incoming.accounting_role) {
+                self.mark_unknown(
+                    key,
+                    existing.expect("checked existing quantity").accounting_role,
+                    UsageUnknownReason::ConflictingObservation,
+                )?;
+                self.push_issue(UsageV2IssueReason::ConflictingObservation, Some(key))?;
+                continue;
+            }
+            match (existing.map(|value| value.value), incoming.value) {
+                (
+                    Some(UsageQuantityValue::Known {
+                        quantity: existing, ..
+                    }),
+                    UsageQuantityValue::Known {
+                        quantity: incoming_quantity,
+                        ..
+                    },
+                ) if existing != incoming_quantity => {
+                    self.mark_unknown(
+                        key,
+                        incoming.accounting_role,
+                        UsageUnknownReason::ConflictingObservation,
+                    )?;
+                    self.push_issue(UsageV2IssueReason::ConflictingObservation, Some(key))?;
+                }
+                (Some(UsageQuantityValue::Known { .. }), _)
+                | (_, UsageQuantityValue::Unknown { .. }) => {}
+                _ => {
+                    self.quantities.insert(key, incoming);
+                }
+            }
+        }
+        for (identity, image) in overlay.image_results {
+            self.observe_image_result(
+                identity,
+                image.class,
+                image.source,
+                image.spec,
+                image.upstream_produced,
+                image.downstream_materialized,
+            )?;
+        }
+        for issue in overlay.issues {
+            self.push_issue(issue.reason, issue.quantity_key)?;
+        }
+        self.terminal_observed |= overlay.terminal_observed;
+        Ok(())
+    }
+
     pub fn observe_quantity(
         &mut self,
         key: UsageQuantityKey,

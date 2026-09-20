@@ -170,6 +170,21 @@ pub(crate) fn resolve_channel_request_target(
         E::Embeddings => append_segments(&mut url, &["embeddings"]),
         E::Messages => append_segments(&mut url, &["messages"]),
         E::DeepseekMessages => append_segments(&mut url, &["anthropic", "v1", "messages"]),
+        E::CliproxyapiResponses => append_segments(&mut url, &["v1", "responses"]),
+        E::CliproxyapiChatCompletions => append_segments(&mut url, &["v1", "chat", "completions"]),
+        E::CliproxyapiImagesGenerations => {
+            append_segments(&mut url, &["v1", "images", "generations"])
+        }
+        E::CliproxyapiImagesEdits => append_segments(&mut url, &["v1", "images", "edits"]),
+        E::CliproxyapiMessages => append_segments(&mut url, &["v1", "messages"]),
+        E::CliproxyapiGeminiGenerateContent => {
+            append_segments(&mut url, &["v1beta"])?;
+            append_model_action(&mut url, upstream_model, gemini_action(mode))?;
+            if mode == ChannelRequestMode::Stream {
+                url.query_pairs_mut().append_pair("alt", "sse");
+            }
+            Ok(())
+        }
         E::GeminiGenerateContent | E::VertexGenerateContent => {
             append_model_action(&mut url, upstream_model, gemini_action(mode))?;
             if mode == ChannelRequestMode::Stream {
@@ -223,7 +238,8 @@ pub(crate) fn apply_channel_request_authentication(
 mod tests {
     use axum::http::HeaderValue;
     use cyder_domain::channel::{
-        ChannelApiId, ChannelType, CompatibleApiRootConfig, KnownApiRootConfig, VertexChannelConfig,
+        ChannelApiId, ChannelType, CompatibleApiRootConfig, DeploymentRootConfig,
+        KnownApiRootConfig, VertexChannelConfig,
     };
 
     use super::*;
@@ -249,6 +265,14 @@ mod tests {
             ChannelType::Gemini => ChannelConfig::Gemini(known()),
             ChannelType::Deepseek => ChannelConfig::Deepseek(known()),
             ChannelType::Clinepass => ChannelConfig::Clinepass(known()),
+            ChannelType::Siliconflow => ChannelConfig::Siliconflow(known()),
+            ChannelType::Cliproxyapi => ChannelConfig::Cliproxyapi(DeploymentRootConfig {
+                generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
+                    channel_type,
+                ),
+                base_url: "https://gateway.example/cli".to_string(),
+                use_proxy: true,
+            }),
             ChannelType::VertexAi => ChannelConfig::VertexAi(VertexChannelConfig {
                 generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
                     cyder_domain::channel::ChannelType::VertexAi,
@@ -444,6 +468,109 @@ mod tests {
                 .as_str(),
                 expected,
             );
+        }
+    }
+
+    #[test]
+    fn new_channels_preserve_prefixes_append_exact_paths_and_use_bearer() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+
+        let cases = [
+            (
+                C::Cliproxyapi,
+                I::ChatCompletions,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/cli/v1/chat/completions",
+            ),
+            (
+                C::Cliproxyapi,
+                I::Responses,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/cli/v1/responses",
+            ),
+            (
+                C::Cliproxyapi,
+                I::Messages,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/cli/v1/messages",
+            ),
+            (
+                C::Cliproxyapi,
+                I::GenerateContent,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/cli/v1beta/models/model-1:generateContent",
+            ),
+            (
+                C::Cliproxyapi,
+                I::GenerateContent,
+                ChannelRequestMode::Stream,
+                "https://gateway.example/cli/v1beta/models/model-1:streamGenerateContent?alt=sse",
+            ),
+            (
+                C::Cliproxyapi,
+                I::ImagesGenerations,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/cli/v1/images/generations",
+            ),
+            (
+                C::Cliproxyapi,
+                I::ImagesEdits,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/cli/v1/images/edits",
+            ),
+            (
+                C::Siliconflow,
+                I::ChatCompletions,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/root/chat/completions",
+            ),
+            (
+                C::Siliconflow,
+                I::Messages,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/root/messages",
+            ),
+            (
+                C::Siliconflow,
+                I::ImagesGenerations,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/root/images/generations",
+            ),
+            (
+                C::Siliconflow,
+                I::Embeddings,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/root/embeddings",
+            ),
+            (
+                C::Siliconflow,
+                I::Rerank,
+                ChannelRequestMode::NonStream,
+                "https://gateway.example/root/rerank",
+            ),
+        ];
+        let credential = ProviderCredential::for_test(7, "private-provider-secret");
+        for (channel, api, mode, expected) in cases {
+            let target =
+                resolve_channel_request_target(&config(channel), id(channel, api), "model-1", mode)
+                    .unwrap();
+            assert_eq!(target.url().as_str(), expected);
+            assert_eq!(target.auth(), ChannelApiAuth::BearerApiKey);
+            let mut headers = HeaderMap::new();
+            headers.insert("x-api-key", HeaderValue::from_static("downstream-secret"));
+            headers.insert(
+                "x-goog-api-key",
+                HeaderValue::from_static("downstream-secret"),
+            );
+            apply_channel_request_authentication(&mut headers, &target, &credential).unwrap();
+            assert_eq!(
+                headers.get("authorization").unwrap(),
+                "Bearer private-provider-secret"
+            );
+            assert!(!headers.contains_key("x-api-key"));
+            assert!(!headers.contains_key("x-goog-api-key"));
+            assert!(!headers.contains_key(ANTHROPIC_VERSION_HEADER));
         }
     }
 

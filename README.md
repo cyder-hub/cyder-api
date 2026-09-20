@@ -36,6 +36,7 @@ Current code already provides:
 
 - four public downstream protocol families: OpenAI, Responses, Anthropic, and Gemini
 - four upstream wire families: OpenAI, Responses, Anthropic, and Gemini
+- twelve Provider Channel types, including dedicated CLIProxyAPI deployment-root and SiliconFlow API-root contracts
 - Ollama deployments connect through an ordinary `OPENAI_COMPATIBLE` Provider Channel whose API root points at Ollama's OpenAI-compatible `/v1`; native Ollama endpoints are not a Cyder gateway contract
 - deep request/response transformation, including streaming, tool calls, reasoning, and multimodal content
 - provider, model, and downstream API key management
@@ -328,15 +329,18 @@ semantics, and troubleshooting workflow are documented in the
 
 ### RequestRecord evidence and operations
 
-R10.2 is the current business schema. R10.1 is the registered base migration,
-followed by the R10.3 and R10.2 increments. A new database runs all three;
-an existing R10.1 or R10.3 database runs its pending increments in one outer
-transaction. The R10.2 increment retains Manager authentication,
+The current terminal schema uses the R10.1 base followed by the R10.3, R10.2,
+and R10.6/R10.8 increments. A new database runs the full four-step chain; an
+existing database at any contiguous prefix runs its pending increments in one
+outer transaction. The R10.2 increment retains Manager authentication,
 all downstream API Keys and governance state, Provider/Model/Logical/Patch
 configuration, non-request Credit state, FX, and Provider credentials while
 rebuilding incompatible request, pricing, Usage, Cost, settlement,
 Artifact-metadata, metric, and analysis structures; see
 [`docs/r10.2-operator-cutover.md`](docs/r10.2-operator-cutover.md).
+The R10.6/R10.8 increment then adds CLIProxyAPI, SiliconFlow, and Rules V4 while
+preserving the complete current database graph; it never requires an empty
+replacement database. See [CLIProxyAPI and SiliconFlow](docs/cliproxyapi-siliconflow.md).
 
 The six registered business operations are `CONVERSATION`,
 `IMAGE_GENERATION`, `IMAGE_EDIT`, `EMBEDDING`, `RERANK`, and `COUNT_TOKENS`.
@@ -634,7 +638,10 @@ public `/ai/ollama/*` route and no native `/api/chat`, `/api/embed`,
 OpenAI-Compatible](docs/ollama-openai-compatible.md) for the supported
 `OPENAI_COMPATIBLE` recipe and the generated [Protocol Compatibility
 Matrix](docs/protocol-compatibility.md) for exact routes, profiles, current
-generation cells, utility boundaries, and evidence.
+generation cells, utility boundaries, and evidence. Configuration, API
+selection, image/Utility behavior, usage/cost boundaries, and retained upgrade
+steps for the two newest channels are in [CLIProxyAPI and
+SiliconFlow](docs/cliproxyapi-siliconflow.md).
 
 ### System Endpoints
 

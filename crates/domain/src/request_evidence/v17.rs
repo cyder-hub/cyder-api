@@ -499,7 +499,7 @@ fn api_matches_contract(api: ChannelApiId, contract: ApiRequestContractId) -> bo
             )
             | (
                 ChannelApiId::ImagesGenerations,
-                ApiRequestContractId::ImagesGenerations
+                ApiRequestContractId::ImagesGenerations | ApiRequestContractId::SiliconflowImages
             )
             | (ChannelApiId::ImagesEdits, ApiRequestContractId::ImagesEdits)
             | (
@@ -1241,5 +1241,47 @@ mod tests {
         let second = budget.try_reserve(&envelope).unwrap();
         drop(second);
         assert_eq!(budget.used_bytes(), 0);
+    }
+
+    #[test]
+    fn siliconflow_images_api_is_bound_to_its_distinct_evidence_contract() {
+        assert!(api_matches_contract(
+            ChannelApiId::ImagesGenerations,
+            ApiRequestContractId::SiliconflowImages
+        ));
+        assert!(!api_matches_contract(
+            ChannelApiId::ImagesEdits,
+            ApiRequestContractId::SiliconflowImages
+        ));
+    }
+
+    #[test]
+    fn delivery_failure_and_cancellation_keep_deterministic_usage_cost_and_settlement() {
+        for (status, code) in [
+            (
+                EvidenceTerminalStatusV17::DeliveryFailed,
+                EvidenceDiagnosticCodeV17::DeliveryFailed,
+            ),
+            (
+                EvidenceTerminalStatusV17::Cancelled,
+                EvidenceDiagnosticCodeV17::ClientCancelled,
+            ),
+        ] {
+            let mut input = metered_input();
+            input.request_record.terminal.status = status;
+            input.diagnostics = vec![EvidenceDiagnosticV17 {
+                sequence: 1,
+                code,
+                component_id: Some(1),
+                selector: None,
+            }];
+            let expected_usage = input.usage_fact.clone();
+            let expected_cost = input.cost_fact.clone().unwrap();
+            let expected_settlement = input.terminal_credit.clone().unwrap();
+            let envelope = EvidenceEnvelopeV17::try_new(input).unwrap();
+            assert_eq!(envelope.usage_fact(), &expected_usage);
+            assert_eq!(envelope.cost_fact(), Some(&expected_cost));
+            assert_eq!(envelope.terminal_credit(), Some(&expected_settlement));
+        }
     }
 }

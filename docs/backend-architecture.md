@@ -77,8 +77,8 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | --- | --- |
 | `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact/backfill storage, runtime admission, and startup DB access |
-| `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the R10.2 graph |
-| `crates/database/migrations` | One ordered SQLite/PostgreSQL chain: R10.1 base, R10.3 increment, and the irreversible retained-data R10.2 increment; startup accepts only contiguous migration registrations and applies all pending versions in one outer transaction |
+| `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement, USD projection and bounded backfill read/write projections over the current graph |
+| `crates/database/migrations` | One ordered SQLite/PostgreSQL chain: R10.1 base, R10.3 increment, irreversible retained-data R10.2 increment, and the retained-data R10.6/R10.8 channel increment; startup accepts only contiguous migration registrations and applies all pending versions in one outer transaction |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
@@ -95,7 +95,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/service/runtime` | Provider-key selection, API-key governance, credit admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
-| `server/src/service/catalog` | One trusted Provider/Channel/Model/Logical public-name runtime catalog, Memory/Redis cache adapters, `r102:` schema publication/retirement, and fail-closed whole-Catalog plus API Key ACL mutation fences |
+| `server/src/service/catalog` | One trusted Provider/Channel/Model/Logical public-name runtime catalog, Memory/Redis cache adapters, current `r10608:` schema publication with retired-prefix cleanup, and fail-closed whole-Catalog plus API Key ACL mutation fences |
 | `server/src/service/fx_rate`, `rating_context`, `cost_analysis`, `cost_analysis/usd_backfill`, `credit_replenishment` | Active Rate Card, FX, deterministic rating, Cost Analysis/projection, bounded historical USD backfill, and credit application workflows; USD backfill remains owned by Cost Analysis and is not a new Supervisor task |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
@@ -107,12 +107,12 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, the base-path account-balance route, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-The terminal relational schema contains 67 business tables and 674 columns on
+The terminal relational schema contains 67 business tables and 673 columns on
 both SQLite and PostgreSQL. Every table has at most 26 columns, and Diesel uses
 only its default `32-column-tables` support. Root/Version/Credential ownership,
 typed immutable Evidence, and narrow rebuildable projections replace the
-retired wide tables. Startup treats R10.1 as the base and R10.3/R10.2 as normal
-increments; an empty registration or any contiguous prefix is valid, while
+retired wide tables. Startup treats R10.1 as the base and R10.3, R10.2, and
+R10.6/R10.8 as normal increments; an empty registration or any contiguous prefix is valid, while
 unknown or non-contiguous registrations are rejected.
 
 ## Runtime entry points
@@ -415,24 +415,26 @@ the two OpenAPI documents.
 
 ## Channel generation policy and dedicated profiles
 
-The current catalog contains ten channels and four upstream wire families.
+The current catalog contains twelve channels and four upstream wire families.
 DeepSeek owns Chat Completions, Responses and Messages; ClinePass owns Chat
-Completions. Provider Config V2 requires an instance generation policy with a
+Completions. CLIProxyAPI owns four Conversation APIs plus native generation and
+edit; SiliconFlow owns Chat, Messages, synchronous Images, text Embedding, and
+text Rerank. Provider Config V2 requires an instance generation policy with a
 valid enabled default and a unique disabled generation-API set. At least one
 generation API remains enabled. Utility APIs are independent. The current binary does not load an older Provider configuration schema.
 
 Within one physical model, the planner excludes disabled and semantically
 invalid candidates before ranking. It chooses a legal same-protocol API, then
 the instance default, then the remaining minimum-loss candidate using explicit
-channel priority to break ties. It freezes Rules V2, the policy and complete
+channel priority to break ties. It freezes current Rules V4, the policy and complete
 candidate proof before one dispatch; final validation or a remote failure
 cannot trigger another API, model, channel or request. Type-switch preview
 retains policy by request contract, reports cleared/default changes and requires
 conflicts to be corrected before saving. Disabled APIs retain their Patch and
 historical runtime rows.
 
-DeepSeek's three APIs and ClinePass Chat have dedicated request constraints,
-response validation and Usage producers. Ordinary channel wire behavior remains
+DeepSeek's three APIs, ClinePass Chat, CLIProxyAPI, and SiliconFlow have
+dedicated request constraints, response validation, and Usage producers. Ordinary channel wire behavior remains
 unchanged. ClinePass non-streaming validates `{ "data": <completion>,
 "success": true }` and delivers the inner completion; its usage is observed
 from `data.usage`. Platform failure and malformed content cannot become success.
@@ -445,6 +447,10 @@ See [DeepSeek and ClinePass](deepseek-clinepass.md) and the generated
 [compatibility matrix](protocol-compatibility.md) for tested support, refusal,
 historical-read and manual-account boundaries. Manager default detection remains
 one simple non-streaming call to the instance's effective default API.
+CLIProxyAPI deployment-root semantics, SiliconFlow's API root, image/Utility
+contracts, internal Rate Card ownership, retained upgrade, and untested
+real-upstream boundary are documented in [CLIProxyAPI and
+SiliconFlow](cliproxyapi-siliconflow.md).
 
 ## Current evidence and cost boundary
 
@@ -485,7 +491,7 @@ mutation fence before database work. A successful commit publishes exactly one
 complete trusted snapshot; rollback/no-op republishes the authoritative prior
 database state; an invalid startup Registry or publication failure remains
 fail-closed for every Catalog reader until repairs remove the final diagnostic.
-`r102:` is the current cache namespace. Startup retires `r103:`, `r101:`, `r99:`,
+`r10608:` is the current cache namespace. Startup retires `r102:`, `r103:`, `r101:`, `r99:`,
 `r53:`, `r52:`, `r51:`, and `r315:` best-effort without reading any as a fallback. API Key ACL uses its
 independent keyed fence.
 
@@ -496,7 +502,7 @@ Models directory projection. It evaluates Logical state/ACL, target, operation,
 selected Channel API, Request Patch plan, upstream operation, and protocol bridge, but never
 selects Provider credentials, decrypts secrets, consumes governance capacity,
 performs a health probe or network request, or persists an execution plan. A
-mutating or stale Catalog/API-key snapshot fails closed; `r102:` is the only cache schema prefix read by this release.
+mutating or stale Catalog/API-key snapshot fails closed; `r10608:` is the only cache schema prefix read by this release.
 
 At request time, an exact Registry lookup freezes the full requested Logical
 name, base identity, suffix, physical target, selected Channel API, and evaluated
@@ -506,7 +512,7 @@ request never re-evaluates live Patch state after the plan is frozen. Responses
 retain the full public identity and Evidence V17 records both public and
 physical facts.
 
-The RequestRecord preserves requested Logical identity as immutable request-time evidence: Logical ID/name/revision, exact requested name, namespace, variant, and suffix remain alongside the physical Provider, Model, and Channel API. Terminal persistence splits request identity from timing, outcome, visibility, and error facts through the one-to-one `request_record_detail`. Cost Analysis builds narrow request-once projections from the current R10.2 graph, reconciles bounded missing rows, and appends immutable USD V2 facts without rerating or rewriting source evidence.
+The RequestRecord preserves requested Logical identity as immutable request-time evidence: Logical ID/name/revision, exact requested name, namespace, variant, and suffix remain alongside the physical Provider, Model, and Channel API. Terminal persistence splits request identity from timing, outcome, visibility, and error facts through the one-to-one `request_record_detail`. Cost Analysis builds narrow request-once projections from the current graph, reconciles bounded missing rows, and appends immutable USD V2 facts without rerating or rewriting source evidence.
 
 Retry/fallback and multi-target routing are outside this boundary.
 
@@ -523,8 +529,8 @@ The current Usage V2, Rate Card V2, CostFact V4, Cost Analysis V2, and Credit Se
   `crates/database/src/schema/sqlite.rs` are generated
   Diesel schema assets; review their generator/input changes instead of applying
   ordinary hand-written file-size rules.
-- R10.2 schema contract tests verify empty, R10.1, R10.3, and current R10.2
-  registration prefixes plus transactional failure rollback. New
+- Current schema contract tests verify empty, R10.1, R10.3, R10.2, and
+  R10.6/R10.8 registration prefixes plus transactional failure rollback. New
   repository behavior tests belong with the owning repository or in focused
   integration tests.
 - `db_object!` expands dual-backend model modules. Its generated module

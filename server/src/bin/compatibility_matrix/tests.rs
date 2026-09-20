@@ -15,6 +15,10 @@ mod tests {
         let rendered = render_markdown(&matrix);
         assert_eq!(rendered, render_markdown(&matrix));
         assert!(rendered.contains("Historical schemas and removed tests are not evidence"));
+        assert_eq!(matrix.channels.len(), 12);
+        assert!(rendered.contains("| CLIPROXYAPI | `chat_completions`"));
+        assert!(rendered.contains("| SILICONFLOW | `images_generations`"));
+        assert!(rendered.contains("current R10.6/R10.8 executable contract"));
         assert!(!rendered.contains("Evidence V16"));
         assert!(!rendered.contains("ModelKind"));
     }

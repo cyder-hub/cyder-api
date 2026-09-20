@@ -3,12 +3,82 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 use thiserror::Error;
 
 pub const MAX_IMAGES_MULTIPART_PARTS: usize = 64;
 pub const MAX_IMAGES_MULTIPART_HEADER_BYTES: usize = 16 * 1024;
 pub const MAX_IMAGES_TEXT_FIELD_BYTES: usize = 16 * 1024;
+pub const MAX_IMAGES_EXTENSION_FIELDS: usize = 32;
+pub const MAX_IMAGES_EXTENSION_KEY_BYTES: usize = 128;
+pub const MAX_IMAGES_EXTENSION_VALUE_BYTES: usize = 16 * 1024;
+pub const MAX_IMAGES_EXTENSION_TOTAL_BYTES: usize = 64 * 1024;
+
+/// Opaque candidate fields survive downstream parsing so the selected channel
+/// can apply its own closed extension contract. This carrier is deliberately
+/// bounded and does not itself authorize any field.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ImagesRequestExtensions {
+    fields: BTreeMap<String, serde_json::Value>,
+    multipart_text: bool,
+}
+
+impl ImagesRequestExtensions {
+    pub fn get(&self, name: &str) -> Option<&serde_json::Value> {
+        self.fields.get(name)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &serde_json::Value)> {
+        self.fields
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    pub fn is_multipart_text(&self) -> bool {
+        self.multipart_text
+    }
+
+    fn try_from_fields(
+        fields: BTreeMap<String, serde_json::Value>,
+        multipart_text: bool,
+    ) -> Result<Self, ImagesRequestError> {
+        if fields.len() > MAX_IMAGES_EXTENSION_FIELDS {
+            return Err(ImagesRequestError::TooManyOrLargeExtensions);
+        }
+        let mut total = 0usize;
+        for (name, value) in &fields {
+            if name.is_empty()
+                || name.len() > MAX_IMAGES_EXTENSION_KEY_BYTES
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            {
+                return Err(ImagesRequestError::InvalidExtension);
+            }
+            let value_len = serde_json::to_vec(value)
+                .map_err(|_| ImagesRequestError::InvalidExtension)?
+                .len();
+            if value_len > MAX_IMAGES_EXTENSION_VALUE_BYTES {
+                return Err(ImagesRequestError::TooManyOrLargeExtensions);
+            }
+            total = total
+                .checked_add(name.len())
+                .and_then(|total| total.checked_add(value_len))
+                .ok_or(ImagesRequestError::TooManyOrLargeExtensions)?;
+        }
+        if total > MAX_IMAGES_EXTENSION_TOTAL_BYTES {
+            return Err(ImagesRequestError::TooManyOrLargeExtensions);
+        }
+        Ok(Self {
+            fields,
+            multipart_text,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -88,7 +158,6 @@ fn bounded_reference(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct JsonImagesRequest {
     model: String,
     prompt: String,
@@ -108,6 +177,57 @@ struct JsonImagesRequest {
     background: Option<String>,
     #[serde(default)]
     stream: Option<bool>,
+    #[serde(flatten)]
+    extensions: BTreeMap<String, serde_json::Value>,
+}
+
+struct UniqueJsonObject(serde_json::Map<String, serde_json::Value>);
+
+impl<'de> Deserialize<'de> for UniqueJsonObject {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct UniqueObjectVisitor;
+
+        impl<'de> de::Visitor<'de> for UniqueObjectVisitor {
+            type Value = UniqueJsonObject;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object with unique top-level fields")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: de::MapAccess<'de>,
+            {
+                let mut fields = serde_json::Map::new();
+                while let Some(name) = map.next_key::<String>()? {
+                    if fields.contains_key(&name) {
+                        return Err(de::Error::custom(format!(
+                            "duplicate top-level field {name}"
+                        )));
+                    }
+                    fields.insert(name, map.next_value()?);
+                }
+                Ok(UniqueJsonObject(fields))
+            }
+        }
+
+        deserializer.deserialize_map(UniqueObjectVisitor)
+    }
+}
+
+fn parse_unique_json_object(
+    body: &[u8],
+) -> Result<serde_json::Map<String, serde_json::Value>, ImagesRequestError> {
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let object = UniqueJsonObject::deserialize(&mut deserializer)
+        .map_err(|_| ImagesRequestError::InvalidJson)?;
+    deserializer
+        .end()
+        .map_err(|_| ImagesRequestError::InvalidJson)?;
+    Ok(object.0)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -130,11 +250,13 @@ pub struct ImagesRequest {
     pub output_format: Option<String>,
     pub background: Option<String>,
     pub stream: Option<bool>,
+    pub extensions: ImagesRequestExtensions,
 }
 
 impl ImagesRequest {
     pub fn parse_json(operation: ImagesOperation, body: &[u8]) -> Result<Self, ImagesRequestError> {
-        let input = serde_json::from_slice::<JsonImagesRequest>(body)
+        let object = parse_unique_json_object(body)?;
+        let input = serde_json::from_value::<JsonImagesRequest>(serde_json::Value::Object(object))
             .map_err(|_| ImagesRequestError::InvalidJson)?;
         let images = match input.images {
             None => Vec::new(),
@@ -157,6 +279,7 @@ impl ImagesRequest {
             input.output_format,
             input.background,
             input.stream,
+            ImagesRequestExtensions::try_from_fields(input.extensions, false)?,
         )
     }
 
@@ -173,6 +296,7 @@ impl ImagesRequest {
         output_format: Option<String>,
         background: Option<String>,
         stream: Option<bool>,
+        extensions: ImagesRequestExtensions,
     ) -> Result<Self, ImagesRequestError> {
         if model.trim().is_empty()
             || model.trim() != model
@@ -207,6 +331,7 @@ impl ImagesRequest {
             output_format,
             background,
             stream,
+            extensions,
         })
     }
 }
@@ -235,6 +360,7 @@ impl MultipartImagesRequest {
         let mut image_style = None;
         let mut image_refs = Vec::new();
         let mut mask_ref = None;
+        let mut extension_fields = BTreeMap::new();
         for part in parts {
             match part.filename {
                 Some(filename) => {
@@ -279,9 +405,20 @@ impl MultipartImagesRequest {
                             | "background"
                             | "stream"
                     ) {
-                        return Err(ImagesRequestError::UnknownScalarField);
-                    }
-                    if scalars.insert(part.name, part.body).is_some() {
+                        if extension_fields
+                            .insert(
+                                part.name,
+                                serde_json::Value::String(
+                                    std::str::from_utf8(&part.body)
+                                        .map_err(|_| ImagesRequestError::InvalidUtf8)?
+                                        .to_owned(),
+                                ),
+                            )
+                            .is_some()
+                        {
+                            return Err(ImagesRequestError::DuplicateField);
+                        }
+                    } else if scalars.insert(part.name, part.body).is_some() {
                         return Err(ImagesRequestError::DuplicateField);
                     }
                 }
@@ -325,6 +462,7 @@ impl MultipartImagesRequest {
             text("output_format")?,
             text("background")?,
             stream,
+            ImagesRequestExtensions::try_from_fields(extension_fields, true)?,
         )?;
         Ok(Self {
             request,
@@ -479,8 +617,10 @@ pub enum ImagesRequestError {
     ConflictingImageFields,
     #[error("unknown multipart file field")]
     UnknownFileField,
-    #[error("unknown multipart scalar field")]
-    UnknownScalarField,
+    #[error("invalid Images extension field")]
+    InvalidExtension,
+    #[error("Images extensions exceed their field or byte limit")]
+    TooManyOrLargeExtensions,
     #[error("required multipart field is empty or missing")]
     EmptyRequiredField,
 }
@@ -563,7 +703,7 @@ pub fn materialize_openai_images_request(
     {
         return Err(ImagesRequestError::InvalidShape);
     }
-    let boundary = multipart_output_boundary(attachments);
+    let boundary = multipart_output_boundary(request, upstream_model, attachments);
     let mut body = Vec::new();
     push_text_part(&mut body, &boundary, "model", upstream_model);
     push_text_part(&mut body, &boundary, "prompt", &request.prompt);
@@ -650,9 +790,17 @@ fn reference_json(reference: &ImageReference) -> Result<serde_json::Value, Image
     }
 }
 
-fn multipart_output_boundary(attachments: &[MultipartAttachment]) -> String {
+fn multipart_output_boundary(
+    request: &ImagesRequest,
+    upstream_model: &str,
+    attachments: &[MultipartAttachment],
+) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
+    digest.update(upstream_model.as_bytes());
+    if let Ok(request) = serde_json::to_vec(request) {
+        digest.update(request);
+    }
     for attachment in attachments {
         digest.update(&attachment.body);
     }
@@ -1079,6 +1227,40 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn json_extension_carrier_is_bounded_and_duplicate_fields_are_rejected() {
+        let request = ImagesRequest::parse_json(
+            ImagesOperation::Generation,
+            br#"{"model":"image-1","prompt":"draw","vendor_note":"kept for channel validation"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            request.extensions.get("vendor_note"),
+            Some(&serde_json::json!("kept for channel validation"))
+        );
+        for body in [
+            br#"{"model":"image-1","model":"image-2","prompt":"draw"}"#.as_slice(),
+            br#"{"model":"image-1","prompt":"draw","seed":1,"seed":2}"#.as_slice(),
+            br#"{"model":"image-1","prompt":"draw","stream":"true"}"#.as_slice(),
+            br#"{"model":"image-1","prompt":"draw","n":1.5}"#.as_slice(),
+        ] {
+            assert!(matches!(
+                ImagesRequest::parse_json(ImagesOperation::Generation, body),
+                Err(ImagesRequestError::InvalidJson)
+            ));
+        }
+        let oversized = serde_json::to_vec(&serde_json::json!({
+            "model": "image-1",
+            "prompt": "draw",
+            "vendor_note": "x".repeat(MAX_IMAGES_EXTENSION_VALUE_BYTES + 1),
+        }))
+        .unwrap();
+        assert!(matches!(
+            ImagesRequest::parse_json(ImagesOperation::Generation, &oversized),
+            Err(ImagesRequestError::TooManyOrLargeExtensions)
+        ));
     }
 
     fn multipart(parts: &[(&str, Option<&str>, &[u8])]) -> Bytes {

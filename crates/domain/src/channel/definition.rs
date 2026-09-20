@@ -30,6 +30,8 @@ pub enum ChannelType {
     GeminiCompatible,
     Deepseek,
     Clinepass,
+    Cliproxyapi,
+    Siliconflow,
 }
 
 impl ChannelType {
@@ -45,6 +47,8 @@ impl ChannelType {
             Self::GeminiCompatible => "GEMINI_COMPATIBLE",
             Self::Deepseek => "DEEPSEEK",
             Self::Clinepass => "CLINEPASS",
+            Self::Cliproxyapi => "CLIPROXYAPI",
+            Self::Siliconflow => "SILICONFLOW",
         }
     }
 }
@@ -122,6 +126,7 @@ pub enum ApiRequestContractId {
     GeminiCountTokens,
     OpenaiEmbeddings,
     CompatibleRerank,
+    SiliconflowImages,
 }
 
 #[derive(
@@ -150,9 +155,9 @@ pub struct ChannelApiIdentity {
 #[serde(transparent)]
 pub struct ChannelRulesVersion(pub u32);
 
-/// R10.2 adds Images contracts to the frozen channel identity registry. The
-/// clean R10.2 schema accepts only this current version for new evidence.
-pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(3);
+/// R10.6/R10.8 add two direct channels and explicit API operation subsets.
+/// Historical V3 evidence is interpreted by its independent frozen registry.
+pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(4);
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
@@ -171,6 +176,7 @@ pub enum ChannelCredentialForm {
 pub enum ChannelConfigShape {
     KnownApiRoot,
     CompatibleApiRoot,
+    DeploymentRoot,
     VertexDeployment,
 }
 
@@ -200,6 +206,15 @@ pub enum ChannelConstraintPolicy {
     DeepseekResponses,
     DeepseekMessages,
     ClinepassChat,
+    CliproxyapiChat,
+    CliproxyapiResponses,
+    CliproxyapiMessages,
+    CliproxyapiGemini,
+    CliproxyapiImages,
+    SiliconflowChat,
+    SiliconflowMessages,
+    SiliconflowImages,
+    SiliconflowUtility,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -219,6 +234,12 @@ pub enum ChannelEndpoint {
     VertexCountTokens,
     Rerank,
     DeepseekMessages,
+    CliproxyapiResponses,
+    CliproxyapiChatCompletions,
+    CliproxyapiImagesGenerations,
+    CliproxyapiImagesEdits,
+    CliproxyapiMessages,
+    CliproxyapiGeminiGenerateContent,
 }
 
 /// Response, streaming and usage projection recipes reuse the existing codecs;
@@ -234,6 +255,7 @@ pub enum ChannelResponseAdapter {
     GeminiCountTokens,
     OpenaiEmbeddings,
     CompatibleRerank,
+    SiliconflowImages,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -286,6 +308,10 @@ impl ApiRequestContractId {
         const COUNT_TOKENS: [RequestOperation; 1] = [RequestOperation::CountTokens];
         const EMBEDDING: [RequestOperation; 1] = [RequestOperation::Embedding];
         const RERANK: [RequestOperation; 1] = [RequestOperation::Rerank];
+        const SILICONFLOW_IMAGES: [RequestOperation; 2] = [
+            RequestOperation::ImageGeneration,
+            RequestOperation::ImageEdit,
+        ];
         match self {
             Self::ChatCompletions | Self::Responses | Self::AnthropicMessages => &CONVERSATION,
             Self::ImagesGenerations => &IMAGE_GENERATION,
@@ -294,6 +320,7 @@ impl ApiRequestContractId {
             Self::GeminiCountTokens => &COUNT_TOKENS,
             Self::OpenaiEmbeddings => &EMBEDDING,
             Self::CompatibleRerank => &RERANK,
+            Self::SiliconflowImages => &SILICONFLOW_IMAGES,
         }
     }
 
@@ -307,6 +334,7 @@ impl ApiRequestContractId {
             Self::GeminiCountTokens => ChannelResponseAdapter::GeminiCountTokens,
             Self::OpenaiEmbeddings => ChannelResponseAdapter::OpenaiEmbeddings,
             Self::CompatibleRerank => ChannelResponseAdapter::CompatibleRerank,
+            Self::SiliconflowImages => ChannelResponseAdapter::SiliconflowImages,
         }
     }
 
@@ -317,7 +345,8 @@ impl ApiRequestContractId {
             | Self::ImagesGenerations
             | Self::ImagesEdits
             | Self::OpenaiEmbeddings
-            | Self::CompatibleRerank => UpstreamProtocol::Openai,
+            | Self::CompatibleRerank
+            | Self::SiliconflowImages => UpstreamProtocol::Openai,
             Self::Responses => UpstreamProtocol::Responses,
             Self::AnthropicMessages => UpstreamProtocol::Anthropic,
             Self::GeminiGenerateContent | Self::GeminiCountTokens => UpstreamProtocol::Gemini,
@@ -333,6 +362,7 @@ impl ApiRequestContractId {
                 | Self::ImagesEdits
                 | Self::AnthropicMessages
                 | Self::GeminiGenerateContent
+                | Self::SiliconflowImages
         )
     }
 }
@@ -402,7 +432,12 @@ impl ChannelDefinition {
         for api in self.apis {
             if !ids.insert(api.id)
                 || !contracts.insert(api.request_contract)
-                || api.operations != api.request_contract.implemented_operations()
+                || api.operations.is_empty()
+                || api.operations.iter().any(|operation| {
+                    !api.request_contract
+                        .implemented_operations()
+                        .contains(operation)
+                })
                 || api.response_adapter != api.request_contract.response_adapter()
                 || (api.supports_streaming
                     && !api.implemented_operations().iter().any(|operation| {
@@ -463,11 +498,11 @@ const fn api(
     endpoint: ChannelEndpoint,
     constraint_policy: ChannelConstraintPolicy,
 ) -> ChannelApiDefinition {
-    ChannelApiDefinition {
+    api_with_options(
         id,
         request_contract,
-        operations: request_contract.implemented_operations(),
-        supports_streaming: matches!(
+        request_contract.implemented_operations(),
+        matches!(
             request_contract,
             ApiRequestContractId::ChatCompletions
                 | ApiRequestContractId::Responses
@@ -480,12 +515,34 @@ const fn api(
         auth,
         endpoint,
         constraint_policy,
+    )
+}
+
+const fn api_with_options(
+    id: ChannelApiId,
+    request_contract: ApiRequestContractId,
+    operations: &'static [RequestOperation],
+    supports_streaming: bool,
+    is_default_generation: bool,
+    auth: ChannelApiAuth,
+    endpoint: ChannelEndpoint,
+    constraint_policy: ChannelConstraintPolicy,
+) -> ChannelApiDefinition {
+    ChannelApiDefinition {
+        id,
+        request_contract,
+        operations,
+        supports_streaming,
+        is_default_generation,
+        auth,
+        endpoint,
+        constraint_policy,
         response_adapter: request_contract.response_adapter(),
     }
 }
 
 impl ChannelType {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Openai,
         Self::Anthropic,
         Self::Gemini,
@@ -496,6 +553,8 @@ impl ChannelType {
         Self::GeminiCompatible,
         Self::Deepseek,
         Self::Clinepass,
+        Self::Cliproxyapi,
+        Self::Siliconflow,
     ];
 
     pub const fn definition(self) -> ChannelDefinition {
@@ -608,6 +667,118 @@ impl ChannelType {
                             A::AnthropicApiKey,
                             E::DeepseekMessages,
                             P::DeepseekMessages,
+                        ),
+                    ]
+                },
+            ),
+            Self::Cliproxyapi => (
+                None,
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::DeploymentRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::CliproxyapiChatCompletions,
+                            P::CliproxyapiChat,
+                        ),
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            false,
+                            A::BearerApiKey,
+                            E::CliproxyapiResponses,
+                            P::CliproxyapiResponses,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::BearerApiKey,
+                            E::CliproxyapiMessages,
+                            P::CliproxyapiMessages,
+                        ),
+                        api_with_options(
+                            I::GenerateContent,
+                            C::GeminiGenerateContent,
+                            &[RequestOperation::Conversation],
+                            true,
+                            false,
+                            A::BearerApiKey,
+                            E::CliproxyapiGeminiGenerateContent,
+                            P::CliproxyapiGemini,
+                        ),
+                        api(
+                            I::ImagesGenerations,
+                            C::ImagesGenerations,
+                            false,
+                            A::BearerApiKey,
+                            E::CliproxyapiImagesGenerations,
+                            P::CliproxyapiImages,
+                        ),
+                        api(
+                            I::ImagesEdits,
+                            C::ImagesEdits,
+                            false,
+                            A::BearerApiKey,
+                            E::CliproxyapiImagesEdits,
+                            P::CliproxyapiImages,
+                        ),
+                    ]
+                },
+            ),
+            Self::Siliconflow => (
+                Some("https://api.siliconflow.cn/v1"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::ChatCompletions,
+                            P::SiliconflowChat,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::BearerApiKey,
+                            E::Messages,
+                            P::SiliconflowMessages,
+                        ),
+                        api_with_options(
+                            I::ImagesGenerations,
+                            C::SiliconflowImages,
+                            C::SiliconflowImages.implemented_operations(),
+                            false,
+                            false,
+                            A::BearerApiKey,
+                            E::ImagesGenerations,
+                            P::SiliconflowImages,
+                        ),
+                        api(
+                            I::Embeddings,
+                            C::OpenaiEmbeddings,
+                            false,
+                            A::BearerApiKey,
+                            E::Embeddings,
+                            P::SiliconflowUtility,
+                        ),
+                        api(
+                            I::Rerank,
+                            C::CompatibleRerank,
+                            false,
+                            A::BearerApiKey,
+                            E::Rerank,
+                            P::SiliconflowUtility,
                         ),
                     ]
                 },

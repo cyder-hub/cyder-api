@@ -60,6 +60,7 @@ impl CurrentPatchRow {
             "IMAGES_EDITS" => ApiRequestContractId::ImagesEdits,
             "ANTHROPIC_MESSAGES" => ApiRequestContractId::AnthropicMessages,
             "GEMINI_GENERATE_CONTENT" => ApiRequestContractId::GeminiGenerateContent,
+            "SILICONFLOW_IMAGES" => ApiRequestContractId::SiliconflowImages,
             _ => return Err(RequestPatchVersionedReadError::Inconsistent),
         };
         let rules_schema_version = u32::try_from(self.rules_schema_version)

@@ -43,9 +43,10 @@ mod timeline;
 mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r102:";
-const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] =
-    &["r103:", "r101:", "r99:", "r53:", "r52:", "r51:", "r315:"];
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r10608:";
+const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] = &[
+    "r102:", "r103:", "r101:", "r99:", "r53:", "r52:", "r51:", "r315:",
+];
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
         + Send

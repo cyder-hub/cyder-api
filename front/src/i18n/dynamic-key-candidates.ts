@@ -90,6 +90,7 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
         "GEMINI_COUNT_TOKENS",
         "OPENAI_EMBEDDINGS",
         "COMPATIBLE_RERANK",
+        "SILICONFLOW_IMAGES",
       ],
       applicability: [
         "APPLICABLE",
@@ -228,6 +229,8 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       "GEMINI",
       "DEEPSEEK",
       "CLINEPASS",
+      "CLIPROXYAPI",
+      "SILICONFLOW",
       "VERTEX_AI",
       "OPENAI_COMPATIBLE",
       "RESPONSES_COMPATIBLE",
@@ -241,6 +244,8 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
         "GEMINI",
         "DEEPSEEK",
         "CLINEPASS",
+        "CLIPROXYAPI",
+        "SILICONFLOW",
         "VERTEX_AI",
         "OPENAI_COMPATIBLE",
         "RESPONSES_COMPATIBLE",
@@ -256,6 +261,8 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     values: [
       "responses",
       "chat_completions",
+      "images_generations",
+      "images_edits",
       "embeddings",
       "messages",
       "generate_content",
@@ -268,6 +275,8 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       api: [
         "responses",
         "chat_completions",
+        "images_generations",
+        "images_edits",
         "embeddings",
         "messages",
         "generate_content",
